@@ -184,9 +184,12 @@ pub(super) async fn probe(
     // The instance's own environment (EngineFactory::probe_instance), as its sessions get it.
     command.envs(env);
     goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), true);
-    let output = tokio::time::timeout(Duration::from_secs(10), command.output())
-        .await
-        .map_err(|_| EngineError::Transport("Pi version probe timed out".into()))?;
+    let output = tokio::time::timeout(
+        Duration::from_secs(10),
+        goat2_engine_api::spawn_guard::tokio_output(&mut command),
+    )
+    .await
+    .map_err(|_| EngineError::Transport("Pi version probe timed out".into()))?;
     let auth_unknown = || ServerProviderAuth {
         status: ServerProviderAuthStatus::Unknown,
         auth_type: None,

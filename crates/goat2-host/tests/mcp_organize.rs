@@ -106,6 +106,7 @@ async fn organize_checks_ownership_and_pins_child() {
                     request_hash: None,
                     engine: engine.clone(),
                     follow_up_mode: FollowUpMode::Steer,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();

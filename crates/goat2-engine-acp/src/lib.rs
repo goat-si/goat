@@ -17,6 +17,7 @@ pub mod policy;
 pub mod probe;
 pub mod process;
 pub mod registry;
+mod send_gate;
 pub mod sign_in;
 pub mod stderr;
 pub mod subagents;
@@ -33,7 +34,7 @@ pub mod wire;
 
 pub use engine::{
     AcpEngineFactory, AcpSession, AcpTimeouts, AttachmentResolver, GOAT_ACP_TOOL_FALLBACK,
-    StartedAcp, UrlAuthHandler, prompt_id_of,
+    StartedAcp, UrlAuthHandler, WriteHook, prompt_id_of,
 };
 pub use flavor::{
     AcpFlavor, AgentEnv, AuthPolicy, ClientCaps, FlavorEvent, IdleTurnSettlement, LaunchCommand,

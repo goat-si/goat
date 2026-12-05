@@ -567,6 +567,7 @@ mod tests {
                 side_chat_of: None,
                 engine: existing_card.engine,
                 project_id: None,
+                bot_work_kind: None,
             },
         )
         .unwrap();

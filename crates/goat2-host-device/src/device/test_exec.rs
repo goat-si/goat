@@ -20,11 +20,12 @@ fn is_text_busy(err: &io::Error) -> bool {
     err.kind() == io::ErrorKind::ExecutableFileBusy
 }
 
-/// `command.spawn()`, retried for up to 10 s while it fails with ETXTBSY.
+/// `command.spawn()`, retried for up to 10 s while it fails with ETXTBSY; each attempt spawns under
+/// the host's spawn lock (goat2_engine_api::spawn_guard), the waits between attempts outside it.
 pub(crate) async fn spawn_when_runnable(command: &mut Command) -> Child {
     let until = Instant::now() + RUNNABLE_WAIT;
     loop {
-        match command.spawn() {
+        match goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()) {
             Err(err) if is_text_busy(&err) && Instant::now() < until => {
                 tokio::time::sleep(RUNNABLE_POLL).await;
             }
@@ -33,11 +34,12 @@ pub(crate) async fn spawn_when_runnable(command: &mut Command) -> Child {
     }
 }
 
-/// `command.output()`, retried for up to 10 s while its spawn fails with ETXTBSY.
+/// `command.output()`, retried for up to 10 s while its spawn fails with ETXTBSY; each attempt is
+/// tokio's output() with only the spawn under the host's spawn lock (spawn_guard::tokio_output).
 pub(crate) async fn output_when_runnable(command: &mut Command) -> Output {
     let until = Instant::now() + RUNNABLE_WAIT;
     loop {
-        match command.output().await {
+        match goat2_engine_api::spawn_guard::tokio_output(command).await {
             Err(err) if is_text_busy(&err) && Instant::now() < until => {
                 tokio::time::sleep(RUNNABLE_POLL).await;
             }

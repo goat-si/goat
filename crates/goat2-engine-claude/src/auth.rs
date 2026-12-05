@@ -514,28 +514,35 @@ mod pty {
                 ws_xpixel: 0,
                 ws_ypixel: 0,
             };
-            // SAFETY: out-pointers to locals; no name buffer or termios requested. The size goes as
-            // a raw pointer: libc declares it `*mut` on macOS and `*const` on Linux, and `*mut`
-            // coerces to both (a `&mut` would trip clippy's unnecessary_mut_passed on Linux).
-            let opened = unsafe {
-                libc::openpty(
-                    &mut master,
-                    &mut slave,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    &raw mut size,
-                )
-            };
-            if opened != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            // SAFETY: openpty returned two open descriptors that nothing else owns.
-            let (master, slave) =
-                unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
-            for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
-                // SAFETY: fcntl on an owned descriptor.
-                unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
-            }
+            // openpty never sets close-on-exec, so the pair is made and marked under the host's spawn
+            // lock (goat2_engine_api::spawn_guard): no guarded spawn on another thread inherits the
+            // login terminal in between.
+            let (master, slave) = goat2_engine_api::spawn_guard::create_locked(|| {
+                // SAFETY: out-pointers to locals; no name buffer or termios requested. The size goes
+                // as a raw pointer: libc declares it `*mut` on macOS and `*const` on Linux, and `*mut`
+                // coerces to both (a `&mut` would trip clippy's unnecessary_mut_passed on Linux).
+                let opened = unsafe {
+                    libc::openpty(
+                        &mut master,
+                        &mut slave,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        &raw mut size,
+                    )
+                };
+                if opened != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // SAFETY: openpty returned two open descriptors that nothing else owns.
+                let pair = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+                for fd in [pair.0.as_raw_fd(), pair.1.as_raw_fd()] {
+                    // SAFETY: fcntl on an owned descriptor.
+                    if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
+                Ok(pair)
+            })?;
             // What the person types is not echoed back by the terminal (a secret); the CLI shows
             // only what it prints itself.
             // SAFETY: termios read and write on an owned descriptor.
@@ -579,7 +586,9 @@ mod pty {
                     Ok(())
                 });
             }
-            let child = command.spawn()?;
+            // Under the host's spawn lock (goat2_engine_api::spawn_guard); the pre_exec hook runs in the
+            // forked child and never touches the lock.
+            let child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())?;
             // The parent's copies of the terminal's other end close with `command`.
             drop(command);
             let pid = child.id() as i32;

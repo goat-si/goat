@@ -2,6 +2,8 @@
 //! over authenticated Pen 2 peer RPC (`/mesh/rpc`, `PeerRpcBody::UiSettings`) and
 //! streaming (`/mesh/panel_stream`, `MESH_CAP_UI_REMOTE_SETTINGS`).
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
 use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -1366,6 +1368,9 @@ async fn remote_settings_caps_subs_handles_duplicate_unsubscribe_and_live_role_d
             cursor_window_border: None,
             new_worktrees_start_from_origin: None,
             text_generation_model_selection: None,
+            source_control_writing_style: None,
+            source_control_custom_instructions: None,
+            follow_change_request_templates: None,
             thread_title_instructions: None,
             disabled_global_skills: None,
             agent_tool_listing: None,

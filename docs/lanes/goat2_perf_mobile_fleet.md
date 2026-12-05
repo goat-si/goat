@@ -86,3 +86,64 @@ saveCursorStore emits a waiting live batch first, for every save path (red-first
 - Home still recomputes the whole navigation list per batch (O(threads), ~2 ms/s here). goat2_perf_mobile_memory
   measured split view: 12 renders/s with 3 live environments flushing out of phase, and 6 navigation-atom
   notifications per snapshot set; next slice of this lane.
+
+## Slice 2: phone consumes push/1 (stacked on goat2_perf_host_push@9cd23e6f867; lands after its squash)
+
+- goat2/push.ts: when phone_hello advertises push/1, the shell sends set_push {coalesceMs: 300} once per connection;
+  mergeCardCursor merges a delta cards_caught_up (replace or insert by nodeId, sorted; a host sends a whole cursor
+  whenever a machine leaves).
+- shellMethod.ts: cards_changed takes each card by the card_changed rules (one takeCard for both). Under push/1 a
+  live cards_caught_up ends one host batch: the pending cards go out at once with that cursor (no extra 250 ms phone
+  timer); without push/1 the slice-1 behaviour stays. The initial burst still comes as card_changed (only live changes
+  are held), so the one-shot cards readers (usageMethods readLocalCardsSnapshot, botMethods bootstrap) are unchanged.
+- Fixture caughtUp "push": the host double advertises push/1 and, after set_push, sends one cards_changed per window
+  with changes plus one delta caught_up.
+
+| 25 machines, 300 simulated s | today's host (sync) | push/1 |
+|---|---|---|
+| card frames/s | 12 | 3.33 |
+| caught_up kB/s (cursor kept current) | 0 (cursor stale) | 1.1 (vs 16.9 for one per change) |
+| Home commits/s | 3.5 | 3.33 |
+| persistence calls/s | 0 | 1.0 |
+| JS ms per simulated s | 6.9 | 7.3 |
+
+Each running card in this fixture changes once a second, so push/1 saves few card bytes here; its byte savings come from
+several changes of one card in a window and from foldLaunched, which the phone does not ask for yet (it needs a
+launch_fold row first). known needs a persisted compact card index (the baseline is dropped past 512 KiB).
+Red-first: shellMethod.push.test.ts failed on the previous shellMethod (no set_push, cards_changed ignored).
+
+## Slice 3: Home list derived per changed row, one notification per snapshot set
+
+Coordinator 2026-12-04: Home recomputed its whole thread list on every batch, and split view ran 6 navigation-list
+notifications per snapshot set (goat2_perf_mobile_memory's splitViewRenders harness).
+
+Cause: client-runtime state/threadShell.ts quietThreadShellsAtom read one quiet atom per thread, each built on the
+environment's thread index. A snapshot rebuilt the index and with it every per-thread atom. The atom registry rebuilds
+an observed atom eagerly each time a parent changes, so each changed row rebuilt and announced the whole list again.
+GOAT 1 has the same chain, but there each machine is its own environment; a GOAT 2 phone holds every machine's threads
+in its home host's one environment (includeRemote).
+
+Fix: quietThreadShellsAtom reads each environment's thread array once. A row whose source row and subagent request
+are the same is reused as it is (O(1)); rows resolve through the environment index as before, so a repeated
+thread id shows its last row each time; a changed row keeps its previous shell while only streaming ticks changed
+(the quietThreadShellAtom rule, which point reads keep using). The list has one parent per environment, so a snapshot
+set rebuilds and announces it once.
+
+| splitViewRenders.measure.test.ts | before | after |
+|---|---|---|
+| GOAT 1 shape: 25 environments, 150 threads, 3 live x 2 running, 12 batches/s: notifications/s | 72 | 12 |
+| same: list rebuild ms per update | 0.58 | 0.26 |
+| same: Home renders/s (one per batch) | 12 | 12 |
+| GOAT 2 shape: 1 home environment, 200 threads, 12 running, push/1 300 ms windows (3.35 sets/s): notifications/s | 12 | 3.35 |
+| same: list rebuild ms per set | 0.47 | 0.22 |
+| same: Home renders/s | 3.35 | 3.35 |
+
+Fleet fixture, 25 machines, push/1, 300 simulated s: atoms 1.95 -> 0.79 ms/s, JS 7.3 -> 5.2 ms per simulated s,
+Home 3.33 commits/s (one per batch), 12 row renders/s (only changed rows).
+
+Red-first: the harness guard "notifications <= snapshot sets" failed on goat2 (720 > 120; 240 > 67) and passes now.
+The split view's 12 renders/s are one per batch of three environments flushing out of phase; aligning flushes across
+environments (memory lane's lever) is left: a GOAT 2 phone has one environment, at most two with a direct socket.
+
+Light check (gpt-6.1-terra, 7a5ba28333c): APPROVE; P2 (a repeated thread id listed each source row instead of the
+index's last row) fixed before landing.

@@ -29,12 +29,14 @@ function WorktreeRows({ leadingRow }: { readonly leadingRow?: ReactNode }) {
   const m = useMessages();
   const [errors, setErrors] = useState<Partial<Record<keyof StorageCleanupSettings, string>>>({});
   const revision = useRef(0);
-  const { client, liveSettings, setLiveSettings, status } = useHostSettingsFeed({
+  const { client, liveSettings, setLiveSettings, status, scopeGeneration, savePatch } = useHostSettingsFeed({
     onReset: () => { revision.current++; setErrors({}); },
     onLiveFrame: () => { revision.current++; setErrors({}); },
   });
   const currentClient = useRef(client);
   currentClient.current = client;
+  const currentScopeGen = useRef(scopeGeneration);
+  currentScopeGen.current = scopeGeneration;
   if (status !== "live" || !liveSettings || !client) return null;
   // A storageCleanup this client cannot read (a newer host's field, a partial object) leaves this section out; it never
   // throws during render, which would take the whole settings screen down (lane F review P3 on ba16aa142).
@@ -45,18 +47,19 @@ function WorktreeRows({ leadingRow }: { readonly leadingRow?: ReactNode }) {
 
   const update = (patch: typeof StorageCleanupSettingsPatch.Type, options?: { onFailed?: () => void }) => {
     const atStart = revision.current;
+    const startGen = currentScopeGen.current;
     const keys = Object.keys(patch) as Array<keyof StorageCleanupSettings>;
-    void client.updateStorageCleanupSettings(patch).then((result) => {
-      if (currentClient.current !== client) return;
+    void savePatch({ storageCleanup: patch }).then((result) => {
+      if (currentClient.current !== client || currentScopeGen.current !== startGen) return;
       if (!result.ok) {
-        const message = result.error?.message ?? "Worktree cleanup settings failed.";
+        const message = result.error || "Worktree cleanup settings failed.";
         setErrors((previous) => ({ ...previous, ...Object.fromEntries(keys.map((key) => [key, message])) }));
         options?.onFailed?.();
         return;
       }
       if (revision.current === atStart) setLiveSettings((previous) => previous && ({ ...previous, storageCleanup: { ...previous.storageCleanup, ...patch } }));
     }).catch((error: unknown) => {
-      if (currentClient.current !== client) return;
+      if (currentClient.current !== client || currentScopeGen.current !== startGen) return;
       const message = error instanceof Error ? error.message : String(error);
       setErrors((previous) => ({ ...previous, ...Object.fromEntries(keys.map((key) => [key, message])) }));
       options?.onFailed?.();
