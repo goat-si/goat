@@ -223,6 +223,12 @@ pub enum PeerRpcBody {
         caller_runtime_mode: RuntimeMode,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         status: Option<goat2_contracts::DecisionStatus>,
+        /// The launcher's page: items after this `decision.list` cursor, at most `limit`
+        /// (1 to 100), with `truncated` when more follow.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
     },
     /// Agent-origin `decision.read` of one open item of a thread the caller launched on this peer.
     DecisionRead {

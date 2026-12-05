@@ -650,13 +650,15 @@ export type Goat2Resolve =
 
 /**
  * The resolve_request body for v1's built answers (buildPendingUserInputAnswers), or null if a decision's choice is
- * unknown. A decision that takes typed answers sends the person's own words (any answer that is not an option id) as
- * answered + text; buildPendingUserInputAnswers gives a typed answer precedence over a selected option.
+ * unknown. A decision that takes typed answers sends the person's own words as answered + text: the dock passes its
+ * drafts, so typed words are words even when they equal an option id; without drafts (the inbox's built answers) an
+ * answer that is not an option id is the person's words.
  */
 export function resolveBody(
   requestId: string,
   answers: Record<string, unknown>,
   dock: Goat2DockRequests,
+  drafts?: Readonly<Record<string, { readonly customAnswer?: string | undefined } | undefined>>,
 ): Goat2Resolve | null {
   if (dock.unloaded.has(requestId)) return null;
   // Secret requests (including decline) are handled exclusively via answer_secret_request, never resolve_request.
@@ -677,11 +679,14 @@ export function resolveBody(
   }
   const decision = dock.decisionOptionIds.get(requestId);
   if (decision) {
+    const freeText = dock.decisionFreeText.has(requestId);
+    const typedDraft = drafts?.[DECISION_QUESTION_ID]?.customAnswer?.trim() ?? "";
+    if (freeText && typedDraft.length > 0) return { outcome: "answered", text: typedDraft };
     const chosen = answers[DECISION_QUESTION_ID];
     const optionId = typeof chosen === "string" ? decision.get(chosen) : undefined;
     if (optionId) return { outcome: "decided", optionId };
-    const typed = typeof chosen === "string" ? chosen.trim() : "";
-    return typed.length > 0 && dock.decisionFreeText.has(requestId) ? { outcome: "answered", text: typed } : null;
+    const typed = drafts === undefined && typeof chosen === "string" ? chosen.trim() : "";
+    return freeText && typed.length > 0 ? { outcome: "answered", text: typed } : null;
   }
   const out: Record<string, string | string[]> = {};
   for (const [k, v] of Object.entries(answers)) {

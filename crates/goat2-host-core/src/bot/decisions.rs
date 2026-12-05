@@ -565,8 +565,15 @@ pub(crate) async fn list(host: &Host, caller: &Caller, args: DecisionListArgs) -
     // Workers the caller launched on other machines: their items are read there (lane
     // goat2_decision_free_text); a machine that cannot be read is named, never silently left out.
     let remote = if matches!(local, Ok(Ok(_))) {
-        crate::mcp::remote_dispatch::decision_list_launched(host, caller, only.as_deref(), status)
-            .await
+        crate::mcp::remote_dispatch::decision_list_launched(
+            host,
+            caller,
+            only.as_deref(),
+            status,
+            args.cursor.as_deref(),
+            page_limit as u32,
+        )
+        .await
     } else {
         crate::mcp::remote_dispatch::RemoteDecisions::default()
     };
@@ -586,7 +593,19 @@ fn listed(
         Ok(Ok(mut read)) => {
             read.items.extend(remote.items);
             read.unreadable.extend(remote.unreadable);
-            let (page, truncated, next_cursor) = paginate_decisions(read.items, limit, after);
+            let (page, mut truncated, mut next_cursor) =
+                paginate_decisions(read.items, limit, after);
+            // A machine with more after its page: this page is not the last either.
+            if remote.truncated && !truncated {
+                truncated = true;
+                next_cursor = page.last().map(|item| {
+                    serde_json::to_string(&DecisionListCursor {
+                        created_at: item.created_at.clone(),
+                        id: item.id.clone(),
+                    })
+                    .expect("decision cursor serialization")
+                });
+            }
             let items: Vec<DecisionItem> = page.into_iter().map(wire).collect();
             let mut value = json!({
                 "items": items,
@@ -787,16 +806,36 @@ pub(crate) struct Launched {
     pub launcher_title: Option<String>,
 }
 
-/// Items of the threads `launcher` (on another machine) launched here, newest first, at most
-/// [DECISION_LIST_MAX_LIMIT], clamped for the wire, each naming its launcher as parent: the open
+/// One page of the items of the threads `launcher` (on another machine) launched here: newest
+/// first after `cursor` (a `decision.list` cursor), at most `limit` (1 to
+/// [DECISION_LIST_MAX_LIMIT]), clamped for the wire, each naming its launcher as parent: the open
 /// ones with the launcher's limit (a question above it needs the person, as for a local parent),
-/// or with `status` the history. Damaged threads are named in [InboxRead::unreadable].
+/// or with `status` the history. Damaged threads are named in [InboxRead::unreadable]; the bool
+/// says more items follow the page.
 pub(crate) fn launched_items(
     host: &Host,
     launched: &[Launched],
     launcher: &ThreadId,
     status: Option<DecisionStatus>,
-) -> Result<InboxRead, InboxError> {
+    cursor: Option<&str>,
+    limit: Option<u32>,
+) -> Result<(InboxRead, bool), Box<SurfaceResult>> {
+    let after = match cursor {
+        Some(raw) => match parse_cursor(raw) {
+            Some(cursor) => Some(cursor),
+            None => {
+                return Err(missing(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    "Invalid cursor",
+                ));
+            }
+        },
+        None => None,
+    };
+    let limit = limit
+        .unwrap_or(DECISION_LIST_MAX_LIMIT)
+        .clamp(1, DECISION_LIST_MAX_LIMIT) as usize;
     let mut out = InboxRead::default();
     for l in launched {
         let items = match status.filter(|s| *s != DecisionStatus::Open) {
@@ -815,12 +854,19 @@ pub(crate) fn launched_items(
                 item
             })),
             Err(InboxError::Damaged) => out.unreadable.push(l.card.id.clone()),
-            Err(e) => return Err(e),
+            Err(e) => return Err(Box::new(unreadable(e))),
         }
     }
-    let (page, _, _) = paginate_decisions(out.items, DECISION_LIST_MAX_LIMIT as usize, None);
+    let (page, truncated, _) = paginate_decisions(out.items, limit, after.as_ref());
     out.items = page.into_iter().map(wire).collect();
-    Ok(out)
+    Ok((out, truncated))
+}
+
+/// A `decision.list` cursor, or None when it is not one.
+fn parse_cursor(raw: &str) -> Option<DecisionListCursor> {
+    serde_json::from_str::<DecisionListCursor>(raw)
+        .ok()
+        .filter(|cursor| !cursor.id.is_empty())
 }
 
 /// The open item `id` of a thread in `launched` (the full item, for answering; [wire] it before

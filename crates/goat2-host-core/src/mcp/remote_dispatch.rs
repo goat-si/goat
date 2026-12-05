@@ -4119,6 +4119,8 @@ pub(crate) struct RemoteDecisions {
     pub items: Vec<goat2_contracts::DecisionItem>,
     pub unreadable: Vec<ThreadId>,
     pub unavailable_hosts: Vec<Value>,
+    /// A machine has more items after its page.
+    pub truncated: bool,
 }
 
 /// A machine where a thread launched workers (`thread.launch` / `task.create` with `host`).
@@ -4245,6 +4247,8 @@ pub(crate) async fn decision_list_launched(
     caller: &Caller,
     only: Option<&str>,
     status: Option<goat2_contracts::DecisionStatus>,
+    cursor: Option<&str>,
+    limit: u32,
 ) -> RemoteDecisions {
     let mut machines = host
         .inner
@@ -4274,10 +4278,14 @@ pub(crate) async fn decision_list_launched(
         }
     };
     let calls = machines.iter().map(|m| {
+        // Each machine answers the same page (after the cursor, at most limit), so the first
+        // limit items of all of them together are the page, and none is skipped.
         let body = PeerRpcBody::DecisionList {
             caller_thread_id: caller.thread_id.clone(),
             caller_runtime_mode: mode.clone(),
             status,
+            cursor: cursor.map(str::to_owned),
+            limit: Some(limit),
         };
         async move { (m, decision_rpc(host, caller, &m.node_id, body).await) }
     });
@@ -4286,6 +4294,7 @@ pub(crate) async fn decision_list_launched(
             Ok((value, machine)) => match remote_items(&value, "items", &machine) {
                 Some(items) => {
                     out.items.extend(items);
+                    out.truncated |= value.get("truncated") == Some(&Value::Bool(true));
                     if let Some(unreadable) = value
                         .get("unreadable")
                         .and_then(|u| serde_json::from_value::<Vec<ThreadId>>(u.clone()).ok())
@@ -4420,6 +4429,8 @@ async fn handle_remote_decision_list(
     caller_thread_id: ThreadId,
     caller_runtime_mode: RuntimeMode,
     status: Option<goat2_contracts::DecisionStatus>,
+    cursor: Option<String>,
+    limit: Option<u32>,
 ) -> SurfaceResult {
     if let Err(e) = authorize_bound_peer(host, peer, &caller_thread_id) {
         return e;
@@ -4427,20 +4438,23 @@ async fn handle_remote_decision_list(
     let launched = launched_here(host, peer, &caller_thread_id, &caller_runtime_mode);
     let host2 = host.clone();
     let read = tokio::task::spawn_blocking(move || {
-        crate::bot::decisions::launched_items(&host2, &launched, &caller_thread_id, status)
+        crate::bot::decisions::launched_items(
+            &host2,
+            &launched,
+            &caller_thread_id,
+            status,
+            cursor.as_deref(),
+            limit,
+        )
     })
     .await;
     match read {
-        Ok(Ok(read)) => SurfaceResult::ok(json!({
+        Ok(Ok((read, truncated))) => SurfaceResult::ok(json!({
             "items": read.items,
+            "truncated": truncated,
             "unreadable": read.unreadable,
         })),
-        Ok(Err(e)) => SurfaceResult::err(
-            ErrorCode::Unavailable,
-            "decisions_unreadable",
-            e.to_string(),
-            e != crate::bot::decisions::InboxError::Damaged,
-        ),
+        Ok(Err(e)) => *e,
         Err(e) => SurfaceResult::err(ErrorCode::Internal, "internal", e.to_string(), false),
     }
 }
@@ -5023,9 +5037,19 @@ pub async fn handle_peer_rpc_with_access(
             caller_thread_id,
             caller_runtime_mode,
             status,
+            cursor,
+            limit,
         } => {
-            handle_remote_decision_list(host, peer, caller_thread_id, caller_runtime_mode, status)
-                .await
+            handle_remote_decision_list(
+                host,
+                peer,
+                caller_thread_id,
+                caller_runtime_mode,
+                status,
+                cursor,
+                limit,
+            )
+            .await
         }
         PeerRpcBody::DecisionRead {
             caller_thread_id,
@@ -5398,6 +5422,30 @@ pub(crate) async fn ui_thread_control(
     {
         return Err(outdated(&format!(
             "Update GOAT 2 on {} to turn on Plan mode for its threads from another machine",
+            if machine.name.trim().is_empty() {
+                &machine.node_id
+            } else {
+                &machine.name
+            }
+        )));
+    }
+    // A typed decision answer (outcome answered with text, no answers or option) is new with
+    // remote_dispatch.decisions/1: an older machine's actor refuses it, so say so before sending.
+    if let goat2_contracts::ClientFrame::ResolveRequest {
+        outcome,
+        text,
+        answers,
+        option_id,
+        ..
+    } = &frame
+        && *outcome == goat2_contracts::RequestOutcome::Answered
+        && text.is_some()
+        && answers.is_none()
+        && option_id.is_none()
+        && !client.supports_remote_decisions
+    {
+        return Err(outdated(&format!(
+            "Update GOAT 2 on {} to answer its decisions in your own words; pick an option instead",
             if machine.name.trim().is_empty() {
                 &machine.node_id
             } else {

@@ -352,6 +352,15 @@ describe("useV1RequestDock", () => {
     ]);
     unmount();
 
+    // Typed words that equal an option id are still the person's words, never that option.
+    const sameAsId = mountDock({ openRequests: [decision], decisionFreeText: true });
+    act(() => sameAsId.state.dock?.onInput("hold"));
+    await act(async () => {
+      await sameAsId.state.dock?.submit();
+    });
+    expect(sameAsId.resolved).toEqual([{ requestId: "dec-2", outcome: "answered", text: "hold" }]);
+    unmount();
+
     // A picked option still goes back as the option.
     const picked = mountDock({ openRequests: [decision], decisionFreeText: true });
     const hold = Array.from(picked.container.querySelectorAll("button")).find((b) => b.textContent?.includes("Hold"));

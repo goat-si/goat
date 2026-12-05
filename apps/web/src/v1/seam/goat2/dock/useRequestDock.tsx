@@ -391,7 +391,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     );
     if (latestProgress.isLastQuestion) {
       const built = buildPendingUserInputAnswers(userInput.questions, latestAnswers);
-      const body = built ? resolveBody(userInput.requestId, built, dock) : null;
+      const body = built ? resolveBody(userInput.requestId, built, dock, latestAnswers) : null;
       if (body) void send({ requestId: userInput.requestId, ...body });
       return;
     }
