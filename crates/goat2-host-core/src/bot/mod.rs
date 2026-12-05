@@ -428,17 +428,25 @@ pub(crate) fn from_person(q: &QueuedInput) -> bool {
 fn prior_turn_used_tools(host: &Host, thread: &ThreadId, run: &RunId) -> bool {
     let store = host.store();
     let last = store.last_seq(thread).unwrap_or(0);
-    let Ok((lines, _)) = store.read_page(thread, last + 1, 400) else {
+    let Ok((lines, has_more)) = store.read_page(thread, last + 1, 400) else {
         return true;
     };
+    prior_run_used_tools(&lines, has_more, run)
+}
+
+/// [prior_turn_used_tools] on the newest page of the log (`has_more`: older lines exist). What
+/// the page cannot show counts as tools used: a previous run whose end or start is older than
+/// the page.
+fn prior_run_used_tools(lines: &[goat2_contracts::LogLine], has_more: bool, run: &RunId) -> bool {
     let Some(prior) = lines.iter().rev().find_map(|l| match &l.event {
         LogEvent::RunFinished(done) if &done.run_id != run => Some(done.run_id.clone()),
         _ => None,
     }) else {
-        return false;
+        // No earlier run on this page: none at all only when the page is the whole log.
+        return has_more;
     };
     let mut started = false;
-    for line in &lines {
+    for line in lines {
         match &line.event {
             LogEvent::RunStarted(s) if s.run_id == prior => started = true,
             LogEvent::ItemCompleted(done)
@@ -545,6 +553,97 @@ pub(crate) fn run_finished(
             outcome,
             if silent { "" } else { last_answer },
         );
+    }
+}
+
+#[cfg(test)]
+mod prior_run_tests {
+    use super::prior_run_used_tools;
+    use goat2_contracts::{ItemCompleted, LogEvent, LogLine, RunId, ThreadId, TurnItemBody};
+
+    fn line(seq: u64, event: serde_json::Value) -> LogLine {
+        LogLine::new(
+            seq,
+            "2026-12-05T00:00:00Z",
+            serde_json::from_value(event).expect("event"),
+        )
+    }
+    fn started(seq: u64, run: &str) -> LogLine {
+        line(
+            seq,
+            serde_json::json!({"type": "run.started", "runId": run, "inputIds": [], "generation": 1, "engineRef": null}),
+        )
+    }
+    fn finished(seq: u64, run: &str) -> LogLine {
+        line(
+            seq,
+            serde_json::json!({"type": "run.finished", "runId": run, "outcome": "completed"}),
+        )
+    }
+    fn item(seq: u64, run: &str, body: Option<TurnItemBody>) -> LogLine {
+        let mut item = crate::engine::fake::assistant_item(
+            &ThreadId::new("thr"),
+            &format!("it-{seq}").into(),
+            "turn",
+            "Hi.",
+        );
+        if let Some(body) = body {
+            item.body = body;
+        }
+        LogLine::new(
+            seq,
+            "2026-12-05T00:00:00Z",
+            LogEvent::ItemCompleted(Box::new(ItemCompleted {
+                run_id: run.into(),
+                item,
+                engine_locator: None,
+                blob: None,
+            })),
+        )
+    }
+    fn command() -> Option<TurnItemBody> {
+        Some(TurnItemBody::CommandExecution {
+            input: "cargo test".into(),
+            command_actions: None,
+            output: None,
+            output_omitted: None,
+            output_indicates_failure: None,
+            exit_code: Some(0),
+        })
+    }
+
+    #[test]
+    fn the_previous_run_on_the_page_decides() {
+        let now = RunId::new("run_now");
+        let talk = [
+            started(1, "r1"),
+            item(2, "r1", None),
+            finished(3, "r1"),
+            started(4, "run_now"),
+        ];
+        assert!(!prior_run_used_tools(&talk, false, &now));
+        let work = [
+            started(1, "r1"),
+            item(2, "r1", command()),
+            item(3, "r1", None),
+            finished(4, "r1"),
+        ];
+        assert!(prior_run_used_tools(&work, false, &now));
+        // The very first run of a thread (whole log on the page) used nothing before it.
+        assert!(!prior_run_used_tools(&[started(1, "run_now")], false, &now));
+    }
+
+    /// Review R1 P2: a previous run older than the page (more than 400 lines since its end) is
+    /// unknown, so it counts as tools used and the next quick message gets no fast-tier hint.
+    #[test]
+    fn a_previous_run_beyond_the_page_counts_as_tools_used() {
+        let now = RunId::new("run_now");
+        let tail: Vec<LogLine> = (500..900).map(|seq| item(seq, "other", None)).collect();
+        assert!(prior_run_used_tools(&tail, true, &now));
+        // Its end is on the page but its start (and maybe its tool calls) is not.
+        let mut cut = vec![item(500, "r1", None), finished(501, "r1")];
+        cut.push(started(502, "run_now"));
+        assert!(prior_run_used_tools(&cut, true, &now));
     }
 }
 
