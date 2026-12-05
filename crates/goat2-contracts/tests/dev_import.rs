@@ -109,6 +109,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         pull_request_methods: Vec::new(),
         ssh_connect: false,
         bot_proposals: false,
+        bot_tools: false,
         machine_identity: false,
         dev_import: Some(DevImportStatus {
             available: true,

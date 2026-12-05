@@ -162,6 +162,43 @@
       "description": "A bot. Each bot owns one `bot` thread.",
       "type": "string"
     },
+    "BotToolAllowlist": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BotToolsAll"
+        },
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "v1 `BotToolAllowlist` (`packages/contracts/src/botProfile.ts:34` @ 916b5ccc1b2): every tool of\na kind, or only the named ones (each a trimmed, non-empty name of at most 256 characters, at\nmost 256 names; the host checks both)."
+    },
+    "BotTools": {
+      "description": "v1 `BotTools` (`botProfile.ts:35-38`): which MCP servers and skills a bot may use.",
+      "properties": {
+        "mcpServers": {
+          "$ref": "#/$defs/BotToolAllowlist"
+        },
+        "skills": {
+          "$ref": "#/$defs/BotToolAllowlist"
+        }
+      },
+      "required": [
+        "mcpServers",
+        "skills"
+      ],
+      "type": "object"
+    },
+    "BotToolsAll": {
+      "description": "The `\"all\"` of a [BotToolAllowlist].",
+      "enum": [
+        "all"
+      ],
+      "type": "string"
+    },
     "CardCursor": {
       "description": "Position in the card stream: the local card index, plus (R-D, owner option B 2026-11-30) one position per\nremote machine whose cards this subscription receives.",
       "properties": {
@@ -5781,6 +5818,17 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "tools": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotTools"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`BotProfile.tools` (v1 `ChannelUpdateBotInput.tools`): absent leaves them unchanged.\nNarrowing them ends the bot's running work (`run.finished` `stoppedBy:\n\"tools_changed\"`) and replaces its session."
         },
         "type": {
           "const": "update_bot",

@@ -331,6 +331,30 @@ struct LaunchReceipt {
     response: Value,
 }
 
+/// A cancel of a dispatched thread waiting to reach its machine ([PersistedState::pending_cancels]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingCancel {
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<goat2_contracts::StoppedBy>,
+    #[serde(default)]
+    pub attempts: u32,
+    /// Not tried again before this time (Unix ms).
+    #[serde(default)]
+    pub next_attempt_at_ms: i64,
+}
+
+/// How often the host looks at pending remote cancels.
+pub const CANCEL_RETRY_TICK: Duration = Duration::from_secs(30);
+const CANCEL_RETRY_FIRST_MS: i64 = 30_000;
+const CANCEL_RETRY_MAX_MS: i64 = 30 * 60_000;
+
+fn cancel_retry_at(now_ms: i64, attempts: u32) -> i64 {
+    let doubled = CANCEL_RETRY_FIRST_MS.saturating_mul(1_i64 << attempts.saturating_sub(1).min(16));
+    now_ms.saturating_add(doubled.min(CANCEL_RETRY_MAX_MS))
+}
+
 /// A peer's `thread.organize` that changed (or confirmed) a thread here, kept under
 /// `<peer node>:<caller thread>:organize:<clientRequestId>` so the same key answers the same
 /// result across the hop and never applies twice (an unarchive in between stays).
@@ -359,6 +383,10 @@ struct PersistedState {
     local_launches: HashMap<String, LocalLaunchBinding>,
     #[serde(default)]
     dispatched: HashMap<String, DispatchedThread>,
+    /// Cancels of dispatched threads still to reach their machine, by correlation id (a bot whose
+    /// tools narrowed, lane goat2_p7_host_events S1b): retried with backoff until the peer answers.
+    #[serde(default)]
+    pending_cancels: HashMap<String, PendingCancel>,
     #[serde(default)]
     launch_receipts: HashMap<String, LaunchReceipt>,
     #[serde(default)]
@@ -535,6 +563,8 @@ pub struct RemoteDispatchService {
     state: Mutex<DispatchState>,
     /// A person's attachments arriving from another machine for this host's threads.
     attachments: crate::mcp::remote_attachments::Receiver,
+    /// Tests only: act as if every peer lacked [goat2_host_peer::peer::MESH_CAP_REMOTE_CANCEL].
+    legacy_cancel_for_tests: std::sync::atomic::AtomicBool,
     /// Serializes computing the launched-child machines and handing them to the mesh, so an older
     /// snapshot can never replace a newer one (a view closing, a launch and the periodic reconcile
     /// may refresh at once).
@@ -841,6 +871,7 @@ impl RemoteDispatchService {
                 next_remote_view: 0,
             }),
             attachments: Default::default(),
+            legacy_cancel_for_tests: std::sync::atomic::AtomicBool::new(false),
             child_refresh: Mutex::new(()),
         })
     }
@@ -884,6 +915,168 @@ impl RemoteDispatchService {
             .local_launches
             .get(thread_id.as_str())
             .is_some_and(|b| &b.launcher_thread_id == caller_thread_id)
+    }
+
+    /// Threads on other machines that `origins` (threads of this host) started there, a launch
+    /// still in flight (no remote thread id yet) included.
+    #[cfg(test)]
+    pub(crate) fn dispatched_from(
+        &self,
+        origins: &std::collections::HashSet<ThreadId>,
+    ) -> Vec<DispatchedThread> {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        guard
+            .persisted
+            .dispatched
+            .values()
+            .filter(|d| origins.contains(&d.origin_thread_id))
+            .cloned()
+            .collect()
+    }
+
+    fn has_pending_cancel(&self, correlation_id: &str) -> bool {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        guard.persisted.pending_cancels.contains_key(correlation_id)
+    }
+
+    /// Queue a cancel of every thread `origins` dispatched to another machine (launches in flight
+    /// included), in one step under the state lock so a correlation id the peer replaces meanwhile
+    /// moves with it. A cancel queued already keeps its attempts. False when it could not be
+    /// written down (it is still tried while this host runs).
+    pub(crate) fn queue_cancels_from(
+        &self,
+        origins: &std::collections::HashSet<ThreadId>,
+        reason: &str,
+        stopped_by: Option<goat2_contracts::StoppedBy>,
+    ) -> (usize, bool) {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let ids: Vec<String> = guard
+            .persisted
+            .dispatched
+            .values()
+            .filter(|d| origins.contains(&d.origin_thread_id))
+            .map(|d| d.correlation_id.clone())
+            .collect();
+        for id in &ids {
+            guard
+                .persisted
+                .pending_cancels
+                .entry(id.clone())
+                .or_insert_with(|| PendingCancel {
+                    reason: reason.to_owned(),
+                    stopped_by: stopped_by.clone(),
+                    attempts: 0,
+                    next_attempt_at_ms: 0,
+                });
+        }
+        if ids.is_empty() {
+            return (0, true);
+        }
+        let saved = match self.persist_ui_locked(&guard.persisted) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::error!(%error, "remote cancels not written down; they are tried while this host runs");
+                false
+            }
+        };
+        (ids.len(), saved)
+    }
+
+    /// Tests only: behave as if every peer were too old for remote cancels.
+    #[doc(hidden)]
+    pub fn set_legacy_cancel_for_tests(&self, on: bool) {
+        self.legacy_cancel_for_tests
+            .store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Tests only: forget every dispatched thread's remote id, as when the launch's answer was
+    /// lost.
+    #[doc(hidden)]
+    pub fn forget_remote_ids_for_tests(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        for d in guard.persisted.dispatched.values_mut() {
+            d.remote_thread_id = None;
+        }
+    }
+
+    /// Queue a cancel of the dispatched thread `correlation_id` (kept, with its attempts, when
+    /// one is queued already) and write it down.
+    pub(crate) fn queue_cancel(
+        &self,
+        correlation_id: &str,
+        reason: &str,
+        stopped_by: Option<goat2_contracts::StoppedBy>,
+    ) {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.persisted.pending_cancels.contains_key(correlation_id) {
+            return;
+        }
+        guard.persisted.pending_cancels.insert(
+            correlation_id.to_owned(),
+            PendingCancel {
+                reason: reason.to_owned(),
+                stopped_by,
+                attempts: 0,
+                next_attempt_at_ms: 0,
+            },
+        );
+        self.persist_locked(&guard.persisted);
+    }
+
+    /// The queued cancels due at `now_ms` with their dispatch (None: the dispatch is gone).
+    fn due_cancels(
+        &self,
+        now_ms: i64,
+        force: bool,
+    ) -> Vec<(String, PendingCancel, Option<DispatchedThread>)> {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        guard
+            .persisted
+            .pending_cancels
+            .iter()
+            .filter(|(_, c)| force || c.next_attempt_at_ms <= now_ms)
+            .map(|(id, c)| {
+                (
+                    id.clone(),
+                    c.clone(),
+                    guard.persisted.dispatched.get(id).cloned(),
+                )
+            })
+            .collect()
+    }
+
+    /// A queued cancel reached its machine (or has nothing left to cancel).
+    fn cancel_done(&self, correlation_id: &str) {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if guard
+            .persisted
+            .pending_cancels
+            .remove(correlation_id)
+            .is_some()
+        {
+            self.persist_locked(&guard.persisted);
+        }
+    }
+
+    /// A queued cancel did not reach its machine: try again later.
+    fn cancel_failed(&self, correlation_id: &str, now_ms: i64) {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(c) = guard.persisted.pending_cancels.get_mut(correlation_id) {
+            c.attempts = c.attempts.saturating_add(1);
+            c.next_attempt_at_ms = cancel_retry_at(now_ms, c.attempts);
+            self.persist_locked(&guard.persisted);
+        }
+    }
+
+    /// The cancels still waiting (tests and diagnostics).
+    pub fn pending_cancels(&self) -> Vec<(String, PendingCancel)> {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        guard
+            .persisted
+            .pending_cancels
+            .iter()
+            .map(|(id, c)| (id.clone(), c.clone()))
+            .collect()
     }
 
     /// Record whether `after_run` delivered `(thread_id, run_id)` to a live `thread.wait` caller
@@ -1158,6 +1351,8 @@ pub(crate) struct PeerRpcClient {
     supports_interaction_mode: bool,
     supports_send_mode: bool,
     supports_remote_stop: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_CANCEL].
+    supports_remote_cancel: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_ORGANIZE].
     supports_remote_organize: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_DECISIONS].
@@ -1379,6 +1574,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == MESH_CAP_REMOTE_STOP),
+        supports_remote_cancel: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_REMOTE_CANCEL),
         supports_remote_organize: hello
             .hello
             .capabilities
@@ -2858,7 +3058,9 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
         && let Some(outcome) = card.latest_run_outcome
     {
         let status = match outcome {
-            goat2_contracts::LatestRunOutcome::StoppedByPerson => json!("cancelled"),
+            // v1 records a tools-change stop as task.cancelled too (channelBotToolRevocation.ts:30).
+            goat2_contracts::LatestRunOutcome::StoppedByPerson
+            | goat2_contracts::LatestRunOutcome::ToolsChanged => json!("cancelled"),
             other => json!(other),
         };
         out.insert("status".into(), status);
@@ -3307,6 +3509,13 @@ async fn launch_on_remote_peer(
             .unwrap_or_else(|p| p.into_inner());
         if final_correlation_id != correlation_id {
             guard.persisted.dispatched.remove(&correlation_id);
+            // A cancel queued while the launch was in flight follows the id the peer kept.
+            if let Some(cancel) = guard.persisted.pending_cancels.remove(&correlation_id) {
+                guard
+                    .persisted
+                    .pending_cancels
+                    .insert(final_correlation_id.clone(), cancel);
+            }
         }
         guard.persisted.dispatched.insert(
             final_correlation_id.clone(),
@@ -3324,6 +3533,29 @@ async fn launch_on_remote_peer(
             },
         );
         host.inner.remote_dispatch.persist_locked(&guard.persisted);
+    }
+    // Lane goat2_p7_host_events S1b (review R2 P1): the launcher's bot narrowed its tools while
+    // this launch was in flight, so the stop it sent could not name the remote thread yet.
+    // A cancel queued while it was in flight runs now that the remote thread is known.
+    if remote_thread_id.is_some()
+        && let Some(reason) = crate::bot::tools::narrowed_reason(host, &caller.thread_id)
+    {
+        host.inner.remote_dispatch.queue_cancel(
+            &final_correlation_id,
+            &reason,
+            Some(goat2_contracts::StoppedBy::ToolsChanged),
+        );
+    }
+    if remote_thread_id.is_some()
+        && host
+            .inner
+            .remote_dispatch
+            .has_pending_cancel(&final_correlation_id)
+    {
+        let h = host.clone();
+        tokio::spawn(async move {
+            run_pending_cancels(&h, chrono::Utc::now().timestamp_millis(), true).await;
+        });
     }
     // A thread a person has open just launched onto this machine: keep its link.
     host.inner.remote_dispatch.refresh_child_machines(host);
@@ -3591,6 +3823,148 @@ pub async fn thread_interrupt_remote(
         ceiling,
     };
     stop_remote(host, caller, peer_host, body).await
+}
+
+/// What one remote cancel attempt did ([cancel_dispatched]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CancelAttempt {
+    /// The peer cancelled the thread (and the threads it started there).
+    Cancelled,
+    /// The peer has no launch with that correlation id (yet).
+    NotLaunched,
+    /// An older peer only stopped the thread's current run; its queue may start another.
+    StoppedOnly,
+}
+
+/// How long a launch with no answer may still turn up on its peer before a cancel that finds
+/// nothing there counts as done.
+pub const LAUNCH_ANSWER_GRACE_MS: i64 = 10 * 60_000;
+
+/// A host-initiated cancel of a thread this host started on another machine, sent as its launcher
+/// (`d.origin_thread_id`), whose run need not be live: a bot whose tools narrowed (lane
+/// goat2_p7_host_events S1; GOAT 1 cancels a bot's remote tasks too,
+/// `channelBotToolRevocation.ts:17-41`, through `goat_thread_interrupt` with stopCascade,
+/// `ChannelRemoteWorkers.ts:2655-2686` @ 916b5ccc1b2). A peer with [MESH_CAP_REMOTE_CANCEL]
+/// cancels it as `task.cancel` does (typed stop, start withdrawn, queue held, its own threads
+/// there too), by its remote id or, when the launch's answer never came, by the launch's
+/// correlation id; an older peer only stops its current run. Err says why it did not reach the
+/// machine.
+///
+/// [MESH_CAP_REMOTE_CANCEL]: goat2_host_peer::peer::MESH_CAP_REMOTE_CANCEL
+pub(crate) async fn cancel_dispatched(
+    host: &Host,
+    d: &DispatchedThread,
+    reason: &str,
+    stopped_by: Option<goat2_contracts::StoppedBy>,
+) -> Result<CancelAttempt, String> {
+    let surface_text = |r: SurfaceResult| match r {
+        SurfaceResult::Error { error } => error.message,
+        other => format!("{other:?}"),
+    };
+    let svc = &host.inner.remote_dispatch;
+    let client = open_and_handshake_peer_rpc(svc, &d.remote_peer_node_id)
+        .await
+        .map_err(surface_text)?;
+    let legacy = svc
+        .legacy_cancel_for_tests
+        .load(std::sync::atomic::Ordering::SeqCst);
+    if client.supports_remote_cancel && !legacy {
+        let body = PeerRpcBody::CancelThread {
+            caller_thread_id: d.origin_thread_id.clone(),
+            thread_id: d.remote_thread_id.clone(),
+            correlation_id: d
+                .remote_thread_id
+                .is_none()
+                .then(|| d.correlation_id.clone()),
+            reason: Some(reason.to_owned()),
+            stopped_by,
+        };
+        return match send_peer_rpc(client, body).await {
+            Ok((resp, _, _)) if resp.ok => {
+                let not_launched = resp
+                    .value
+                    .as_ref()
+                    .and_then(|v| v.get("status"))
+                    .and_then(Value::as_str)
+                    == Some("not_launched");
+                Ok(if not_launched {
+                    CancelAttempt::NotLaunched
+                } else {
+                    CancelAttempt::Cancelled
+                })
+            }
+            Ok((resp, _, _)) => Err(surface_text(resp.into_surface())),
+            Err(err) => Err(surface_text(err)),
+        };
+    }
+    if !client.supports_remote_stop {
+        return Err(format!(
+            "{} runs a GOAT 2 that cannot stop threads from another machine",
+            client.peer_name
+        ));
+    }
+    let Some(thread_id) = d.remote_thread_id.clone() else {
+        return Err(format!(
+            "the launch on {} never answered and that GOAT 2 cannot cancel by launch",
+            client.peer_name
+        ));
+    };
+    tracing::warn!(peer = %client.peer_name, "this peer cannot cancel remote work; its current run is stopped and the stop is repeated");
+    let body = PeerRpcBody::StopThread {
+        caller_thread_id: d.origin_thread_id.clone(),
+        thread_id,
+    };
+    match send_peer_rpc(client, body).await {
+        Ok((resp, _, _)) if resp.ok => Ok(CancelAttempt::StoppedOnly),
+        Ok((resp, _, _)) => Err(surface_text(resp.into_surface())),
+        Err(err) => Err(surface_text(err)),
+    }
+}
+
+/// Try the queued remote cancels once (`force`: whatever their backoff; tests and the answer of a
+/// launch that was in flight). Done: the peer cancelled it, the dispatch is gone, or a launch
+/// older than [LAUNCH_ANSWER_GRACE_MS] is not on its peer. Kept with backoff: a failure, a launch
+/// not on its peer yet, or an older peer that could only stop the current run (the stop is
+/// repeated, so a queued follow-up that starts there is stopped again).
+pub async fn run_pending_cancels(host: &Host, now_ms: i64, force: bool) {
+    let svc = &host.inner.remote_dispatch;
+    for (id, pending, dispatched) in svc.due_cancels(now_ms, force) {
+        let Some(d) = dispatched else {
+            svc.cancel_done(&id);
+            continue;
+        };
+        match cancel_dispatched(host, &d, &pending.reason, pending.stopped_by.clone()).await {
+            Ok(CancelAttempt::Cancelled) => svc.cancel_done(&id),
+            Ok(CancelAttempt::NotLaunched) => {
+                let launched_ms = chrono::DateTime::parse_from_rfc3339(&d.created_at)
+                    .map(|t| t.timestamp_millis())
+                    .unwrap_or(0);
+                if now_ms.saturating_sub(launched_ms) >= LAUNCH_ANSWER_GRACE_MS {
+                    svc.cancel_done(&id);
+                } else {
+                    svc.cancel_failed(&id, now_ms);
+                }
+            }
+            Ok(CancelAttempt::StoppedOnly) => svc.cancel_failed(&id, now_ms),
+            Err(err) => {
+                tracing::warn!(peer = %d.remote_peer_name, attempts = pending.attempts + 1, %err, "remote cancel not delivered; will retry");
+                svc.cancel_failed(&id, now_ms);
+            }
+        }
+    }
+}
+
+/// Hook (host start): retry queued remote cancels every [CANCEL_RETRY_TICK].
+pub(crate) fn start_cancel_retries(host: &Host) {
+    let h = host.clone();
+    let task = tokio::spawn(async move {
+        let mut every = tokio::time::interval(CANCEL_RETRY_TICK);
+        loop {
+            every.tick().await;
+            run_pending_cancels(&h, chrono::Utc::now().timestamp_millis(), false).await;
+        }
+    });
+    host.track(&task);
 }
 
 async fn stop_remote(
@@ -5688,6 +6062,24 @@ pub async fn handle_peer_rpc_with_access(
             caller_thread_id,
             thread_id,
         } => handle_remote_stop(host, peer, caller_thread_id, thread_id).await,
+        PeerRpcBody::CancelThread {
+            caller_thread_id,
+            thread_id,
+            correlation_id,
+            reason,
+            stopped_by,
+        } => {
+            handle_remote_cancel(
+                host,
+                peer,
+                caller_thread_id,
+                thread_id,
+                correlation_id,
+                reason,
+                stopped_by,
+            )
+            .await
+        }
         PeerRpcBody::InterruptThread {
             caller_thread_id,
             thread_id,
@@ -8513,6 +8905,135 @@ async fn handle_remote_stop(
     }
 }
 
+/// Peer side of [cancel_dispatched]: the launcher cancels a thread it launched here as
+/// `task.cancel` does locally (actor `cancel_task`: a running run ends interrupted with `reason`
+/// and `stopped_by`, a start under way does not happen, the queue is held for a typed cancel).
+async fn handle_remote_cancel(
+    host: &Host,
+    peer: &Peer,
+    caller_thread_id: ThreadId,
+    thread_id: Option<ThreadId>,
+    correlation_id: Option<String>,
+    reason: Option<String>,
+    stopped_by: Option<goat2_contracts::StoppedBy>,
+) -> SurfaceResult {
+    if let Err(e) = authorize_bound_peer(host, peer, &caller_thread_id) {
+        return e;
+    }
+    // Named by the launch's correlation id when the launcher never got the launch's answer (S1b
+    // review R1 P1; GOAT 1 probes the remote binding then, ChannelRemoteWorkers.ts:2655-2670).
+    let thread_id = match (thread_id, correlation_id) {
+        (Some(t), _) => t,
+        (None, Some(corr)) => {
+            let found = {
+                let guard = host
+                    .inner
+                    .remote_dispatch
+                    .state
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                guard
+                    .persisted
+                    .origin_bindings
+                    .values()
+                    .find(|b| {
+                        b.correlation_id == corr
+                            && b.origin_peer_node_id == peer.node_id
+                            && b.origin_thread_id == caller_thread_id
+                    })
+                    .map(|b| b.thread_id.clone())
+            };
+            match found {
+                Some(t) => t,
+                None => {
+                    return SurfaceResult::ok(
+                        json!({ "cancelled": false, "status": "not_launched" }),
+                    );
+                }
+            }
+        }
+        (None, None) => {
+            return SurfaceResult::err(
+                ErrorCode::InvalidRequest,
+                "invalid_request",
+                "cancel_thread names no thread",
+                false,
+            );
+        }
+    };
+    let card = match authorize_peer_thread(host, peer, &caller_thread_id, &thread_id) {
+        Ok(c) => c,
+        Err(e) => return *e,
+    };
+    let outcome = match ask(host, &card.id, |tx| Msg::CancelTask {
+        reason: reason.clone(),
+        stopped_by: stopped_by.clone(),
+        reply: tx,
+    })
+    .await
+    {
+        Ok(outcome) => outcome,
+        Err(r) => {
+            let e = crate::api::command_error(r.code, r.message);
+            return SurfaceResult::err(e.code, e.reason, e.message, e.retryable);
+        }
+    };
+    // Its own work on this machine goes too: the threads it started or launched here, and theirs
+    // (GOAT 1 asks for stopCascade, ChannelRemoteWorkers.ts:2673-2686).
+    let descendants = descendants_here(host, &card.id);
+    for child in &descendants {
+        let _ = ask(host, child, |tx| Msg::CancelTask {
+            reason: reason.clone(),
+            stopped_by: stopped_by.clone(),
+            reply: tx,
+        })
+        .await;
+    }
+    SurfaceResult::ok(json!({
+        "threadId": card.id,
+        "cancelled": outcome.cancelled,
+        "status": outcome.status,
+        "stoppedRunId": outcome.stopped_run_id,
+        "descendants": descendants.len(),
+    }))
+}
+
+/// Threads on this machine that `root` started (local children) or launched here, and theirs,
+/// breadth first (at most 16 levels deep).
+fn descendants_here(host: &Host, root: &ThreadId) -> Vec<ThreadId> {
+    let cards = host.inner.store.cards();
+    let mut out: Vec<ThreadId> = Vec::new();
+    let mut seen: std::collections::HashSet<ThreadId> = std::collections::HashSet::new();
+    seen.insert(root.clone());
+    let mut frontier = vec![root.clone()];
+    for _ in 0..16 {
+        let mut next = Vec::new();
+        for card in &cards {
+            if seen.contains(&card.id) {
+                continue;
+            }
+            let from_parent = card
+                .parent
+                .as_ref()
+                .is_some_and(|p| frontier.contains(&p.thread_id));
+            let launched = card
+                .launched_by
+                .as_ref()
+                .is_some_and(|l| frontier.iter().any(|f| f.as_str() == l.thread_id.as_str()));
+            if from_parent || launched {
+                seen.insert(card.id.clone());
+                next.push(card.id.clone());
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        out.extend(next.iter().cloned());
+        frontier = next;
+    }
+    out
+}
+
 /// Peer side of `thread_interrupt_remote`: the launcher interrupts one run (the local
 /// `thread.interrupt`; a run that already ended answers `already_finished`).
 async fn handle_remote_interrupt(
@@ -9355,6 +9876,63 @@ fn status_json(host: &Host, card: ThreadCard) -> Value {
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+
+    /// S1b: the pending-cancel book a narrowed bot's remote work goes through.
+    #[test]
+    fn a_pending_cancel_is_kept_backs_off_and_survives_a_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = RemoteDispatchService::open(Some(dir.path()), None);
+        {
+            let mut guard = svc.state.lock().unwrap();
+            guard.persisted.dispatched.insert(
+                "corr-1".into(),
+                DispatchedThread {
+                    correlation_id: "corr-1".into(),
+                    origin_thread_id: ThreadId::new("thr-bot"),
+                    remote_peer_node_id: "peer-b".into(),
+                    remote_peer_name: "peer-b".into(),
+                    remote_device_id: None,
+                    remote_thread_id: None,
+                    work_kind: RemoteWorkKind::Launch,
+                    notify_on_completion: false,
+                    report_delivery: ReportDeliveryMode::Wake,
+                    created_at: now_rfc3339(),
+                },
+            );
+        }
+        let origins = std::collections::HashSet::from([ThreadId::new("thr-bot")]);
+        assert_eq!(
+            svc.dispatched_from(&origins).len(),
+            1,
+            "a launch in flight counts"
+        );
+        let reason = "Stopped: Ops's tools changed";
+        svc.queue_cancel(
+            "corr-1",
+            reason,
+            Some(goat2_contracts::StoppedBy::ToolsChanged),
+        );
+        svc.queue_cancel("corr-1", "another", None);
+        let due = svc.due_cancels(0, false);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].1.reason, reason, "the first queued cancel is kept");
+        assert!(
+            due[0]
+                .2
+                .as_ref()
+                .is_some_and(|d| d.remote_thread_id.is_none())
+        );
+        svc.cancel_failed("corr-1", 1_000);
+        assert!(svc.due_cancels(30_999, false).is_empty(), "backoff");
+        assert_eq!(svc.due_cancels(31_000, false).len(), 1);
+        assert_eq!(cancel_retry_at(i64::MAX, 3), i64::MAX, "no overflow");
+        let reopened = RemoteDispatchService::open(Some(dir.path()), None);
+        let kept = reopened.pending_cancels();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].1.attempts, 1);
+        reopened.cancel_done("corr-1");
+        assert!(reopened.pending_cancels().is_empty());
+    }
 
     #[test]
     fn unparsable_state_is_moved_aside_and_the_next_write_starts_clean() {

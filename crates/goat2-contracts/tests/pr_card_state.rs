@@ -287,6 +287,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
 
     // HostStatus::thread_pr_tracking omitted when false, present when true.
     let status = HostFrame::HostStatus {
+        bot_tools: false,
         sub_id: "hs".into(),
         pressure: HostPressure {
             level: HostPressureLevel::Ok,
