@@ -113,6 +113,18 @@ import { PROJECT_PICKER_SHEET_THRESHOLD, ThreadListFilters } from "./ThreadListF
 import { useHomeListOptions } from "./home-list-options";
 import { resetFleetUiState, selectFleetMachine } from "../fleet/fleetModel";
 import { remoteMachineKey } from "../fleet/threadMachine";
+import type { Project, ThreadCard } from "../../../../../packages/contracts-rs/src/index";
+import {
+  presentThreadShell,
+  scopeProject,
+  type EnvironmentProject,
+  type EnvironmentThreadShell,
+} from "@goat/client-runtime/state/models";
+import { isScratchProject } from "@goat/client-runtime/state/projects";
+import { projectShellSnapshot } from "../../../../../packages/v1/client-runtime/src/goat2/shellProjection";
+import { GOAT2_NO_PROJECT_ROOT } from "../../../../../packages/v1/client-runtime/src/goat2/folderPlacement";
+import { buildHomeProjectScopes, homeProjectFilterOptions } from "./homeThreadList";
+import { labelProjectFilterOptions } from "./projectFilterLabels";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -276,6 +288,130 @@ describe("ThreadListFilters row alignment", () => {
     expect(row?.contains(menu)).toBe(true);
     expect(row?.contains(clear)).toBe(true);
     expect(row?.getAttribute("data-row-align")).toBe("center");
+    act(() => root.unmount());
+  });
+});
+
+describe("Projects sheet on a lane fleet (goat2_worktree_projects)", () => {
+  // Owner report 2026-12-05: the phone's Projects picker listed 113 projects, mostly lane worktree folders, plus
+  // "goat2" twice and the home folders. The rows below run the phone's own path: host cards -> shell projection
+  // (client-runtime goat2/shellProjection.ts) -> the project list (Scratch read as in state/projects.ts) -> GOAT 1's
+  // grouping -> the filter rows -> this sheet.
+  const mac = EnvironmentId.make("env-mac");
+  const vm = EnvironmentId.make("env-cursor");
+  const machineLabels = new Map<string, string>([
+    [mac, "juns-macbook-pro"],
+    [vm, "cursor"],
+  ]);
+  const at = "2026-12-05T00:00:00Z";
+  const goatKey = "github.com/goat-si/goat";
+  const card = (id: string, cwd: string, checkout: { mainRoot?: string } | undefined, more: Record<string, unknown> = {}) =>
+    ({
+      id, kind: "human", title: id, projectId: null, botId: null, parent: null,
+      engine: { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: "m" }, runtimeMode: "full-access", cwd },
+      engineRef: null, status: "idle", needsYou: null, latestAnswerExcerpt: "", children: { total: 0, running: 0, needsYou: 0 },
+      followUpMode: "steer", archivedAt: null, updatedAt: at, epoch: "e", appliedSeq: 1, cardSeq: 1,
+      ...(checkout === undefined ? {} : { checkout }),
+      ...(checkout?.mainRoot ? { repositoryKey: goatKey } : {}),
+      ...more,
+    }) as unknown as ThreadCard;
+  const project = (id: string, title: string, workspaceRoot: string, repositoryKey?: string) =>
+    ({
+      id, title, workspaceRoot, defaultModelSelection: null, scripts: [], createdAt: at, updatedAt: at, deletedAt: null,
+      ...(repositoryKey ? { repositoryIdentity: { canonicalKey: repositoryKey, locator: { source: "git-remote", remoteName: "origin", remoteUrl: `https://${repositoryKey}.git` }, rootPath: workspaceRoot, name: repositoryKey.split("/").at(-1) } } : {}),
+    }) as unknown as Project;
+
+  // The Mac: goat2 registered, plus the other repositories the owner works in; old threads from before goat2 was
+  // registered, and a lane worktree, carry no project.
+  const macMain = "/Users/jun/Developer/goat2";
+  const macProjects = [
+    project("p-goat2", "goat2", macMain, goatKey),
+    ...["opencodex", "goat-cu", "direction-board", "ima2-router", "aside", "pen", "paper", "kache"].map((name) =>
+      project(`p-${name}`, name, `/Users/jun/Developer/${name}`, `github.com/goat-si/${name}`),
+    ),
+  ];
+  const macCards = [
+    card("mac-old", macMain, { mainRoot: macMain }),
+    card("mac-lane", "/Users/jun/.goat2/worktrees/goat2/goat2_ts_web_perf-eee79b306c192e5d", { mainRoot: macMain }),
+    card("mac-home", "/Users/jun", {}),
+    card("mac-codex", "/Users/jun/.codex", {}),
+  ];
+  // A cloud lane machine where goat2 is not a registered project (no projects.json at all).
+  const vmMain = "/home/ubuntu/Developer/goat2";
+  const vmCards = [
+    card("vm-lane", vmMain, { mainRoot: vmMain }, {
+      workspace: { root: vmMain, worktreePath: "/home/ubuntu/.goat2/worktrees/goat2/goat2_w3_cua_perf_recla-f81377ba265f611b", mode: "worktree", managed: true, preparation: null },
+    }),
+    card("vm-sub-1", "/home/ubuntu/.goat2/worktrees/goat2/goat2_w3_cua_perf_recla-f81377ba265f611b", { mainRoot: vmMain }),
+    card("vm-sub-2", "/home/ubuntu/.goat2/worktrees/goat2/goat2_pen_device_refuse-12d77c9cbd9ff855", { mainRoot: vmMain }),
+    card("vm-sub-3", "/home/ubuntu/.goat2/worktrees/goat2_pr_host_methods-dd2b66e99e26503b/goat-b1ec2e04-410491561dc6e598", { mainRoot: vmMain }),
+    card("vm-home", "/home/ubuntu", {}),
+    // From a host that does not report checkouts yet.
+    card("vm-old-host", "/home/ubuntu", undefined),
+  ];
+
+  function filterRows(mode: "repository" | "separate") {
+    const projects: EnvironmentProject[] = [];
+    const threads: EnvironmentThreadShell[] = [];
+    for (const [environmentId, cards, real] of [[mac, macCards, macProjects], [vm, vmCards, []]] as const) {
+      const snapshot = projectShellSnapshot(cards, real, environmentId);
+      for (const shell of snapshot.projects) {
+        projects.push({
+          ...scopeProject(environmentId, shell),
+          ...(isScratchProject(shell, GOAT2_NO_PROJECT_ROOT) ? { isScratch: true as const } : {}),
+        });
+      }
+      for (const thread of snapshot.threads) threads.push(presentThreadShell(environmentId, thread));
+    }
+    const scopes = buildHomeProjectScopes({ projects, environmentId: null, projectGroupingMode: mode });
+    return labelProjectFilterOptions({
+      options: homeProjectFilterOptions(scopes, threads),
+      scopes,
+      environmentLabels: machineLabels,
+      remoteMachineNames: new Map(),
+    });
+  }
+
+  function openSheet(rows: ReturnType<typeof filterRows>) {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    act(() => {
+      root.render(
+        <ThreadListFilters
+          gutter={16}
+          environments={[...machineLabels].map(([environmentId, label]) => ({ environmentId: EnvironmentId.make(environmentId), label }))}
+          projects={rows}
+          selectedEnvironmentId={null}
+          selectedProjectKey={null}
+          onEnvironmentChange={vi.fn()}
+          onProjectChange={vi.fn()}
+        />,
+      );
+    });
+    act(() => {
+      (host.querySelector('[data-testid="thread-filters-project-picker-trigger"]') as HTMLButtonElement).click();
+    });
+    const options = [...host.querySelectorAll('[data-testid^="project-picker-option-"]')]
+      .filter((option) => option.getAttribute("data-testid") !== "project-picker-option-all")
+      .map((option) => option.getAttribute("aria-label") ?? "");
+    return { host, root, options };
+  }
+
+  beforeEach(() => resetFleetUiState());
+
+  it("lists one goat2 for both machines, named by machine, one No project, and no worktree or home folder", () => {
+    const { root, options } = openSheet(filterRows("repository"));
+    expect(options.filter((label) => /^goat2\b/.test(label))).toEqual(["goat2, juns-macbook-pro, cursor"]);
+    expect(options.filter((label) => label === "No project")).toHaveLength(1);
+    expect(options.filter((label) => /goat2_|goat-b1ec|worktrees|^(jun|ubuntu|codex|\.codex)\b/.test(label))).toEqual([]);
+    expect(options).toHaveLength(10);
+    act(() => root.unmount());
+  });
+
+  it("keeps one goat2 per machine, each named by its machine, when projects are not grouped by repository", () => {
+    const { root, options } = openSheet(filterRows("separate"));
+    expect(options.filter((label) => /^goat2\b/.test(label)).sort()).toEqual(["goat2, cursor", "goat2, juns-macbook-pro"]);
+    expect(options.filter((label) => /goat2_|goat-b1ec|worktrees|^(jun|ubuntu|codex|\.codex)\b/.test(label))).toEqual([]);
     act(() => root.unmount());
   });
 });

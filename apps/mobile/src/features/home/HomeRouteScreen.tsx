@@ -32,6 +32,7 @@ import { HomeHeader } from "./HomeHeader";
 import { useHomeListOptions } from "./home-list-options";
 import { useAtomValueWhileVisible, useHomeRouteVisibility } from "./home-route-visibility";
 import { buildHomeProjectScopes, homeProjectFilterOptions } from "./homeThreadList";
+import { labelProjectFilterOptions, remoteMachineNames } from "./projectFilterLabels";
 import { usePendingTaskListActions } from "./usePendingTaskListActions";
 import { useThreadListActions } from "./useThreadListActions";
 import { getConnectionAwareBrandHeaderOptions } from "./WorkspaceConnectionTitle";
@@ -176,19 +177,23 @@ export function HomeRouteScreen() {
       setSelectedProjectKey(resolvedProjectKey);
     }
   }, [projectScopeKey, resolvedProjectKey, setSelectedProjectKey]);
-  const projectFilterOptions = useMemo(
-    () =>
-      homeProjectFilterOptions(
-        buildHomeProjectScopes({
-          projects,
-          environmentId:
-            selectedEnvironmentId === null ? null : machineTransportId(selectedEnvironmentId),
-          projectGroupingMode: listOptions.projectGroupingMode,
-        }),
-        threads,
+  const projectFilterOptions = useMemo(() => {
+    const scopes = buildHomeProjectScopes({
+      projects,
+      environmentId:
+        selectedEnvironmentId === null ? null : machineTransportId(selectedEnvironmentId),
+      projectGroupingMode: listOptions.projectGroupingMode,
+    });
+    // GOAT 2: "No project" and the machines of a row that spans several or shares its name.
+    return labelProjectFilterOptions({
+      options: homeProjectFilterOptions(scopes, threads),
+      scopes,
+      environmentLabels: new Map(
+        environments.map((environment) => [String(environment.environmentId), environment.label]),
       ),
-    [listOptions.projectGroupingMode, projects, selectedEnvironmentId, threads],
-  );
+      remoteMachineNames: remoteMachineNames(threads),
+    });
+  }, [environments, listOptions.projectGroupingMode, projects, selectedEnvironmentId, threads]);
   const selectedProjectKey = projectFilterOptions.some(
     (project) => project.key === resolvedProjectKey,
   )

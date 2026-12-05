@@ -1173,7 +1173,7 @@
   "settings.skillsMcp.removeSkillTitle": "Supprimer {name} ?",
   "settings.skillsMcp.removeSkillDescription": "Cette action supprime le dossier de la compétence de cet hôte. Un dossier lié est délié et sa cible est conservée.",
   "sidebar.projects.pinned": "Épinglés",
-  "sidebar.projects.otherThreads": "Autres fils",
+  "sidebar.projects.noProject": "Sans projet",
   "sidebar.projects.empty": "Aucun projet ni fil pour l’instant",
   "sidebar.projects.addProject": "Ajouter un projet",
   "sidebar.projects.groupedCount": "{count} projets",

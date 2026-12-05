@@ -12,6 +12,13 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { encodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
 import { GOAT2_PLAN_MODE_ENABLED } from "./planModeSwitch.ts";
+import {
+  GOAT2_NO_PROJECT_ROOT,
+  GOAT2_NO_PROJECT_TITLE,
+  folderPlacementOf,
+  projectHoldingCard,
+  standInRepositoryIdentity,
+} from "./folderPlacement.ts";
 
 const date = (value: string | null | undefined) => value == null ? null : DateTime.makeUnsafe(value);
 const decodeThreadLauncher = Schema.decodeUnknownOption(OrchestrationV2ThreadLauncher);
@@ -66,7 +73,21 @@ export function deriveThreadAttribution(input: {
 export const STAND_IN_FIELDS = ["createdAt", "latestUserMessageAt", "itemCount", "visibleItemCount", "latestVisibleMessage", "lineage.rootThreadId", "createdBy", "creationSource", "workspaceRoot", "lastVisitedAt", "markedUnreadCompletionAt"] as const;
 const folderPrefix = "goat2-folder:";
 export const isGoat2FolderProjectId = (id: string): boolean => id.startsWith(folderPrefix);
-const folderId = (card: ThreadCard) => folderPrefix + (card.engine.cwd || "");
+/** A project the host knows, by id and root: what a card without a project can be filed under (folderPlacement.ts). */
+export interface PlaceableProject {
+  readonly id: string;
+  readonly workspaceRoot: string;
+}
+/** The folder project of a card without a project: its main checkout, or "No project" (folderPlacement.ts). */
+export const folderProjectRootOf = (card: ThreadCard): string => {
+  const placement = folderPlacementOf(card);
+  return placement.kind === "checkout" ? placement.root : GOAT2_NO_PROJECT_ROOT;
+};
+const folderId = (card: ThreadCard) => folderPrefix + folderProjectRootOf(card);
+/** The project a card shows under: its own, else the registered project holding its checkout, else its folder project. */
+export function placedProjectIdOf(card: ThreadCard, realProjects: Iterable<PlaceableProject> = []): string {
+  return card.projectId ?? projectHoldingCard(card, realProjects)?.id ?? folderId(card);
+}
 const parentId = (card: ThreadCard) => card.parent?.threadId ?? card.forkedFrom?.threadId ?? null;
 const skippedCardIds = new Set<string>();
 const skippedProjectIds = new Set<string>();
@@ -287,6 +308,7 @@ function shell(
   inbox: readonly DecisionItem[],
   activeChildrenByParent?: ReadonlyMap<string, ReadonlyArray<PendingBackgroundSubagentTask>>,
   localNodeId?: string,
+  realProjects: Iterable<PlaceableProject> = [],
 ) {
   // M-B map B: a fence stops even a same-sequence live card; future statuses are idle.
   const timing = card as ThreadCard & { createdAt?: string | null; latestUserMessageAt?: string | null };
@@ -347,7 +369,7 @@ function shell(
       ? { kind: "approval" as const, title: card.needsYou?.summary?.trim() || "Handoff" }
       : undefined;
   return Schema.decodeUnknownSync(OrchestrationV2ThreadShell)({
-    id: card.id, projectId: card.projectId ?? folderId(card), title: card.title,
+    id: card.id, projectId: placedProjectIdOf(card, realProjects), title: card.title,
     providerInstanceId: card.engine.providerInstanceId,
     modelSelection: { ...card.engine.modelSelection, options: card.engine.modelSelection.options ?? undefined },
     runtimeMode: card.engine.runtimeMode,
@@ -403,29 +425,28 @@ export function projectShellSnapshot(cards: readonly ThreadCard[], projects: rea
     try { shell(card, byCandidateId, inbox, candidateChildren, localNodeId); return true; }
     catch { reportSkipped(card); return false; }
   });
-  const folders = new Map<string, ThreadCard[]>();
-  for (const card of local) if (card.projectId === null) {
-    const id = folderId(card);
-    const group = folders.get(id) ?? [];
-    group.push(card);
-    folders.set(id, group);
-  }
   const real = projects.filter((project) => !project.deletedAt).flatMap((project) => {
     try { return [Schema.decodeUnknownSync(OrchestrationProjectShell)({ ...project, defaultModelSelection: project.defaultModelSelection ? { ...project.defaultModelSelection, options: project.defaultModelSelection.options ?? undefined } : null })]; }
     catch { if (!skippedProjectIds.has(project.id)) { skippedProjectIds.add(project.id); console.warn(`GOAT 2 shell skipped invalid project ${project.id}`); } return []; }
   });
-  const synthetic = [...folders.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([id, group]) => {
-    const cwd = group[0]!.engine.cwd.trim();
-    const times = group.map((card) => card.updatedAt).sort((a, b) => Date.parse(a) - Date.parse(b));
-    // The v1 schema forbids an empty root; '/' is a display stand-in for No folder.
-    return Schema.decodeUnknownSync(OrchestrationProjectShell)({ id, title: cwd.replace(/[\\/]+$/, "").split(/[\\/]/).pop()?.trim() || cwd || "No folder", workspaceRoot: cwd || "/", scripts: [], defaultModelSelection: null, createdAt: times[0], updatedAt: times[times.length - 1] });
+  const folders = new Map<string, ThreadCard[]>();
+  for (const card of local) {
+    const id = folderProjectIdOf(card, real);
+    if (id === null) continue;
+    const group = folders.get(id) ?? [];
+    group.push(card);
+    folders.set(id, group);
+  }
+  const synthetic = [...folders.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).flatMap(([id, group]) => {
+    const shell = folderProjectShell(id, group);
+    return shell ? [shell] : [];
   });
   const byId = new Map(local.map((card) => [card.id, card]));
   const localChildren = indexActiveBackgroundChildren(
     [...local, ...cards.filter((card) => Boolean(card.machine))],
     localNodeId,
   );
-  const threads = local.map((card) => shell(card, byId, inbox, localChildren, localNodeId));
+  const threads = local.map((card) => shell(card, byId, inbox, localChildren, localNodeId, real));
   return { // v1 origin/dev apps/server/src/orchestration-v2/ProjectionStore.ts:926.
   schemaVersion: 2, snapshotSequence: local.reduce((n, card) => Math.max(n, card.cardSeq), 0), projects: [...real, ...synthetic], threads: threads.filter((thread) => thread.archivedAt === null), archivedThreads: threads.filter((thread) => thread.archivedAt !== null) };
 }
@@ -452,19 +473,34 @@ export function projectThreadShell(
   inbox: readonly DecisionItem[],
   activeChildrenByParent?: ReadonlyMap<string, ReadonlyArray<PendingBackgroundSubagentTask>>,
   localNodeId?: string,
+  realProjects: Iterable<PlaceableProject> = [],
 ): OrchestrationV2ThreadShell | null {
   if (card.machine) return null;
-  try { return shell(card, byId, inbox, activeChildrenByParent, localNodeId); } catch { reportSkipped(card); return null; }
+  try { return shell(card, byId, inbox, activeChildrenByParent, localNodeId, realProjects); } catch { reportSkipped(card); return null; }
 }
-export const folderProjectIdOf = (card: ThreadCard): string | null => card.projectId === null ? folderId(card) : null;
+/** The folder project a card joins: null when it has a project or a registered project holds its checkout. */
+export const folderProjectIdOf = (card: ThreadCard, realProjects: Iterable<PlaceableProject> = []): string | null =>
+  card.projectId === null && projectHoldingCard(card, realProjects) === null ? folderId(card) : null;
+/** The folder project of a card relayed from another machine (its projects are not known here): its checkout there. */
+export const remoteFolderProjectIdOf = (card: ThreadCard, nodeId: string): string | null =>
+  card.projectId === null ? `${folderPrefix}remote:${encodeURIComponent(nodeId)}:${folderProjectRootOf(card)}` : null;
 export function folderProjectShell(id: string, members: Iterable<ThreadCard>): OrchestrationProjectShell | null {
   const group = [...members];
   if (group.length === 0) return null;
-  const cwd = group[0]!.engine.cwd.trim();
+  const placement = folderPlacementOf(group[0]!);
+  const root = placement.kind === "checkout" ? placement.root : GOAT2_NO_PROJECT_ROOT;
+  const title = placement.kind === "checkout" ? placement.title || root : GOAT2_NO_PROJECT_TITLE;
+  // GOAT 1 merges a repository's checkouts by identity (projectGrouping.ts:120-167); "No project" has none.
+  const repositoryIdentity =
+    placement.kind === "checkout"
+      ? standInRepositoryIdentity(
+          group.find((card) => card.repositoryKey)?.repositoryKey,
+          placement.exact ? root : undefined,
+        )
+      : null;
   const times = group.map((card) => card.updatedAt).sort((a, b) => Date.parse(a) - Date.parse(b));
-  // The v1 schema forbids an empty root; '/' is a display stand-in for No folder.
   try {
-    return Schema.decodeUnknownSync(OrchestrationProjectShell)({ id, title: cwd.replace(/[\\/]+$/, "").split(/[\\/]/).pop()?.trim() || cwd || "No folder", workspaceRoot: cwd || "/", scripts: [], defaultModelSelection: null, createdAt: times[0], updatedAt: times[times.length - 1] });
+    return Schema.decodeUnknownSync(OrchestrationProjectShell)({ id, title, workspaceRoot: root, ...(repositoryIdentity ? { repositoryIdentity } : {}), scripts: [], defaultModelSelection: null, createdAt: times[0], updatedAt: times[times.length - 1] });
   } catch {
     if (!skippedProjectIds.has(id)) { skippedProjectIds.add(id); console.warn("GOAT 2 shell skipped invalid folder project " + id); }
     return null;

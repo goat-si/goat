@@ -1173,7 +1173,7 @@
   "settings.skillsMcp.removeSkillTitle": "¿Quitar {name}?",
   "settings.skillsMcp.removeSkillDescription": "Esto elimina la carpeta de la habilidad de este host. Si es una carpeta enlazada, se desvincula y su destino se conserva.",
   "sidebar.projects.pinned": "Fijados",
-  "sidebar.projects.otherThreads": "Otros hilos",
+  "sidebar.projects.noProject": "Sin proyecto",
   "sidebar.projects.empty": "Aún no hay proyectos ni hilos",
   "sidebar.projects.addProject": "Añadir proyecto",
   "sidebar.projects.groupedCount": "{count} proyectos",

@@ -421,7 +421,7 @@ describe("ThreadSidebarProjectsView threads on other machines (lane goat2_remote
     );
     expect(rowsOf(host, "repo:proj-alpha").sort()).toEqual(["lane-a", "lane-b", "lane-c", "local-1"]);
     // No separate folder bucket for the remote repository.
-    expect(host.querySelector('[data-project-group="folder:alpha"]')).toBeNull();
+    expect(host.querySelector('[data-project-group^="folder:"]')).toBeNull();
   });
 
   it("keeps a remote lane in its own folder when no project here, or more than one, has that folder", () => {
@@ -431,8 +431,68 @@ describe("ThreadSidebarProjectsView threads on other machines (lane goat2_remote
     );
     expect(rowsOf(host, "repo:proj-alpha")).toEqual([]);
     expect(rowsOf(host, "repo:proj-alpha-2")).toEqual([]);
-    expect(rowsOf(host, "folder:gamma")).toEqual(["lane-a"]);
-    expect(rowsOf(host, "folder:alpha")).toEqual(["lane-b"]);
+    expect(rowsOf(host, "folder:@node-cc13:/home/ubuntu/Developer/gamma")).toEqual(["lane-a"]);
+    expect(rowsOf(host, "folder:@node-cc13:/home/ubuntu/Developer/alpha")).toEqual(["lane-b"]);
+    // A bucket of another machine's threads names that machine.
+    expect(host.querySelector('[data-project-machine="folder:@node-cc13:/home/ubuntu/Developer/gamma"]')?.textContent).toBe("cc-13");
+  });
+
+  // Owner report 2026-12-05: the desktop project list showed every lane worktree folder, "goat2" twice and the home
+  // folders as projects. GOAT 1 counts a linked worktree as its main checkout (AgentSessionScanner.ts:213-250 @
+  // 916b5ccc1b2) and keeps threads outside every project in Scratch, "No project" (projectGrouping.ts:434-435).
+  it("files a project-less thread here under the project that holds its main checkout", () => {
+    const host = render(
+      [
+        makeCard("held", {
+          projectId: null,
+          engine: { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: "gpt-6" }, runtimeMode: "full-access", cwd: "/data/worktrees/alpha/lane-1" },
+          checkout: { mainRoot: "/work/alpha" },
+        }),
+      ],
+      [makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha")],
+    );
+    expect(rowsOf(host, "repo:proj-alpha")).toEqual(["held"]);
+    expect(host.querySelector('[data-project-group^="folder:"]')).toBeNull();
+  });
+  it("lists one goat2 per machine, named by machine, no worktree or home folder, and one No project", () => {
+    const worktreeCard = (id: string, cwd: string, mainRoot: string | null, machine?: { nodeId: string; name: string }) =>
+      makeCard(id, {
+        projectId: null,
+        ...(machine ? { machine } : {}),
+        engine: { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: "gpt-6" }, runtimeMode: "full-access", cwd },
+        checkout: mainRoot === null ? {} : { mainRoot },
+      });
+    const cursor = { nodeId: "node-cursor", name: "cursor" };
+    const lidge = { nodeId: "node-lidge", name: "lidge" };
+    const host = render(
+      [
+        // This machine: goat2 is not a registered project here.
+        worktreeCard("here-lane", "/Users/jun/Developer/goat2", "/Users/jun/Developer/goat2"),
+        worktreeCard("here-sub", "/Users/jun/.goat2/worktrees/goat2/goat2_ts_web_perf-eee79b306c192e5d", "/Users/jun/Developer/goat2"),
+        worktreeCard("here-home", "/Users/jun", null),
+        worktreeCard("here-codex", "/Users/jun/.codex", null),
+        // Two lane machines.
+        worktreeCard("cursor-sub-1", "/home/ubuntu/.goat2/worktrees/goat2/goat2_w3_cua_perf_recla-f81377ba265f611b", "/home/ubuntu/Developer/goat2", cursor),
+        worktreeCard("cursor-sub-2", "/home/ubuntu/.goat2/worktrees/goat2_pr_host_methods-dd2b66e99e26503b/goat-b1ec2e04-410491561dc6e598", "/home/ubuntu/Developer/goat2", cursor),
+        worktreeCard("cursor-home", "/home/ubuntu", null, cursor),
+        worktreeCard("lidge-sub", "/home/ubuntu/.goat2/worktrees/goat2/goat2_pen_device_refuse-12d77c9cbd9ff855", "/home/ubuntu/Developer/goat2", lidge),
+        // A machine whose host does not report checkouts yet: its home folder is still No project.
+        makeCard("old-host-home", { projectId: null, machine: lidge, engine: { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: "gpt-6" }, runtimeMode: "full-access", cwd: "/home/ubuntu" } }),
+      ],
+      [],
+    );
+    const groups = [...host.querySelectorAll<HTMLElement>("[data-project-group]")].map((group) => {
+      const key = group.dataset.projectGroup!;
+      const name = group.querySelector("[data-project-group-toggle] span.truncate")?.textContent ?? "";
+      const machine = group.querySelector("[data-project-machine]")?.textContent ?? null;
+      return { name, machine, rows: rowsOf(host, key).sort() };
+    });
+    expect(groups).toEqual([
+      { name: "goat2", machine: null, rows: ["here-lane", "here-sub"] },
+      { name: "goat2", machine: "cursor", rows: ["cursor-sub-1", "cursor-sub-2"] },
+      { name: "goat2", machine: "lidge", rows: ["lidge-sub"] },
+      { name: "No project", machine: null, rows: ["cursor-home", "here-codex", "here-home", "old-host-home"] },
+    ]);
   });
 });
 

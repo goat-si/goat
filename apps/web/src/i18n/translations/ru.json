@@ -1173,7 +1173,7 @@
   "settings.skillsMcp.removeSkillTitle": "Удалить {name}?",
   "settings.skillsMcp.removeSkillDescription": "Это удалит папку навыка с этого хоста. Если папка подключена ссылкой, ссылка удаляется, а исходная папка остаётся.",
   "sidebar.projects.pinned": "Закреплённые",
-  "sidebar.projects.otherThreads": "Другие треды",
+  "sidebar.projects.noProject": "Без проекта",
   "sidebar.projects.empty": "Проектов и тредов пока нет",
   "sidebar.projects.addProject": "Добавить проект",
   "sidebar.projects.groupedCount": "Проектов: {count}",

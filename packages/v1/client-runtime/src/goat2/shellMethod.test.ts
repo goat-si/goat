@@ -174,7 +174,7 @@ describe("GOAT 2 shell stream", () => {
   it("normalizes whitespace folder names", () => {
     const c = card("spaces");
     const snap = projectShellSnapshot([{ ...c, engine: { ...c.engine, cwd: "   " } }], [], "host");
-    expect(snap.projects[0]).toMatchObject({ title: "No folder", workspaceRoot: "/" });
+    expect(snap.projects[0]).toMatchObject({ title: "No project", workspaceRoot: "~" });
   });
   it("waits for all initial data and delivers live changes, folders and resets", async () => {
     const host = hostWithSnapshot();
@@ -233,6 +233,31 @@ describe("GOAT 2 shell stream", () => {
     expect(live.first).toMatchObject({ kind: "snapshot", snapshot: { projects: [expect.objectContaining({ id: "goat2-folder:/repo" })], threads: [expect.objectContaining({ id: "good" })] } });
     // the bad card's live change emits nothing; the next valid card arrives normally
     expect(live.after).toMatchObject({ kind: "thread.updated", thread: { id: "other", projectId: "goat2-folder:/repo" } });
+  });
+  it("re-files a worktree thread under a host project registered at its main checkout", async () => {
+    const worktree = { ...card("wt"), engine: { ...card("wt").engine, cwd: "/data/worktrees/repo/lane-1" }, checkout: { mainRoot: "/repo" } } as ThreadCard;
+    const host = makeHostDouble({ subscriptions: {
+      subscribe_cards: [{ type: "card_changed", card: worktree }, { type: "cards_caught_up", cursor: { epoch: "e", cardSeq: 1 } }],
+      subscribe_projects: [{ type: "projects", projects: [] }], subscribe_inbox: [{ type: "inbox", items: [] }],
+    } });
+    const live = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket);
+      const items = yield* Queue.unbounded<import("@goat/contracts").OrchestrationV2ShellStreamItem>();
+      const fiber = yield* Effect.forkChild(Stream.runForEach(subscribeGoat2Shell(wire, {}), item => Queue.offer(items, item)));
+      const first = yield* Queue.take(items); yield* Queue.take(items);
+      const projects = host.sent.find(f => f.type === "subscribe_projects");
+      if (!projects || projects.type !== "subscribe_projects") throw new Error("missing projects subscription");
+      host.push({ type: "projects", subId: projects.subId, projects: [{ id: "real", title: "Repo", workspaceRoot: "/repo", defaultModelSelection: null, scripts: [], createdAt: at, updatedAt: at, deletedAt: null }] } as never);
+      const after = [yield* Queue.take(items), yield* Queue.take(items), yield* Queue.take(items)];
+      yield* Fiber.interrupt(fiber);
+      return { first, after };
+    })).pipe(Effect.timeout("10 seconds")));
+    expect(live.first).toMatchObject({ kind: "snapshot", snapshot: { projects: [expect.objectContaining({ id: "goat2-folder:/repo", title: "repo" })], threads: [expect.objectContaining({ id: "wt", projectId: "goat2-folder:/repo" })] } });
+    expect(live.after).toMatchObject([
+      { kind: "project.updated", project: { id: "real" } },
+      { kind: "thread.updated", thread: { id: "wt", projectId: "real" } },
+      { kind: "project.removed", projectId: "goat2-folder:/repo" },
+    ]);
   });
   it("survives refused projects and propagates a wire drop", async () => {
     const host = makeHostDouble({ subscriptions: { subscribe_cards: [{ type: "cards_caught_up", cursor: { epoch: "e", cardSeq: 0 } }], subscribe_projects: [{ type: "error", code: "unsupported", message: "no projects" }], subscribe_inbox: [{ type: "inbox", items: [] }] } });

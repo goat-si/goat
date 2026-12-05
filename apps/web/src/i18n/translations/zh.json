@@ -1173,7 +1173,7 @@
   "settings.skillsMcp.removeSkillTitle": "移除 {name}？",
   "settings.skillsMcp.removeSkillDescription": "这会从此主机删除该技能文件夹。若是链接的文件夹，则只解除链接，目标保持不变。",
   "sidebar.projects.pinned": "已固定",
-  "sidebar.projects.otherThreads": "其他线程",
+  "sidebar.projects.noProject": "无项目",
   "sidebar.projects.empty": "还没有项目或线程",
   "sidebar.projects.addProject": "添加项目",
   "sidebar.projects.groupedCount": "{count} 个项目",

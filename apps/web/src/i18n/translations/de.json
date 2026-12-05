@@ -1173,7 +1173,7 @@
   "settings.skillsMcp.removeSkillTitle": "{name} entfernen?",
   "settings.skillsMcp.removeSkillDescription": "Dadurch wird der Skill-Ordner von diesem Host gelöscht. Bei einem verknüpften Ordner wird die Verknüpfung aufgehoben und das Ziel bleibt erhalten.",
   "sidebar.projects.pinned": "Angeheftet",
-  "sidebar.projects.otherThreads": "Weitere Threads",
+  "sidebar.projects.noProject": "Kein Projekt",
   "sidebar.projects.empty": "Noch keine Projekte oder Threads",
   "sidebar.projects.addProject": "Projekt hinzufügen",
   "sidebar.projects.groupedCount": "{count} Projekte",

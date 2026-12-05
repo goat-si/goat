@@ -1173,7 +1173,7 @@
   "settings.skillsMcp.removeSkillTitle": "Remove {name}?",
   "settings.skillsMcp.removeSkillDescription": "This deletes the skill folder from this host. A linked folder is unlinked and its target stays.",
   "sidebar.projects.pinned": "Pinned",
-  "sidebar.projects.otherThreads": "Other threads",
+  "sidebar.projects.noProject": "No project",
   "sidebar.projects.empty": "No projects or threads yet",
   "sidebar.projects.addProject": "Add project",
   "sidebar.projects.groupedCount": "{count} projects",

@@ -1173,7 +1173,7 @@
   "settings.skillsMcp.removeSkillTitle": "{name} を削除しますか？",
   "settings.skillsMcp.removeSkillDescription": "このホストからスキルフォルダーを削除します。リンクされたフォルダーの場合はリンクのみが解除され、リンク先は残ります。",
   "sidebar.projects.pinned": "固定",
-  "sidebar.projects.otherThreads": "その他のスレッド",
+  "sidebar.projects.noProject": "プロジェクトなし",
   "sidebar.projects.empty": "プロジェクトもスレッドもまだありません",
   "sidebar.projects.addProject": "プロジェクトを追加",
   "sidebar.projects.groupedCount": "{count} 件のプロジェクト",

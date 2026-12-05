@@ -50,10 +50,16 @@ function ProjectPickerSheet(props: {
   if (!props.open) return null;
 
   const normalized = query.trim().toLowerCase();
+  const titleOf = (project: HomeListFilterMenuProject) =>
+    project.scratch ? gt("No project") : project.label;
   const matchingProjects =
     normalized.length === 0
       ? props.projects
-      : props.projects.filter((project) => project.label.toLowerCase().includes(normalized));
+      : props.projects.filter((project) =>
+          [titleOf(project), project.machines ?? ""].some((text) =>
+            text.toLowerCase().includes(normalized),
+          ),
+        );
 
   const rows: ProjectPickerRow[] = [
     ...(normalized.length === 0 ? [{ kind: "all" as const, id: "all" as const }] : []),
@@ -208,7 +214,11 @@ function ProjectPickerSheet(props: {
                     testID={`project-picker-option-${item.project.key}`}
                     accessibilityRole="button"
                     accessibilityState={{ selected }}
-                    accessibilityLabel={item.project.label}
+                    accessibilityLabel={
+                      item.project.machines
+                        ? `${titleOf(item.project)}, ${item.project.machines}`
+                        : titleOf(item.project)
+                    }
                     onPress={() => handleSelect(item.project.key)}
                     className={cn(
                       "mx-3 my-0.5 min-h-[48px] flex-row items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5 active:opacity-80",
@@ -217,12 +227,19 @@ function ProjectPickerSheet(props: {
                         : "border-transparent bg-transparent",
                     )}
                   >
-                    <Text
-                      numberOfLines={1}
-                      className="min-w-0 flex-1 font-goat-medium text-[15px] text-foreground"
-                    >
-                      {item.project.label}
-                    </Text>
+                    <View className="min-w-0 flex-1">
+                      <Text
+                        numberOfLines={1}
+                        className="font-goat-medium text-[15px] text-foreground"
+                      >
+                        {titleOf(item.project)}
+                      </Text>
+                      {item.project.machines ? (
+                        <Text numberOfLines={1} className="text-xs text-foreground-muted">
+                          {item.project.machines}
+                        </Text>
+                      ) : null}
+                    </View>
                     {selected ? (
                       <SymbolView
                         name="checkmark"
@@ -276,6 +293,8 @@ export function ThreadListFilters(
   const selectedProject = props.projects.find(
     (project) => project.key === props.selectedProjectKey,
   );
+  const projectTitleOf = (project: HomeListFilterMenuProject) =>
+    project.scratch ? gt("No project") : project.label;
   const useSearchableProjectSheet = props.projects.length > PROJECT_PICKER_SHEET_THRESHOLD;
 
   const liveById = new Map(
@@ -328,7 +347,7 @@ export function ThreadListFilters(
             onPress={() => setProjectSheetOpen(true)}
           >
             <Chip
-              label={selectedProject?.label ?? gt("All projects")}
+              label={selectedProject ? projectTitleOf(selectedProject) : gt("All projects")}
               selected={selectedProject !== undefined}
               trailingIcon="chevron.down"
               glass
@@ -338,7 +357,7 @@ export function ThreadListFilters(
           </Pressable>
         ) : (
           <ListFilterMenu
-            label={selectedProject?.label ?? gt("All projects")}
+            label={selectedProject ? projectTitleOf(selectedProject) : gt("All projects")}
             accessibilityLabel={gt("Filter threads by project")}
             active={selectedProject !== undefined}
             actions={[
@@ -349,7 +368,9 @@ export function ThreadListFilters(
               },
               ...props.projects.map((project) => ({
                 id: JSON.stringify(project.key),
-                title: project.label,
+                title: project.machines
+                  ? `${projectTitleOf(project)} · ${project.machines}`
+                  : projectTitleOf(project),
                 state:
                   project.key === props.selectedProjectKey ? ("on" as const) : ("off" as const),
               })),

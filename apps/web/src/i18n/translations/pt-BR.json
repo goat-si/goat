@@ -1173,7 +1173,7 @@
   "settings.skillsMcp.removeSkillTitle": "Remover {name}?",
   "settings.skillsMcp.removeSkillDescription": "Isso exclui a pasta da habilidade deste host. Uma pasta vinculada é desvinculada e o destino é mantido.",
   "sidebar.projects.pinned": "Fixados",
-  "sidebar.projects.otherThreads": "Outras conversas",
+  "sidebar.projects.noProject": "Sem projeto",
   "sidebar.projects.empty": "Ainda não há projetos nem conversas",
   "sidebar.projects.addProject": "Adicionar projeto",
   "sidebar.projects.groupedCount": "{count} projetos",

@@ -29,6 +29,57 @@ const valid = (snapshot: ReturnType<typeof projectShellSnapshot>) => {
 const iso = (date: DateTime.Utc | null | undefined) => date ? DateTime.formatIso(date) : null;
 
 describe("GOAT 2 shell projection", () => {
+  describe("cards without a project (goat2_worktree_projects)", () => {
+    const main = "/home/ubuntu/Developer/goat2";
+    const repo = { repositoryKey: "github.com/goat-si/goat" };
+    const inCheckout = (id: string, cwd: string, mainRoot: string | null, changes: Partial<ThreadCard> = {}) =>
+      card(id, {
+        engine: { ...card("x").engine, cwd },
+        ...(mainRoot === null ? { checkout: {} } : { checkout: { mainRoot }, ...repo }),
+        ...changes,
+      } as Partial<ThreadCard>);
+    const fleet = [
+      inCheckout("lane", main, main, {
+        workspace: { root: main, worktreePath: "/home/ubuntu/.goat2/worktrees/goat2/goat2_w3_cua_perf_recla-f81377ba265f611b", mode: "worktree", managed: true, preparation: null },
+      } as Partial<ThreadCard>),
+      inCheckout("sub", "/home/ubuntu/.goat2/worktrees/goat2/goat2_w3_cua_perf_recla-f81377ba265f611b", main),
+      inCheckout("nested", "/home/ubuntu/.goat2/worktrees/goat2_pr_host_methods-dd2b66e99e26503b/goat-b1ec2e04-410491561dc6e598", main),
+      inCheckout("handmade", "/home/ubuntu/Developer/goat2_pen_device_refuse", main),
+      inCheckout("home", "/home/ubuntu", null),
+      // A card from a host that does not report its checkout: a home folder is still No project.
+      card("old-host-home", { engine: { ...card("x").engine, cwd: "/Users/jun" } }),
+    ];
+
+    it("files linked worktrees under their main checkout and folders outside any repository under No project", () => {
+      const snap = projectShellSnapshot(fleet, [], "host");
+      valid(snap);
+      expect(snap.projects.map((p) => [p.id, p.title, p.workspaceRoot])).toEqual([
+        [`goat2-folder:${main}`, "goat2", main],
+        ["goat2-folder:~", "No project", "~"],
+      ]);
+      expect(snap.projects[0]!.repositoryIdentity).toMatchObject({ canonicalKey: repo.repositoryKey, rootPath: main, name: "goat" });
+      expect(snap.projects[1]!.repositoryIdentity ?? null).toBeNull();
+      const projectOf = Object.fromEntries(snap.threads.map((t) => [t.id, t.projectId]));
+      expect(projectOf).toEqual({
+        lane: `goat2-folder:${main}`,
+        sub: `goat2-folder:${main}`,
+        nested: `goat2-folder:${main}`,
+        handmade: `goat2-folder:${main}`,
+        home: "goat2-folder:~",
+        "old-host-home": "goat2-folder:~",
+      });
+    });
+
+    it("files them under the host project that holds the main checkout, leaving no folder project for it", () => {
+      const project = { id: "p-goat2", title: "goat2", workspaceRoot: main, defaultModelSelection: null, scripts: [], createdAt: at, updatedAt: at, deletedAt: null } as unknown as Project;
+      const snap = projectShellSnapshot(fleet, [project], "host");
+      valid(snap);
+      expect(snap.projects.map((p) => p.id)).toEqual(["p-goat2", "goat2-folder:~"]);
+      const projectOf = Object.fromEntries(snap.threads.map((t) => [t.id, t.projectId]));
+      expect([projectOf.lane, projectOf.sub, projectOf.nested, projectOf.handmade]).toEqual(["p-goat2", "p-goat2", "p-goat2", "p-goat2"]);
+      expect(projectOf.home).toBe("goat2-folder:~");
+    });
+  });
   it("projects goal changes into the phone thread shell", () => {
     const goal = { objective: "Ship", status: "paused" as const, tokensUsed: 12, tokenBudget: null, timeUsedSeconds: 2 };
     const withGoal = card("goal", { goal });
@@ -90,10 +141,11 @@ describe("GOAT 2 shell projection", () => {
     valid(snap);
     expect(snap.schemaVersion).toBe(2);
     expect(snap.snapshotSequence).toBe(1);
-    expect(snap.projects.map((p) => p.id)).toEqual(["real", "goat2-folder:", "goat2-folder:/work/repo"]);
-    expect(snap.projects[1]).toMatchObject({ title: "No folder", workspaceRoot: "/" });
-    expect(snap.projects[2]).toMatchObject({ title: "repo", createdAt: at, updatedAt: later });
-    expect(isGoat2FolderProjectId(snap.projects[2]!.id)).toBe(true);
+    expect(snap.projects.map((p) => p.id)).toEqual(["real", "goat2-folder:/work/repo", "goat2-folder:~"]);
+    expect(snap.projects[1]).toMatchObject({ title: "repo", createdAt: at, updatedAt: later });
+    // A card in no folder sits in GOAT 1's Scratch project, "No project" (folderPlacement.ts).
+    expect(snap.projects[2]).toMatchObject({ title: "No project", workspaceRoot: "~" });
+    expect(isGoat2FolderProjectId(snap.projects[1]!.id)).toBe(true);
     expect(isGoat2FolderProjectId("real")).toBe(false);
     const root = snap.threads.find((t) => t.id === "root")!;
     expect(root).toMatchObject({ status: "running", activeRunId: "run", itemCount: 7, visibleItemCount: 0, pinnedAt: expect.anything(), pinOrderKey: "x", markedUnreadCompletionAt: expect.anything() });
