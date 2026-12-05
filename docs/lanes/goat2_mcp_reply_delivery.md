@@ -126,7 +126,7 @@ session state:
   only the uri.
 - Stdio: the bridge gives `subscriptions/listen` a 24 h bound instead of its 330 s request timeout.
 - Not in S2a: legacy `resources/subscribe` for clients on protocols before `2026-07-28` (that needs sessions, the old
-  `/mcp/session` plan; dropped unless the coordinator names a client), remote threads (a peer would have to push), and
+  `/mcp/session` plan; dropped, coordinator 2026-12-05: no supported client needs it), remote threads (a peer would have to push), and
   ending a stdio listen on the client's `notifications/cancelled` (the stream ends with the bridge or after a day).
 
 Tests: `run_watch` `a_replies_snapshot_has_the_latest_answer_and_the_open_request`; contracts round trip
