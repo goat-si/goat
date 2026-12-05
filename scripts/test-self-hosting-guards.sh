@@ -11,6 +11,7 @@ SURVIVING="$(
   GOAT2_MERGE_FULL=1 \
   GOAT2_MERGE_DRY=1 \
   GOAT2_MIN_FREE_GB=40 \
+  GOAT_V1_LIFT_SOURCE=/tmp/goat1-checkout \
   GOAT2_DATA_DIR=/tmp/canary-goat2 \
   GOAT2_HOST_PORT=3874 \
   GOAT2_HOST_OWNER=app \
@@ -24,7 +25,7 @@ SURVIVING="$(
   ELECTRON_RUN_AS_NODE=1 \
   bash "$ROOT/scripts/lane-merge.sh"
 )"
-for keep in GOAT2_MERGE_FULL GOAT2_MERGE_DRY GOAT2_MERGE_SELF_HOST_ENV_CHECK GOAT2_MIN_FREE_GB; do
+for keep in GOAT2_MERGE_FULL GOAT2_MERGE_DRY GOAT2_MERGE_SELF_HOST_ENV_CHECK GOAT2_MIN_FREE_GB GOAT_V1_LIFT_SOURCE; do
   grep -qx "$keep" <<<"$SURVIVING" || { echo "FAIL: lane-merge.sh dropped $keep (got: $SURVIVING)" >&2; exit 1; }
 done
 for gone in \

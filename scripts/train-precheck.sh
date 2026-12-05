@@ -32,12 +32,24 @@ if [ -z "$LM" ]; then
 fi
 LOG=$(mktemp "${TMPDIR:-/tmp}/goat2-precheck.XXXXXX") || exit 1; TMPS+=("$LOG")
 
-LEFT=("$@"); DROPS=(); BASE=""; RESULT=""
+# Every iteration builds on the goat2 of that moment. If goat2 moves between iterations, drops found on the older
+# goat2 may no longer hold: start over with the whole train on the new goat2 (at most 3 times).
+LEFT=("$@"); DROPS=(); BASE=""; RESULT=""; RESTARTS=0
 while [ ${#LEFT[@]} -gt 0 ]; do
   args=(); for e in "${LEFT[@]}"; do args+=("$e" "precheck"); done
   echo "== precheck of ${#LEFT[@]} branches: ${LEFT[*]}"
   bash "$LM" --batch --precheck "${args[@]}" 2>&1 | tee "$LOG"; rc=${PIPESTATUS[0]}
-  b=$(sed -n 's/^precheck: gating .* on goat2 \([0-9a-f]\{40\}\) .*/\1/p' "$LOG" | head -1); [ -n "$b" ] && BASE=$b
+  # lane-merge.sh prints the goat2 it built on before any outcome (green, red, conflict, nothing to merge).
+  b=$(sed -n 's/^precheck base: goat2 \([0-9a-f]\{40\}\)$/\1/p' "$LOG" | head -1)
+  [ -n "$b" ] || { echo "PRECHECK ERROR: lane-merge.sh --precheck exited $rc before building on a goat2 (see its output above)"; exit 1; }
+  if [ -n "$BASE" ] && [ "$b" != "$BASE" ] && [ ${#DROPS[@]} -gt 0 ]; then
+    RESTARTS=$((RESTARTS + 1))
+    [ "$RESTARTS" -le 3 ] || { echo "PRECHECK ERROR: goat2 kept moving (4 bases in one precheck); rerun later"; exit 1; }
+    echo "== goat2 moved from ${BASE:0:11} to ${b:0:11} between iterations: starting over with the whole train"
+    LEFT=("$@"); DROPS=(); BASE=""; RESULT=""
+    continue
+  fi
+  BASE=$b
   if [ "$rc" -eq 0 ] && grep -q '^PRECHECK GREEN' "$LOG"; then RESULT=green; break; fi
   if [ "$rc" -eq 0 ] && grep -q '^nothing to merge' "$LOG"; then RESULT=nothing; break; fi
   # The offender is named by its spec (squash numbers skip branches that add nothing).

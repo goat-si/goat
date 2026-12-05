@@ -95,6 +95,10 @@ interface is stable, before it lands. Dependent lanes start from its head (PART1
    the offenders (and branches stacked on them) to their lanes and gates what is left. Train 29 lost rounds of
    50-60 min each to failures of exactly this kind (a contract fixture inventory missing `identity_read`, a byte
    edit to a lifted v1 file); the precheck finds them in the compile time plus minutes.
+   A check the machine itself cannot run blames no branch: when the v1 lift check finds GOAT 1 at its pinned commit
+   neither in `~/Developer/goat` nor fetchable from origin (the pen-cc VMs fetch through the relay), the gate stops with
+   `GATE COULD NOT RUN` (no bisect) and the precheck with `PRECHECK ERROR`; point `GOAT_V1_LIFT_SOURCE` at a GOAT 1
+   checkout that has the commit, or run on another machine.
 4. **Gate once, on the tip**, with exactly the gate `lane-merge.sh` runs for one squash, but over the whole train
    (`BASE..HEAD`), cheapest stage first so a red train fails early (owner 2026-12-05):
    1. `pnpm install --frozen-lockfile`; **compile**: `cargo fmt --check`, `cargo check --workspace --all-targets
@@ -135,7 +139,25 @@ interface is stable, before it lands. Dependent lanes start from its head (PART1
    such run exists yet, dispatch again after the running one ends.
 7. **Do not wait for CI before the next train.** Gate the next train while CI runs; push it when ready. A red result
    is bisected over every squash since the last green tip.
-8. Tell each lane its squash SHA. The lane ends; the desk keeps the queue.
+8. **Desk B pre-gates the next Rust train on Desk A's candidate (owner 2026-12-05).** Desk A always runs its train
+   with `--publish-candidate deskA`: each round publishes the tip it gates as `refs/goat2-candidates/deskA` on
+   origin (never `goat2`) and withdraws it when the round ends (after the push, on a red gate before the bisect, on
+   any exit; a re-gate round republishes). When Desk B (macmini) is idle while Desk A gates, it gates the next Rust
+   train on top of that candidate instead of waiting:
+   ```sh
+   bash <(git show origin/goat2:scripts/lane-merge.sh) --batch --on-candidate deskA goat2_c@<sha> "<what c>" ...
+   ```
+   It builds its squashes on the candidate and runs the full gate for its own squashes (`candidate..tip`; Desk A's
+   squashes are Desk A's gate). Green: it waits without the lock (`GOAT2_MERGE_CANDIDATE_WAIT`, default 90 min)
+   while the candidate is still in flight, then lands **only if `origin/goat2` equals the candidate exactly**: the
+   gated train goes on as a plain fast-forward, without re-gating, under the usual locks. Anything else (Desk A
+   landed a different tree, for example through the fast path or with a branch dropped; the candidate was withdrawn or
+   replaced; the wait ran out; no candidate is published) prints `DISCARDED: <why>`, pushes nothing and exits 5:
+   Desk B reruns the train as a normal `--batch` train on the new `goat2` (its warm target makes that rerun cheaper).
+   Precheck Desk B's train first too (`scripts/train-precheck.sh`, against `origin/goat2`).
+   Disjoint trains are the best fit: a Desk B train that edits what Desk A's train edits is gated on the candidate
+   all the same, so the result is valid exactly when Desk A lands that tree.
+9. Tell each lane its squash SHA. The lane ends; the desk keeps the queue.
 
 ## 5. Red on the tip: bisect by squash
 
@@ -155,6 +177,9 @@ git bisect reset
   when a one-line fix is obvious and faster. Check the reverted tip with the failing command before pushing.
 - Only the culprit and its dependents go back to their lanes. Everything else stays landed.
 - Clippy or compile red: the failing file names the squash; skip bisect.
+- A test that fails once and passes alone is a flake, not a culprit (rule unchanged): rerun it in isolation three
+  times; if it passes, land the train with `GOAT2_MERGE_SKIP_TESTS="<full test path>"` (named in the squash message)
+  and hand the test to a deflake lane. Never rerun the whole long gate to "see if it passes".
 
 ## 6. Known-red base
 
@@ -175,6 +200,7 @@ known red first when it is an early step (Clippy, compile): it hides every later
 | 7 | Change-based Rust test selection (changed crates + reverse deps, full run periodically) | small until `goat2-host` is split: every `goat2-host-*` change pulls in `goat2-host` | medium |
 | 8 | Faster runners: self-hosted for `goat2` pushes only, or paid larger runners | large compile cut on warm self-hosted targets | medium; security review (public repo) or cost |
 | 9 | cargo-hakari workspace-hack crate | 1.1-1.7x on scoped `-p` builds | medium; new crate |
+| 10 | Next step for the desks: build the gate's test binaries once (`cargo nextest archive`) and run them split across idle machines (`--partition hash:k/n`, e.g. mac-studio + macmini + macbookpro2), so a 50-60 min host test run becomes ~1/n plus the archive copy | measure first: compile share of a desk round vs run share, and the archive size/copy time per machine; nextest gained nothing on 4-CPU CI runners (row 4) because those were CPU-bound, the desks' long run is mostly test time on one machine | medium; not built yet (lane `goat2_landing_speed_v5` built the precheck, the fail-fast stage order and the Desk B pre-gate instead) |
 
 ## 8. Research notes (public sources)
 
