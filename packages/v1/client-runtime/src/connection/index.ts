@@ -47,6 +47,7 @@ export {
 } from "../goat2/shellMethod.ts";
 export {
   setDefaultGoat2ThreadCursorPersistence,
+  trimDefaultGoat2ThreadCursorStore,
   type Goat2ThreadCursorPersistence,
 } from "../goat2/threadMethod.ts";
 

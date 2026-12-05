@@ -359,8 +359,31 @@ pub fn guard(
         return Ok(());
     }
     if let Some(r) = candidates.into_iter().filter_map(reason).max() {
-        Err(refusal(r))
-    } else {
-        Ok(())
+        return Err(refusal(r));
     }
+    if args.get("elementRef").is_some_and(Value::is_object)
+        && (args.get("scrollCenter") == Some(&Value::Bool(true))
+            || [
+                "x",
+                "y",
+                "from_x",
+                "from_y",
+                "to_x",
+                "to_y",
+                "coordinate_space",
+                "window_basis",
+                "regionId",
+                "fromEnd",
+                "toEnd",
+            ]
+            .iter()
+            .any(|key| args.contains_key(*key)))
+    {
+        return Err(AppError::new(
+            "invalid_argument",
+            "Pass either an element target or point coordinates, not both.",
+            Effect::NotSent,
+        ));
+    }
+    Ok(())
 }

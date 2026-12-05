@@ -1,5 +1,12 @@
 {
   "$defs": {
+    "BotWorkKindKnown": {
+      "enum": [
+        "coding",
+        "general"
+      ],
+      "type": "string"
+    },
     "ChildInteractionMode": {
       "description": "Child launch mode; `inherit` has the same meaning as omission.",
       "enum": [
@@ -177,6 +184,10 @@
     ]
   },
   "properties": {
+    "botWorkKind": {
+      "$ref": "#/$defs/BotWorkKindKnown",
+      "description": "What this work is for ([crate::BotWorkKind]); only a bot's thread (its session thread, or\na thread that carries a kind) may set it. The host records it on the new thread's card as `botWorkKind`. Absent: the\nhost records GOAT 1's rule for a bot (a worktree outside Scratch is coding, anything else\ngeneral) and nothing for other callers. Null is invalid."
+    },
     "clientRequestId": {
       "default": null,
       "type": [

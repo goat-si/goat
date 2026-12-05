@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # Freshness guard for the machine ops scripts (dev-machine-check.sh, disk-preflight.sh, sweep-lane.sh). They run
-# from a machine's ~/Developer/goat2 checkout, which can be far behind (owner 2026-12-04: cc-04 was 1,592 commits
+# from a machine's ~/Developer/goat2 checkout, which can be far behind (owner 2026-12-04: one lane VM was 1,592 commits
 # behind and demanded kache settings goat2 had changed since), so their rules always come from origin/goat2:
 #
 #   . "$(dirname "$0")/lib/ops-fresh.sh"; ops_fresh_guard "$0" "$@"

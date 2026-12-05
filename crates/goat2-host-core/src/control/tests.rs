@@ -183,6 +183,7 @@ async fn make_host(probe: ProviderProbeResult) -> (Host, FakeEngine, tempfile::T
         client_request_id: "init-refresh".to_owned(),
         instance_id: None,
         refresh_models: Some(true),
+        machine: None,
     })
     .await
     .unwrap();
@@ -338,6 +339,7 @@ async fn invoke_mutation(host: &Host, caller: &Caller, path: &str, key: &str) ->
                 EnvironmentSettingsUpdateArgs {
                     patch,
                     client_request_id: key.to_owned(),
+                    host: None,
                 },
             )
             .await
@@ -349,6 +351,7 @@ async fn invoke_mutation(host: &Host, caller: &Caller, path: &str, key: &str) ->
                     instance_id: "codex".to_owned(),
                     enabled: true,
                     client_request_id: key.to_owned(),
+                    host: None,
                 },
             )
             .await
@@ -360,6 +363,7 @@ async fn invoke_mutation(host: &Host, caller: &Caller, path: &str, key: &str) ->
                     instance_id: "codex".to_owned(),
                     model: Some("gpt-6.1-terra".to_owned()),
                     client_request_id: key.to_owned(),
+                    host: None,
                 },
             )
             .await
@@ -371,6 +375,7 @@ async fn invoke_mutation(host: &Host, caller: &Caller, path: &str, key: &str) ->
                     instance_id: Some("codex".to_owned()),
                     refresh_models: Some(false),
                     client_request_id: key.to_owned(),
+                    host: None,
                 },
             )
             .await
@@ -885,6 +890,7 @@ async fn settings_allowlist_refusals_never_echo_secrets_and_full_access_update_p
                 EnvironmentSettingsUpdateArgs {
                     patch,
                     client_request_id: format!("deny-{key}"),
+                    host: None,
                 },
             )
             .await,
@@ -904,6 +910,7 @@ async fn settings_allowlist_refusals_never_echo_secrets_and_full_access_update_p
             EnvironmentSettingsUpdateArgs {
                 patch: unknown_patch,
                 client_request_id: "deny-unknown".to_owned(),
+                host: None,
             },
         )
         .await,
@@ -921,6 +928,7 @@ async fn settings_allowlist_refusals_never_echo_secrets_and_full_access_update_p
             EnvironmentSettingsUpdateArgs {
                 patch: bad_type,
                 client_request_id: "bad-type".to_owned(),
+                host: None,
             },
         )
         .await,
@@ -936,6 +944,7 @@ async fn settings_allowlist_refusals_never_echo_secrets_and_full_access_update_p
             EnvironmentSettingsUpdateArgs {
                 patch: Map::new(),
                 client_request_id: "empty".to_owned(),
+                host: None,
             },
         )
         .await,
@@ -953,6 +962,7 @@ async fn settings_allowlist_refusals_never_echo_secrets_and_full_access_update_p
             EnvironmentSettingsUpdateArgs {
                 patch: ok_patch,
                 client_request_id: "cua-off".to_owned(),
+                host: None,
             },
         )
         .await,
@@ -965,6 +975,7 @@ async fn settings_allowlist_refusals_never_echo_secrets_and_full_access_update_p
             &full_caller,
             EnvironmentSettingsReadArgs {
                 keys: Some(vec!["computerUseEnabled".to_owned()]),
+                host: None,
             },
         )
         .await,
@@ -1011,6 +1022,7 @@ async fn settings_read_and_machine_status_redact_secrets_without_prompt_outside_
                     "mcpServers".to_owned(),
                     "threadTitleInstructions".to_owned(),
                 ]),
+                host: None,
             },
         )
         .await,
@@ -1085,6 +1097,7 @@ async fn provider_and_machine_handlers_behaviour_and_validation() {
                 instance_id: "1bad!".to_owned(),
                 enabled: false,
                 client_request_id: "p-bad".to_owned(),
+                host: None,
             },
         )
         .await,
@@ -1099,6 +1112,7 @@ async fn provider_and_machine_handlers_behaviour_and_validation() {
                 instance_id: "does-not-exist".to_owned(),
                 enabled: false,
                 client_request_id: "p-missing".to_owned(),
+                host: None,
             },
         )
         .await,
@@ -1113,6 +1127,7 @@ async fn provider_and_machine_handlers_behaviour_and_validation() {
                 instance_id: "codex".to_owned(),
                 enabled: false,
                 client_request_id: "p-off".to_owned(),
+                host: None,
             },
         )
         .await,
@@ -1138,6 +1153,7 @@ async fn provider_and_machine_handlers_behaviour_and_validation() {
                 instance_id: "codex".to_owned(),
                 model: None,
                 client_request_id: "p-def".to_owned(),
+                host: None,
             },
         )
         .await,
@@ -1171,6 +1187,7 @@ async fn provider_and_machine_handlers_behaviour_and_validation() {
                 instance_id: Some("codex".to_owned()),
                 refresh_models: Some(true),
                 client_request_id: "p-check".to_owned(),
+                host: None,
             },
         )
         .await,
@@ -1843,7 +1860,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     use super::settings;
 
     let descriptors = settings::all_setting_descriptors();
-    assert_eq!(descriptors.len(), 27);
+    assert_eq!(descriptors.len(), 30);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -1909,7 +1926,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         assert_eq!(serialized["agentWritable"], desc.agent_writable);
         assert_eq!(serialized["description"], desc.description);
     }
-    assert_eq!(agent_count, 12);
+    assert_eq!(agent_count, 15);
     assert_eq!(person_count, 15);
 }
 
@@ -1941,6 +1958,12 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
     let mut patch = Map::new();
     patch.insert("computerUseEnabled".to_owned(), json!(false));
     patch.insert("newWorktreesStartFromOrigin".to_owned(), json!(false));
+    patch.insert("sourceControlWritingStyle".to_owned(), json!("custom"));
+    patch.insert(
+        "sourceControlCustomInstructions".to_owned(),
+        json!("  brief  "),
+    );
+    patch.insert("followChangeRequestTemplates".to_owned(), json!(false));
     patch.insert(
         "textGenerationModelSelection".to_owned(),
         json!({ "instanceId": "codex", "model": "gpt-6-luna" }),
@@ -2009,11 +2032,15 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             memory_semantic_enabled,
             new_worktrees_start_from_origin,
             text_generation_model_selection,
+            source_control_writing_style,
+            source_control_custom_instructions,
+            follow_change_request_templates,
             thread_title_instructions,
             disabled_global_skills,
             agent_tool_listing,
             enable_agent_theme_writes,
             disabled_built_in_skills,
+            machine: _,
         } => {
             assert_eq!(req_id, "human-req-1");
             assert_eq!(client_request_id, "human-crid-1");
@@ -2051,6 +2078,12 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             assert_eq!(memory_dream_require_l1_approval, Some(false));
             assert_eq!(memory_semantic_enabled, Some(false));
             assert_eq!(new_worktrees_start_from_origin, Some(false));
+            assert_eq!(
+                source_control_writing_style,
+                Some(goat2_contracts::SourceControlWritingStyle::Custom)
+            );
+            assert_eq!(source_control_custom_instructions.as_deref(), Some("brief"));
+            assert_eq!(follow_change_request_templates, Some(false));
             assert_eq!(
                 text_generation_model_selection,
                 Some(ModelSelection {
@@ -2555,6 +2588,7 @@ async fn machine_cordon_drain_placement_mcp_handlers_enforce_gate_wake_fleet_and
                 client_request_id: Some("rem-1".into()),
                 caller_thread_title: None,
                 launched_by: None,
+                bot_work_kind: None,
             },
         },
     )
@@ -2683,6 +2717,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                 client_request_id: Some("idem-key-1".into()),
                 caller_thread_title: None,
                 launched_by: None,
+                bot_work_kind: None,
             },
         },
     )
@@ -2739,6 +2774,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                 client_request_id: Some("idem-key-1".into()),
                 caller_thread_title: None,
                 launched_by: None,
+                bot_work_kind: None,
             },
         },
     )
@@ -2817,6 +2853,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                     client_request_id: key,
                     caller_thread_title: None,
                     launched_by: None,
+                    bot_work_kind: None,
                 },
             },
         )
@@ -2859,6 +2896,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                 report_delivery: None,
                 client_request_id: Some("outbound-cordoned-1".into()),
                 generate_title: None,
+                bot_work_kind: None,
             },
         )
         .await;
@@ -2951,6 +2989,7 @@ async fn plan_mode_hard_refuses_control_plane_writes_even_in_full_access() {
             EnvironmentSettingsUpdateArgs {
                 patch,
                 client_request_id: "plan-settings-1".to_owned(),
+                host: None,
             },
         )
         .await;
@@ -2998,7 +3037,7 @@ async fn provider_diagnosis_and_addable_list_project_real_snapshots() {
             .any(|c| c["id"] == "models" && c["status"] == "pass")
     );
     assert!(!result.to_string().contains(SAMPLE_TOKEN));
-    let list = ok_val(addable_list(&host).await);
+    let list = ok_val(addable_list(&host, Default::default()).await);
     assert!(
         list["environmentId"]
             .as_str()
@@ -3054,13 +3093,15 @@ async fn provider_diagnosis_and_addable_list_project_real_snapshots() {
         .await,
     );
     assert_eq!(unknown["diagnoses"], json!([]));
-    // v1's host and cwd selectors are not offered: the args refuse them at decode.
-    for extra in [
-        serde_json::json!({"host": "remote"}),
-        serde_json::json!({"cwd": "/work"}),
-    ] {
-        assert!(serde_json::from_value::<ProviderDiagnoseArgs>(extra).is_err());
-    }
+    // `host` is now accepted for Pen 2 remote diagnosis; `cwd` stays refused at decode.
+    assert!(
+        serde_json::from_value::<ProviderDiagnoseArgs>(serde_json::json!({"host": "remote"}))
+            .is_ok()
+    );
+    assert!(
+        serde_json::from_value::<ProviderDiagnoseArgs>(serde_json::json!({"cwd": "/work"}))
+            .is_err()
+    );
     host.shutdown().await;
 }
 

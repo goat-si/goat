@@ -52,7 +52,11 @@ impl McpHost for Fake {
         self.routes.lock().unwrap().push("provider.diagnose");
         SurfaceResult::ok(json!({}))
     }
-    async fn provider_addable_list(&self, _: &api::Caller) -> SurfaceResult {
+    async fn provider_addable_list(
+        &self,
+        _: &api::Caller,
+        _: api::ProviderAddableListArgs,
+    ) -> SurfaceResult {
         self.routes.lock().unwrap().push("provider.addable_list");
         SurfaceResult::ok(json!({}))
     }
@@ -1706,7 +1710,7 @@ fn registry_examples_decode() {
                     serde_json::from_value::<api::ProviderDiagnoseArgs>(a).map(|_| ())
                 }
                 "provider.addable_list" => {
-                    serde_json::from_value::<api::TerminalListArgs>(a).map(|_| ())
+                    serde_json::from_value::<api::ProviderAddableListArgs>(a).map(|_| ())
                 }
                 "terminal.list" => serde_json::from_value::<api::TerminalListArgs>(a).map(|_| ()),
                 "terminal.read" => serde_json::from_value::<api::TerminalReadArgs>(a).map(|_| ()),
@@ -2203,20 +2207,25 @@ fn registry_schema_fields_match_structs() {
                 args.insert("role".into(), json!("review"));
                 args.insert("continueFrom".into(), json!("thr_prev"));
                 args.insert("isolation".into(), json!("worktree"));
+                args.insert("botWorkKind".into(), json!("coding"));
                 args.insert(
                     "machine".into(),
                     json!({"nodeId": "peer-a", "name": "Peer A"}),
                 );
                 fields::<api::ThreadStartMcpInput>(&full);
             }
+            // Absent-only fields (interactionMode; botWorkKind, S1b): add them so the round trip
+            // lists them.
             "thread.launch" => {
                 let mut full = e.clone();
                 full["examples"][0]["args"]["interactionMode"] = json!("plan");
+                full["examples"][0]["args"]["botWorkKind"] = json!("coding");
                 fields::<api::ThreadLaunchArgs>(&full);
             }
             "task.create" => {
                 let mut full = e.clone();
                 full["examples"][0]["args"]["interactionMode"] = json!("plan");
+                full["examples"][0]["args"]["botWorkKind"] = json!("general");
                 fields::<api::TaskCreateArgs>(&full);
             }
             "thread.status" => fields::<api::ThreadStatusArgs>(e),
@@ -2237,7 +2246,7 @@ fn registry_schema_fields_match_structs() {
             "project.list" => fields::<api::ProjectListArgs>(e),
             "provider.list" => fields::<api::ProviderListArgs>(e),
             "provider.diagnose" => fields::<api::ProviderDiagnoseArgs>(e),
-            "provider.addable_list" => fields::<api::TerminalListArgs>(e),
+            "provider.addable_list" => fields::<api::ProviderAddableListArgs>(e),
             "terminal.list" => fields::<api::TerminalListArgs>(e),
             "terminal.read" => fields::<api::TerminalReadArgs>(e),
             "terminal.open" => fields::<api::TerminalOpenArgs>(e),
@@ -2419,7 +2428,11 @@ fn registry_schema_fields_match_structs() {
             "queue.cancel" => fields::<extra_dispatch::QueueCancelArgs>(e),
             "queue.reorder" => fields::<extra_dispatch::QueueReorderArgs>(e),
             "queue.resume" => fields::<extra_dispatch::QueueResumeArgs>(e),
-            "ssh.thread_launch" => fields::<extra_dispatch::SshThreadLaunchArgs>(e),
+            "ssh.thread_launch" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"]["botWorkKind"] = json!("coding");
+                fields::<extra_dispatch::SshThreadLaunchArgs>(&full);
+            }
             "ssh.host_list" => fields::<extra_dispatch::SshHostListArgs>(e),
             "ssh.host_status" => fields::<extra_dispatch::SshHostStatusArgs>(e),
             "ssh.host_prepare" => {
@@ -3345,14 +3358,16 @@ async fn organize_denial_does_not_wait_for_inflight_key() {
 async fn provider_list_validates_and_routes_all_spellings() {
     let (url, host) = serve().await;
     let e = entry("provider.list").unwrap();
-    assert_eq!(e["hostRoutable"], false);
+    assert_eq!(e["hostRoutable"], true);
     let schema = jsonschema::validator_for(&e["inputSchema"]).unwrap();
     for args in [
         json!({"search":""}),
         json!({"search":"a".repeat(201)}),
         json!({"search":null}),
         json!({"search":7}),
-        json!({"host":"remote"}),
+        json!({"host":""}),
+        json!({"host":"a".repeat(257)}),
+        json!({"host":null}),
         json!({"other":true}),
     ] {
         assert!(!schema.is_valid(&args), "{args}");
@@ -5300,13 +5315,23 @@ async fn provider_diagnosis_argument_validation() {
     let (url, _) = serve().await;
     for (path, args) in [
         ("provider.diagnose", json!({"host":""})),
+        ("provider.diagnose", json!({"host":null})),
         ("provider.diagnose", json!({"instanceId":null})),
         ("provider.diagnose", json!({"driver":3})),
         ("provider.diagnose", json!({"unknown":true})),
-        ("provider.addable_list", json!({"host":"remote"})),
+        ("provider.addable_list", json!({"host":""})),
+        ("provider.addable_list", json!({"host":null})),
+        ("provider.addable_list", json!({"unknown":true})),
     ] {
         let result = call(&url, "good", "goat_call", json!({"path":path,"args":args})).await;
         assert_eq!(result["error"]["reason"], "invalid_params", "{result}");
+    }
+    for (path, args) in [
+        ("provider.diagnose", json!({"host":"remote"})),
+        ("provider.addable_list", json!({"host":"remote"})),
+    ] {
+        let result = call(&url, "good", "goat_call", json!({"path":path,"args":args})).await;
+        assert_eq!(result["status"], "ok", "{result}");
     }
 }
 
@@ -5365,4 +5390,60 @@ fn memory_search_scope_v1_and_v2_decode() {
         serde_json::from_value::<api::MemorySearchArgs>(json!({"query":"x", "mode":"substring"}))
             .is_err()
     );
+}
+
+/// S1b: `botWorkKind` on thread.start, thread.launch, task.create and ssh.thread_launch takes
+/// coding or general only; null or another value is `invalid_params` before the host sees it.
+#[tokio::test]
+async fn bot_work_kind_is_closed_and_absent_only_at_dispatch() {
+    let (url, host) = serve().await;
+    let cases = [
+        ("thread.start", json!({"task": "t"})),
+        ("thread.launch", json!({"title": "t"})),
+        ("task.create", json!({"task": "t"})),
+        (
+            "ssh.thread_launch",
+            json!({"host": "h", "cwd": "/tmp", "title": "t"}),
+        ),
+    ];
+    for (path, base) in &cases {
+        for bad in [Value::Null, json!("chore"), json!("Coding"), json!(1)] {
+            let mut args = base.clone();
+            args["botWorkKind"] = bad.clone();
+            let before = host.routes.lock().unwrap().len();
+            let result = call(
+                &url,
+                "good",
+                "goat_call",
+                json!({"path": path, "args": args}),
+            )
+            .await;
+            assert_eq!(
+                result["error"]["reason"], "invalid_params",
+                "{path} {bad}: {result}"
+            );
+            assert_eq!(
+                host.routes.lock().unwrap().len(),
+                before,
+                "{path} {bad} reached the host"
+            );
+        }
+    }
+    for (path, base) in &cases {
+        for kind in ["coding", "general"] {
+            let mut args = base.clone();
+            args["botWorkKind"] = json!(kind);
+            let result = call(
+                &url,
+                "good",
+                "goat_call",
+                json!({"path": path, "args": args}),
+            )
+            .await;
+            assert_ne!(
+                result["error"]["reason"], "invalid_params",
+                "{path} {kind}: {result}"
+            );
+        }
+    }
 }

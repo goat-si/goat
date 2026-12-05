@@ -1122,6 +1122,7 @@ mod tests {
                     goat2_contracts::RuntimeMode::FullAccess,
                     "/tmp".into(),
                 ),
+                bot_work_kind: None,
             },
         )
         .expect("create worker");
@@ -1548,6 +1549,7 @@ mod tests {
                     goat2_contracts::RuntimeMode::FullAccess,
                     "/tmp".into(),
                 ),
+                bot_work_kind: None,
             },
         )
         .expect("create target bot thread")

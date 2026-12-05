@@ -178,13 +178,12 @@ async fn pid_matches_entry_path(pid: u32, entry_path: &str) -> bool {
         let pid_str = pid.to_string();
         let output = tokio::time::timeout(
             Duration::from_secs(5),
-            tokio::process::Command::new("ps")
-                .args(["-o", "command=", "-p", &pid_str])
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null())
-                .stdin(std::process::Stdio::null())
-                .kill_on_drop(true)
-                .output(),
+            goat2_engine_api::spawn_guard::tokio_output(
+                tokio::process::Command::new("ps")
+                    .args(["-o", "command=", "-p", &pid_str])
+                    .stdin(std::process::Stdio::null())
+                    .kill_on_drop(true),
+            ),
         )
         .await;
         match output {

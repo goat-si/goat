@@ -20,9 +20,8 @@ export function extractCardGoal(
   card: ThreadCard | null | undefined,
 ): OrchestrationV2ProviderGoal | null {
   if (!card) return null;
-  const rawGoal = Reflect.get(card, "goal");
-  if (rawGoal == null) return null;
-  const decoded = decodeProviderGoal(rawGoal);
+  if (card.goal == null) return null;
+  const decoded = decodeProviderGoal(card.goal);
   return Option.isSome(decoded) ? decoded.value : null;
 }
 
@@ -360,10 +359,12 @@ function shell(
     sideChatOf: card.sideChatOf ?? null, forkedFrom: fork, activeProviderThreadId,
     // P0 "A turn waits forever when the model never answers": the run's wait on its model.
     ...(card.providerWait && !card.fenced ? { providerWait: card.providerWait } : {}),
+    // A malformed kind from a broken peer drops the kind; the thread still projects.
+    ...(typeof card.botWorkKind === "string" ? { botWorkKind: card.botWorkKind } : {}),
     latestRunId: null, activeRunId: card.fenced ? null : card.activeRunId ?? null,
     activityRunStartedAt: card.fenced ? null : date(card.activeRunStartedAt),
     latestRunCompletedAt: date(card.latestRunCompletedAt), status,
-    ...(goal !== null ? { goal } : {}),
+    goal,
     pendingBackgroundTasks: pendingBackgroundTasksFor(card, byId, activeChildrenByParent, localNodeId),
     pendingRuntimeRequest:
       item && item.dock?.requestId && kind

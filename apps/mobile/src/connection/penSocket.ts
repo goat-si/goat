@@ -24,6 +24,8 @@ export interface PenSocketOptions {
   nodeId: string;
   noisePub: string;
   relays: string[];
+  /** The machine's direct addresses from its pairing QR (v1.7); a relay-less machine has only these. */
+  direct?: readonly string[];
   loadNoiseKey: () => Promise<string>;
   governor?: MobileSocketGovernor;
   backoff?: ReconnectBackoffController;
@@ -268,13 +270,15 @@ export class PenSocket implements Socket.WebSocketLike {
       const Pen = await import("@goat/mobile-pen-native");
       if (this.readyState !== 0) return;
       this.native = Pen;
-      const relays = allowedPenRelays(await loadPenRelays(), this.options.relays);
+      const direct = [...(this.options.direct ?? [])];
+      const relays = allowedPenRelays(await loadPenRelays(), this.options.relays, direct);
       if (this.readyState !== 0) return;
       this.opening = true;
       const socketId = await Pen.openSocket({
         nodeId: this.options.nodeId,
         noisePub: this.options.noisePub,
         relays,
+        ...(direct.length > 0 ? { direct } : {}),
         noiseKey,
         service: "goat2",
         path: "/ws",

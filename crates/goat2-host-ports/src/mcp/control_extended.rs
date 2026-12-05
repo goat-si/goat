@@ -371,8 +371,8 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 27] = [
-    // 12 agent-writable keys (matches crates/goat2-host/src/control/settings.rs)
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 30] = [
+    // Agent-writable keys match control/settings.rs.
     SettingSchemaSpec {
         key: "computerUseEnabled",
         value_type: "boolean",
@@ -404,6 +404,33 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 27] = [
         key: "threadTitleInstructions",
         value_type: "string",
         description: "Optional extra guidance appended to automatic thread title generation (at most 4096 UTF-16 units).",
+        writable_by: "agent",
+        readable_by_agent: true,
+        allowed_values: None,
+        reason: None,
+    },
+    SettingSchemaSpec {
+        key: "sourceControlWritingStyle",
+        value_type: "string",
+        description: "Writing style for generated commit and pull request text.",
+        writable_by: "agent",
+        readable_by_agent: true,
+        allowed_values: Some(&["repo_conventions", "conventional_commits", "custom"]),
+        reason: None,
+    },
+    SettingSchemaSpec {
+        key: "sourceControlCustomInstructions",
+        value_type: "string",
+        description: "Custom instructions for generated source-control text.",
+        writable_by: "agent",
+        readable_by_agent: true,
+        allowed_values: None,
+        reason: None,
+    },
+    SettingSchemaSpec {
+        key: "followChangeRequestTemplates",
+        value_type: "boolean",
+        description: "Use the repository's change request template when available.",
         writable_by: "agent",
         readable_by_agent: true,
         allowed_values: None,

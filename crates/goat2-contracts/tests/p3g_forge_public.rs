@@ -43,6 +43,7 @@ fn forge_and_git_client_frames_are_closed_and_never_echo_rejected_inputs() {
     let validator = jsonschema::validator_for(&schema).unwrap();
 
     let valid_frames = vec![
+        json!({"type":"git_pull","reqId":"pull","clientRequestId":"pull-key","cwd":"/work/repo","threadId":"t1"}),
         json!({"type":"git_status","reqId":"r1","clientRequestId":"c1","cwd":"/work/repo"}),
         json!({"type":"git_status","reqId":"r2","clientRequestId":"c2","cwd":"/work/repo","threadId":"t1","includePr":true}),
         json!({"type":"git_run_action","reqId":"r3","clientRequestId":"c3","cwd":"/work/repo","action":"commit_push_pr","commitMessage":"feat: test","threadId":"t1"}),

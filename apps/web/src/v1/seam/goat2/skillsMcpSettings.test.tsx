@@ -1,19 +1,22 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act, createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { GlobalSkillEntry } from "@goat2/contracts-rs";
+import type { ClientFrame, FleetSnapshot, GlobalSkillEntry, HostFrame, MachineRef } from "@goat2/contracts-rs";
 import { HostClient } from "../../../host/client.ts";
 import { demoWorld } from "../../../host/demoWorld.ts";
 import { FakeHost } from "../../../host/fakeHost.ts";
 import { HostProvider } from "../../../host/HostProvider.tsx";
 import { memoryStorage } from "../../../host/outbox.ts";
-import type { Transport } from "../../../host/transport.ts";
+import type { ConnectionState, Transport } from "../../../host/transport.ts";
 import { SETTINGS_INTEGRATIONS_PATH } from "../../../settings/SettingsMode.tsx";
 import { SETTINGS_GROUPS, settingsSection } from "../../../settings/SettingsNav.tsx";
+import { DEFAULT_HOST_SETTINGS } from "../../../settings/scopedHostSettings.ts";
+import { SettingsScopeProvider } from "../../../settings/settingsScope.tsx";
 import { setWebLocaleForTest } from "../../../i18n/index.ts";
 import { setGoat2Location } from "../npm/tanstack-react-router";
 import { V1I18n } from "./i18n.tsx";
+import { useHostSkillsMcpSettings, type HostSkillsMcpState } from "./skillsMcpHost.ts";
 import { SkillsMcpSettingsScreen } from "./SkillsMcpSettingsScreen.tsx";
 import {
   GOAT_MCP_SERVER_SUPPORT,
@@ -614,6 +617,163 @@ describe("SkillsMcpSettingsScreen", () => {
       });
       client.close();
       fake.close();
+    }
+  });
+
+  it("P2 regression: local upsertMcpServer completing after switching to a remote machine does not mutate remote displayed settings", async () => {
+    const macA: MachineRef = { nodeId: "node-mac-a", name: "Mac A" };
+    const macB: MachineRef = { nodeId: "node-mac-b", name: "Mac B" };
+    const fleet: FleetSnapshot = {
+      machines: [
+        { status: { machine: macA, state: "online", path: null, directRoute: null, lastSeenAt: null }, cached: false },
+        { status: { machine: macB, state: "online", path: "direct", directRoute: null, lastSeenAt: "2026-12-04T00:00:00.000Z" }, cached: false },
+      ],
+    };
+    const upsertControl: { resolve: (() => void) | null } = { resolve: null };
+    const frameCbs = new Set<(frame: HostFrame) => void>();
+    const stateCbs = new Set<(state: ConnectionState) => void>();
+    const emit = (frame: HostFrame) => {
+      for (const cb of frameCbs) cb(frame);
+    };
+    const transport: Transport = {
+      state: "open",
+      onFrame(cb) {
+        frameCbs.add(cb);
+        return () => frameCbs.delete(cb);
+      },
+      onState(cb) {
+        stateCbs.add(cb);
+        return () => stateCbs.delete(cb);
+      },
+      close() {
+        for (const cb of stateCbs) cb("closed");
+      },
+      send(frame: ClientFrame) {
+        if (frame.type === "subscribe_host_status") {
+          queueMicrotask(() =>
+            emit({
+              type: "host_status",
+              subId: frame.subId,
+              pressure: { level: "ok", since: "2026-12-04T00:00:00.000Z", reasons: [] },
+              disk: { level: "ok", availableBytes: 100_000_000_000, totalBytes: 500_000_000_000 },
+              admission: { running: 0, waiting: 0, maxRuns: null },
+              remoteSettings: true,
+              keepAwakeWhileAgentsWork: true,
+            } as unknown as HostFrame),
+          );
+          return;
+        }
+        if (frame.type === "subscribe_fleet") {
+          queueMicrotask(() => emit({ type: "fleet", subId: frame.subId, snapshot: fleet }));
+          return;
+        }
+        if (frame.type === "subscribe_settings") {
+          queueMicrotask(() =>
+            emit({
+              type: "settings",
+              subId: frame.subId,
+              settings: { ...DEFAULT_HOST_SETTINGS, mcpServers: {} },
+              externalMcpInjectionEnabled: true,
+            }),
+          );
+          return;
+        }
+        if (frame.type === "upsert_mcp_server") {
+          const reqId = frame.reqId;
+          upsertControl.resolve = () => {
+            emit({
+              type: "command_result",
+              reqId,
+              ok: true,
+              value: {
+                mcpServer: {
+                  transport: "stdio",
+                  command: "npx",
+                  args: ["local-only-server"],
+                  env: {},
+                  enabled: true,
+                },
+              },
+            });
+          };
+        }
+      },
+    };
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
+    const probeRef: { current: HostSkillsMcpState | null } = { current: null };
+    const scopeControl: { set: (next: string | null) => void } = { set: () => {} };
+
+    function Probe() {
+      probeRef.current = useHostSkillsMcpSettings();
+      return null;
+    }
+
+    function Harness() {
+      const [selected, setSelected] = useState<string | null>(macA.nodeId);
+      scopeControl.set = setSelected;
+      return createElement(
+        HostProvider,
+        {
+          value: {
+            client,
+            now: () => new Date("2026-12-04T00:00:00.000Z"),
+            send: (frame: ClientFrame) => transport.send(frame),
+            transport,
+            rawTransport: transport,
+          },
+        },
+        createElement(
+          SettingsScopeProvider,
+          {
+            pathname: SETTINGS_INTEGRATIONS_PATH,
+            selectedMachineId: selected,
+            onSelectMachine: setSelected,
+            children: createElement(Probe),
+          },
+        ),
+      );
+    }
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(createElement(Harness));
+        await flushMicrotasks();
+      });
+
+      const pending = probeRef.current?.upsertMcpServer("local-srv", {
+        transport: "stdio",
+        command: "npx",
+        args: ["local-only-server"],
+        env: {},
+        enabled: true,
+      });
+      await act(async () => {
+        await flushMicrotasks();
+      });
+      expect(upsertControl.resolve).not.toBeNull();
+
+      await act(async () => {
+        scopeControl.set(macB.nodeId);
+        await flushMicrotasks();
+      });
+
+      await act(async () => {
+        upsertControl.resolve?.();
+        await pending;
+        await flushMicrotasks();
+      });
+
+      expect(probeRef.current?.isRemoteScope).toBe(true);
+      expect(Object.keys(probeRef.current?.settings.mcpServers ?? {})).toEqual([]);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+      client.close();
     }
   });
 });

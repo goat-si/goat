@@ -2,6 +2,8 @@ import type {
   RuntimeMode,
   SlackAuthMode,
   SlackBotBinding,
+  SlackChannelOp,
+  SlackChannelResult,
   SlackChannelScope,
   SlackConnectionConfig,
   SlackConnectionStatus,
@@ -14,6 +16,8 @@ export type {
   RuntimeMode,
   SlackAuthMode,
   SlackBotBinding,
+  SlackChannelOp,
+  SlackChannelResult,
   SlackChannelScope,
   SlackConnectionConfig,
   SlackConnectionStatus,
@@ -222,6 +226,8 @@ export function formatSlackDeliveryError(error: SlackDeliveryError | null | unde
     case "timeout":
     case "network":
       return "A reply may not have reached Slack because the connection dropped.";
+    case "ambiguous":
+      return "A reply may not have reached Slack. GOAT did not send it again, so it is never posted twice.";
     default:
       return `Last reply to ${ch} failed (${error.code}).`;
   }
