@@ -4155,6 +4155,40 @@
     },
     {
       "additionalProperties": false,
+      "description": "Switch a remote machine on or off. Supported when its status includes `enabled`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "set_machine_enabled",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "machine",
+        "enabled"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Subscribe to the entire live fleet snapshot, on subscribe and on change.",
       "properties": {
         "subId": {

@@ -2369,6 +2369,17 @@ export const client_frame__set_cards_open = {
   "type": "set_cards_open"
 } satisfies ClientFrame;
 
+export const client_frame__set_machine_enabled = {
+  "clientRequestId": "enable-1",
+  "enabled": false,
+  "machine": {
+    "name": "Mac",
+    "nodeId": "remote"
+  },
+  "reqId": "r",
+  "type": "set_machine_enabled"
+} satisfies ClientFrame;
+
 export const client_frame__set_machine_interest = {
   "clientRequestId": "interest-1",
   "level": "visible",

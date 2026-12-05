@@ -140,8 +140,7 @@ impl PeerDialer for PenPeerDialer {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .as_ref()
-            .and_then(|links| links.resolve_peer(node_id))
-            .is_some_and(|peer| peer.target.node_id == node_id)
+            .is_some_and(|links| links.is_authorized_bound_peer(node_id))
     }
     fn resolve_ui_device(&self, device_id: &str) -> Option<String> {
         self.pen_links

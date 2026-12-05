@@ -14157,6 +14157,7 @@ mod tests {
                     name: name.into(),
                 },
                 state: goat2_contracts::MachineState::Online,
+                enabled: None,
                 path: Some(goat2_contracts::MachinePath::Direct),
                 direct_route: None,
                 last_seen_at: Some("2026-12-01T12:00:00Z".into()),

@@ -2870,6 +2870,7 @@ async fn handle_merge_back_inner(
             // Pen 2 remote machine open/interest may dial a remote peer: never under the command lock.
             | Command::OpenMachine { .. }
             | Command::SetMachineInterest { .. }
+            | Command::SetMachineEnabled { .. }
             | Command::StartThread { machine: Some(_), .. }
         );
     let (guard, answered) = if alongside {
@@ -4289,6 +4290,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::LocateThread { .. }
         | Command::GetMachineNewThreadOptions { .. }
         | Command::SetMachineInterest { .. }
+        | Command::SetMachineEnabled { .. }
         | Command::StartThread { .. } => 1,
         Command::AnswerPhonePairing { .. }
         | Command::BrowseDirectory { .. }
@@ -5385,6 +5387,38 @@ async fn execute_1(
 ) -> Executed {
     let store = host.inner.store.clone();
     match frame {
+        Command::SetMachineEnabled {
+            machine, enabled, ..
+        } => {
+            if crate::api::WsHost::this_machine(host)
+                .is_some_and(|local| local.node_id == machine.node_id)
+            {
+                return Err(command_error(
+                    Reason::InvalidRequest,
+                    "the local machine cannot be switched off here",
+                )
+                .into());
+            }
+            let links = host.inner.pen_links.lock().expect("pen links").clone();
+            let Some(links) = links else {
+                return Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "remote machines are not available on this host now",
+                ));
+            };
+            match links.set_machine_enabled(&machine.node_id, enabled) {
+                Ok(()) => Ok(CommandValue::default()),
+                Err(crate::pen_links::MachineEnableError::NotFound) => Err(command_error(
+                    Reason::MachineNotFound,
+                    "no authorized remote machine matches that device id",
+                )
+                .into()),
+                Err(crate::pen_links::MachineEnableError::Persist(_)) => Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "the machine setting could not be saved",
+                )),
+            }
+        }
         Command::OpenMachine { machine, .. } => {
             if crate::api::WsHost::this_machine(host)
                 .is_some_and(|local| local.node_id == machine.node_id)

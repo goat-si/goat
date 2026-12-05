@@ -1,0 +1,1 @@
+{"type":"set_machine_enabled","reqId":"r","clientRequestId":"enable-1","machine":{"nodeId":"remote","name":"Mac"},"enabled":false}

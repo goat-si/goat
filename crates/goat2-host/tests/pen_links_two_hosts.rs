@@ -26,6 +26,7 @@ use goat2_host::api::{ErrorCode, HostStatusArgs, HostStatusPlacementArgs, Surfac
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::mcp::host_status;
+use goat2_host::mcp::remote_dispatch::{PeerDialer, PenPeerDialer, RemoteDialError};
 use goat2_host::pen_links::{Bindings, PeerTransport, PenLinks, PenLinksConfig, TransportFuture};
 use goat2_host::remote_links::RemoteLinks;
 use goat2_host::stall::StallRecorder;
@@ -604,6 +605,72 @@ async fn wait_for_fleet_state(host: &Host, device_id: &str, want: MachineState) 
                 )
             })
             .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn set_machine_enabled_over_ui_updates_only_bound_remote() {
+    let fx = setup_two_hosts().await;
+    let dialer = PenPeerDialer::new(fx.local.inner.pen_links.clone());
+    assert!(dialer.is_bound_peer(REMOTE_PEN_NODE));
+    assert!(!dialer.is_bound_peer("unknown-node"));
+    assert!(fx.pen_links.resolve_peer(REMOTE_PEN_NODE).is_some());
+    let mut ws = connect_ui(&fx.local_ws_url).await;
+    let snapshot = WsHost::fleet(&fx.local).unwrap().unwrap();
+    let remote = snapshot
+        .machines
+        .iter()
+        .find(|m| m.status.machine.node_id == REMOTE_DEVICE_ID)
+        .unwrap();
+    assert_eq!(remote.status.enabled, Some(true));
+    let local = snapshot
+        .machines
+        .iter()
+        .find(|m| m.status.machine.node_id == LOCAL_DEVICE_ID)
+        .unwrap();
+    assert_eq!(local.status.enabled, None);
+
+    for (id, node, enabled, expected) in [
+        ("disable", REMOTE_DEVICE_ID, false, true),
+        ("local", LOCAL_DEVICE_ID, false, false),
+        ("unknown", "unknown-device", false, false),
+        ("enable", REMOTE_DEVICE_ID, true, true),
+    ] {
+        send_json(
+            &mut ws,
+            json!({"type":"set_machine_enabled", "reqId":id,
+            "clientRequestId":id, "machine":{"nodeId":node,"name":"Machine"}, "enabled":enabled}),
+        )
+        .await;
+        let result = recv_until(&mut ws, |f| {
+            f["type"] == "command_result" && f["reqId"] == id
+        })
+        .await;
+        assert_eq!(result["ok"], expected, "{result}");
+        if id == "local" {
+            assert_eq!(result["error"]["reason"], "invalid_request", "{result}");
+        } else if id == "unknown" {
+            assert_eq!(result["error"]["reason"], "machine_not_found", "{result}");
+        }
+        let snapshot = WsHost::fleet(&fx.local).unwrap().unwrap();
+        let remote = snapshot
+            .machines
+            .iter()
+            .find(|m| m.status.machine.node_id == REMOTE_DEVICE_ID)
+            .unwrap();
+        assert_eq!(remote.status.enabled, Some(id == "enable"));
+        // Switching off outbound connections must not revoke inbound authority for
+        // a bound, trusted peer reporting work it already received.
+        assert!(dialer.is_bound_peer(REMOTE_PEN_NODE));
+        if id != "enable" {
+            assert!(fx.pen_links.resolve_peer(REMOTE_PEN_NODE).is_none());
+            assert!(matches!(
+                dialer.open_rpc_stream(REMOTE_PEN_NODE).await,
+                Err(RemoteDialError::UnknownPeer(_))
+            ));
+        } else {
+            assert!(fx.pen_links.resolve_peer(REMOTE_PEN_NODE).is_some());
+        }
     }
 }
 
