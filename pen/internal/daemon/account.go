@@ -25,6 +25,7 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/mesh"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
 	"github.com/goat-si/goat/apps/pen/internal/session"
+	"github.com/goat-si/goat/apps/pen/internal/state"
 	"github.com/goat-si/goat/apps/pen/internal/wire"
 )
 
@@ -732,6 +733,18 @@ func (d *Daemon) persistLocalAccountState(st *LocalAccountState) error {
 	return d.st.WriteJSON(accountStateFile, st, 0o600)
 }
 
+// ClearLocalAccount signs a stopped daemon out on disk: it removes the account state and entitlement its next start
+// would load, as AccountLogout does for a running one (goat2-pen logout with no daemon answering).
+func ClearLocalAccount(st *state.Store) error {
+	var errs []error
+	for _, name := range []string{accountStateFile, entitlementTokenFile} {
+		if err := os.Remove(st.Path(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func (d *Daemon) persistEntitlementToken(raw []byte) error {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
@@ -1312,10 +1325,18 @@ func (d *Daemon) AccountLogoutContext(ctx context.Context) (AccountLogoutResult,
 	relayMode := "relay-active"
 	if d.opt.ZeroRelayAnonymous {
 		relayMode = "zero-relay-anonymous"
+		// A node still meant to be reached (reach.go) keeps its uplinks: stopping them here only had the next recheck
+		// dial them again. Decided under relaysMu, like startUplinks.
 		d.relaysMu.Lock()
-		d.stopUplinks("signed-out")
-		d.publishRelaysLocked()
+		keep := d.allowRelayUplinks()
+		if !keep {
+			d.stopUplinks("signed-out")
+			d.publishRelaysLocked()
+		}
 		d.relaysMu.Unlock()
+		if keep && hadEnt {
+			d.redialUplinks() // the kept uplinks dial again without the entitlement
+		}
 	} else if hadEnt {
 		d.redialUplinks()
 	}

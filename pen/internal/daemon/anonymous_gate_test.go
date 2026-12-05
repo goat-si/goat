@@ -1,0 +1,233 @@
+package daemon
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/goat-si/goat/apps/pen/internal/mesh"
+	"github.com/goat-si/goat/apps/pen/internal/relaytest"
+	"github.com/goat-si/goat/apps/pen/internal/state"
+)
+
+// Part 10 anonymous gate (lane goat2_p10_anon_gate, docs/lanes/goat2_p10_anon_gate.md): with the gate on (the default
+// of every shipped start path), a signed-out node nobody is meant to reach makes no relay uplink attempt at start,
+// after a logout, after an unbind or after a restart; a signed-in node keeps its relay; and a member the 2026-12-04
+// rule keeps on the relay (reach.go) is not knocked off it by a logout.
+
+// countingRelay serves rs's relay on a second address and counts the uplink dials (/v1/node/<id>) it receives.
+func countingRelay(t *testing.T, rs *relaytest.Server) (url string, uplinkDials *atomic.Int64) {
+	t.Helper()
+	var n atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/v1/node/") {
+			n.Add(1)
+		}
+		rs.Handler().ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, &n
+}
+
+// gatedOn starts a gated daemon on st (as the host's Pen supervisor does), rechecking every reachEvery.
+func gatedOn(t *testing.T, ctx context.Context, st *state.Store, reachEvery time.Duration) *node {
+	t.Helper()
+	return startDaemonNoWait(t, ctx, Options{Store: st, MDNSDisabled: true, ZeroRelayAnonymous: true, ReachEvery: reachEvery})
+}
+
+// restartGated stops n and starts a gated daemon again on the same state directory.
+func restartGated(t *testing.T, ctx context.Context, n *node) *node {
+	t.Helper()
+	n.d.Stop()
+	<-n.done
+	n.done <- nil // the first node's cleanup waits on done again
+	return gatedOn(t, ctx, n.st, 20*time.Millisecond)
+}
+
+// noNewDials waits for five more reach rechecks on n and fails when the relay saw another uplink dial meanwhile.
+func noNewDials(t *testing.T, n *node, dials *atomic.Int64, when string) {
+	t.Helper()
+	before := dials.Load()
+	waitRechecks(t, n, 5)
+	if got := dials.Load(); got != before {
+		t.Fatalf("%s: %d relay uplink attempt(s), want none", when, got-before)
+	}
+}
+
+func halted(n *node) string {
+	n.d.upMu.Lock()
+	defer n.d.upMu.Unlock()
+	return n.d.halted
+}
+
+func TestASoloAnonymousNodeMakesNoRelayUplinkAttemptAtStartAfterLogoutUnbindOrRestart(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	url, dials := countingRelay(t, rs)
+	st := shortDir(t)
+	id := identity(t, st, url, "solo")
+	if _, err := mesh.Found(st, id, "solo", 1); err != nil {
+		t.Fatal(err)
+	}
+	n := gatedOn(t, ctx, st, 20*time.Millisecond)
+
+	// Start.
+	noNewDials(t, n, dials, "at start")
+	if dials.Load() != 0 || halted(n) != "anonymous" {
+		t.Fatalf("at start: %d dials, halted %q", dials.Load(), halted(n))
+	}
+
+	// A sign-in opens the relay (an account node keeps relay), and a logout closes it with no attempt after.
+	n.d.SetLocalAccountState(&LocalAccountState{AccountID: testSub})
+	if err := rs.WaitOnline(ctx, n.d.NodeID()); err != nil {
+		t.Fatal(err)
+	}
+	var out AccountLogoutResult
+	if err := Call(st, Request{Op: "account.logout"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 10*time.Second, "the uplink stayed online after the logout", func() bool { return !rs.Online(n.d.NodeID()) })
+	noNewDials(t, n, dials, "after logout")
+
+	// A bind (this node's own sign-in) opens the relay, and an unbind closes it with no attempt after.
+	f := loginFake(t)
+	bindTo(t, n, f, f.Key())
+	if err := rs.WaitOnline(ctx, n.d.NodeID()); err != nil {
+		t.Fatal(err)
+	}
+	var r map[string]any
+	if err := Call(st, Request{Op: "account-unbind"}, &r); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 10*time.Second, "the uplink stayed online after the unbind", func() bool { return !rs.Online(n.d.NodeID()) })
+	noNewDials(t, n, dials, "after unbind")
+
+	// Restart.
+	n = restartGated(t, ctx, n)
+	noNewDials(t, n, dials, "after restart")
+	if halted(n) != "anonymous" {
+		t.Fatalf("after restart: halted %q", halted(n))
+	}
+	if n.d.view().Account != nil || len(n.d.view().Members) != 1 {
+		t.Fatal("the restart changed the mesh")
+	}
+}
+
+func TestASignedInNodeKeepsItsRelayAcrossARestartWithTheGateOn(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "acct")
+	if _, err := mesh.Found(st, id, "acct", 1); err != nil {
+		t.Fatal(err)
+	}
+	n := gatedOn(t, ctx, st, 20*time.Millisecond)
+	f := loginFake(t)
+	bindTo(t, n, f, f.Key())
+	if err := rs.WaitOnline(ctx, n.d.NodeID()); err != nil {
+		t.Fatal(err)
+	}
+	n = restartGated(t, ctx, n)
+	if err := rs.WaitOnline(ctx, n.d.NodeID()); err != nil {
+		t.Fatal(err)
+	}
+	waitRechecks(t, n, 3)
+	if !rs.Online(n.d.NodeID()) || halted(n) != "" {
+		t.Fatalf("a signed-in node lost its relay after a restart: halted %q", halted(n))
+	}
+}
+
+// The owner's fleet case (2026-12-04 rule kept by the coordinator's 2026-12-05 decision): an unbound mesh with
+// several members keeps its relay, and a logout on one member must not knock that member off it until a recheck.
+func TestALogoutKeepsTheRelayUplinksOfAMemberThatIsMeantToBeReached(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	a := founder(t, ctx, rs, "a", nil)
+	tok := a.invite(t, time.Minute)
+	url, dials := countingRelay(t, rs)
+	st := shortDir(t)
+	id := identity(t, st, url, "b")
+	s, err := Join(ctx, st, id, tok, "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	b := gatedOn(t, ctx, st, 20*time.Millisecond)
+	if err := rs.WaitOnline(ctx, b.d.NodeID()); err != nil {
+		t.Fatal(err)
+	}
+	meshID, members := b.d.view().MeshID, len(b.d.view().Members)
+	b.d.SetLocalAccountState(&LocalAccountState{AccountID: testSub})
+	waitRechecks(t, b, 2)
+	before := dials.Load()
+	var out AccountLogoutResult
+	if err := Call(st, Request{Op: "account.logout"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	// Without the fix the logout closes the uplink and the next recheck dials it again.
+	waitRechecks(t, b, 5)
+	if got := dials.Load() - before; got != 0 || halted(b) != "" {
+		t.Fatalf("the logout bounced the uplink of a member meant to be reached: %d new dial(s), halted %q", got, halted(b))
+	}
+	if err := rs.WaitOnline(ctx, b.d.NodeID()); err != nil {
+		t.Fatal(err)
+	}
+	if err := dialMember(ctx, rs, a, b); err != nil {
+		t.Fatalf("a could not reach b after b's logout: %v", err)
+	}
+	if b.d.signedIn() {
+		t.Fatal("the logout kept the account")
+	}
+	if v := b.d.view(); v.MeshID != meshID || len(v.Members) != members {
+		t.Fatal("the logout changed the member's mesh")
+	}
+}
+
+// Anonymous -> account: a bind on one member reaches the others over the mesh, nobody pairs again, and a gated member
+// keeps its identity, mesh, members and relay through the bind and a restart.
+func TestABindOnOneMemberReachesAGatedMemberWithoutPairingAgain(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	a := founder(t, ctx, rs, "a", nil)
+	b := gatedJoiner(t, ctx, rs, a.invite(t, time.Minute), "b")
+	if err := rs.WaitOnline(ctx, b.d.NodeID()); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 10*time.Second, "b never announced its version to a", func() bool {
+		a.d.mu.Lock()
+		defer a.d.mu.Unlock()
+		return a.d.versions[noiseText(b.id)] != ""
+	})
+	nodeID, meshID := b.d.NodeID(), b.d.view().MeshID
+	f := loginFake(t)
+	bindTo(t, a, f, f.Key())
+	eventually(t, 10*time.Second, "the binding never reached b", func() bool { return b.d.view().Account != nil })
+	b = restartGated(t, ctx, b)
+	if b.d.NodeID() != nodeID || b.d.view().MeshID != meshID || len(b.d.view().Members) != 2 || b.d.view().Account == nil {
+		t.Fatal("the bind or the restart changed b's identity, mesh, members or binding")
+	}
+	if err := rs.WaitOnline(ctx, b.d.NodeID()); err != nil {
+		t.Fatal(err)
+	}
+	if err := dialMember(ctx, rs, a, b); err != nil {
+		t.Fatalf("a could not reach b after the bind: %v", err)
+	}
+	if _, err := os.Stat(b.st.Path("identity.json")); err != nil {
+		t.Fatal(err)
+	}
+}
