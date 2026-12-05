@@ -410,17 +410,10 @@ fn worker_bot(host: &Host, card: &ThreadCard) -> Option<(BotId, ThreadId)> {
         return None;
     }
     let parent = super::routing::parent_thread_id(host, card)?;
-    // The bot's session thread, or one of the bot's own conversation threads (a Slack
-    // conversation is a `kind: bot` child of the session, slack_runtime/flow.rs): the work's
-    // origin, where its stall is told (GOAT 1 sends it to the task's originAddress,
-    // channelWorkerStall.ts:27-36).
-    let bot = super::registry::bot_of_thread(host, &parent).or_else(|| {
-        let origin = host.store().card(&parent)?;
-        if origin.kind != ThreadKind::Bot {
-            return None;
-        }
-        host.bot(origin.bot_id.as_ref()?)
-    })?;
+    // Only the bot's session thread for now: work a bot starts from one of its conversations
+    // (Slack) does not go through the ledger's admission yet, so it is not watched (open item
+    // after review R2 of lane goat2_p7_host_events S2).
+    let bot = super::registry::bot_of_thread(host, &parent)?;
     bot.archived_at.is_none().then_some((bot.bot_id, parent))
 }
 
@@ -1321,20 +1314,13 @@ fn notify_stall(
 /// `work_stall_wait`: the person waits on the stalled run `run_id` of worker `thread`. Its row
 /// leaves "no progress" and that quiet stretch is not reported again (progress starts a new
 /// one). False when no tracked worker is on that run.
-pub fn stall_wait(
-    host: &Host,
-    thread: &ThreadId,
-    run_id: &RunId,
-    last_activity_at: Option<&str>,
-) -> bool {
+pub fn stall_wait(host: &Host, thread: &ThreadId, run_id: &RunId, last_activity_at: &str) -> bool {
     let found = work_ledger::with(host, |l| {
-        if let Some(at) = last_activity_at {
-            let current = l
-                .entry_for_thread(thread)
-                .map(|e| activity_text(e.last_progress_at_ms));
-            if current.as_deref() != Some(at) {
-                return false;
-            }
+        let current = l
+            .entry_for_thread(thread)
+            .map(|e| activity_text(e.last_progress_at_ms));
+        if current.as_deref() != Some(last_activity_at) {
+            return false;
         }
         l.stall_wait(thread, run_id.as_str())
     });

@@ -2722,6 +2722,7 @@ export const client_frame__vcs_patch = {
 
 export const client_frame__work_stall_wait = {
   "clientRequestId": "c",
+  "lastActivityAt": "2027-01-15T08:00:00.000Z",
   "reqId": "r",
   "runId": "run-1",
   "threadId": "thr-worker",

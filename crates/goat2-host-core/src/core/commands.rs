@@ -6278,12 +6278,7 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             last_activity_at,
             ..
         } => {
-            if crate::bot::watchdog::stall_wait(
-                host,
-                &thread_id,
-                &run_id,
-                last_activity_at.as_deref(),
-            ) {
+            if crate::bot::watchdog::stall_wait(host, &thread_id, &run_id, &last_activity_at) {
                 Ok(CommandValue {
                     thread_id: Some(thread_id),
                     ..Default::default()

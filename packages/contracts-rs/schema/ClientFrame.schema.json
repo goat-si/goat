@@ -5118,11 +5118,8 @@
           "type": "string"
         },
         "lastActivityAt": {
-          "description": "The notice's `stall.lastActivityAt`: when given, a Wait from an older quiet stretch of\nthe same run answers `not_found` instead of quieting a newer stall.",
-          "type": [
-            "string",
-            "null"
-          ]
+          "description": "The notice's `stall.lastActivityAt`: a Wait from an older quiet stretch of the same run\nanswers `not_found` instead of quieting a newer stall.",
+          "type": "string"
         },
         "reqId": {
           "maxLength": 256,
@@ -5145,7 +5142,8 @@
         "reqId",
         "clientRequestId",
         "threadId",
-        "runId"
+        "runId",
+        "lastActivityAt"
       ],
       "type": "object"
     },
