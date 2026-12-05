@@ -21,10 +21,10 @@ import { cn } from "~/lib/utils";
 const platformName = (platform: DevicePlatform) => (platform === "ios" ? "iOS" : "Android");
 
 export const deviceHubDescription = msg(
-  "Enable this Mac to open local iOS Simulators directly inside the right panel.",
+  "Enable device support for simulators, emulators, and connected physical devices.",
 );
 export const agentDeviceDescription = msg(
-  "Allow new agent sessions to inspect and control local iOS Simulators, with required tools set up automatically.",
+  "Allow new agent sessions to inspect and control supported devices.",
 );
 
 export const incompleteListings = (
@@ -125,7 +125,7 @@ export function platformSetupStatus(state: DeviceServiceState, platform: DeviceP
       message:
         platform === "ios"
           ? "Xcode is installed, but no iOS Simulator is available. Install a runtime in Xcode Settings → Components."
-          : "Android support is not enabled in Stage 1.",
+          : "No Android emulators or connected devices were found.",
     };
   }
   return {
@@ -171,10 +171,10 @@ export function DeviceSetup(props: {
     <>
       <WizardHeader
         title="Set up devices"
-        description="Review local iOS Simulator support before opening simulators on this Mac."
+        description="Review platform support before opening a simulator, emulator, or physical device."
       >
         <WizardSteps
-          steps={["Device hub", "iOS Simulator", "Agent access"]}
+          steps={["Device hub", "Platforms", "Agent access"]}
           currentStep={step}
           onStepChange={setStep}
           isStepDisabled={(requested) => busy || pending !== null || requested > step}
@@ -209,7 +209,7 @@ export function DeviceSetup(props: {
 
         {step === 1 || (step === 0 && enabled && localPlatformsUnavailable) ? (
           <section className={cn("space-y-3 text-sm", step === 0 && "mt-4")}>
-            <h3 className="font-medium">Check iOS Simulator support</h3>
+            <h3 className="font-medium">Check platform support</h3>
             <DevicePlatformSetup
               state={props.state}
               checking={pending === "check"}
@@ -321,6 +321,7 @@ function DevicePlatformSetup(props: {
   return (
     <div className="space-y-3">
       <PlatformStatus platform="iOS" status={platformSetupStatus(props.state, "ios")} />
+      <PlatformStatus platform="Android" status={platformSetupStatus(props.state, "android")} />
       <DeviceHostDiagnostics hosts={props.state.hosts} hostStatuses={props.state.hostStatuses} />
       <Button size="compact" variant="outline" disabled={props.disabled} onClick={props.onCheck}>
         {props.checking ? <Spinner size="xs" /> : null}

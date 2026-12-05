@@ -2,6 +2,7 @@
 // Stage 1 focuses on Local Mac iOS Simulators, adds a safe 2-step Erase simulator action
 // (never creating simulators), and keeps devices docked (GOAT 2 has no mini player).
 import { DeviceHostUpdates } from "./DeviceHostUpdates";
+import { AuthSettingsWriteScope } from "@goat/contracts";
 import type {
   DevicePlatform,
   DeviceServiceState,
@@ -41,10 +42,12 @@ import {
   deviceHostProbeAtom,
   NO_DEVICE_PROBE_ATOM,
   readProjectAgentAccess,
+  readDevicePhysicalMeta,
   useDeviceState,
   useThreadDeviceProjectId,
 } from "~/state/device";
 import { formatEnvironmentQueryError } from "~/state/query";
+import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { DeviceLoadingView } from "./DeviceLoadingView";
 import { DEVICE_MODEL_SOURCES_URL } from "./deviceModels";
@@ -52,10 +55,11 @@ import { DeviceOwnership } from "./DeviceOwnership";
 import { DeviceSetup, deviceHubReadiness, incompleteListings } from "./DeviceSetup";
 import { DeviceWorkspace } from "./DeviceWorkspace";
 import { PreviewPanelShell, type PreviewPanelMode } from "../preview/PreviewPanelShell";
+import { DeviceRuntimeAuthCard } from "../../seam/goat2/device/DeviceAuthModal";
 
 const platformLabel = (platform: DevicePlatform, devices: readonly DeviceSummary[]) =>
   platform === "ios"
-    ? "iOS Simulators"
+    ? devices.some((device) => device.physical) ? "iOS & iPadOS Devices" : "iOS & iPadOS Simulators"
     : devices.some((device) => device.physical)
       ? "Android Devices"
       : "Android Emulators";
@@ -78,6 +82,14 @@ export function DevicePanel(props: {
   const close = useAtomCommand(deviceEnvironment.close);
   const shutdown = useAtomCommand(deviceEnvironment.shutdown, { reportFailure: false });
   const erase = useAtomCommand(deviceEnvironment.erase, { reportFailure: false });
+  const disconnect = useAtomCommand(deviceEnvironment.adbDisconnect, { reportFailure: false });
+  const controlMode = useAtomCommand(deviceEnvironment.physicalControlMode, { reportFailure: false });
+  const pause = useAtomCommand(deviceEnvironment.physicalPause, { reportFailure: false });
+  const resume = useAtomCommand(deviceEnvironment.physicalResume, { reportFailure: false });
+  const canConfigure = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const [dismissedAuthKey, setDismissedAuthKey] = useState<string | null>(null);
+  const [runtimeAuthPending, setRuntimeAuthPending] = useState<"resume" | "takeover" | "stop" | null>(null);
+  const [runtimeAuthError, setRuntimeAuthError] = useState<string | null>(null);
   const navigate = useNavigate();
   const [configuringAgentAccess, setConfiguringAgentAccess] = useState(false);
   const threadProjectId = useThreadDeviceProjectId(threadId);
@@ -101,6 +113,16 @@ export function DevicePanel(props: {
   // Power-offs and erases act on the environment, not the thread, so they outlive thread switches.
   const [stopping, setStopping] = useState<ReadonlySet<string>>(() => new Set());
   const [erasing, setErasing] = useState<ReadonlySet<string>>(() => new Set());
+  const [physicalPending, setPhysicalPending] = useState<ReadonlySet<string>>(() => new Set());
+  const runPhysicalAction = async (device: DeviceSummary, action: () => Promise<void>) => {
+    const key = deviceKey(device);
+    setPhysicalPending((current) => new Set(current).add(key));
+    try {
+      await action();
+    } finally {
+      setPhysicalPending((current) => { const next = new Set(current); next.delete(key); return next; });
+    }
+  };
   const [confirmEraseKey, setConfirmEraseKey] = useState<string | null>(null);
   const [stopErrors, setStopErrors] = useState<Readonly<Record<string, string>>>({});
   const stopError = stopErrors[environmentId];
@@ -136,10 +158,29 @@ export function DevicePanel(props: {
         (device) => device.hostId === activeSession.hostId && device.id === activeSession.deviceId,
       )
     : undefined;
+  const matchesThreadWaitAuth = (device: DeviceSummary) => {
+    const auth = readDevicePhysicalMeta(device).waitAuth;
+    return auth !== null && (auth.threadId === undefined || auth.threadId === threadId);
+  };
+  const waitAuthDevice =
+    (activeDevice && matchesThreadWaitAuth(activeDevice) ? activeDevice : undefined) ??
+    state.devices.find(
+      (device) =>
+        sessions.some((session) => session.hostId === device.hostId && session.deviceId === device.id) &&
+        matchesThreadWaitAuth(device),
+    );
+  const waitAuthMeta = waitAuthDevice ? readDevicePhysicalMeta(waitAuthDevice) : null;
+  const waitAuthKey =
+    waitAuthDevice && waitAuthMeta?.waitAuth
+      ? `${deviceKey(waitAuthDevice)}\u0000${waitAuthMeta.waitAuth.threadId ?? threadId}\u0000${waitAuthMeta.waitAuth.reason}`
+      : null;
+  if (dismissedAuthKey !== null && waitAuthKey !== dismissedAuthKey) {
+    setDismissedAuthKey(null);
+  }
 
   const grouped = groupDevices(state);
   const stoppable = state.devices.filter(
-    (device) => device.platform === "ios" && device.booted && !device.physical,
+    (device) => device.booted && !device.physical,
   );
 
   const startOperation = (pending: DeviceSummary | null) => {
@@ -274,7 +315,7 @@ export function DevicePanel(props: {
         threadId,
         hostId: activeSession.hostId,
         deviceId: activeSession.deviceId,
-        shutdown: powerOff,
+        shutdown: powerOff && activeDevice?.physical !== true,
       },
     }).then((result) => {
       if (result._tag === "Failure") settleOperation(formatEnvironmentQueryError(result.cause));
@@ -357,6 +398,47 @@ export function DevicePanel(props: {
             <DeviceNotice tone="error" onDismiss={() => setStopError(undefined)}>
               {stopError}
             </DeviceNotice>
+          ) : null}
+          {waitAuthDevice && waitAuthMeta?.waitAuth && waitAuthKey !== dismissedAuthKey ? (
+            <div className="border-b p-3">
+              <DeviceRuntimeAuthCard
+                deviceName={waitAuthDevice.name}
+                platform={waitAuthDevice.platform}
+                transport={waitAuthMeta.transport}
+                threadLabel={waitAuthMeta.waitAuth.threadId ?? threadId}
+                reason={waitAuthMeta.waitAuth.reason}
+                canOperate={canConfigure}
+                pendingAction={runtimeAuthPending}
+                error={runtimeAuthError}
+                onDismiss={() => setDismissedAuthKey(waitAuthKey)}
+                onResume={async () => {
+                  setRuntimeAuthPending("resume");
+                  setRuntimeAuthError(null);
+                  const result = await resume({ environmentId, input: { udid: waitAuthDevice.id } }).finally(() =>
+                    setRuntimeAuthPending(null),
+                  );
+                  if (result._tag === "Failure") setRuntimeAuthError(formatEnvironmentQueryError(result.cause));
+                }}
+                onTakeOver={async () => {
+                  setRuntimeAuthPending("takeover");
+                  setRuntimeAuthError(null);
+                  const result = await pause({ environmentId, input: { udid: waitAuthDevice.id } }).finally(() =>
+                    setRuntimeAuthPending(null),
+                  );
+                  if (result._tag === "Failure") setRuntimeAuthError(formatEnvironmentQueryError(result.cause));
+                }}
+                onStop={async () => {
+                  setRuntimeAuthPending("stop");
+                  setRuntimeAuthError(null);
+                  const result = await close({
+                    environmentId,
+                    input: { threadId, hostId: waitAuthDevice.hostId, deviceId: waitAuthDevice.id, shutdown: false },
+                  }).finally(() => setRuntimeAuthPending(null));
+                  if (result._tag === "Failure") setRuntimeAuthError(formatEnvironmentQueryError(result.cause));
+                  else closeSurface();
+                }}
+              />
+            </div>
           ) : null}
           {loaded && !activeDevice ? (
             <div className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5 text-xs">
@@ -468,7 +550,7 @@ export function DevicePanel(props: {
                     >
                       {state.hostStatus === "failed"
                         ? (state.hostStatusDetail ?? "The device hub failed to start.")
-                        : "No iOS Simulators were found on this Mac."}
+                        : "No simulators, emulators, or connected physical devices were found."}
                     </p>
                   </>
                 ) : null}
@@ -485,6 +567,7 @@ export function DevicePanel(props: {
                         <DiscoveryList>
                           {group.devices.map((device) => {
                             const key = deviceKey(device);
+                            const meta = readDevicePhysicalMeta(device);
                             const busyRow =
                               isStopping(device) || isErasing(device) || pendingDeviceKey === key;
                             const confirmingErase = confirmEraseKey === key;
@@ -500,6 +583,7 @@ export function DevicePanel(props: {
                                   <span className="truncate text-xs text-muted-foreground">
                                     {`${state.hosts.find((host) => host.id === device.hostId)?.label ?? "This machine"} · ${device.version} · ${device.booted ? "Running" : "Stopped"}`}
                                   </span>
+                                  {device.physical ? <span className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs">Physical{meta.transport ? ` · ${meta.transport === "usb" ? "USB" : "Wi-Fi"}` : ""}</span> : null}
                                   <DeviceOwnership
                                     environmentId={environmentId}
                                     threadId={threadId}
@@ -528,6 +612,60 @@ export function DevicePanel(props: {
                                   </div>
                                 ) : (
                                   <>
+                                    {meta.wirelessAdb ? (
+                                      <Button variant="outline" size="sm" disabled={!canConfigure || busyRow || physicalPending.has(key)} onClick={() => void runPhysicalAction(device, async () => { const result = await disconnect({ environmentId, input: { address: device.id } }); if (result._tag === "Failure") setStopError(formatEnvironmentQueryError(result.cause)); })}>Disconnect</Button>
+                                    ) : null}
+                                    {device.physical && device.platform === "ios" && meta.allowControl !== null ? (
+                                      <Button
+                                        variant="outline"
+                                        size="sm"
+                                        disabled={!canConfigure || busyRow || physicalPending.has(key)}
+                                        onClick={() =>
+                                          void runPhysicalAction(device, async () => {
+                                            const result = await controlMode({
+                                              environmentId,
+                                              input: { udid: device.id, allowControl: !meta.allowControl },
+                                            });
+                                            if (result._tag === "Failure") setStopError(formatEnvironmentQueryError(result.cause));
+                                          })
+                                        }
+                                      >
+                                        {meta.allowControl ? "Control: On" : "Control: Off"}
+                                      </Button>
+                                    ) : null}
+                                    {device.physical && device.platform === "ios" ? (
+                                      meta.paused === null ? (
+                                        <span className="inline-flex items-center rounded-full border px-2 py-0.5 text-xs text-muted-foreground">
+                                          Control state unknown
+                                        </span>
+                                      ) : (
+                                        <Tooltip>
+                                          <TooltipTrigger
+                                            render={
+                                              <Button
+                                                variant="outline"
+                                                size="sm"
+                                                disabled={!canConfigure || busyRow || physicalPending.has(key)}
+                                                onClick={() =>
+                                                  void runPhysicalAction(device, async () => {
+                                                    const result = await (meta.paused ? resume : pause)({
+                                                      environmentId,
+                                                      input: { udid: device.id },
+                                                    });
+                                                    if (result._tag === "Failure") setStopError(formatEnvironmentQueryError(result.cause));
+                                                  })
+                                                }
+                                              />
+                                            }
+                                          >
+                                            {meta.paused ? "Resume" : "Pause"}
+                                          </TooltipTrigger>
+                                          <TooltipPopup>
+                                            Pausing drops queued agent inputs. Only the operator can resume.
+                                          </TooltipPopup>
+                                        </Tooltip>
+                                      )
+                                    ) : null}
                                     {!device.physical ? (
                                       <Tooltip>
                                         <TooltipTrigger
@@ -683,7 +821,7 @@ function DeviceDiscoveryWarning(props: {
 
 function groupDevices(state: DeviceServiceState) {
   const groups: Array<{ platform: DevicePlatform; devices: DeviceSummary[] }> = [];
-  for (const platform of ["ios"] as const) {
+  for (const platform of ["ios", "android"] as const) {
     const devices = state.devices
       .filter((device) => device.platform === platform)
       .toSorted((a, b) => Number(b.booted) - Number(a.booted) || a.name.localeCompare(b.name));

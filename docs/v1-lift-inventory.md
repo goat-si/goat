@@ -206,7 +206,7 @@ Lifted files: 1398. Bridges: 229. Externals: 50.
 | apps/web/src/state/responseSubagents.ts | TimelineAssistantRows.tsx |
 | apps/web/src/state/review.ts | DiffPanel.tsx, useReviewFilePatches.ts |
 | apps/web/src/state/server.ts | AcpRegistrySearchStep.tsx, AddProviderInstanceDialog.tsx, BranchToolbarEnvModeSelector.tsx, BranchToolbarEnvironmentSelector.tsx, BrowserDocumentFrame.tsx, CommandPalette.tsx, CommandPaletteThreadItems.tsx, DiffPanel.tsx, DiskPressureNotificationCoordinator.tsx, DiskUsageSettings.tsx, DraftHeroHeadline.tsx, FileBrowserPanel.tsx, FilePreviewPanel.tsx, FileShortcutsHelp.tsx, FileViewMenu.tsx, HistoryNavigationButtons.tsx, KeybindingsSettings.tsx, ModelPickerContent.tsx, MultipleAccountsNote.tsx, ProjectScriptsControl.tsx, ProviderAuthenticationSection.tsx, ProviderInstallRow.tsx, ProviderModelPicker.tsx, ProviderSettingsPanel.tsx, ProviderSetupSection.tsx, ProviderStatusBanner.tsx, ProviderWizardAuthenticationStep.tsx, ThreadDetailsPanel.tsx, ThreadTerminalDrawer.tsx, ThreadWorkspaceBanner.tsx, TimelineUserMessageRow.tsx, UsageLimits.tsx, WorktreeCleanupNotice.tsx, WorktreeCleanupPreviewPanel.tsx, useProviderWorkspaceSnapshotRefresh.ts, useThreadWorkspaceStatus.ts |
-| apps/web/src/state/session.ts | AcpRegistrySearchStep.tsx, AddProviderInstanceDialog.tsx, BranchToolbarBranchSelector.tsx, ChatMarkdown.tsx, CommandPalette.tsx, DeviceSetup.tsx, FilePreviewPanel.tsx, KeybindingsSettings.tsx, MediaActions.tsx, OpenInPicker.tsx, ProposedPlanCard.tsx, ProviderModelPicker.tsx, ProviderSettingsPanel.tsx, SidebarThreadRow.tsx, ThreadTerminalDrawer.tsx, UsageLimits.tsx, attachmentUploadQueue.ts, projectScriptEditor.tsx, settingsLayout.tsx, terminalSessions.ts, use-orchestration-command.ts, useFileSaveCoordinator.ts, useTerminalLinkValidation.ts |
+| apps/web/src/state/session.ts | AcpRegistrySearchStep.tsx, AddProviderInstanceDialog.tsx, BranchToolbarBranchSelector.tsx, ChatMarkdown.tsx, CommandPalette.tsx, DevicePanel.tsx, DeviceSetup.tsx, FilePreviewPanel.tsx, KeybindingsSettings.tsx, MediaActions.tsx, OpenInPicker.tsx, ProposedPlanCard.tsx, ProviderModelPicker.tsx, ProviderSettingsPanel.tsx, SidebarThreadRow.tsx, ThreadTerminalDrawer.tsx, UsageLimits.tsx, attachmentUploadQueue.ts, projectScriptEditor.tsx, settingsLayout.tsx, terminalSessions.ts, use-orchestration-command.ts, useFileSaveCoordinator.ts, useTerminalLinkValidation.ts |
 | apps/web/src/state/shell.ts | ChatMarkdown.tsx, OpenInPicker.tsx |
 | apps/web/src/state/sourceControl.ts | CommandPalette.tsx, ProjectCloneToastCoordinator.tsx |
 | apps/web/src/state/terminal.ts | ChatTerminalDrawers.tsx, ThreadTerminalDrawer.tsx, terminalSessions.ts |
@@ -2478,6 +2478,7 @@ Lifted files: 1398. Bridges: 229. Externals: 50.
 | apps/web/src/components/device/DeviceOwnership.tsx | ~/state/entities | BRIDGE | apps/web/src/state/entities.ts |
 | apps/web/src/components/device/DevicePanel.tsx | ./DeviceHostUpdates | LIFT | apps/web/src/components/device/DeviceHostUpdates.tsx |
 | apps/web/src/components/device/DevicePanel.tsx | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| apps/web/src/components/device/DevicePanel.tsx | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | apps/web/src/components/device/DevicePanel.tsx | ~/components/solar | LIFT | apps/web/src/components/solar/index.tsx |
 | apps/web/src/components/device/DevicePanel.tsx | react | EXTERNAL | react |
 | apps/web/src/components/device/DevicePanel.tsx | @effect/atom-react | EXTERNAL | @effect/atom-react |
@@ -2495,6 +2496,7 @@ Lifted files: 1398. Bridges: 229. Externals: 50.
 | apps/web/src/components/device/DevicePanel.tsx | ~/lib/terminalFocus | LIFT | apps/web/src/lib/terminalFocus.ts |
 | apps/web/src/components/device/DevicePanel.tsx | ~/state/device | BRIDGE | apps/web/src/state/device.ts |
 | apps/web/src/components/device/DevicePanel.tsx | ~/state/query | LIFT | apps/web/src/state/query.ts |
+| apps/web/src/components/device/DevicePanel.tsx | ~/state/session | BRIDGE | apps/web/src/state/session.ts |
 | apps/web/src/components/device/DevicePanel.tsx | ~/state/use-atom-command | LIFT | apps/web/src/state/use-atom-command.ts |
 | apps/web/src/components/device/DevicePanel.tsx | ./DeviceLoadingView | LIFT | apps/web/src/components/device/DeviceLoadingView.tsx |
 | apps/web/src/components/device/DevicePanel.tsx | ./deviceModels | LIFT | apps/web/src/components/device/deviceModels.ts |

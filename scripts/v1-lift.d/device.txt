@@ -48,5 +48,5 @@ adapted:apps/web/src/components/device/deviceStreamSession.ts 30eef58ccc3a5e259f
 adapted:apps/web/src/components/device/mountDeviceViewer.ts f33ead54e4c385193fb2a419be98786ec563f31c132371aab54bf10d2a1f641b  # goat2Desktop.onTrackpadScrollEnd bridge + directFrameSink wiring
 adapted:apps/web/src/components/device/deviceModels.ts 7ba26671c94e2b5b52adc13da85e44596b83408c6993f09e41d0cf8e888aa57e  # Stage 1 iPhone 18 Pro / Pro Max .glb only
 adapted:apps/web/src/components/device/DeviceStreamView.tsx 0bbdf4bf5575fbfa27dd6fbf9a06ecaf730d0093b071dff262c3bc155da5f4cb  # 3D default, framed flat bezel, viewer preload, cached pointer rect, useDocumentVisible reclamation
-adapted:apps/web/src/components/device/DeviceSetup.tsx 12a8957e2ebb82d59aef9ac2a3c3e47081eb36c705d1809b94b6d5859dcf9c9f  # Stage 1 Local Mac iOS Simulator setup
-adapted:apps/web/src/components/device/DevicePanel.tsx af2edd801f1348113d831de26fdd6d3ce9a66ee0df84efa0ebc2404d8aba69bd  # mode="embedded" shell, hide Agent access bar when activeDevice streaming, Device settings menu link
+adapted:apps/web/src/components/device/DeviceSetup.tsx fc1052548353d5c95dd3faf4563fbaed1da7892572cbd2c6edd547e610f9662f  # Stage 1 Local Mac iOS Simulator setup
+adapted:apps/web/src/components/device/DevicePanel.tsx d10c81e5d432e4af4806b6a22f6a8df7242c608c5da249032a54ec7484854d57  # mode="embedded" shell, hide Agent access bar when activeDevice streaming, Device settings menu link
