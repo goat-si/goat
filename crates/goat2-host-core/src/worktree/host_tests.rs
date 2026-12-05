@@ -2468,6 +2468,7 @@ mod removal_tests {
             mode: goat2_contracts::InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
