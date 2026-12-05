@@ -976,7 +976,7 @@ async fn a_finished_run_reads_as_waiting_until_its_capture_is_done() {
     write(&fx.repo, "b.txt", "two\n");
     // Another capture holds the folder: the end capture of run-2 stays queued, and after_run does
     // not wait for it.
-    let held = fx.svc.lock_for(&fx.repo).lock_owned().await;
+    let held = fx.svc.lock_for(&fx.repo).await.lock_owned().await;
     let started = std::time::Instant::now();
     fx.svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-2"));
     // Waiting for the held lock would never return; the bound only allows for a loaded machine.
@@ -1008,7 +1008,7 @@ async fn a_baseline_behind_a_busy_folder_gives_up_within_its_budget() {
     let fx = Fixture::new();
     let svc =
         CheckpointService::with_baseline_budget(&fx.data, std::time::Duration::from_millis(300));
-    let held = svc.lock_for(&fx.repo).lock_owned().await;
+    let held = svc.lock_for(&fx.repo).await.lock_owned().await;
     let started = std::time::Instant::now();
     svc.before_run(&fx.thread, fx.cwd(), &RunId::new("run-2"))
         .await;
@@ -1100,7 +1100,7 @@ async fn a_seal_still_running_at_the_next_start_is_cancelled_not_fed_the_next_ru
     write(&fx.repo, "a.txt", "run one\n");
     // The folder is busy, so run-1's seal cannot start before run-2 does; run-2's start gives up on
     // it after a short budget (the held lock makes that wait a timeout every time).
-    let held = svc.lock_for(&fx.repo).lock_owned().await;
+    let held = svc.lock_for(&fx.repo).await.lock_owned().await;
     svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-1"));
     svc.set_baseline_budget(std::time::Duration::from_millis(300));
     svc.before_run(&fx.thread, fx.cwd(), &RunId::new("run-2"))
@@ -1181,7 +1181,7 @@ async fn a_seal_is_settled_before_the_next_start_even_when_baselines_are_skipped
     let fx = Fixture::new();
     let svc =
         CheckpointService::with_baseline_budget(&fx.data, std::time::Duration::from_millis(200));
-    let held = svc.lock_for(&fx.repo).lock_owned().await;
+    let held = svc.lock_for(&fx.repo).await.lock_owned().await;
     // Two baseline timeouts in a row: baselines on this folder are skipped from now on.
     svc.before_run(&fx.thread, fx.cwd(), &RunId::new("t1"))
         .await;
@@ -1555,7 +1555,7 @@ async fn thread_scope_without_the_first_baseline_is_unavailable_never_short() {
     let svc =
         CheckpointService::with_baseline_budget(&fx.data, std::time::Duration::from_millis(200));
     // The first baseline times out (the folder is busy), the end checkpoint succeeds.
-    let held = svc.lock_for(&fx.repo).lock_owned().await;
+    let held = svc.lock_for(&fx.repo).await.lock_owned().await;
     svc.before_run(&fx.thread, fx.cwd(), &RunId::new("run-1"))
         .await;
     drop(held);
@@ -1891,7 +1891,7 @@ async fn after_repeated_baseline_timeouts_a_run_still_starts_from_the_previous_r
     let svc =
         CheckpointService::with_baseline_budget(&fx.data, std::time::Duration::from_millis(200));
     // Two baseline timeouts in a row on this folder (another capture holds it).
-    let held = svc.lock_for(&fx.repo).lock_owned().await;
+    let held = svc.lock_for(&fx.repo).await.lock_owned().await;
     svc.before_run(&fx.thread, fx.cwd(), &RunId::new("t1"))
         .await;
     svc.before_run(&fx.thread, fx.cwd(), &RunId::new("t2"))
@@ -2643,7 +2643,7 @@ async fn live_vcs_diff_coalesces_concurrent_requests_under_folder_lock() {
     write(&fx.repo, "b.txt", "live-concurrent-edit\n");
 
     // Hold the folder lock so the leader waits on lock_for(cwd) while 3 peer callers coalesce.
-    let folder_lock = fx.svc.lock_for(&fx.repo);
+    let folder_lock = fx.svc.lock_for(&fx.repo).await;
     let held_guard = folder_lock.lock().await;
 
     let mut handles = Vec::new();
@@ -2823,7 +2823,7 @@ async fn diff_list_bounds_restore_safety_by_baseline_budget() {
         .set_baseline_budget(std::time::Duration::from_millis(100));
 
     // Hold lock_for(cwd) so restore_safety cannot acquire it within the short budget.
-    let held = fx.svc.lock_for(&fx.repo).lock_owned().await;
+    let held = fx.svc.lock_for(&fx.repo).await.lock_owned().await;
     let started = std::time::Instant::now();
     let list = fx.list(DiffScope::Turn).await;
     assert!(
@@ -3110,7 +3110,7 @@ async fn a_restore_waits_for_an_overlapping_run_start_under_way() {
     let sub = fx.repo.join("sub");
     std::fs::create_dir_all(&sub).unwrap();
     std::fs::create_dir_all(fx.data.join("threads").join("thread-2")).unwrap();
-    let lock = fx.svc.lock_for(&sub);
+    let lock = fx.svc.lock_for(&sub).await;
     let idle = std::sync::Arc::strong_count(&lock);
     let held = lock.clone().lock_owned().await;
     let start = {
@@ -3213,4 +3213,55 @@ async fn reverted_turns_are_marked_by_the_host_and_follow_undo() {
         marked(&list).is_empty(),
         "an unreadable file is no marks, never a failure"
     );
+}
+
+/// P0 2026-12-05 (review r2): a run start in a folder that never answers (a TCC prompt, a stuck
+/// mount) used to canonicalize it on the runtime worker in wait_while_restoring and park it. Now
+/// the probe is bounded and off the worker: the worker keeps serving and the wait returns.
+#[test]
+fn a_run_start_in_a_folder_that_never_answers_never_parks_a_worker() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let stuck = dir.path().join("stuck");
+    std::fs::create_dir_all(&stuck).unwrap();
+    let svc = CheckpointService::new(dir.path().join("data"));
+    let folder = goat2_engine_api::fs_gate::test_hooks::stick(&stuck);
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let asked = std::time::Instant::now();
+    let (wait_svc, wait_folder) = (svc.clone(), stuck.to_string_lossy().into_owned());
+    rt.spawn(async move {
+        wait_svc.wait_while_restoring(&wait_folder).await;
+        let _ = done_tx.send(());
+    });
+    // Wait (bounded) until the probe is parked in the folder, then arm the bounds.
+    assert!(folder.wait_entered(1, Duration::from_secs(10)));
+    let (ping_tx, ping_rx) = std::sync::mpsc::channel();
+    rt.spawn(async move {
+        let _ = ping_tx.send(());
+    });
+    assert!(
+        ping_rx.recv_timeout(Duration::from_secs(3)).is_ok(),
+        "the folder parked the runtime worker"
+    );
+    let bound = goat2_engine_api::fs_gate::PROBE_TIMEOUT + Duration::from_secs(10);
+    done_rx
+        .recv_timeout(bound.saturating_sub(asked.elapsed()))
+        .expect("the run start never got past the restore wait");
+    drop(folder);
+    rt.shutdown_timeout(Duration::from_secs(5));
+}
+
+/// A folder key that is unknown (its folder did not answer) overlaps every folder: a run start
+/// waits for every restore and a restore for every such start (fail closed).
+#[test]
+fn an_unknown_folder_key_overlaps_every_folder() {
+    let (a, b) = (Path::new("/a/repo"), Path::new("/b"));
+    assert!(!super::overlaps_key(Some(a), Some(b)));
+    assert!(super::overlaps_key(Some(a), Some(Path::new("/a"))));
+    assert!(super::overlaps_key(None, Some(a)));
+    assert!(super::overlaps_key(Some(a), None));
 }

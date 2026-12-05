@@ -734,6 +734,8 @@ export declare const V1AgentsDetailsSection: ComponentType<{
 export declare function openThreadFindForId(threadId: string): void;
 export declare const V1ThreadTimeline: ComponentType<{
   readonly onShowTurnDiff?: (() => void) | undefined;
+  /** The provider list of the machine a remote thread runs on (useMachineProviders): drivers for its child rows. */
+  readonly threadMachineProviders?: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null | undefined;
   parentThreadLink?: { readonly threadId: string; readonly title: string } | null;
   forkedFromLink?: { readonly threadId: string; readonly title: string } | null;
   enableFind?: boolean;
@@ -979,6 +981,7 @@ export declare const V1ThreadComposerBannerStack: ComponentType<{
   readonly providers?: ReadonlyArray<Pick<import("@goat2/contracts-rs").ServerProviderEntry, "instanceId" | "driver">> | null | undefined;
   readonly forceStopping?: boolean;
   readonly onForceStop?: () => void;
+  readonly onStopHeldTurn?: () => void;
   readonly stoppingBackgroundWork: boolean;
   readonly currentCheckoutBranch: string | null;
   readonly restoringBranch: boolean;
@@ -1652,6 +1655,13 @@ export declare function openThreadPullRequest(
   summary: import("@goat2/contracts-rs").PullRequestSummary,
 ): void;
 export declare function openThreadPullRequestsList(threadId: string | null): void;
+/** GOAT 1's work-row pull request chips for a bot home task row (lane goat2_pr_presentation_parity S3). */
+export declare const V1BotTaskPullRequestChips: ComponentType<{
+  readonly pullRequests: ReadonlyArray<{ readonly repository: string; readonly number: number; readonly state: string; readonly watching?: boolean | undefined }> | null | undefined;
+}>;
+export declare function botTaskPullRequestsSpokenLabel(
+  pullRequests: ReadonlyArray<{ readonly repository: string; readonly number: number; readonly state: string; readonly watching?: boolean | undefined }> | null | undefined,
+): string | null;
 
 // Computer Use thread status strip, status pills, Esc emergency stop notice/hook, and concise timeline receipts.
 export type CuaLocale = import("../../../i18n/index.ts").WebLocale;

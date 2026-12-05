@@ -1,8 +1,9 @@
 // Composer Dock approval & permission cards for Computer Use (no inline approval cards in chat).
 // After answering, threads display only the single-line ComputerUseApprovalReceipt history row.
 import type { CSSProperties } from "react";
+import { webT } from "../../../../i18n/index.ts";
 import {
-  getCuaCopy,
+  useCuaCopy,
   type ComputerUseApprovalCategory,
   type ComputerUseReceiptDecision,
   type CuaLocale,
@@ -120,9 +121,9 @@ export function ComputerUseApprovalDock({
   onDecision,
   locale,
 }: ComputerUseApprovalDockProps) {
-  const copy = getCuaCopy(locale);
+  const copy = useCuaCopy(locale);
   const botName = request.botName.trim().length > 0 ? request.botName.trim() : "GOAT";
-  const target = request.target.trim().length > 0 ? request.target.trim() : "Desktop";
+  const target = request.target.trim().length > 0 ? request.target.trim() : webT("cua.target.desktop", undefined, copy.locale);
   const isDisabled = disabled || responding;
   const showAlwaysAllow =
     request.allowAlways !== undefined
@@ -301,9 +302,9 @@ export function ComputerUseApprovalReceipt({
   locale,
   className,
 }: ComputerUseApprovalReceiptProps) {
-  const copy = getCuaCopy(locale);
+  const copy = useCuaCopy(locale);
   const resolvedBot = botName.trim().length > 0 ? botName.trim() : "GOAT";
-  const resolvedTarget = target.trim().length > 0 ? target.trim() : "Desktop";
+  const resolvedTarget = target.trim().length > 0 ? target.trim() : webT("cua.target.desktop", undefined, copy.locale);
   const approved = decision === "allowed_once" || decision === "always_allowed";
 
   return (
@@ -388,7 +389,7 @@ export function ComputerUsePermissionDock({
   onCheckAgain,
   locale,
 }: ComputerUsePermissionDockProps) {
-  const copy = getCuaCopy(locale);
+  const copy = useCuaCopy(locale);
   const isDisabled = disabled || responding;
   const unreachable = request.helperUnreachable === true;
 
@@ -534,7 +535,7 @@ export function ComputerUseResumeDock({
   onKeepPaused,
   locale,
 }: ComputerUseResumeDockProps) {
-  const copy = getCuaCopy(locale);
+  const copy = useCuaCopy(locale);
   const isDisabled = disabled || responding;
   const detailText =
     request.detail && request.detail.trim().length > 0

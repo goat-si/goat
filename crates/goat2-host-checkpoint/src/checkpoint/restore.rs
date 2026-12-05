@@ -453,13 +453,41 @@ pub fn validate_restore_directory(
     Ok(())
 }
 
+/// `create_dir_all(cwd)` off the runtime workers and bounded (fs_gate): a folder that stops
+/// answering mid-restore fails the restore instead of parking a worker.
+async fn ensure_folder(cwd: &Path) -> Result<(), RestoreCheckpointError> {
+    let probe_cwd = cwd.to_path_buf();
+    goat2_engine_api::fs_gate::probe(cwd, move || std::fs::create_dir_all(&probe_cwd))
+        .await
+        .map_err(|err| RestoreCheckpointError::Unsupported(err.to_string()))??;
+    Ok(())
+}
+
+/// [validate_restore_directory] off the runtime workers and bounded (fs_gate): a folder that does
+/// not answer refuses the restore (fail closed) instead of parking a worker.
+pub async fn validate_restore_directory_bounded(
+    cwd: &Path,
+    expected_root: &Path,
+) -> Result<(), RestoreCheckpointError> {
+    let (probe_cwd, probe_root) = (cwd.to_path_buf(), expected_root.to_path_buf());
+    goat2_engine_api::fs_gate::probe(cwd, move || {
+        validate_restore_directory(&probe_cwd, &probe_root)
+    })
+    .await
+    .unwrap_or_else(|err| {
+        Err(RestoreCheckpointError::Unsupported(format!(
+            "{err} Rewinding the conversation still works; only files are not restored."
+        )))
+    })
+}
+
 /// Restores `cwd` to the exact tree of `commit_oid` (v1 `GitVcsDriver.ts:1519-1580`).
 pub async fn restore_worktree_to_commit(
     cwd: &Path,
     expected_root: &Path,
     commit_oid: &str,
 ) -> Result<(), RestoreCheckpointError> {
-    validate_restore_directory(cwd, expected_root)?;
+    validate_restore_directory_bounded(cwd, expected_root).await?;
 
     let tracked = Git::new(
         cwd,
@@ -481,7 +509,7 @@ pub async fn restore_worktree_to_commit(
         restore_checkpoint_files(cwd, commit_oid).await?;
     }
 
-    std::fs::create_dir_all(cwd)?;
+    ensure_folder(cwd).await?;
 
     let mut clean_args = long_paths();
     clean_args.extend([
@@ -497,10 +525,16 @@ pub async fn restore_worktree_to_commit(
         let is_empty_dot_warning = cleaned.code == 1
             && stderr_trimmed.starts_with("warning: failed to remove ./: ")
             && !stderr_trimmed.contains('\n');
-        let emptied_workspace = is_empty_dot_warning
-            && std::fs::read_dir(cwd)
-                .map(|mut entries| entries.next().is_none())
-                .unwrap_or(false);
+        let emptied_workspace = is_empty_dot_warning && {
+            let probe_cwd = cwd.to_path_buf();
+            goat2_engine_api::fs_gate::probe(cwd, move || {
+                std::fs::read_dir(&probe_cwd)
+                    .map(|mut entries| entries.next().is_none())
+                    .unwrap_or(false)
+            })
+            .await
+            .unwrap_or(false)
+        };
         if !emptied_workspace {
             return Err(RestoreCheckpointError::Git(GitError::Exit {
                 command: "clean".into(),
@@ -515,7 +549,7 @@ pub async fn restore_worktree_to_commit(
     }
 
     // On Windows (and empty-dir clean) `./` may have been removed; ensure it exists before reset.
-    std::fs::create_dir_all(cwd)?;
+    ensure_folder(cwd).await?;
     let mut reset_args = long_paths();
     reset_args.extend([
         "reset".to_owned(),

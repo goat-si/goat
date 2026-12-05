@@ -203,10 +203,10 @@ function GeneralDisplaySection({ host }: { readonly host: HostGeneralSettingsSta
       <SettingsRow
         id="keep-awake-while-agents-work"
         title={gt("Keep awake while agents work")}
-        description={gt("Prevent idle sleep during active runs on this machine. Closing a laptop lid can still put it to sleep.")}
+        description={webT("settings.general.keepAwake.description")}
         status={
           !host.isRemoteScope && keepAwakeSupported === false
-            ? gt("This machine can't keep itself awake.")
+            ? webT("settings.general.keepAwake.unsupported")
             : host.errors.keepAwakeWhileAgentsWork ??
               (host.status === "unavailable" ? host.unavailableReason ?? undefined : undefined)
         }
@@ -1206,29 +1206,34 @@ function SourceControlWritingRows({ host }: { readonly host: HostGeneralSettings
   const style = host.settings.sourceControlWritingStyle ?? "repo_conventions";
   const instructions = host.settings.sourceControlCustomInstructions ?? "";
   const templates = host.settings.followChangeRequestTemplates ?? true;
-  const labels = { repo_conventions: "Repository conventions", conventional_commits: "Conventional Commits", custom: "Custom instructions" } as const;
+  const webT = useWebT();
+  const labels = {
+    repo_conventions: webT("settings.general.sourceControl.style.repoConventions"),
+    conventional_commits: webT("settings.general.sourceControl.style.conventionalCommits"),
+    custom: webT("settings.general.sourceControl.style.custom"),
+  };
   const descriptions = {
-    repo_conventions: "Commit messages and pull request titles and descriptions match each project's history.",
-    conventional_commits: "Conventional Commit prefixes, with short pull request titles and descriptions.",
-    custom: "Your instructions shape commit messages and pull request titles and descriptions.",
-  } as const;
+    repo_conventions: webT("settings.general.sourceControl.description.repoConventions"),
+    conventional_commits: webT("settings.general.sourceControl.description.conventionalCommits"),
+    custom: webT("settings.general.sourceControl.description.custom"),
+  };
   const disabled = host.status !== "live";
   return <>
-    <SettingsRow id="source-control-writing-style" title="Commit and pull request writing" description={descriptions[style]} status={host.errors.sourceControlWritingStyle ? <span role="alert">{host.errors.sourceControlWritingStyle}</span> : null} control={
+    <SettingsRow id="source-control-writing-style" title={webT("settings.general.sourceControl.title")} description={descriptions[style]} status={host.errors.sourceControlWritingStyle ? <span role="alert">{host.errors.sourceControlWritingStyle}</span> : null} control={
       <Select value={style} disabled={disabled || host.saving.sourceControlWritingStyle === true} onValueChange={(value) => {
         if (value === "repo_conventions" || value === "conventional_commits" || value === "custom") void host.save("sourceControlWritingStyle", { sourceControlWritingStyle: value });
       }}>
-        <SelectTrigger aria-label="Commit and pull request writing"><SelectValue>{labels[style]}</SelectValue></SelectTrigger>
+        <SelectTrigger aria-label={webT("settings.general.sourceControl.title")}><SelectValue>{labels[style]}</SelectValue></SelectTrigger>
         <SelectPopup align="end" alignItemWithTrigger={false}>
           {Object.entries(labels).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
         </SelectPopup>
       </Select>
     } />
-    {style === "custom" ? <div className="mt-3 max-w-2xl pb-3.5"><Textarea key={instructions} defaultValue={instructions} disabled={disabled || host.saving.sourceControlCustomInstructions === true} aria-label="Custom commit and pull request instructions" rows={4} placeholder="Keep commit subjects under 60 characters. Keep pull request descriptions short and plain." onBlur={(event) => {
+    {style === "custom" ? <div className="mt-3 max-w-2xl pb-3.5"><Textarea key={instructions} defaultValue={instructions} disabled={disabled || host.saving.sourceControlCustomInstructions === true} aria-label={webT("settings.general.sourceControl.customAria")} rows={4} placeholder={webT("settings.general.sourceControl.customPlaceholder")} onBlur={(event) => {
       const next = event.currentTarget.value.trim();
       if (next !== instructions) void host.save("sourceControlCustomInstructions", { sourceControlCustomInstructions: next });
     }} />{host.errors.sourceControlCustomInstructions ? <span role="alert">{host.errors.sourceControlCustomInstructions}</span> : null}</div> : null}
-    <SettingsRow id="follow-change-request-templates" title="Follow pull request templates" description="Use the repository's pull request template when it has one." status={host.errors.followChangeRequestTemplates ? <span role="alert">{host.errors.followChangeRequestTemplates}</span> : null} control={<Switch aria-label="Follow pull request templates" checked={templates} disabled={disabled || host.saving.followChangeRequestTemplates === true} onCheckedChange={(checked) => void host.save("followChangeRequestTemplates", { followChangeRequestTemplates: Boolean(checked) })} />} />
+    <SettingsRow id="follow-change-request-templates" title={webT("settings.general.sourceControl.templatesTitle")} description={webT("settings.general.sourceControl.templatesDescription")} status={host.errors.followChangeRequestTemplates ? <span role="alert">{host.errors.followChangeRequestTemplates}</span> : null} control={<Switch aria-label={webT("settings.general.sourceControl.templatesTitle")} checked={templates} disabled={disabled || host.saving.followChangeRequestTemplates === true} onCheckedChange={(checked) => void host.save("followChangeRequestTemplates", { followChangeRequestTemplates: Boolean(checked) })} />} />
   </>;
 }
 

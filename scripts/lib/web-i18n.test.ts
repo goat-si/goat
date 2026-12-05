@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as NodePath from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkWebI18n, compareCatalog, referencedKeys, runtimeLocales } from "./web-i18n.ts";
+import { checkWebI18n, compareCatalog, referencedKeys, runtimeLocales, untranslatableGtStrings } from "./web-i18n.ts";
 
 const repoRoot = NodePath.resolve(NodePath.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -39,6 +39,9 @@ test("runtime locales and referenced keys are read from source", () => {
   // v1's own runtime (src/v1/i18n) and the seam's V1I18n are other catalogs.
   assert.deepEqual(referencedKeys("apps/web/src/v1/seam/goat2/X.tsx", 'import { V1I18n } from "./i18n";\nt("nav.inbox");'), []);
   assert.deepEqual(referencedKeys(file, 'const a = webT("nav.inbox");'), []);
+  // Single-quoted imports and keys (apps/web/src/agents/AgentDetail.tsx style) and backtick keys count too.
+  const single = "import { webT } from '../i18n/index.ts';\nconst a = webT('agents.detail.title');\nconst b = t(`nav.inbox`);\nconst c = t(`nav.${x}`);";
+  assert.deepEqual(referencedKeys(file, single), ["agents.detail.title", "nav.inbox"]);
 });
 
 test("the GOAT 2 web catalogs cover GOAT 1's 9 languages with zero missing keys", () => {
@@ -46,4 +49,16 @@ test("the GOAT 2 web catalogs cover GOAT 1's 9 languages with zero missing keys"
   assert.deepEqual(report.locales, ["en", "de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"]);
   assert.ok(report.keyCount > 0);
   assert.deepEqual(report.problems, []);
+});
+
+// GOAT 2 seam text sent to GOAT 1's gt-react that GOAT 1's catalog lacks stays English in every language. The cap only
+// goes down: lower it when you move such text to the GOAT 2 catalog, never raise it.
+const UNTRANSLATABLE_GT_CEILING = 0;
+test("GOAT 2 seam text sent to gt-react without a GOAT 1 translation only shrinks", () => {
+  const found = untranslatableGtStrings(repoRoot);
+  assert.ok(
+    found.length <= UNTRANSLATABLE_GT_CEILING,
+    found.length + " > " + UNTRANSLATABLE_GT_CEILING + "; move the new text to the GOAT 2 catalog (webT):\n" +
+      found.map((entry) => entry.file + ": " + entry.text).join("\n"),
+  );
 });

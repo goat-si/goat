@@ -13,6 +13,7 @@ import {
 import type { FleetMachine, FleetSnapshot, MachineRef, MachineState } from "@goat2/contracts-rs";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { t, useWebLocale, useWebT, type WebLocale } from "../i18n/index.ts";
 import { Chevron, FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 
 export const ALL_ENVIRONMENTS_VALUE = "__all__";
@@ -56,7 +57,7 @@ export interface SettingsScopeMachine {
 export type ResolvedSettingsMachineScope =
   | {
       readonly kind: "all";
-      readonly label: "All environments";
+      readonly label: string;
       readonly machines: readonly SettingsScopeMachine[];
       readonly onlineMachines: readonly SettingsScopeMachine[];
       readonly localMachine: SettingsScopeMachine | null;
@@ -93,14 +94,16 @@ export interface SettingsMachineScopeContextValue {
   readonly selectMachine: (nodeId: string | null) => void;
 }
 
-const DEFAULT_LOCAL_SCOPE: ResolvedSettingsMachineScope = Object.freeze({
-  kind: "environment",
-  label: "This machine",
-  machine: null,
-  isLocal: true,
-  online: true,
-  remoteMachine: null,
-});
+function defaultLocalScope(locale?: WebLocale): ResolvedSettingsMachineScope {
+  return {
+    kind: "environment",
+    label: t("settings.scope.thisMachine", undefined, locale),
+    machine: null,
+    isLocal: true,
+    online: true,
+    remoteMachine: null,
+  };
+}
 
 function toScopeMachine(machine: FleetMachine, localNodeId: string | null): SettingsScopeMachine {
   const ref: MachineRef = machine.status.machine;
@@ -135,12 +138,15 @@ export function resolveSettingsMachineScope(input: {
   readonly machines: readonly SettingsScopeMachine[];
   readonly fleetLoaded: boolean;
   readonly remoteSettingsSupported: boolean | null;
+  /** Language for the labels and messages; the active one when omitted. */
+  readonly locale?: WebLocale;
 }): {
   readonly visible: boolean;
   readonly singleEnvironment: boolean;
   readonly deviceOnly: boolean;
   readonly scope: ResolvedSettingsMachineScope;
 } {
+  const tr = (key: Parameters<typeof t>[0]) => t(key, undefined, input.locale);
   const deviceOnly = SETTINGS_DEVICE_ONLY_PATHS.has(input.pathname);
   const singleEnvironment = SETTINGS_SINGLE_ENVIRONMENT_PATHS.has(input.pathname);
   const localMachine = input.machines.find((machine) => machine.isLocal) ?? null;
@@ -153,7 +159,7 @@ export function resolveSettingsMachineScope(input: {
         online: true,
         remoteMachine: null,
       }
-    : DEFAULT_LOCAL_SCOPE;
+    : defaultLocalScope(input.locale);
 
   // Device-only settings pages always stay hidden and local-only.
   if (deviceOnly) {
@@ -193,9 +199,8 @@ export function resolveSettingsMachineScope(input: {
         deviceOnly,
         scope: {
           kind: "unavailable",
-          label: matched?.name ?? "Unavailable selection",
-          message:
-            "This host runs an older GOAT 2; update it to manage settings on another machine.",
+          label: matched?.name ?? tr("settings.scope.unavailableSelection"),
+          message: tr("settings.scope.olderHost"),
           missingMachineId: trimmedSelection,
         },
       };
@@ -208,7 +213,7 @@ export function resolveSettingsMachineScope(input: {
         deviceOnly,
         scope: {
           kind: "loading",
-          label: matched?.name ?? "Selected environment",
+          label: matched?.name ?? tr("settings.scope.selectedEnvironment"),
           pendingMachineId: trimmedSelection,
         },
       };
@@ -238,7 +243,7 @@ export function resolveSettingsMachineScope(input: {
         deviceOnly,
         scope: {
           kind: "loading",
-          label: "Selected environment",
+          label: tr("settings.scope.selectedEnvironment"),
           pendingMachineId: trimmedSelection,
         },
       };
@@ -250,8 +255,8 @@ export function resolveSettingsMachineScope(input: {
       deviceOnly,
       scope: {
         kind: "unavailable",
-        label: "Unavailable selection",
-        message: "This environment is no longer available.",
+        label: tr("settings.scope.unavailableSelection"),
+        message: tr("settings.scope.noLongerAvailable"),
         missingMachineId: trimmedSelection,
       },
     };
@@ -276,7 +281,9 @@ export function resolveSettingsMachineScope(input: {
       deviceOnly,
       scope: {
         kind: "loading",
-        label: singleEnvironment ? "Loading environment" : "All environments",
+        label: singleEnvironment
+          ? tr("settings.scope.loadingEnvironment")
+          : tr("settings.scope.allEnvironments"),
         pendingMachineId: "",
       },
     };
@@ -293,7 +300,7 @@ export function resolveSettingsMachineScope(input: {
         visible: false,
         singleEnvironment,
         deviceOnly,
-        scope: DEFAULT_LOCAL_SCOPE,
+        scope: defaultLocalScope(input.locale),
       };
     }
     return {
@@ -318,7 +325,7 @@ export function resolveSettingsMachineScope(input: {
       deviceOnly,
       scope: {
         kind: "all",
-        label: "All environments",
+        label: tr("settings.scope.allEnvironments"),
         machines: input.machines,
         onlineMachines: input.machines.filter((machine) => machine.online),
         localMachine,
@@ -365,6 +372,7 @@ export function SettingsScopeProvider({
   readonly children: ReactNode;
 }) {
   const client = useOptionalHostClient();
+  const locale = useWebLocale();
   const [remoteSettingsSupported, setRemoteSettingsSupported] = useState<boolean | null>(() =>
     client && typeof client.hasRemoteSettingsCapability === "function" && client.hasRemoteSettingsCapability()
       ? true
@@ -418,6 +426,7 @@ export function SettingsScopeProvider({
     machines,
     fleetLoaded,
     remoteSettingsSupported,
+    locale,
   });
 
   const value: SettingsMachineScopeContextValue = {
@@ -450,6 +459,7 @@ export function SettingsScopeSentence({
   readonly compact?: boolean;
 } = {}) {
   const ctx = useSettingsMachineScope();
+  const webT = useWebT();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
@@ -475,8 +485,12 @@ export function SettingsScopeSentence({
   if (!ctx || !ctx.visible) return null;
 
   const { scope, machines, singleEnvironment, selectMachine } = ctx;
-  const preposition = scope.kind === "all" ? "Applying settings across" : "Applying settings on";
   const triggerLabel = scope.label;
+  // The sentence template holds the machine picker at {machine}, so each language orders the words itself.
+  const sentence = webT(scope.kind === "all" ? "settings.scope.applyingAcross" : "settings.scope.applyingOn");
+  const machineAt = sentence.indexOf("{machine}");
+  const beforePicker = (machineAt >= 0 ? sentence.slice(0, machineAt) : sentence).trim();
+  const afterPicker = machineAt >= 0 ? sentence.slice(machineAt + "{machine}".length).trim() : "";
   const isSelectedOffline = scope.kind === "environment" && !scope.online;
 
   return (
@@ -493,12 +507,12 @@ export function SettingsScopeSentence({
         ...text(13, MUTED),
       }}
     >
-      <span>{preposition}</span>
+      {beforePicker ? <span>{beforePicker}</span> : null}
       <button
         type="button"
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label={`Machine scope: ${triggerLabel}`}
+        aria-label={webT("settings.scope.triggerAria", { machine: triggerLabel })}
         data-settings-scope-trigger=""
         onClick={() => setOpen((prev) => !prev)}
         style={{
@@ -516,7 +530,7 @@ export function SettingsScopeSentence({
         <span>{triggerLabel}</span>
         {isSelectedOffline ? (
           <span data-settings-scope-offline="" style={text(11, MUTED)}>
-            Offline
+            {webT("settings.scope.offline")}
           </span>
         ) : null}
         <Chevron open={open} />
@@ -525,7 +539,7 @@ export function SettingsScopeSentence({
       {open ? (
         <div
           role="menu"
-          aria-label="Machine scope"
+          aria-label={webT("settings.scope.menuAria")}
           data-settings-scope-menu=""
           style={{
             backgroundColor: "var(--goat2-surface, #FFFFFF)",
@@ -568,7 +582,7 @@ export function SettingsScopeSentence({
                 ...text(13, INK, scope.kind === "all" ? 500 : undefined),
               }}
             >
-              <span>All environments</span>
+              <span>{webT("settings.scope.allEnvironments")}</span>
             </button>
           ) : null}
           {machines.map((machine) => {
@@ -611,15 +625,17 @@ export function SettingsScopeSentence({
                   {machine.name}
                 </span>
                 {!machine.online ? (
-                  <span style={{ flexShrink: 0, ...text(11, FAINT) }}>Offline</span>
+                  <span style={{ flexShrink: 0, ...text(11, FAINT) }}>{webT("settings.scope.offline")}</span>
                 ) : machine.isLocal ? (
-                  <span style={{ flexShrink: 0, ...text(11, FAINT) }}>This machine</span>
+                  <span style={{ flexShrink: 0, ...text(11, FAINT) }}>{webT("settings.scope.thisMachine")}</span>
                 ) : null}
               </button>
             );
           })}
         </div>
       ) : null}
+
+      {afterPicker ? <span>{afterPicker}</span> : null}
 
       {scope.kind === "unavailable" ? (
         <span role="status" data-settings-scope-unavailable="" style={text(12, MUTED)}>

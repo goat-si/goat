@@ -6,9 +6,11 @@ import { useEffect, useRef, useState } from "react";
 import type { ComputerUseApp, ThreadCard, ThreadId } from "@goat2/contracts-rs";
 import { readComputerUseApps, revokeComputerUseApp } from "../host/computerUseApps.ts";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
+import { useWebT, webT } from "../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 
 const MAX_AUTO_SCAN_THREADS = 12;
+const AUTO_SCAN_COUNT: number = MAX_AUTO_SCAN_THREADS;
 
 interface ThreadAppsEntry {
   readonly threadId: ThreadId;
@@ -54,6 +56,7 @@ export function ComputerUseAllowedAppsCard({
 }: {
   readonly onOpenThread?: (threadId: ThreadId) => void;
 }) {
+  const t = useWebT();
   const client = useClient();
   const cards = useHostSelector((s) => s.state.cards);
   const [capability, setCapability] = useState<boolean | null>(null);
@@ -128,7 +131,7 @@ export function ComputerUseAllowedAppsCard({
         } catch (err: unknown) {
           return {
             ok: false as const,
-            error: err instanceof Error ? err.message : "Could not load approved apps.",
+            error: err instanceof Error ? err.message : webT("settings.computerUse.allowedApps.loadError"),
           };
         }
       }),
@@ -178,7 +181,7 @@ export function ComputerUseAllowedAppsCard({
       );
     } catch (err: unknown) {
       if (!mountedRef.current || loadSeqRef.current !== startedSeq) return;
-      setRevokeError(err instanceof Error ? err.message : "Could not revoke app access.");
+      setRevokeError(err instanceof Error ? err.message : webT("settings.computerUse.allowedApps.revokeError"));
     } finally {
       inFlightRevokeRef.current.delete(key);
       if (mountedRef.current) {
@@ -190,12 +193,12 @@ export function ComputerUseAllowedAppsCard({
   const overflowCards = sortedCards.slice(MAX_AUTO_SCAN_THREADS);
 
   return (
-    <section aria-label="Allowed apps" data-cua-allowed-apps="" style={cardStyle}>
+    <section aria-label={t("settings.computerUse.allowedApps.title")} data-cua-allowed-apps="" style={cardStyle}>
       <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }}>
         <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
-          <h2 style={{ ...text(15, INK, 600), margin: 0 }}>Allowed apps</h2>
+          <h2 style={{ ...text(15, INK, 600), margin: 0 }}>{t("settings.computerUse.allowedApps.title")}</h2>
           <p style={{ ...text(12, MUTED), margin: 0 }}>
-            Apps granted Always allow in conversations on this host. Revoking takes effect immediately.
+            {t("settings.computerUse.allowedApps.description")}
           </p>
         </div>
         {capability === true ? (
@@ -205,7 +208,7 @@ export function ComputerUseAllowedAppsCard({
             onClick={() => setReloadNonce((n) => n + 1)}
             style={{ ...secondaryButtonStyle, opacity: loading || revokingKey !== null ? 0.6 : 1, flexShrink: 0 }}
           >
-            {loading ? "Refreshing…" : "Refresh"}
+            {loading ? t("settings.computerUse.allowedApps.refreshing") : t("settings.computerUse.allowedApps.refresh")}
           </button>
         ) : null}
       </div>
@@ -213,16 +216,16 @@ export function ComputerUseAllowedAppsCard({
       {capability !== true ? (
         <p style={{ ...text(12, MUTED), margin: 0 }}>
           {capability === false
-            ? "Per-conversation Always-allow app management is not advertised by this host yet."
-            : "Checking host support for Always-allow app grants…"}
+            ? t("settings.computerUse.allowedApps.notAdvertised")
+            : t("settings.computerUse.allowedApps.checkingSupport")}
         </p>
       ) : (
         <>
           {overflowCards.length > 0 ? (
             <label style={{ display: "flex", alignItems: "center", gap: 8, ...text(12, MUTED) }}>
-              <span>Inspect older conversation</span>
+              <span>{t("settings.computerUse.allowedApps.inspectOlder")}</span>
               <select
-                aria-label="Inspect older conversation"
+                aria-label={t("settings.computerUse.allowedApps.inspectOlder")}
                 value={selectedExtraThreadId}
                 onChange={(e) => setSelectedExtraThreadId(e.target.value)}
                 style={{
@@ -235,7 +238,14 @@ export function ComputerUseAllowedAppsCard({
                   ...text(12, INK),
                 }}
               >
-                <option value="">Recent {MAX_AUTO_SCAN_THREADS} conversations</option>
+                <option value="">
+                  {t(
+                    AUTO_SCAN_COUNT === 1
+                      ? "settings.computerUse.allowedApps.recentOne"
+                      : "settings.computerUse.allowedApps.recentOther",
+                    { count: AUTO_SCAN_COUNT },
+                  )}
+                </option>
                 {overflowCards.map((card) => (
                   <option key={card.id} value={card.id}>
                     {threadLabel(card)}
@@ -256,16 +266,16 @@ export function ComputerUseAllowedAppsCard({
                 onClick={() => setReloadNonce((n) => n + 1)}
                 style={{ ...secondaryButtonStyle, opacity: loading || revokingKey !== null ? 0.6 : 1 }}
               >
-                Retry
+                {t("settings.computerUse.allowedApps.retry")}
               </button>
             </div>
           ) : null}
 
           {loading && entries.length === 0 ? (
-            <p style={{ ...text(12, MUTED), margin: 0 }}>Checking approved apps across recent conversations…</p>
+            <p style={{ ...text(12, MUTED), margin: 0 }}>{t("settings.computerUse.allowedApps.checking")}</p>
           ) : entries.length === 0 && !loadError ? (
             <p style={{ ...text(12, MUTED), margin: 0 }}>
-              No apps always allowed in recent conversations. Apps you grant Always allow on an approval card appear here so you can revoke them at any time.
+              {t("settings.computerUse.allowedApps.empty")}
             </p>
           ) : entries.length > 0 ? (
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -298,12 +308,12 @@ export function ComputerUseAllowedAppsCard({
                           flexShrink: 0,
                         }}
                       >
-                        Open conversation
+                        {t("settings.computerUse.allowedApps.openConversation")}
                       </button>
                     ) : null}
                   </div>
                   <ul
-                    aria-label={`Approved apps for ${displayTitle}`}
+                    aria-label={t("settings.computerUse.allowedApps.listAria", { thread: displayTitle })}
                     style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 6 }}
                   >
                     {entry.apps.map(({ app }) => {
@@ -329,12 +339,12 @@ export function ComputerUseAllowedAppsCard({
                           </span>
                           <button
                             type="button"
-                            aria-label={`Revoke ${app} for ${displayTitle}`}
+                            aria-label={t("settings.computerUse.allowedApps.revokeAria", { app, thread: displayTitle })}
                             disabled={isBusy}
                             onClick={() => void handleRevoke(entry.threadId, app)}
                             style={{ ...dangerButtonStyle, opacity: isBusy ? 0.6 : 1, flexShrink: 0 }}
                           >
-                            {isRevokingThis ? "Revoking…" : "Revoke"}
+                            {isRevokingThis ? t("settings.computerUse.allowedApps.revoking") : t("settings.computerUse.allowedApps.revoke")}
                           </button>
                         </li>
                       );

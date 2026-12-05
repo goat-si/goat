@@ -137,7 +137,10 @@ describe("100-machine v1 seam renderer perf defenses", () => {
     vi.useRealTimers();
   });
 
-  it("InboxBridge ignores remote needs_you cards and only calls subscribe_thread for local waiting cards", () => {
+  // Fleet of 100 (docs/lanes/goat2_fleet_scale_100.md W2, 1924bfed795): remote waiting threads are listed in the
+  // inbox (unwatched), never watched; only local waiting cards call subscribe_thread, and remote cards that do not wait
+  // on the person never republish the source.
+  it("InboxBridge lists remote needs_you cards without subscribe_thread and ignores remote churn that is not waiting", () => {
     vi.useFakeTimers();
     const card = (id: string, cardSeq: number, patch: Partial<ThreadCard> = {}): ThreadCard => ({
       ...blankCard(id, "thread", id, `2026-12-01T00:00:${String(cardSeq % 60).padStart(2, "0")}Z`, {
@@ -200,12 +203,26 @@ describe("100-machine v1 seam renderer perf defenses", () => {
       }
       vi.advanceTimersByTime(50);
     });
-    expect(currentGoat2InboxSource()).toBe(before);
+    const listed = currentGoat2InboxSource();
+    expect(listed.waiting).toEqual(["local-wait"]);
+    expect(listed.unwatched).toHaveLength(60);
     expect(
       transport.sent
         .filter((f): f is Extract<ClientFrame, { type: "subscribe_thread" }> => f.type === "subscribe_thread")
         .map((f) => f.threadId),
     ).toEqual(["local-wait"]);
+
+    act(() => {
+      for (let i = 61; i <= 90; i++) {
+        transport.emit({
+          type: "card_changed",
+          subId: sub.subId,
+          card: card(`remote-busy-${i}`, i + 1, { status: "running", machine: { nodeId: `remote-${i}`, name: `Worker ${i}` } }),
+        });
+      }
+      vi.advanceTimersByTime(50);
+    });
+    expect(currentGoat2InboxSource()).toBe(listed);
 
     act(() => { root.unmount(); });
     container.remove();

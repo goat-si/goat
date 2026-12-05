@@ -11,6 +11,7 @@ import { ProviderDetail } from "./ProviderDetail.tsx";
 import { ProvidersMode } from "./ProvidersMode.tsx";
 import { addedProviders } from "./view.ts";
 import type { ServerProviderEntry } from "./wire.ts";
+import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 
 const confirmDialogMock = vi.fn<(message: string, options?: unknown) => Promise<boolean>>();
 
@@ -184,6 +185,27 @@ function mountProvidersMode(options?: {
     getUi: () => currentUi,
   };
 }
+
+describe("ProvidersMode language", () => {
+  it("renders the sidebar, states and detail from the catalog in Korean and back in English", async () => {
+    await loadWebLocale("ko");
+    try {
+      act(() => setWebLocaleForTest("ko"));
+      const { container } = mountProvidersMode();
+      const sidebar = container.querySelector<HTMLElement>('nav[aria-label="프로바이더"]');
+      expect(sidebar).not.toBeNull();
+      expect(container.querySelector("[data-add-provider-row]")?.textContent).toBe("프로바이더 추가");
+      expect(container.querySelector<HTMLInputElement>('input[aria-label="프로바이더 검색"]')).not.toBeNull();
+      expect(container.querySelector("[data-provider-state]")?.textContent).toContain("확인함");
+      expect(container.querySelector('[data-provider-action="check"]')?.textContent).toBe("확인");
+      act(() => setWebLocaleForTest("en"));
+      expect(container.querySelector("[data-add-provider-row]")?.textContent).toBe("Add a provider");
+      expect(container.querySelector('[data-provider-action="check"]')?.textContent).toBe("Check");
+    } finally {
+      act(() => setWebLocaleForTest(null));
+    }
+  });
+});
 
 describe("ProvidersMode UX requirements", () => {
   describe("Requirement 1: + Add a provider directly in-flow underneath the last provider row", () => {

@@ -495,7 +495,7 @@ fn check_preconditions(host: &Host, caller: &Caller) -> Result<RuntimeMode, Surf
             false,
         ));
     }
-    if crate::core::is_plan_mode_card(&card) {
+    if host.card_in_plan_mode(&card) {
         return Err(crate::core::plan_mode_read_only_error(
             "Control-plane write",
         ));

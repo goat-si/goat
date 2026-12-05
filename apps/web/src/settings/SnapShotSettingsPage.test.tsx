@@ -13,6 +13,7 @@ import {
   NON_MAC_SNAPSHOT_UNSUPPORTED_REASON,
   resetSnapShotStoreForTest,
 } from "../desktop/snapShot.ts";
+import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 import { SnapShotSettingsMain } from "./SnapShotSettingsPage.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -140,6 +141,22 @@ afterEach(() => {
 });
 
 describe("SnapShotSettingsMain", () => {
+  it("switches the page to the ko catalog while mounted", async () => {
+    installDesktopBridge(makeState());
+    const host = render(createElement(SnapShotSettingsMain));
+    await flushMicrotasks();
+    expect(host.querySelector("h1")?.textContent).toBe("SnapShots");
+    try {
+      await act(async () => { setWebLocaleForTest("ko"); await loadWebLocale("ko"); });
+      expect(host.querySelector("h1")?.textContent).toBe("스냅샷");
+      expect(host.querySelector("[data-snapshot-status-badge]")?.textContent).toContain("준비됨");
+      expect(host.querySelector("[data-snapshot-shortcut-status]")?.textContent).toContain("등록됨");
+      expect(host.textContent).toContain("테스트 스냅샷 찍기");
+    } finally {
+      await act(async () => { setWebLocaleForTest(null); });
+    }
+  });
+
   it("renders Ready status, permissions, shortcut, and zero native title attributes on macOS", async () => {
     installDesktopBridge(makeState());
     const host = render(createElement(SnapShotSettingsMain));
