@@ -1,0 +1,58 @@
+// Settings › Devices (lane goat2_device_settings_page): GOAT 1's Settings › Integrations › Devices section
+// (IntegrationsSettings.tsx:674-948 @ 916b5ccc1b2) as its own page, so the path the host's refusal names
+// (Settings → Devices → Agent device access) exists. The rows are v1's (seam goat2/device/DeviceSettingsScreen.tsx)
+// inside the v1 boundary. Device config belongs to the host this app is connected to, so the page edits that machine;
+// another machine picked in the scope selector gets a notice until device settings reach other machines.
+import { Suspense, useEffect, useLayoutEffect, useState } from "react";
+import type { Project } from "@goat2/contracts-rs";
+import { DeviceSettingsScreen, setV1Location, V1Boundary, type V1DeviceSettingsTarget } from "@v1/surfaces";
+import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { SETTINGS_DEVICES_PATH, SETTINGS_PROVIDERS_PATH } from "./SettingsMode.tsx";
+import { useSettingsMachineScope, type ResolvedSettingsMachineScope } from "./settingsScope.tsx";
+
+export { SETTINGS_DEVICES_PATH };
+
+/** The machine the page edits for the scope selector's choice (no scope context = this machine). */
+export function deviceSettingsTarget(scope: ResolvedSettingsMachineScope | null): V1DeviceSettingsTarget {
+  if (scope === null) return { kind: "local" };
+  switch (scope.kind) {
+    case "loading":
+      return { kind: "loading" };
+    case "unavailable":
+      return { kind: "unavailable", message: scope.message };
+    case "environment":
+      return scope.isLocal ? { kind: "local" } : { kind: "remote", label: scope.label };
+    case "all":
+      // Not offered on this page (SETTINGS_SINGLE_ENVIRONMENT_PATHS); the connected host is the one it can edit.
+      return { kind: "local" };
+  }
+}
+
+function useProjectTitles(): Readonly<Record<string, string>> {
+  const client = useOptionalHostClient();
+  const [projects, setProjects] = useState<ReadonlyArray<Project>>([]);
+  // oxlint-disable-next-line goat/react-effect-budget -- subscribe to the host's projects feed for override row names
+  useEffect(() => (client ? client.watchProjects((feed) => setProjects(feed.projects)) : undefined), [client]);
+  return Object.fromEntries(projects.map((project) => [project.id, project.title]));
+}
+
+export function DevicesSettingsMain() {
+  const target = deviceSettingsTarget(useSettingsMachineScope()?.scope ?? null);
+  const projectTitles = useProjectTitles();
+  // The lifted settings container reads its path from the router seam (SettingsPageLead, search targets).
+  // oxlint-disable-next-line goat/react-effect-budget -- sync lifted v1 router location for SettingsPageLead and #row targets
+  useLayoutEffect(() => {
+    setV1Location({ pathname: SETTINGS_DEVICES_PATH });
+    return () => setV1Location({ pathname: SETTINGS_PROVIDERS_PATH });
+  }, []);
+  return (
+    <V1Boundary
+      data-settings-page="devices"
+      style={{ backgroundColor: "var(--background)", display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, minWidth: 0, height: "100%" }}
+    >
+      <Suspense fallback={null}>
+        <DeviceSettingsScreen target={target} projectTitles={projectTitles} />
+      </Suspense>
+    </V1Boundary>
+  );
+}

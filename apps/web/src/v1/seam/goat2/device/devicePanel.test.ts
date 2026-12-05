@@ -31,6 +31,7 @@ import {
   useDeviceState,
 } from "../../state/device";
 import { V1DeviceTab } from "./V1DeviceTab";
+import { setGoat2Navigator } from "../../npm/tanstack-react-router";
 
 class FakeEventSource {
   static instances: FakeEventSource[] = [];
@@ -335,6 +336,47 @@ describe("Device HTTP/SSE seam client and V1DeviceTab", () => {
 
     expect(eraseBodies).toEqual([{ hostId: HOST_ID, deviceId: DEVICE_ID }]);
 
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it("links the agent access bar to Settings › Devices", async () => {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith("/api/device-hub/ticket")) {
+        return jsonResponse({ ticket: "tab-ticket", expiresAtMs: Date.now() + 60_000, expiresInSecs: 60 });
+      }
+      return jsonResponse(sampleState({ revision: 2 }));
+    }) as typeof fetch;
+    const navigated: unknown[] = [];
+    setGoat2Navigator((options) => navigated.push(options));
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(
+        createElement(V1DeviceTab, {
+          mode: "inline",
+          threadRef: scopeThreadRef(ENV_ID, THREAD_ID),
+          surface: { id: "device-1", kind: "device" },
+          visible: true,
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const link = await vi.waitFor(() => {
+      const found = [...host.querySelectorAll<HTMLButtonElement>("button")].find(
+        (button) => button.textContent?.trim() === "Device settings",
+      );
+      expect(found).toBeDefined();
+      return found!;
+    });
+    await act(async () => {
+      link.click();
+    });
+    expect(navigated).toEqual([{ to: "/settings/devices" }]);
+    setGoat2Navigator(() => {});
     await act(async () => {
       root.unmount();
     });

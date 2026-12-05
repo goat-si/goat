@@ -5,10 +5,10 @@
 import { useEffect, useRef, useState, type ComponentType, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { scrollToSettingsTarget, setV1Location } from "@v1/surfaces";
 import {
-  ArchiveIcon, BellIcon, BlocksIcon, BotIcon, BrainIcon, CalendarClockIcon, CodeIcon, FolderIcon, GitBranchIcon, HardDriveIcon, InfoIcon, KeyboardIcon, LockIcon, MessageCircleIcon, MessagesSquareIcon, MonitorIcon, PaletteIcon, ServerIcon, Settings2Icon, SnapShotIcon, UserRoundIcon, XIcon,
+  ArchiveIcon, BellIcon, BlocksIcon, BotIcon, BrainIcon, CalendarClockIcon, CodeIcon, FolderIcon, GitBranchIcon, HardDriveIcon, InfoIcon, KeyboardIcon, LockIcon, MessageCircleIcon, MessagesSquareIcon, MonitorIcon, PaletteIcon, ServerIcon, Settings2Icon, SmartphoneIcon, SnapShotIcon, UserRoundIcon, XIcon,
 } from "../v1/components/solar/index.tsx";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
-import { SETTINGS_ABOUT_PATH, SETTINGS_ACCOUNT_PATH, SETTINGS_APPEARANCE_PATH, SETTINGS_ARCHIVED_PATH, SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_DEVELOPER_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROJECTS_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_ROUTINES_PATH, SETTINGS_SECRETS_PATH, SETTINGS_SNAP_SHOT_PATH, SETTINGS_SOURCE_CONTROL_PATH, SETTINGS_STORAGE_PATH, SETTINGS_VOICE_PATH } from "./SettingsMode.tsx";
+import { SETTINGS_ABOUT_PATH, SETTINGS_ACCOUNT_PATH, SETTINGS_APPEARANCE_PATH, SETTINGS_ARCHIVED_PATH, SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_DEVELOPER_PATH, SETTINGS_DEVICES_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROJECTS_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_ROUTINES_PATH, SETTINGS_SECRETS_PATH, SETTINGS_SNAP_SHOT_PATH, SETTINGS_SOURCE_CONTROL_PATH, SETTINGS_STORAGE_PATH, SETTINGS_VOICE_PATH } from "./SettingsMode.tsx";
 import { VoiceMicIcon } from "./VoiceSettingsPage.tsx";
 
 import { SETTINGS_PERMISSIONS_PATH, permissionsAvailable } from "./PermissionsPage.tsx";
@@ -47,6 +47,7 @@ export const SETTINGS_GROUPS: ReadonlyArray<SettingsGroup> = [
     { path: SETTINGS_ACCOUNT_PATH, label: "Account", labelKey: "settings.section.account", icon: UserRoundIcon, live: true },
     { path: SETTINGS_APPEARANCE_PATH, label: "Appearance", labelKey: "settings.section.appearance", icon: PaletteIcon, live: true },
     { path: SETTINGS_COMPUTER_USE_PATH, label: "Computer use", labelKey: "settings.section.computerUse", icon: MonitorIcon, live: true },
+    { path: SETTINGS_DEVICES_PATH, label: "Devices", labelKey: "settings.section.devices", icon: SmartphoneIcon, live: true },
     { path: SETTINGS_PERMISSIONS_PATH, label: "Permissions", labelKey: "settings.section.permissions", icon: Settings2Icon, live: true },
     { path: "/settings/notifications", label: "Notifications", labelKey: "settings.section.notifications", icon: BellIcon, live: true },
     { path: SETTINGS_VOICE_PATH, label: "Voice", labelKey: "settings.section.voice", icon: VoiceMicIcon, live: true },

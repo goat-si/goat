@@ -4,7 +4,7 @@ import { defineConfig } from "@playwright/test";
 const port = Number(process.env.GOAT2_WEB_PORT ?? 5736);
 export default defineConfig({
   testDir: "e2e",
-  testMatch: "device-panel.real.spec.ts",
+  testMatch: /device-(panel|settings)\.real\.spec\.ts/,
   outputDir: "e2e/.results-device-panel",
   workers: 1,
   timeout: 240_000,

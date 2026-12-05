@@ -47,4 +47,4 @@ adapted:apps/web/src/components/device/mountDeviceViewer.ts f4194f83ac73d5790626
 adapted:apps/web/src/components/device/deviceModels.ts 7ba26671c94e2b5b52adc13da85e44596b83408c6993f09e41d0cf8e888aa57e  # Stage 1 iPhone 18 Pro / Pro Max .glb only
 adapted:apps/web/src/components/device/DeviceStreamView.tsx c5a592b7f73faded932592108e95a5e3e4d615a020a9eb4474b5917cda9dfb63  # Stage 1 trims Duo & Android fold UI
 adapted:apps/web/src/components/device/DeviceSetup.tsx 12a8957e2ebb82d59aef9ac2a3c3e47081eb36c705d1809b94b6d5859dcf9c9f  # Stage 1 Local Mac iOS Simulator setup
-adapted:apps/web/src/components/device/DevicePanel.tsx 3dcc5ec7dff62262387e4f087398926418da347a350f2a1aba7a80f2dee10790  # Stage 1 Local Mac iOS Simulator + Erase action, docked panel
+adapted:apps/web/src/components/device/DevicePanel.tsx f39eb3e10ddc414e0105fa2d2c351be54ac60342c4a9d0e78c74c89620de1a10  # Stage 1 Local Mac iOS Simulator + Erase action, docked panel, Device settings link to Settings › Devices

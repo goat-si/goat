@@ -40,6 +40,8 @@ export const SETTINGS_DEVICE_ONLY_PATHS: ReadonlySet<string> = new Set([
 /** Pages that configure exactly one machine at a time (no "All environments" option; v1 _chat.settings.providers.tsx). */
 export const SETTINGS_SINGLE_ENVIRONMENT_PATHS: ReadonlySet<string> = new Set([
   "/settings/providers",
+  // Device settings live in the connected host's <dataDir>/device/config.json, one machine at a time.
+  "/settings/devices",
 ]);
 
 export interface SettingsScopeMachine {
