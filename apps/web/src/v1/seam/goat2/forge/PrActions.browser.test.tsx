@@ -224,7 +224,7 @@ it("keeps the authoritative title while a save is pending", async () => {
   await page.getByRole("button", { name: "Save title" }).click();
   await expect.element(page.getByLabelText("Pull request title")).toHaveValue("Not optimistic");
   await expect.element(page.getByRole("button", { name: "Save title" })).toBeDisabled();
-  expect(document.querySelector("h3")?.textContent).not.toBe("Not optimistic");
+  expect(document.body.textContent).not.toContain("Not optimistic");
   finish?.();
 });
 it("does not offer update methods absent from either permission list", async () => {

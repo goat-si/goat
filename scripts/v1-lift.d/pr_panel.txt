@@ -18,4 +18,5 @@ adapted:apps/web/src/components/pullRequest/pullRequestDetail.logic.ts 45fe6218e
 adapted:apps/web/src/components/pullRequest/PullRequestCodeTab.tsx a77d2444e79131a2dae343cecd1da9146c39c7c5d46075b22d77b479a92c09a6
 pkg:@goat/shared/pullRequestAnchor
 adapted:packages/shared/src/pullRequestAnchor.ts d70cfcfe6e850cc2e1db846bfc7d157463d21cf300abf48a6598f2e11ba046bb
-adapted:apps/web/src/components/pullRequest/PullRequestTitleEditor.tsx d228a1659613d9e2529154a77b4518d9834210afe9342f08bae0564676ff6f40
+adapted:apps/web/src/components/pullRequest/PullRequestTitleEditor.tsx 045366b5f0cbdafc09fc79be9a2a8e6596cdb9fdc2aec968339c31718462ad36
+apps/web/src/components/pullRequest/PullRequestEditButton.tsx
