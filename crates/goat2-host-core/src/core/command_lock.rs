@@ -136,6 +136,7 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::Unsubscribe { .. } => "Unsubscribe",
         crate::api::Command::ReadPage { .. } => "ReadPage",
         crate::api::Command::ResyncItem { .. } => "ResyncItem",
+        crate::api::Command::VcsCommits { .. } => "VcsCommits",
         crate::api::Command::VcsDiff { .. } => "VcsDiff",
         crate::api::Command::VcsPatch { .. } => "VcsPatch",
         crate::api::Command::VcsDiffFileContents { .. } => "VcsDiffFileContents",

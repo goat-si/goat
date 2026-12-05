@@ -4420,6 +4420,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::Unsubscribe { .. }
         | Command::ReadPage { .. }
         | Command::ResyncItem { .. }
+        | Command::VcsCommits { .. }
         | Command::VcsDiff { .. }
         | Command::VcsPatch { .. }
         | Command::VcsDiffFileContents { .. }
