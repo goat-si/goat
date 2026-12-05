@@ -309,7 +309,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const snap = useHostSelector((s) => ({ cardsCaughtUp: cardsSettled(s.state), fromCache: s.fromCache, connection: s.connection }));
   const modeLocale = useWebLocale();
   const selected = useHostSelector((s) => ui.threadId ? s.state.cards[ui.threadId] ?? null : null, Object.is);
-  const threadCards = useHostSelector((s) => s.state.cards, threadScopedCardsEqual(selected));
+  // A true new-thread draft has no thread relationships to resolve; the sidebar subscribes separately.
+  // Keep the full map while an id is pending so remote handoff and selection can resolve as cards arrive.
+  const threadCards = useHostSelector((s) => ui.threadId === null ? EMPTY_CARDS : s.state.cards, threadScopedCardsEqual(selected));
   // The machine of an open remote thread whose card has not arrived (RemoteThreadPending), by value.
   const pendingMachine = useHostSelector((s) => ui.threadId === null ? null : keyMachine(s.state.cards, ui.threadId), (a, b) => a?.nodeId === b?.nodeId && a?.name === b?.name);
   const selectedKey = selected ? threadKey(selected.id, selected.machine) : null;

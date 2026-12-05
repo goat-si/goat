@@ -1715,6 +1715,7 @@ impl Host {
                     new_id("call")
                 )
             }),
+            model_override: None,
         };
         if crate::bot::registry::bot_of_thread(self, &child.id)
             .is_some_and(|b| b.archived_at.is_some())
@@ -4562,6 +4563,7 @@ impl McpHost for Host {
                     attachments: Vec::new(),
                     mode: None,
                     client_request_id: start_key,
+                    model_override: None,
                 };
                 if let Some(lane) = lane.as_mut() {
                     lane.sending();
@@ -4793,6 +4795,7 @@ impl McpHost for Host {
             attachments: Vec::new(),
             mode: None,
             client_request_id: format!("mcp:{}:start", child.id),
+            model_override: None,
         };
         // Never fires for a child made above: bot_of_thread matches a bot's session thread
         // (bot/registry.rs), and a new Worker child is none. Kept as is (coordinator).
@@ -5113,6 +5116,7 @@ impl McpHost for Host {
                 .or(foreign.then_some(goat2_contracts::InputMode::Steer)),
             client_request_id: key
                 .unwrap_or_else(|| format!("mcp:{}:send:{}", caller.thread_id, new_id("call"))),
+            model_override: None,
         };
         // Every sender carries a ceiling the target actor checks under its own lock: a thread its
         // own runtime mode, an outside client its token's (none for a read-only token).
@@ -7723,6 +7727,7 @@ impl McpHost for Host {
             mode: goat2_contracts::InputMode::Steer,
             attachments: Some(args.attachments.into_iter().map(Into::into).collect()),
             workspace_strategy: None,
+            model_override: None,
         };
         let reply = super::commands::handle_merge_back_for(
             self,
@@ -10655,6 +10660,7 @@ mod handoff_tests {
                 stopped_by: None,
                 reason: None,
                 token_usage: None,
+                model_unavailable: None,
             })],
         )
         .unwrap();
@@ -11009,6 +11015,7 @@ mod handoff_tests {
                 stopped_by: None,
                 reason: None,
                 token_usage: None,
+                model_unavailable: None,
             })],
         )
         .unwrap();
@@ -13169,6 +13176,7 @@ mod mcp3b_contract_tests {
                     reason: None,
                     stopped_by: None,
                     token_usage: None,
+                    model_unavailable: None,
                 }),
             ],
         )
@@ -13585,6 +13593,7 @@ mod mcp3b_contract_tests {
             mode: goat2_contracts::InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -13608,6 +13617,7 @@ mod mcp3b_contract_tests {
             mode: goat2_contracts::InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -14490,6 +14500,7 @@ mod mcp3b_contract_tests {
                     attachments: Vec::new(),
                     mode: None,
                     client_request_id: "race-send-1".into(),
+                    model_override: None,
                 },
                 ceiling.clone(),
                 in_tx,
@@ -14650,6 +14661,7 @@ mod mcp3b_contract_tests {
                             attachments: Vec::new(),
                             mode: None,
                             client_request_id: req,
+                            model_override: None,
                         },
                         tx,
                     ),
