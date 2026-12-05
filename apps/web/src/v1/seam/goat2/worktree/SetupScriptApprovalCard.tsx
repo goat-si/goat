@@ -1,3 +1,4 @@
+import { HostErrorText } from "../../../../i18n/HostErrorText";
 // Fail-closed, keyboard-accessible approval card for worktree setup-script SHA-256 digest approval.
 // Clearly distinguishes first-time approval from digest mismatch, uses 100% EN/KO webT() keys, and avoids one-sided accent bars.
 import { useState, type CSSProperties } from "react";
@@ -372,7 +373,7 @@ export function SetupScriptApprovalCard(props: SetupScriptApprovalCardProps) {
               width: 6,
             }}
           />
-          <span>{error}</span>
+          <span><HostErrorText message={error} /></span>
         </div>
       ) : null}
 

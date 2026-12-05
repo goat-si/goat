@@ -1,8 +1,9 @@
 //! Appearance, theme sanitization, client appearance persistence, and keybindings contracts.
 //!
 //! Persisted under `<dataDir>/settings/client.json` ([ClientAppearanceSettingsFile]) and
-//! `<dataDir>/settings/keybindings.json` ([KeybindingsFile]), and served to agents via
-//! `appearance.theme_read`, `appearance.theme_set`, and `machine.color_set`.
+//! `<dataDir>/keybindings.json` ([KeybindingsFile]). Appearance is served to agents via
+//! `appearance.theme_read`, `appearance.theme_set`, and `machine.color_set`; keybindings to the
+//! local UI only (`keybindings_get` / `keybindings_save`, Settings > Shortcuts).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -14,8 +15,17 @@ use ts_rs::TS;
 /// File schema version written to `<dataDir>/settings/client.json`.
 pub const APPEARANCE_CLIENT_SETTINGS_VERSION: u32 = 1;
 
-/// File schema version written to `<dataDir>/settings/keybindings.json`.
+/// File schema version written to `<dataDir>/keybindings.json`.
 pub const APPEARANCE_KEYBINDINGS_VERSION: u32 = 1;
+
+/// Most custom keybinding rules one machine keeps (GOAT 1 `MAX_KEYBINDINGS_COUNT`,
+/// `packages/contracts/src/keybindings.ts:8` @ 916b5ccc1b2).
+pub const MAX_KEYBINDINGS: usize = 256;
+/// Longest `key` or `command` of a keybinding rule, in UTF-16 code units as GOAT 1's schema counts
+/// (`MAX_KEYBINDING_VALUE_LENGTH`, `keybindings.ts:4` @ 916b5ccc1b2).
+pub const MAX_KEYBINDING_VALUE_LENGTH: usize = 64;
+/// Longest `when` condition of a keybinding rule (`MAX_KEYBINDING_WHEN_LENGTH`, `keybindings.ts:5`).
+pub const MAX_KEYBINDING_WHEN_LENGTH: usize = 256;
 
 /// Maximum byte length allowed for custom theme CSS.
 pub const THEME_CSS_MAX_BYTES: usize = 20_000;
@@ -198,7 +208,10 @@ impl Default for ClientAppearanceSettingsFile {
     }
 }
 
-/// One custom keyboard shortcut entry in `<dataDir>/settings/keybindings.json`.
+/// One custom keyboard shortcut entry in `<dataDir>/keybindings.json` (GOAT 1 `KeybindingRule`:
+/// `key` like `mod+shift+k`, a command id, an optional `when` condition). The UI owns the grammar
+/// of `key` and `when`; the host keeps rules in order and checks only the bounds
+/// ([keybindings_bounds_error]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct KeybindingEntry {
@@ -209,7 +222,34 @@ pub struct KeybindingEntry {
     pub when: Option<String>,
 }
 
-/// Versioned envelope for `<dataDir>/settings/keybindings.json`.
+/// Why `rules` cannot be saved (GOAT 1's bounds: at most [MAX_KEYBINDINGS] rules, a non-blank
+/// `key` and `command` of at most [MAX_KEYBINDING_VALUE_LENGTH], a non-blank `when` of at most
+/// [MAX_KEYBINDING_WHEN_LENGTH] when present), or None when it can. The message names no value.
+pub fn keybindings_bounds_error(rules: &[KeybindingEntry]) -> Option<String> {
+    if rules.len() > MAX_KEYBINDINGS {
+        return Some(format!("at most {MAX_KEYBINDINGS} keybindings"));
+    }
+    let units = |s: &str| s.encode_utf16().count();
+    for (index, rule) in rules.iter().enumerate() {
+        for (name, value) in [("key", &rule.key), ("command", &rule.command)] {
+            if value.trim().is_empty() || units(value) > MAX_KEYBINDING_VALUE_LENGTH {
+                return Some(format!(
+                    "keybinding {index}: {name} must be 1 to {MAX_KEYBINDING_VALUE_LENGTH} characters"
+                ));
+            }
+        }
+        if let Some(when) = &rule.when
+            && (when.trim().is_empty() || units(when) > MAX_KEYBINDING_WHEN_LENGTH)
+        {
+            return Some(format!(
+                "keybinding {index}: when must be 1 to {MAX_KEYBINDING_WHEN_LENGTH} characters"
+            ));
+        }
+    }
+    None
+}
+
+/// Versioned envelope for `<dataDir>/keybindings.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct KeybindingsFile {

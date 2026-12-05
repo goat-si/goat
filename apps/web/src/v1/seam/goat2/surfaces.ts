@@ -10,7 +10,7 @@ import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts/settings";
 import type * as Api from "./surfaces.types.ts";
 export { addComposerFolders, notifyFileAttachmentsUnavailable } from "./composer/folderDrop.ts";
 import { ProviderInstanceId } from "@goat/contracts";
-import { resolveProviderSlashCommandsForCwd } from "../../packages/client-runtime/src/providerSkills.ts";
+import { resolveProviderSkillsForCwd, resolveProviderSlashCommandsForCwd } from "../../packages/client-runtime/src/providerSkills.ts";
 import { useProviderWorkspaceSnapshotRefresh } from "../../components/chat/useProviderWorkspaceSnapshotRefresh.ts";
 import { GOAT2_ENVIRONMENT_ID } from "./environment.ts";
 import { tryToServerProvider } from "./providerPort.ts";
@@ -57,6 +57,7 @@ import {
   isDefaultKeybindingCommand as isDefaultKeybindingCommandFn,
   resolveCommandForKeyboardEvent as resolveKeybindingCommandFn,
 } from "./keybindingsStore";
+import { connectKeybindingsHost as connectKeybindingsHostFn } from "./keybindingsHostSync";
 import { setTheme as setThemeFn, useTheme as useThemeFn } from "../hooks/useTheme";
 import {
   connectAppearanceHost as connectAppearanceHostFn,
@@ -219,7 +220,7 @@ export const useV1ProviderCommands: typeof Api.useV1ProviderCommands = (entry, c
   const { refresh } = useProviderWorkspaceSnapshotRefresh({ environmentId: GOAT2_ENVIRONMENT_ID,
     gitCwd: cwd, instanceId: entry ? ProviderInstanceId.make(entry.instanceId) : undefined });
   const decoded = entry ? tryToServerProvider(entry) : null;
-  return { commands: decoded ? resolveProviderSlashCommandsForCwd(decoded, cwd) : [], refresh };
+  return { commands: decoded ? resolveProviderSlashCommandsForCwd(decoded, cwd) : [], skills: decoded ? resolveProviderSkillsForCwd(decoded, cwd) : [], refresh };
 };
 export const V1BotFace: typeof Api.V1BotFace = BotFaceForCards;
 export const V1BotFaceAt: typeof Api.V1BotFaceAt = BotFaceDrawing;
@@ -299,6 +300,7 @@ export const onOpenCommandPalette: typeof Api.onOpenCommandPalette = (listener) 
   });
 export const initializeAppearance: typeof Api.initializeAppearance = initializeAppearanceFn;
 export const connectAppearanceHost: typeof Api.connectAppearanceHost = connectAppearanceHostFn;
+export const connectKeybindingsHost: typeof Api.connectKeybindingsHost = connectKeybindingsHostFn;
 export const V1I18n: typeof Api.V1I18n = I18n;
 export const DEFAULT_GENERAL_CLIENT_SETTINGS: typeof Api.DEFAULT_GENERAL_CLIENT_SETTINGS = { ...GENERAL_CLIENT_DEFAULTS, projectsSidebarEnabled: DEFAULT_CLIENT_SETTINGS.projectsSidebarEnabled };
 export const useGeneralClientSettings: typeof Api.useGeneralClientSettings = () => {

@@ -74,9 +74,46 @@ function visible(text: string): boolean {
   return ENGLISH_WORD.test(text);
 }
 
+/** Resolve a rendered identifier through its nearest lexical binding; never cross a shadowing parameter or let. */
+function constantInitializer(identifier: ts.Identifier): ts.Expression | undefined {
+  const name = identifier.text;
+  const binds = (binding: ts.BindingName): boolean => ts.isIdentifier(binding)
+    ? binding.text === name
+    : binding.elements.some((element) => !ts.isOmittedExpression(element) && binds(element.name));
+  for (let scope: ts.Node | undefined = identifier.parent; scope; scope = scope.parent) {
+    if (ts.isFunctionLike(scope) && scope.parameters.some((parameter) => binds(parameter.name))) return undefined;
+    if (ts.isCatchClause(scope) && scope.variableDeclaration && binds(scope.variableDeclaration.name)) return undefined;
+    if ((ts.isForStatement(scope) || ts.isForInStatement(scope) || ts.isForOfStatement(scope)) && scope.initializer && ts.isVariableDeclarationList(scope.initializer)) {
+      for (const declaration of scope.initializer.declarations) {
+        if (!binds(declaration.name)) continue;
+        const init = declaration.initializer;
+        return (scope.initializer.flags & ts.NodeFlags.Const) && ts.isIdentifier(declaration.name) && init &&
+          (ts.isStringLiteral(init) || ts.isNoSubstitutionTemplateLiteral(init) || ts.isTemplateExpression(init)) ? init : undefined;
+      }
+    }
+    if (!ts.isSourceFile(scope) && !ts.isBlock(scope)) continue;
+    for (const statement of scope.statements) {
+      if (ts.isVariableStatement(statement)) {
+        for (const declaration of statement.declarationList.declarations) {
+          if (!binds(declaration.name)) continue;
+          if (!(statement.declarationList.flags & ts.NodeFlags.Const) || !ts.isIdentifier(declaration.name)) return undefined;
+          const init = declaration.initializer;
+          return init && (ts.isStringLiteral(init) || ts.isNoSubstitutionTemplateLiteral(init) || ts.isTemplateExpression(init)) ? init : undefined;
+        }
+      } else if ((ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) && statement.name?.text === name) {
+        return undefined;
+      }
+    }
+  }
+  return undefined;
+}
+
 /** String literals an expression renders as text (both branches of ?:, both sides of ?? and ||, template text). */
 function renderedLiterals(node: ts.Expression, out: string[]): void {
-  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+  if (ts.isIdentifier(node)) {
+    const initializer = constantInitializer(node);
+    if (initializer) renderedLiterals(initializer, out);
+  } else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
     out.push(node.text);
   } else if (ts.isTemplateExpression(node)) {
     out.push(node.head.text + node.templateSpans.map((span) => "{}" + span.literal.text).join(""));
@@ -121,7 +158,7 @@ export function findHardcodedUiText(file: string, source: string): HardcodedUiTe
     }
   };
   const visit = (node: ts.Node, insideT: boolean): void => {
-    if (ts.isJsxElement(node) && tagName(node) === "T") insideT = true;
+    if (ts.isJsxElement(node) && ["T", "style", "script"].includes(tagName(node))) insideT = true;
     if (ts.isJsxText(node) && !insideT) add(node, "text", node.text);
     if (ts.isJsxAttribute(node) && node.initializer && VISIBLE_ATTRIBUTES.has(node.name.getText(sf))) {
       const init = node.initializer;
@@ -193,6 +230,33 @@ export const HARDCODED_UI_KEEP: readonly KeepEntry[] = [
   { file: "apps/web/src/v1/seam/goat2/SkillsMcpSettingsScreen.tsx", text: "$goat:&lt;folder-name&gt;", reason: "Example skill invocation syntax." },
   { file: "apps/web/src/v1/seam/goat2/fleet/FleetGraphCard.tsx", text: "Esc", reason: "Keyboard key name." },
   { file: "apps/web/src/settings/machines/MachineControls.tsx", text: "GOAT {}", reason: "Product name with its version." },
+  { file: "apps/web/src/v1/seam/goat2/composer/ComposerTriggerMenu.tsx", text: "/skill:", reason: "Command syntax is entered verbatim." },
+  { file: "apps/web/src/v1/seam/goat2/composer/composerChipNodes.tsx", text: "model:{}/{}", reason: "Model reference syntax and identifiers are entered verbatim." },
+  { file: "apps/web/src/v1/seam/goat2/ThreadSidebarTopBar.tsx", text: "GOAT", reason: "product wordmark beside the logo; GOAT 1 draws the same wordmark untranslated" },
+  { file: "packages/provider-icons/src/ProviderChip.tsx", text: "Working", reason: "ProviderChip/AvatarWithChip have no importer outside packages/provider-icons; no GOAT 2 surface renders them" },
+  { file: "packages/provider-icons/src/ProviderChip.tsx", text: "Needs you", reason: "ProviderChip/AvatarWithChip have no importer outside packages/provider-icons; no GOAT 2 surface renders them" },
+  { file: "apps/web/src/v1/seam/fixture/V1Fixture.tsx", text: "Run", reason: "v1 fixture scene for the seam's lift checks (main.tsx fixture mode), not a product surface" },
+  { file: "apps/web/src/v1/seam/fixture/V1Fixture.tsx", text: "Ran 3 commands", reason: "v1 fixture scene for the seam's lift checks (main.tsx fixture mode), not a product surface" },
+  { file: "apps/web/src/v1/seam/fixture/V1Fixture.tsx", text: "hover", reason: "v1 fixture scene for the seam's lift checks (main.tsx fixture mode), not a product surface" },
+  { file: "apps/web/src/v1/seam/fixture/V1Fixture.tsx", text: "Tooltip text", reason: "v1 fixture scene for the seam's lift checks (main.tsx fixture mode), not a product surface" },
+  { file: "apps/web/src/v1/seam/fixture/V1Fixture.tsx", text: "open", reason: "v1 fixture scene for the seam's lift checks (main.tsx fixture mode), not a product surface" },
+  { file: "apps/web/src/v1/seam/fixture/V1Fixture.tsx", text: "Popover text", reason: "v1 fixture scene for the seam's lift checks (main.tsx fixture mode), not a product surface" },
+  { file: "apps/web/src/v1/seam/fixture/V1Fixture.tsx", text: "Heading", reason: "v1 fixture scene for the seam's lift checks (main.tsx fixture mode), not a product surface" },
+  { file: "packages/bot-face/src/FaceGallery.tsx", text: "GOAT · BOT FACES", reason: "design gallery shown only by the 2D0-1 design scene (App.tsx scene), not a product surface" },
+  { file: "packages/bot-face/src/FaceGallery.tsx", text: "One face engine for every bot.", reason: "design gallery shown only by the 2D0-1 design scene (App.tsx scene), not a product surface" },
+  { file: "packages/bot-face/src/FaceGallery.tsx", text: "The GOAT bot draws GOAT 1's head. Every other bot draws its own shape in its color, with the same eyes, states and timings. Only the eyes move.", reason: "design gallery shown only by the 2D0-1 design scene (App.tsx scene), not a product surface" },
+  { file: "packages/bot-face/src/FaceGallery.tsx", text: "Shapes", reason: "design gallery shown only by the 2D0-1 design scene (App.tsx scene), not a product surface" },
+  { file: "packages/bot-face/src/FaceGallery.tsx", text: "A member bot's body is the only thing that changes shape; the eyes sit where the shape puts them.", reason: "design gallery shown only by the 2D0-1 design scene (App.tsx scene), not a product surface" },
+  { file: "packages/bot-face/src/FaceGallery.tsx", text: "Colors", reason: "design gallery shown only by the 2D0-1 design scene (App.tsx scene), not a product surface" },
+  { file: "packages/bot-face/src/FaceGallery.tsx", text: "Zinc is the default. Red is not offered: blue means “needs you”.", reason: "design gallery shown only by the 2D0-1 design scene (App.tsx scene), not a product surface" },
+  { file: "packages/bot-face/src/FaceGallery.tsx", text: "States", reason: "design gallery shown only by the 2D0-1 design scene (App.tsx scene), not a product surface" },
+  { file: "packages/bot-face/src/FaceGallery.tsx", text: "GOAT 1's states, the same for every bot: reading sweeps the eyes, working blinks and glances, the rest hold still. A waiting face carries the blue dot.", reason: "design gallery shown only by the 2D0-1 design scene (App.tsx scene), not a product surface" },
+  { file: "packages/bot-face/src/FaceGallery.tsx", text: "Sizes", reason: "design gallery shown only by the 2D0-1 design scene (App.tsx scene), not a product surface" },
+  { file: "packages/bot-face/src/FaceGallery.tsx", text: "Reads from 64px down to 16px.", reason: "design gallery shown only by the 2D0-1 design scene (App.tsx scene), not a product surface" },
+  { file: "apps/web/src/v1/seam/components/RightPanelTab.tsx", text: "iOS", reason: "iOS is an operating system product name." },
+  { file: "apps/web/src/v1/seam/components/RightPanelTab.tsx", text: "Android", reason: "Android is an operating system product name." },
+  { file: "apps/web/src/v1/seam/components/search/ProjectContentSearchDialog.tsx", text: "Aa", reason: "Example letters illustrate case-sensitive search." },
+  { file: "apps/web/src/v1/seam/components/search/ProjectContentSearchDialog.tsx", text: "ab", reason: "Example letters illustrate whole-word search." },
 ];
 
 function walk(dir: string, repoRoot: string, out: string[]): void {

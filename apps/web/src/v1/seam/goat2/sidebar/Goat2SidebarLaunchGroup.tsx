@@ -7,7 +7,6 @@
 import { memo, type ReactNode } from "react";
 import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
 import {
-  launchGroupSummaryText,
   summarizeLaunchGroup,
   type LaunchChildState,
   type LaunchFoldThread,
@@ -17,6 +16,9 @@ import { ChevronRightIcon } from "../../../components/solar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { cn } from "../../../lib/utils";
 import type { Goat2SidebarCard } from "./cardShell.ts";
+import { useWebT, webT, type WebTranslationKey, type WebTranslationVars } from "../../../../i18n/index.ts";
+
+type Translate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
 export type LaunchDotState = LaunchChildState | "failed";
 
@@ -37,24 +39,33 @@ export const LAUNCH_DOT_RANK: Record<LaunchDotState, number> = {
 };
 
 /** What each dot color means, in the order the legend lists them. */
-const DOT_LEGEND: ReadonlyArray<{ readonly state: LaunchDotState; readonly label: (count: number) => string; readonly color: string }> = [
-  { state: "attention", label: (count) => (count === 1 ? "needs you" : "need you"), color: "amber" },
-  { state: "working", label: () => "running", color: "blue" },
-  { state: "failed", label: () => "failed, not read yet", color: "red" },
-  { state: "finished", label: () => "done", color: "green" },
+const DOT_LEGEND: ReadonlyArray<{ readonly state: LaunchDotState; readonly label: (count: number) => WebTranslationKey; readonly color: WebTranslationKey }> = [
+  { state: "attention", label: (count) => (count === 1 ? "sidebar.launch.dot.needsYouOne" : "sidebar.launch.dot.needsYouOther"), color: "sidebar.launch.color.amber" },
+  { state: "working", label: () => "sidebar.launch.dot.running", color: "sidebar.launch.color.blue" },
+  { state: "failed", label: () => "sidebar.launch.dot.failedUnread", color: "sidebar.launch.color.red" },
+  { state: "finished", label: () => "sidebar.launch.dot.done", color: "sidebar.launch.color.green" },
 ];
 
-function launchDotCounts(states: readonly LaunchDotState[]) {
+function launchDotCounts(states: readonly LaunchDotState[], t: Translate) {
   return DOT_LEGEND.flatMap(({ state, label, color }) => {
     const count = states.filter((candidate) => candidate === state).length;
-    return count > 0 ? [{ state, count, label: label(count), color }] : [];
+    return count > 0 ? [{ state, count, label: t(label(count), { count }), color: t(color) }] : [];
   });
 }
 
 /** "Dots: 1 running (blue) · 2 failed, not read yet (red) · 3 done (green)" over every child of the group. */
-export function launchDotLegend(states: readonly LaunchDotState[]): string {
-  const parts = launchDotCounts(states).map(({ count, label, color }) => `${count} ${label} (${color})`);
-  return parts.length === 0 ? "" : `Dots: ${parts.join(" · ")}`;
+export function launchDotLegend(states: readonly LaunchDotState[], t: Translate = webT): string {
+  const parts = launchDotCounts(states, t).map(({ label, color }) => t("sidebar.launch.legendPart", { label, color }));
+  return parts.length === 0 ? "" : t("sidebar.launch.legend", { parts: parts.join(" · ") });
+}
+
+/** GOAT 1's fold line (launchFold.ts launchGroupSummaryText: "3 threads · 1 running · 1 needs you") in the active language. */
+function launchGroupSummary(summary: ReturnType<typeof summarizeLaunchGroup>, t: Translate): string {
+  return [
+    t(summary.count === 1 ? "sidebar.launch.threadsOne" : "sidebar.launch.threadsOther", { count: summary.count }),
+    summary.running > 0 ? t("sidebar.launch.dot.running", { count: summary.running }) : null,
+    summary.attention > 0 ? t(summary.attention === 1 ? "sidebar.launch.dot.needsYouOne" : "sidebar.launch.dot.needsYouOther", { count: summary.attention }) : null,
+  ].filter((part) => part !== null).join(" · ");
 }
 
 const LINE_CLASS =
@@ -127,11 +138,12 @@ function Goat2SidebarLaunchGroupImpl<T extends LaunchFoldThread>(
 ) {
   const keyOf = props.keyOf ?? defaultKeyOf;
   const baseStates = props.threads.map((thread) => props.stateByKey.get(keyOf(thread)) ?? "finished");
+  const t = useWebT();
   const summary = summarizeLaunchGroup(baseStates);
-  const text = launchGroupSummaryText(summary);
+  const text = launchGroupSummary(summary, t);
   const allDotStates = props.threads.map((thread) => props.dotStateByKey.get(keyOf(thread)) ?? "finished");
   const dotStates = allDotStates.slice(0, MAX_DOTS);
-  const legend = launchDotLegend(allDotStates);
+  const legend = launchDotLegend(allDotStates, t);
   const hidden = props.expanded ? props.threads.length - props.shownChildren.length : 0;
 
   return (
@@ -139,7 +151,7 @@ function Goat2SidebarLaunchGroupImpl<T extends LaunchFoldThread>(
       <button
         type="button"
         aria-expanded={props.expanded}
-        aria-label={legend ? `Launched threads: ${text}. ${legend}` : `Launched threads: ${text}`}
+        aria-label={legend ? t("sidebar.launch.groupAriaWithLegend", { summary: text, legend }) : t("sidebar.launch.groupAria", { summary: text })}
         onClick={() => props.onToggle(props.parentKey)}
         className={cn(LINE_CLASS, "pr-2 pl-3")}
       >
@@ -172,11 +184,11 @@ function Goat2SidebarLaunchGroupImpl<T extends LaunchFoldThread>(
           </TooltipTrigger>
           <TooltipPopup side="right">
             <span className="flex flex-col gap-0.5" data-launch-dot-legend-popup="">
-              {launchDotCounts(allDotStates).map(({ state, count, label }) => (
+              {launchDotCounts(allDotStates, t).map(({ state, label }) => (
                 <span key={state} className="flex items-center gap-1.5">
                   <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", DOT_CLASS[state])} />
                   <span className="tabular-nums">
-                    {count} {label}
+                    {label}
                   </span>
                 </span>
               ))}
@@ -185,7 +197,7 @@ function Goat2SidebarLaunchGroupImpl<T extends LaunchFoldThread>(
         </Tooltip>
       </button>
       {props.expanded ? (
-        <ul role="group" aria-label="Launched threads" className="flex flex-col gap-px pl-3">
+        <ul role="group" aria-label={t("sidebar.launch.listAria")} className="flex flex-col gap-px pl-3">
           {props.shownChildren.map((child) => props.renderRow(child))}
           {hidden > 0 ? (
             <li>
@@ -194,7 +206,7 @@ function Goat2SidebarLaunchGroupImpl<T extends LaunchFoldThread>(
                 onClick={() => props.onShowAll(props.parentKey)}
                 className={cn(LINE_CLASS, "px-3")}
               >
-                +{hidden} more
+                {t("sidebar.launch.more", { count: hidden })}
               </button>
             </li>
           ) : null}

@@ -38,13 +38,23 @@ export function closeWithoutReopenRecord(close: () => void): void {
 }
 
 /** Remembers the Browser tabs a person closed (closeByPerson: the store counted a close action), each with the page it
- * showed; tabs that never loaded a page are not remembered (v1 remembers a snapshot only when it has one). */
-export function rememberClosedBrowserTabs(threadKey: string, tabIds: readonly string[], closeByPerson: boolean): void {
+ * showed; tabs that never loaded a page are not remembered (v1 remembers a snapshot only when it has one). The tab that
+ * was showing comes back first, as rightPanelStore remembers panel tabs (active last): a showing Browser tab is
+ * remembered last, and when the showing tab was another kind, its entry is moved back in front of these. */
+export function rememberClosedBrowserTabs(
+  threadKey: string,
+  tabIds: readonly string[],
+  closeByPerson: boolean,
+  activeSurfaceIdBefore: string | null = null,
+): void {
   if (!closeByPerson || programmaticClose > 0 || tabIds.length === 0) return;
   const threadRef = parseScopedThreadKey(threadKey);
   if (!threadRef) return;
   const browser = readGoat2ThreadBrowser(threadRef);
-  for (const tabId of tabIds) {
+  const showing = (tabId: string) => "browser:" + tabId === activeSurfaceIdBefore;
+  const ordered = [...tabIds.filter((tabId) => !showing(tabId)), ...tabIds.filter(showing)];
+  let remembered = false;
+  for (const tabId of ordered) {
     const tab = browser.tabs[tabId];
     if (!tab) continue;
     const snapshot = goat2PreviewSnapshot(threadRef.threadId, tab, browser.desktopByTabId[tabId] ?? null, browser.viewportByTabId[tabId]);
@@ -54,7 +64,14 @@ export function rememberClosedBrowserTabs(threadKey: string, tabIds: readonly st
       threadRef,
       snapshot: tab.profileId === undefined ? snapshot : { ...snapshot, profileId: tab.profileId },
     });
+    remembered = true;
   }
+  if (!remembered || activeSurfaceIdBefore === null || activeSurfaceIdBefore.startsWith("browser:")) return;
+  const store = useClosedViewStore.getState();
+  const showingEntry = store.entries.find(
+    (entry) => entry.kind === "panel-tab" && entry.surface.id === activeSurfaceIdBefore && entry.threadRef.threadId === threadRef.threadId && entry.threadRef.environmentId === threadRef.environmentId,
+  );
+  if (showingEntry?.kind === "panel-tab") store.remember({ kind: "panel-tab", threadRef: showingEntry.threadRef, surface: showingEntry.surface });
 }
 
 export interface ReopenThreadFacts {

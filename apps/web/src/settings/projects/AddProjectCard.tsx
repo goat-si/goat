@@ -1,3 +1,4 @@
+import { HostErrorText } from "../../i18n/HostErrorText";
 import { useEffect, useRef, useState } from "react";
 import type { DirectoryBrowseEntry, ProjectCloneSnapshot } from "@goat2/contracts-rs";
 import { useClient } from "../../host/HostProvider.tsx";
@@ -703,7 +704,7 @@ export function AddProjectCard({
 
       {error && (
         <p role="alert" style={{ ...text(12, "var(--goat2-danger, #D83A3A)"), margin: 0 }}>
-          {error}
+          <HostErrorText message={error} />
         </p>
       )}
 

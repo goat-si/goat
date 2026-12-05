@@ -8,7 +8,6 @@
 import { useState, type ReactNode } from "react";
 import {
   botApprovedFallbacks,
-  executionCaptionParts,
   confirmedExecution,
   modelDockPlan,
   policyThreadFacts,
@@ -35,6 +34,7 @@ import { Button, FAINT, INK, MUTED, text } from "../providers/ui.tsx";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
 import { useFleetLoad } from "../v1/seam/goat2/hostLoad.ts";
 import { modelDockActionLabel, replyCaptionAriaPrefix, modelDockText, replyFallbackLabel, replyOverrideModelLabel, type ModelDockLocale } from "@goat2/contracts-rs";
+import { FallbackChipGlyph, MachineChipGlyph, ModelChipGlyph, StatusAlertGlyph, StatusCheckingGlyph } from "./BotSvgChips.tsx";
 
 const OFFLINE_STATES = new Set(["offline", "goat_off"]);
 const NO_CAPTIONS: ReadonlyMap<string, ReactNode> = new Map();
@@ -225,14 +225,25 @@ export function useBotModelDock(args: BotModelDockArgs): BotModelDockState {
   };
   const copy = modelDockText(plan.variant, facts2, locale);
   const checking = plan.variant === "checking" || plan.variant === "unknown";
+  const dockIcon =
+    plan.variant === "machine_offline" ? (
+      <MachineChipGlyph size={16} />
+    ) : checking ? (
+      <StatusCheckingGlyph size={16} />
+    ) : (
+      <StatusAlertGlyph size={16} />
+    );
   const element = (
     <div data-bot-model-dock="" data-variant={plan.variant} role={checking ? "status" : "alert"} aria-live="polite"
       aria-busy={checking || busy ? "true" : undefined}
       style={{ alignItems: "center", backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)", border: "1px solid var(--goat2-border, #ECECEE)", borderRadius: 12, boxSizing: "border-box", display: "flex", flexWrap: "wrap", gap: 10, justifyContent: "space-between", margin: "0 24px 8px", maxWidth: 652, padding: "10px 12px", width: "calc(100% - 48px)" }}>
-      <div style={{ display: "flex", flex: "1 1 220px", flexDirection: "column", gap: 2, minWidth: 0 }}>
-        <div data-model-dock-title="" style={text(13, INK, 500)}>{copy.title}</div>
-        {copy.detail ? <div data-model-dock-detail="" style={text(12, MUTED)}>{copy.detail}</div> : null}
-        {error ? <div role="alert" data-model-dock-error="" style={text(12, MUTED)}>{error}</div> : null}
+      <div style={{ alignItems: "flex-start", display: "flex", flex: "1 1 220px", gap: 8, minWidth: 0 }}>
+        <span data-model-dock-icon="" style={{ alignItems: "center", color: MUTED, display: "inline-flex", flexShrink: 0, marginTop: 1 }}>{dockIcon}</span>
+        <div style={{ display: "flex", flex: 1, flexDirection: "column", gap: 2, minWidth: 0 }}>
+          <div data-model-dock-title="" style={text(13, INK, 500)}>{copy.title}</div>
+          {copy.detail ? <div data-model-dock-detail="" style={text(12, MUTED)}>{copy.detail}</div> : null}
+          {error ? <div role="alert" data-model-dock-error="" style={text(12, MUTED)}>{error}</div> : null}
+        </div>
       </div>
       <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6 }}>
         {primary === "use_for_reply" && candidates.length > 1 ? (
@@ -260,6 +271,26 @@ function machineLabel(nodeId: string, machine: MachineRef | null, snapshot: Retu
   return local?.status.machine.nodeId === nodeId && local.status.machine.name.trim() ? local.status.machine.name : nodeId;
 }
 
+export interface ExecutionChipItem {
+  readonly kind: "model" | "provider" | "machine" | "fallback";
+  readonly label: string;
+}
+
+function executionChipItems(
+  execution: Parameters<typeof confirmedExecution>[0],
+  providers: ReadonlyArray<ServerProviderEntry> | null,
+  machine: (nodeId: string) => string,
+  locale: ModelDockLocale,
+): ExecutionChipItem[] {
+  const c = confirmedExecution(execution);
+  const items: ExecutionChipItem[] = [];
+  if (c.model !== null) items.push({ kind: "model", label: c.model });
+  else if (c.provider !== null) items.push({ kind: "provider", label: providerName(providers, c.provider) });
+  if (c.machine !== null) items.push({ kind: "machine", label: machine(c.machine) });
+  if (c.fallback !== null) items.push({ kind: "fallback", label: replyFallbackLabel(c.fallback, locale) });
+  return items;
+}
+
 function replyCaptions(
   facts: ReturnType<typeof policyThreadFacts>,
   providers: ReadonlyArray<ServerProviderEntry> | null,
@@ -271,21 +302,56 @@ function replyCaptions(
   for (const [runId, execution] of facts.executions) {
     const itemId = facts.lastReplyByRun.get(runId);
     if (!itemId) continue;
-    const parts = executionCaptionParts(execution, { provider: (id) => providerName(providers, id), machine });
-    const fallback = confirmedExecution(execution).fallback;
-    if (fallback) parts.push(replyFallbackLabel(fallback, locale));
-    if (parts.length === 0) continue;
-    out.set(itemId, <ReplyExecutionCaption parts={parts} locale={locale} />);
+    const items = executionChipItems(execution, providers, machine, locale);
+    if (items.length === 0) continue;
+    out.set(itemId, <ReplyExecutionCaption items={items} locale={locale} />);
   }
   return out;
 }
 
-/** The neutral line under a reply: confirmed facts only, joined with middots. */
-export function ReplyExecutionCaption({ parts, locale }: { parts: ReadonlyArray<string>; locale: ModelDockLocale }): ReactNode {
-  const line = parts.join(" · ");
+function executionChipGlyph(kind: ExecutionChipItem["kind"]): ReactNode {
+  switch (kind) {
+    case "model":
+    case "provider":
+      return <ModelChipGlyph size={14} />;
+    case "machine":
+      return <MachineChipGlyph size={14} />;
+    case "fallback":
+      return <FallbackChipGlyph size={14} />;
+  }
+}
+
+/** Confirmed execution provenance under a bot reply: hairline monochrome SVG micro-chips, strictly confirmed facts only. */
+export function ReplyExecutionCaption({
+  parts,
+  items,
+  locale,
+}: {
+  readonly parts?: ReadonlyArray<string>;
+  readonly items?: ReadonlyArray<ExecutionChipItem>;
+  readonly locale: ModelDockLocale;
+}): ReactNode {
+  const resolved: ReadonlyArray<ExecutionChipItem> =
+    items && items.length > 0
+      ? items
+      : (parts ?? []).map((label, index) => ({ kind: index === 0 ? "model" : index === 1 ? "machine" : "fallback", label }));
+  const line = resolved.map((item) => item.label).join(" · ");
   return (
-    <div data-reply-execution="" aria-label={replyCaptionAriaPrefix(locale) + ": " + line} style={{ ...text(11, FAINT), padding: "0 0 4px" }}>
-      {line}
+    <div
+      data-reply-execution=""
+      className="bot-execution-chips"
+      aria-label={replyCaptionAriaPrefix(locale) + ": " + line}
+      style={{ color: FAINT }}
+    >
+      {resolved.map((item, index) => (
+        <span key={`${item.kind}-${index}`} style={{ display: "contents" }}>
+          {index > 0 ? <span className="bot-chip-sep" aria-hidden="true"> · </span> : null}
+          <span className="bot-meta-chip" data-execution-chip={item.kind}>
+            <span className="bot-chip-icon">{executionChipGlyph(item.kind)}</span>
+            <span>{item.label}</span>
+          </span>
+        </span>
+      ))}
     </div>
   );
 }

@@ -1,3 +1,4 @@
+import { localizeHostError } from "../i18n/hostErrors";
 // Settings > Providers (boards 1PBB-2, 1Q0P-2, 1QAN-2, 2LET-2, 2LEU-2, 2LEV-2; owner rule: Settings configures, the
 // rail operates): the settings nav in the sidebar, and in the main pane a flat column of the providers you added next
 // to the selected one, the catalog or the first run. Data: the host's provider list through the provider port
@@ -191,7 +192,7 @@ function ProvidersSidebar({
     <nav aria-label={tr("providers.sidebar.title")} data-providers-sidebar="" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", borderRight: "1px solid var(--goat2-border, #ECECEC)", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, gap: 2, paddingBottom: 8, paddingInline: 8, paddingTop: 10, width: 280, minHeight: 0 }}>
       <div style={{ alignItems: "center", display: "flex", justifyContent: "space-between", paddingBottom: 8, paddingInline: 8, paddingTop: 4 }}>
         <div style={text(13, INK, 600)}>{tr("providers.sidebar.title")}</div>
-        <button type="button" aria-label={tr("providers.sidebar.checkAll")} title={act.error ?? tr("providers.sidebar.checkAll")} disabled={act.busy !== null}
+        <button type="button" aria-label={tr("providers.sidebar.checkAll")} title={act.error ? localizeHostError(act.error) : tr("providers.sidebar.checkAll")} disabled={act.busy !== null}
           onClick={() => void act.run("refresh", () => call("server.refreshProviders", {}))}
           style={{ all: "unset", alignItems: "center", display: "flex", gap: 6, cursor: "pointer" }}>
           <span style={text(11, act.error ? "var(--goat2-danger, #D83A3A)" : FAINT)}>{act.busy ? tr("providers.action.checking") : act.error ? tr("providers.sidebar.checkFailed") : checkedAt ? tr("providers.sidebar.checkedAgo", { ago: ago(checkedAt, now) }) : ""}</span>

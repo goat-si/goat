@@ -50,16 +50,16 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); container.remove(); setGoat2RefsClient(null); __resetNewThreadDraftForTests(); setWebLocaleForTest(null); });
 
 describe("remote new-thread machine options", () => {
-  it("offers only online remote machines and retries a failed options request inline", async () => {
+  it("loads the picked machine's options and retries a failed options request inline", async () => {
     command.mockResolvedValueOnce({ ok: false, error: { message: "Studio unavailable" } }).mockResolvedValueOnce({ ok: true, value: { machineNewThreadOptions: options } });
     setGoat2HostProjects([{ ...project("local", "/local"), defaultThreadEnvMode: "worktree" }]);
     targetNewThread({ environmentId: GOAT2_ENVIRONMENT_ID, projectId: ProjectId.make("local") });
     await act(async () => root.render(<NewThreadMachinePicker />));
-    expect(Array.from(container.querySelectorAll("option")).map((o) => o.textContent)).toEqual(["This machine", "Studio"]);
-    await act(async () => { const select = container.querySelector("select")!; select.value = "remote"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(container.querySelector('button[aria-label="Run on"]')?.textContent).toBe("This machine");
+    await act(async () => targetNewThreadMachine({ nodeId: "remote", name: "Studio" }));
     expect(container.textContent).toContain("Studio unavailable");
     expect(readNewThreadDraft().hostProjects).toEqual([]);
-    await act(async () => container.querySelector("button")!.click());
+    await act(async () => Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "Retry")!.click());
     expect(command).toHaveBeenCalledTimes(2);
     expect(command).toHaveBeenLastCalledWith({ type: "get_machine_new_thread_options", machine: { nodeId: "remote", name: "Studio" } });
     expect(readNewThreadDraft().remoteProviders).toEqual(providers);
@@ -139,11 +139,8 @@ describe("remote new-thread machine options", () => {
     setGoat2RefsClient(client as unknown as HostClient);
     setGoat2HostProjects([project("local", "/local")]);
     await act(async () => root.render(<NewThreadMachinePicker />));
-    await act(async () => {
-      const select = container.querySelector("select")!;
-      select.value = "remote";
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    // Picking Studio in the Run on list (NewThreadMachinePicker.browser.test.tsx drives the list itself).
+    await act(async () => targetNewThreadMachine({ nodeId: "remote", name: "Studio" }));
     let target: ReturnType<typeof useNewThreadTarget> | undefined;
     function Probe() { target = useNewThreadTarget(); return null; }
     await act(async () => root.render(<><NewThreadHero /><NewThreadToolbar /><Probe /></>));
@@ -202,11 +199,8 @@ describe("remote new-thread machine options", () => {
     });
     setGoat2RefsClient(client as unknown as HostClient);
     await act(async () => root.render(<NewThreadMachinePicker />));
-    await act(async () => {
-      const select = container.querySelector("select")!;
-      select.value = "remote";
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    // Picking Studio in the Run on list (NewThreadMachinePicker.browser.test.tsx drives the list itself).
+    await act(async () => targetNewThreadMachine({ nodeId: "remote", name: "Studio" }));
     let target: ReturnType<typeof useNewThreadTarget> | undefined;
     function Probe() { target = useNewThreadTarget(); return null; }
     await act(async () => root.render(<><NewThreadHero /><NewThreadToolbar /><Probe /></>));

@@ -333,8 +333,9 @@ it("a refused pause keeps the routine's stored state and shows why", async () =>
   state.setEnabled.mockResolvedValue(AsyncResult.failure(Cause.fail(new Error("Denied"))));
   await render();
   await press("Work");
-  // Routines sit on Home with machines and work.
-  expect(container.textContent).toContain("Daily at 09:00 · Not scheduled");
+  // Routines sit on Home with machines and work (cadence chip + next-run text, no middot chain).
+  expect(container.textContent).toContain("Daily at 09:00");
+  expect(container.textContent).toContain("Not scheduled");
   const toggle = container.querySelector<HTMLInputElement>('[aria-label="Pause Daily digest"]');
   await act(async () => toggle?.click());
   expect(state.setEnabled).toHaveBeenCalledWith(expect.anything(), {

@@ -8,7 +8,7 @@ import { botAnswers, replyExcerpt, withReplyQuote, type BotAnswer } from "./botC
 import { initialUnread, unreadReducer, type UnreadAction, type UnreadState } from "./botChatUnread.ts";
 import { BotTimelineOverlay } from "./BotTimelineOverlay.tsx";
 import { BotDocumentViewer } from "./BotDocumentViewer.tsx";
-import { CloseGlyph, ReplyGlyph } from "./botChatIcons.tsx";
+import { BotActionChip, CloseGlyph, ReplyGlyph } from "./BotSvgChips.tsx";
 import { useBotHomeCopy } from "./copy.ts";
 import "./botChatPolish.css";
 
@@ -89,26 +89,28 @@ export function useBotChatPolish({ threadId, lines, caughtUp, focusComposer }: {
   };
 }
 
-/** Wraps the v1 timeline: places the bot chat's actions in its rows and overlays the unread pill and document viewer. */
-export function BotChatTranscriptLayer({ polish, children }: { readonly polish: BotChatPolish; readonly children: ReactNode }) {
+/** Wraps the v1 timeline: places the bot chat's actions in its rows and overlays the empty state, unread pill and document viewer. */
+export function BotChatTranscriptLayer({ polish, emptyState = null, children }: { readonly polish: BotChatPolish; readonly emptyState?: ReactNode; readonly children: ReactNode }) {
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
+  const timelineCovered = polish.documentAnswer !== null || emptyState !== null;
   return (
     <div
       ref={setRoot}
       data-bot-polish=""
       style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, position: "relative", width: "100%" }}
     >
-      {/* The open document covers the timeline: take the covered controls out of the tab order (the composer is outside). */}
-      <div inert={polish.documentAnswer !== null} style={{ display: "contents" }}>
+      {/* The open document or empty state covers the timeline: take covered controls out of the tab order (the composer is outside). */}
+      <div inert={timelineCovered} style={{ display: "contents" }}>
         {children}
       </div>
+      {emptyState}
       <BotTimelineOverlay root={root} polish={polish} />
       {polish.documentAnswer ? <BotDocumentViewer key={polish.documentAnswer.key} answer={polish.documentAnswer} polish={polish} /> : null}
     </div>
   );
 }
 
-/** "Replying to: …" above the composer: a full 1px outline, the quoted answer's first words, and a close button. */
+/** "Replying to: …" above the composer: a full 1px outline, neutral tint, quoted answer's first words, and a close button. */
 export function BotReplyChip({ polish }: { readonly polish: BotChatPolish }) {
   const copy = useBotHomeCopy();
   if (!polish.reply) return null;
@@ -119,6 +121,7 @@ export function BotReplyChip({ polish }: { readonly polish: BotChatPolish }) {
         data-bot-reply-chip=""
         style={{
           alignItems: "center",
+          backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)",
           border: "1px solid var(--goat2-border-strong, #DADADA)",
           borderRadius: 10,
           boxSizing: "border-box",
@@ -133,11 +136,11 @@ export function BotReplyChip({ polish }: { readonly polish: BotChatPolish }) {
         }}
       >
         <span style={{ color: "var(--goat2-muted, #5D5D5D)", display: "inline-flex", flexShrink: 0 }}><ReplyGlyph /></span>
-        <span style={{ color: "var(--goat2-muted, #5D5D5D)", flexShrink: 0 }}>{copy.replyingTo}:</span>
+        <span style={{ color: "var(--goat2-muted, #5D5D5D)", flexShrink: 0, fontWeight: 500 }}>{copy.replyingTo}:</span>
         <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{excerpt}</span>
-        <button type="button" className="bot-polish-button" data-variant="icon" aria-label={copy.cancelReply} onClick={polish.cancelReply}>
+        <BotActionChip variant="icon" aria-label={copy.cancelReply} onClick={polish.cancelReply}>
           <CloseGlyph />
-        </button>
+        </BotActionChip>
       </div>
     </div>
   );

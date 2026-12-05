@@ -662,10 +662,12 @@ export function projectGoat2Lines(
   const visibleTurnItems: OrchestrationV2ProjectedTurnItem[] = [];
   const undecodable: { itemId: string; message: string }[] = [];
   decodeInto(threadId, order, 0, visibleTurnItems, undecodable, decodeCache);
-  // Items no longer projected (trimmed, or a reset) leave the cache.
-  if (decodeCache && decodeCache.size > order.length) {
+  // Items no longer projected (trimmed, a reset, a row that failed to decode this time) leave the cache.
+  if (decodeCache && decodeCache.size > 0) {
     const kept = new Set(order.map((item) => item.id));
-    for (const key of decodeCache.keys()) if (!kept.has(key)) decodeCache.delete(key);
+    let present = 0;
+    for (const key of kept) if (decodeCache.has(key)) present++;
+    if (decodeCache.size > present) for (const key of decodeCache.keys()) if (!kept.has(key)) decodeCache.delete(key);
   }
   // Only the latest preparation failure, when the host says it can be retried (v1 workspacePreparationRetryRunIds,
   // turnItemPresentation.ts:20-44, keyed by the failure's run).
@@ -736,6 +738,9 @@ function decodeInto(
     if (exit._tag === "Success") {
       visibleTurnItems.push(exit.value);
       cache?.set(item.id, { encoded: item, sourceThreadId: threadId, value: exit.value });
-    } else undecodable.push({ itemId: item.id, message: String(exit.cause) });
+    } else {
+      cache?.delete(item.id);
+      undecodable.push({ itemId: item.id, message: String(exit.cause) });
+    }
   });
 }

@@ -1,3 +1,4 @@
+import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -111,7 +112,7 @@ export class FileUpdateStorage implements UpdateStoragePort {
     }
     const validated = parsePendingUpdate(record);
     if (validated === null) {
-      throw new Error("Invalid pending desktop update record.");
+      throw new UpdateDiagnostic("updateDiagnostic51");
     }
     await writeFileAtomically(this.directory, PENDING_DESKTOP_UPDATE_FILE, `${JSON.stringify(validated)}\n`);
   }
@@ -177,14 +178,14 @@ export class FileUpdateStorage implements UpdateStoragePort {
 
   async writeSavedChannel(channel: DesktopUpdateChannel): Promise<void> {
     if (!isDesktopUpdateChannel(channel)) {
-      throw new Error(`Invalid desktop update channel: ${String(channel)}`);
+      throw new UpdateDiagnostic("updateDiagnostic52", { v1: String(channel) });
     }
     await writeFileAtomically(this.directory, DESKTOP_UPDATE_CHANNEL_FILE, `${JSON.stringify({ channel })}\n`);
   }
 
   async writeSavedInstallPolicy(installPolicy: DesktopUpdateInstallPolicy): Promise<void> {
     if (!isDesktopUpdateInstallPolicy(installPolicy)) {
-      throw new Error(`Invalid desktop update install policy: ${String(installPolicy)}`);
+      throw new UpdateDiagnostic("updateDiagnostic53", { v1: String(installPolicy) });
     }
     await writeFileAtomically(
       this.directory,

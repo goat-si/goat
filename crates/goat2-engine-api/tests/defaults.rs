@@ -94,6 +94,15 @@ async fn probe_and_set_config_default_to_unsupported() {
             .await,
         TurnStartResult::Declined { .. }
     ));
+
+    // P0-01.8: an engine that keeps no copy of its instructions has nothing to withdraw.
+    assert!(MinimalSession.withdraw_memory(None).await.is_ok());
+    assert!(
+        MinimalSession
+            .withdraw_memory(Some(Instructions::default()))
+            .await
+            .is_ok()
+    );
 }
 
 /// Overrides only probe_instance (as every driver did before probe options existed).

@@ -17,7 +17,6 @@ fn plan_round(
         role,
         home,
         children_busy: Some(0),
-        opencodex_installed: false,
     };
     super::plan_round(switches, &context, candidates, memory, now_ms)
 }
@@ -65,7 +64,7 @@ fn a_machine_with_running_work_is_never_updated() {
 }
 
 #[test]
-fn a_child_moves_opencodex_and_its_server_only_to_what_its_home_runs() {
+fn a_child_moves_opencodex_only_to_what_its_home_runs_and_its_server_on_its_own() {
     let rows = [
         candidate(
             "local:opencodex",
@@ -90,20 +89,18 @@ fn a_child_moves_opencodex_and_its_server_only_to_what_its_home_runs() {
         &memory,
         0,
     );
-    assert_eq!(ids(&plan), ["local:agy"]);
+    // The GOAT 2 server is not ordered by OpenCodex roles (GOAT 1 autoUpdate.ts:104-216).
+    assert_eq!(ids(&plan), ["local:server", "local:agy"]);
     assert_eq!(
         plan.held
             .iter()
             .map(|(c, h)| (c.id.as_str(), h.clone()))
             .collect::<Vec<_>>(),
-        [
-            ("local:opencodex", Held::WaitingForHome),
-            ("local:server", Held::WaitingForHome)
-        ]
+        [("local:opencodex", Held::WaitingForHome)]
     );
 
     let unreadable_home = plan_round(ON, Some(0), Some(Role::Child), None, &rows, &memory, 0);
-    assert_eq!(ids(&unreadable_home), ["local:agy"]);
+    assert_eq!(ids(&unreadable_home), ["local:server", "local:agy"]);
 
     let home_done = HomeView {
         opencodex_version: Some("v2.100.14".into()),
@@ -149,9 +146,17 @@ fn each_switch_holds_only_its_own_updates_and_a_child_follows_its_home() {
         Some(Wait::Off)
     );
 
-    assert_eq!(effective_switches(ON, Some(Role::Child), Some(off)), off);
-    // A Child that cannot read its Home's switches updates nothing.
-    assert_eq!(effective_switches(ON, Some(Role::Child), None), off);
+    // A Child takes its Home's runtime switch; the server switch stays its own.
+    assert_eq!(
+        effective_switches(ON, Some(Role::Child), Some(off)),
+        servers_only
+    );
+    assert!(!effective_switches(off, Some(Role::Child), Some(ON)).servers);
+    // A Child that cannot read its Home's switches updates no runtime, but its server still goes.
+    assert_eq!(
+        effective_switches(ON, Some(Role::Child), None),
+        servers_only
+    );
     assert_eq!(effective_switches(ON, Some(Role::Home), Some(off)), ON);
     assert_eq!(effective_switches(ON, None, Some(off)), ON);
 }
@@ -259,7 +264,6 @@ fn a_home_restarts_opencodex_only_while_every_child_is_idle() {
         role: Some(Role::Home),
         home: None,
         children_busy,
-        opencodex_installed: true,
     };
     for children_busy in [Some(2), None] {
         let plan = super::plan_round(ON, &home(children_busy), &rows, &memory, 0);
@@ -271,22 +275,56 @@ fn a_home_restarts_opencodex_only_while_every_child_is_idle() {
 }
 
 #[test]
-fn a_machine_with_opencodex_but_no_readable_role_keeps_its_server_too() {
+fn a_machine_with_opencodex_but_no_readable_role_still_updates_its_server() {
     let rows = [
         candidate("local:server", ItemKind::Server, "0.4.0", "0.5.0"),
         candidate("local:codex", ItemKind::ProviderCli, "0.172.0", "0.174.0"),
     ];
-    let context = |opencodex_installed| Context {
+    let context = Context {
         busy_threads: Some(0),
         role: None,
         home: None,
         children_busy: Some(0),
-        opencodex_installed,
     };
-    let unknown = super::plan_round(ON, &context(true), &rows, &Memory::default(), 0);
-    assert_eq!(ids(&unknown), ["local:codex"]);
-    assert_eq!(unknown.held[0].1, Held::RoleUnknown);
-    // A machine without OpenCodex is standalone: its server follows its own switch.
-    let standalone = super::plan_round(ON, &context(false), &rows, &Memory::default(), 0);
-    assert_eq!(ids(&standalone), ["local:server", "local:codex"]);
+    let unknown = super::plan_round(ON, &context, &rows, &Memory::default(), 0);
+    // The server follows this machine's own switch whatever its OpenCodex role.
+    assert_eq!(ids(&unknown), ["local:server", "local:codex"]);
+}
+
+#[test]
+fn a_backing_off_target_never_holds_back_the_others() {
+    let codex = candidate("local:codex", ItemKind::ProviderCli, "0.167.2", "0.174.0");
+    let server = candidate("local:server", ItemKind::Server, "0.4.0", "0.5.0");
+    let mut memory = Memory::default();
+    record_round(&mut memory, &[(codex.clone(), false)], 0);
+    assert!(memory.not_before_ms > 0);
+
+    // Only the failed target is due: the machine backs off.
+    let alone = plan_round(
+        ON,
+        Some(0),
+        None,
+        None,
+        std::slice::from_ref(&codex),
+        &memory,
+        1,
+    );
+    assert_eq!(
+        alone.wait,
+        Some(Wait::BackingOff {
+            until_ms: memory.not_before_ms
+        })
+    );
+    // Another target goes now; the failed one waits out its backoff.
+    let both = plan_round(ON, Some(0), None, None, &[codex, server], &memory, 1);
+    assert_eq!(both.wait, None);
+    assert_eq!(ids(&both), ["local:server"]);
+    assert!(matches!(both.held[0].1, Held::BackingOff { .. }));
+
+    // The server succeeds while Codex still backs off: Codex keeps its backoff.
+    let until = memory.not_before_ms;
+    let server = candidate("local:server", ItemKind::Server, "0.4.0", "0.5.0");
+    record_round(&mut memory, &[(server, true)], 2);
+    assert_eq!(memory.not_before_ms, until);
+    assert_eq!(memory.failures.len(), 1);
 }
