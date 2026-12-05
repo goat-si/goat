@@ -152,8 +152,9 @@ export const V1_SEAM = WEB_SRC + "/v1/seam";
 export const V1_CATALOGS = WEB_SRC + "/v1/i18n/translations";
 
 // gt("..."), gt('...'), gt(`...`) and the same for msg(); the quote that opens the text closes it.
-const GT_CALL = /\b(?:gt|msg)\(\s*(["'`])((?:\\.|(?!\1)[^\\])*)\1/g;
-const T_ELEMENT = /<T>([\s\S]*?)<\/T>/g;
+const GT_CALL = /\b(?:gt|msg)\s*\(\s*(["'`])((?:\\.|(?!\1)[^\\])*)\1/g;
+// <T> with or without props (<T id="x">); a generic <T extends ...> never closes with </T>.
+const T_ELEMENT = /<T(?:\s[^>]*)?>([\s\S]*?)<\/T>/g;
 
 /**
  * The gt-react text in one GOAT 2 seam source that GOAT 1's catalog (its English values, known) cannot translate. Text

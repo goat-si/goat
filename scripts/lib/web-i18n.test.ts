@@ -68,14 +68,17 @@ test("gt-react text GOAT 1's catalog cannot translate is found in every quote an
     "gt('Keep awake'); msg(`Storage cleanup`); gt(`Saved ${count}`);",
     "<T>Refresh</T> <T>Open the folder</T> <T>Open <b>the</b> folder</T> <T>Hi {name}</T>",
     'gt("x"); webT("settings.lead.general");',
+    'gt ("Spaced call"); <T id="x">With props</T>',
   ].join("\n");
   assert.deepEqual(untranslatableGtText(source, known), [
     "Keep awake",
     "Storage cleanup",
     "Saved ${count}",
+    "Spaced call",
     "Open the folder",
     "Open <b>the</b> folder",
     "Hi {name}",
+    "With props",
   ]);
 });
 
