@@ -54,6 +54,9 @@ type Payload struct {
 	Port   int    `json:"port,omitempty"`
 	Invite string `json:"invite,omitempty"`
 	Name   string `json:"name,omitempty"`
+	// Refusal 1 asks the responder to explain a refusal it can explain (Refusal) in message 2 (contract v1.8). A
+	// responder older than v1.8 ignores the member and refuses as before.
+	Refusal int `json:"refusal,omitempty"`
 }
 
 // EncodePayload renders a payload as one JSON line.
@@ -80,6 +83,50 @@ func decodeLine(b []byte, v any) error {
 }
 
 var msg2Payload = []byte("{\"v\":1}\n")
+
+// RefusedUnlisted is the reason a node gives when its goat2 registration has applied a list that does not name the
+// initiator's key: the program no longer lists this phone, a definite answer (contract "Service clients").
+const RefusedUnlisted = "unlisted"
+
+// Refusal is an admission refusal the responder explains to an initiator that asked (Payload.Refusal 1) on a kind
+// 0x01 session: message 2 carries {"v":1,"refused":<Reason>} and the link closes 4401. Every other initiator gets the
+// plain 4401 before message 2.
+type Refusal struct{ Reason string }
+
+func (e *Refusal) Error() string { return "session: not admitted (" + e.Reason + ")" }
+
+// RefusedError is the node's explained refusal, read from a message 2 that verified: only the holder of the node's
+// Noise key can write it. It carries 4401 (relay.CodeOf), so every caller that knows only the code reads it as before.
+type RefusedError struct{ Reason string }
+
+func (e *RefusedError) Error() string {
+	return "session: the node refused this key (4401): " + e.Reason
+}
+func (e *RefusedError) Unwrap() error { return &relay.CloseError{Code: wire.CodeNotAdmitted} }
+
+// refusalLine is message 2's payload for an explained refusal.
+type refusalLine struct {
+	V       int    `json:"v"`
+	Refused string `json:"refused"`
+}
+
+// asksRefusal reports a message 1 payload that asks for an explained refusal.
+func asksRefusal(payload any) bool {
+	p, ok := payload.(Payload)
+	return ok && p.Refusal == 1
+}
+
+// explainedRefusal reads an explained refusal from message 2's payload: exactly {"v":1,"refused":<non-empty text>}.
+func explainedRefusal(p2 []byte) (string, bool) {
+	var line refusalLine
+	if decodeLine(p2, &line) != nil || line.V != 1 || line.Refused == "" {
+		return "", false
+	}
+	if again, err := EncodePayload(line); err != nil || !bytes.Equal(again, p2) {
+		return "", false
+	}
+	return line.Refused, true
+}
 
 // ErrBadMessage2 marks an initiator handshake whose message 2 did not verify. This side closed
 // the link 4400 and the error still carries that code (relay.CodeOf), but the bytes came through
@@ -263,6 +310,12 @@ func initiateHandshake(ctx context.Context, conn relay.Conn, kind byte, nodeID s
 		return nil, err
 	}
 	p2, cs1, cs2, err := hs.ReadMessage(nil, m2)
+	if err == nil && cs1 != nil && asksRefusal(payload) {
+		if reason, ok := explainedRefusal(p2); ok {
+			// The node's own answer: it closes the link 4401 after it; this side sends nothing more.
+			return nil, &RefusedError{Reason: reason}
+		}
+	}
 	if err != nil || !bytes.Equal(p2, msg2Payload) || cs1 == nil {
 		conn.Close(wire.CodeCrypto)
 		return nil, fmt.Errorf("%w: %w", ErrBadMessage2, &relay.CloseError{Code: wire.CodeCrypto})
@@ -316,6 +369,15 @@ func respond(ctx context.Context, conn relay.Conn, local *ident.Identity, nodeID
 	remote := append([]byte(nil), hs.PeerStatic()...)
 	psk, err := admit(kind, remote, p)
 	if err != nil {
+		var why *Refusal
+		if kind == KindSession && p.Refusal == 1 && errors.As(err, &why) {
+			// Explained (contract v1.8): message 2 with the reason, then the plain refusal's close.
+			if line, lerr := EncodePayload(refusalLine{V: 1, Refused: why.Reason}); lerr == nil {
+				if m2, _, _, werr := hs.WriteMessage(nil, line); werr == nil {
+					conn.Send(m2)
+				}
+			}
+		}
 		code := relay.CodeOf(err)
 		if code == 0 {
 			code = wire.CodeNotAdmitted

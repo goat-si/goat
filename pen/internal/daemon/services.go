@@ -103,6 +103,9 @@ type serviceReg struct {
 	clients map[string]string
 	invite  *serviceInvite
 	out     *holderQueue
+	// vouched is the gen of the list the program vouched for (service.clients.vouch, v1.8), guarded by
+	// serviceBook.mu; only while it equals gen does a refusal of a key the list does not name explain "unlisted".
+	vouched uint64
 }
 
 // serviceBook holds the registrations. Its mutex is a leaf: nothing is called while it is held.

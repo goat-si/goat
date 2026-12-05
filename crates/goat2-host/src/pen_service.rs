@@ -1420,7 +1420,7 @@ mod tests {
                                 return;
                             }
                             let v: serde_json::Value = serde_json::from_str(&next).unwrap();
-                            let answer = serde_json::json!({"t": "clients", "gen": v["gen"]});
+                            let answer = goat2_mesh::pen::taken_list_answer(&v);
                             r.get_mut()
                                 .write_all(format!("{answer}\n").as_bytes())
                                 .await
@@ -1962,7 +1962,7 @@ mod tests {
                                 return;
                             }
                             let v: serde_json::Value = serde_json::from_str(&next).unwrap();
-                            let answer = serde_json::json!({"t": "clients", "gen": v["gen"]});
+                            let answer = goat2_mesh::pen::taken_list_answer(&v);
                             if r.get_mut()
                                 .write_all(format!("{answer}\n").as_bytes())
                                 .await
@@ -2454,8 +2454,7 @@ mod tests {
                                         return;
                                     }
                                     let v: serde_json::Value = serde_json::from_str(&next).unwrap();
-                                    let answer =
-                                        serde_json::json!({"t": "clients", "gen": v["gen"]});
+                                    let answer = goat2_mesh::pen::taken_list_answer(&v);
                                     if r.get_mut()
                                         .write_all(format!("{answer}\n").as_bytes())
                                         .await
@@ -2817,7 +2816,7 @@ mod tests {
                                 return;
                             }
                             let v: serde_json::Value = serde_json::from_str(&next).unwrap();
-                            let answer = serde_json::json!({"t": "clients", "gen": v["gen"]});
+                            let answer = goat2_mesh::pen::taken_list_answer(&v);
                             if r.get_mut()
                                 .write_all(format!("{answer}\n").as_bytes())
                                 .await
@@ -2988,7 +2987,7 @@ mod tests {
                                 return;
                             }
                             let v: serde_json::Value = serde_json::from_str(&next).unwrap();
-                            let answer = serde_json::json!({"t": "clients", "gen": v["gen"]});
+                            let answer = goat2_mesh::pen::taken_list_answer(&v);
                             if r.get_mut()
                                 .write_all(format!("{answer}\n").as_bytes())
                                 .await
@@ -3141,7 +3140,7 @@ mod tests {
                         let mut next = String::new();
                         if r.read_line(&mut next).await.unwrap_or(0) > 0 {
                             let v: serde_json::Value = serde_json::from_str(&next).unwrap();
-                            let clients = serde_json::json!({"t": "clients", "gen": v["gen"]});
+                            let clients = goat2_mesh::pen::taken_list_answer(&v);
                             let replaced = serde_json::json!({"t": "replaced", "id": "r1"});
                             let _ = r
                                 .get_mut()

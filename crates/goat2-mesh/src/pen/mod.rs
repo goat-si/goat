@@ -14,7 +14,7 @@ mod snapshot;
 
 pub use control::{
     ControlError, InviteWas, OpError, Registration, RegistrationEvent, ReportError, TrafficReport,
-    connect, register, register_on, report_traffic,
+    connect, register, register_on, report_traffic, taken_list_answer,
 };
 pub use dial::{OpenError, READY_DEADLINE, ServiceStream, ServiceTarget, open_service};
 pub use discovery::{

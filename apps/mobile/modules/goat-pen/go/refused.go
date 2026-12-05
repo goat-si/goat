@@ -12,6 +12,12 @@ import (
 // with it as the error code, so JS never reads error text.
 const RefusedCode = "ERR_PEN_REFUSED"
 
+// UnlistedCode follows RefusedCode in the error of an open the node refused with its own "no longer listed" answer
+// (pen/mobile ErrNotListed, Pen contract v1.8): "ERR_PEN_REFUSED: ERR_PEN_UNLISTED: ...". The error code stays
+// RefusedCode, so a JS bundle older than this bridge reads it as any 4401; the app's JS reads this marker as the
+// definite refusal (GOAT 1 #3472/#3473). A plain 4401 never carries it.
+const UnlistedCode = "ERR_PEN_UNLISTED"
+
 // OverCapCode starts the error of an open the relay refused with close code 4430 (monthly metered relay allowance used
 // up). Swift and Kotlin reject the JS promise with it as the error code.
 const OverCapCode = mobile.OverCapErrorCode
@@ -23,15 +29,18 @@ const (
 )
 
 type codedOpenError struct {
-	code      string
+	code string
+	// marker, when set, follows code in the text (UnlistedCode).
+	marker    string
 	closeCode int
 	err       error
 }
 
 func (e *codedOpenError) Error() string {
 	msg := e.err.Error()
-	if strings.HasPrefix(msg, e.code+": ") {
-		return msg
+	msg = strings.TrimPrefix(msg, e.code+": ")
+	if e.marker != "" && !strings.HasPrefix(msg, e.marker+": ") {
+		msg = e.marker + ": " + msg
 	}
 	return e.code + ": " + msg
 }
@@ -51,6 +60,8 @@ func classifyOpen(err error) error {
 	}
 	code := mobile.RelayCloseCode(err)
 	switch {
+	case errors.Is(err, mobile.ErrNotListed):
+		return &codedOpenError{code: RefusedCode, marker: UnlistedCode, closeCode: mobile.CloseCodeNotAdmitted, err: err}
 	case code == mobile.CloseCodeNotAdmitted || errors.Is(err, mobile.ErrNotAdmitted) || strings.HasPrefix(err.Error(), mobileRefusedText):
 		return &codedOpenError{code: RefusedCode, closeCode: mobile.CloseCodeNotAdmitted, err: err}
 	case mobile.IsOverCap(err) || code == mobile.CloseCodeOverCap || errors.Is(err, mobile.ErrRelayOverCap) || strings.HasPrefix(err.Error(), OverCapCode+": ") || strings.HasPrefix(err.Error(), mobileOverCapText):

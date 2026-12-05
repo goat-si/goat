@@ -20,14 +20,17 @@ import (
 
 // Limits of the ops on a registration (contract "Ops on the registration").
 const (
-	opLineCap       = 4096
-	maxClients      = 8
-	inviteBudget    = 4
-	maxInviteAhead  = 10 * time.Minute
-	maxSafeInteger  = 1<<53 - 1
-	clientsOpName   = "service.clients"
-	inviteOpName    = "service.invite"
-	cancelOpName    = "service.invite.cancel"
+	opLineCap      = 4096
+	maxClients     = 8
+	inviteBudget   = 4
+	maxInviteAhead = 10 * time.Minute
+	maxSafeInteger = 1<<53 - 1
+	clientsOpName  = "service.clients"
+	inviteOpName   = "service.invite"
+	cancelOpName   = "service.invite.cancel"
+	// vouchOpName vouches for the list applied on the registration (contract v1.8): only a vouched list explains a
+	// refusal as "unlisted".
+	vouchOpName     = "service.clients.vouch"
 	clientsService  = "goat2"
 	refusedNotGoat  = "only the goat2 registration holds clients and invites"
 	refusedReplaced = "the registration ended"
@@ -77,6 +80,11 @@ type opClients struct {
 type opClient struct {
 	ID       string `json:"id"`
 	NoisePub string `json:"noisePub"`
+}
+
+type opVouch struct {
+	Op  string          `json:"op"`
+	Gen json.RawMessage `json:"gen"`
 }
 
 type opInvite struct {
@@ -217,12 +225,12 @@ func (d *Daemon) handleOp(ctx context.Context, reg *serviceReg, b []byte) (*hold
 		return reg.out.push(opRefusal("", nil, "not one JSON object with distinct members"))
 	}
 	var op string
-	if json.Unmarshal(top["op"], &op) != nil || (op != clientsOpName && op != inviteOpName && op != cancelOpName) {
+	if json.Unmarshal(top["op"], &op) != nil || (op != clientsOpName && op != inviteOpName && op != cancelOpName && op != vouchOpName) {
 		return reg.out.push(opRefusal("", nil, "unknown op"))
 	}
 	extra := map[string]any{}
 	switch op {
-	case clientsOpName:
+	case clientsOpName, vouchOpName:
 		if g, ok := positiveInteger(top["gen"]); ok {
 			extra["gen"] = g
 		}
@@ -240,9 +248,33 @@ func (d *Daemon) handleOp(ctx context.Context, reg *serviceReg, b []byte) (*hold
 		return d.opClients(ctx, reg, b, extra)
 	case inviteOpName:
 		return d.opInvite(reg, b, extra)
+	case vouchOpName:
+		return d.opVouch(reg, b, extra)
 	default:
 		return d.opCancel(reg, b, extra)
 	}
+}
+
+// opVouch takes the program's word that the list applied on reg (gen) is its own list of phones, so a key it does not
+// name is no longer listed: admitClient explains that refusal to a phone that asks (contract v1.8). A list nobody
+// vouched for (an older program, or one that cannot read its own list) never does.
+func (d *Daemon) opVouch(reg *serviceReg, b []byte, extra map[string]any) (*holderEntry, bool) {
+	refuse := func(reason string) (*holderEntry, bool) { return reg.out.push(opRefusal(vouchOpName, extra, reason)) }
+	var o opVouch
+	if err := exact(b, &o); err != nil {
+		return refuse("the op's members are not exactly op and gen")
+	}
+	gen, ok := positiveInteger(o.Gen)
+	if !ok {
+		return refuse("gen is not an integer from 1 to 2^53-1")
+	}
+	d.svc.mu.Lock()
+	defer d.svc.mu.Unlock()
+	if reg.ended || reg.gen == 0 || uint64(gen) != reg.gen {
+		return refuse("gen is not the list applied on this registration")
+	}
+	reg.vouched = reg.gen
+	return reg.out.push(jsonLine(map[string]any{"t": "vouched", "gen": gen}))
 }
 
 func (d *Daemon) opClients(ctx context.Context, reg *serviceReg, b []byte, extra map[string]any) (*holderEntry, bool) {
