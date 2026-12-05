@@ -15485,11 +15485,29 @@ while True:
             .prefix("cua-phase-")
             .tempdir_in("/tmp")
             .unwrap();
-        // Phase 1: sleeps before binding socket -> endpoint_ready timeout.
+        // Each fake driver proves it reached its phase with a marker file, then blocks on stdin
+        // (it exits when the engine drops it; kill_on_drop also stops it) and never advances.
+        // The test waits, bounded and while the call is pending, for the marker and for the engine
+        // to report the intended phase; only then can the call deadline fire. The deadline (8 s)
+        // stays below the daemon handshake limit (DAEMON_START_TIMEOUT, 10 s) so the error is the
+        // startup timeout that names the phase, and above the readiness bound (6 s).
+        const CALL_DEADLINE: Duration = Duration::from_secs(8);
+        const READY_BOUND: Duration = Duration::from_secs(6);
+
+        // Phase 1: spawned, never binds its socket -> endpoint_ready timeout.
+        let started = dir.path().join("slow-endpoint.started");
         let slow_endpoint = write_fake_mcp_executable(
             dir.path(),
             "slow-endpoint",
-            "#!/usr/bin/env python3\nimport time\ntime.sleep(5)\n",
+            &format!(
+                r#"#!/usr/bin/env python3
+import select, sys
+with open({started:?}, "w") as marker:
+    marker.write("started")
+select.select([sys.stdin], [], [], 60)
+"#,
+                started = started.display().to_string(),
+            ),
         );
         let engine1 = CuaAppEngine::new(
             Some(DriverLaunch {
@@ -15501,11 +15519,25 @@ while True:
             Arc::new(Desk::default()),
         );
         let mut c1 = startup_ctx();
-        c1.deadline = tokio::time::Instant::now() + Duration::from_millis(200);
-        let err1 = engine1
-            .call(c1, AppMethod::ListApps, json!({}))
-            .await
-            .unwrap_err();
+        c1.deadline = tokio::time::Instant::now() + CALL_DEADLINE;
+        let call1 = engine1.call(c1, AppMethod::ListApps, json!({}));
+        tokio::pin!(call1);
+        let ready1 = tokio::time::timeout(READY_BOUND, async {
+            while !(started.exists()
+                && engine1.last_startup_phase() == DriverStartupPhase::EndpointReady)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        tokio::select! {
+            biased;
+            result = &mut call1 => panic!(
+                "startup ended (ok: {}) before the driver proved endpoint_ready",
+                result.is_ok()
+            ),
+            seen = ready1 => seen.expect("fake driver did not start within the readiness bound"),
+        }
+        let err1 = call1.await.unwrap_err();
         assert_eq!(
             engine1.last_startup_phase(),
             DriverStartupPhase::EndpointReady
@@ -15516,19 +15548,24 @@ while True:
             err1.message()
         );
 
-        // Phase 2: binds socket immediately, then stalls on metadata -> metadata timeout.
+        // Phase 2: binds its socket, never answers metadata -> metadata timeout.
+        let bound = dir.path().join("slow-meta.bound");
         let slow_meta = write_fake_mcp_executable(
             dir.path(),
             "slow-meta",
-            r#"#!/usr/bin/env python3
-import socket, sys, time
+            &format!(
+                r#"#!/usr/bin/env python3
+import select, socket, sys
 sock_path = sys.argv[sys.argv.index("--socket") + 1]
 srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 srv.bind(sock_path)
 srv.listen(4)
-conn, _ = srv.accept()
-time.sleep(5)
+with open({bound:?}, "w") as marker:
+    marker.write("bound")
+select.select([sys.stdin], [], [], 60)
 "#,
+                bound = bound.display().to_string(),
+            ),
         );
         let engine2 = CuaAppEngine::new(
             Some(DriverLaunch {
@@ -15540,11 +15577,24 @@ time.sleep(5)
             Arc::new(Desk::default()),
         );
         let mut c2 = startup_ctx();
-        c2.deadline = tokio::time::Instant::now() + Duration::from_millis(800);
-        let err2 = engine2
-            .call(c2, AppMethod::ListApps, json!({}))
-            .await
-            .unwrap_err();
+        c2.deadline = tokio::time::Instant::now() + CALL_DEADLINE;
+        let call2 = engine2.call(c2, AppMethod::ListApps, json!({}));
+        tokio::pin!(call2);
+        let ready2 = tokio::time::timeout(READY_BOUND, async {
+            while !(bound.exists() && engine2.last_startup_phase() == DriverStartupPhase::Metadata)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        tokio::select! {
+            biased;
+            result = &mut call2 => panic!(
+                "startup ended (ok: {}) before the driver proved its socket was bound",
+                result.is_ok()
+            ),
+            seen = ready2 => seen.expect("fake driver did not bind within the readiness bound"),
+        }
+        let err2 = call2.await.unwrap_err();
         assert_eq!(engine2.last_startup_phase(), DriverStartupPhase::Metadata);
         assert!(
             err2.message().contains("metadata"),
