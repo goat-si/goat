@@ -51,8 +51,9 @@ import {
   buildMinimalPeBuffer,
   validateLinuxDesktopEntryExec,
 } from "./verify-binary-format.ts";
-import { verifyDesktopFuses, withElectronFuseWire } from "./desktop-fuses.ts";
+import { verifyDesktopFuses } from "./desktop-fuses.ts";
 import { packDirectoryToAsar } from "../../apps/desktop/scripts/pack-app-asar.ts";
+import { seedCrossPlatformRepo } from "./release-test-fixtures.ts";
 
 const TEST_SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
 const TEST_SHORT_SHA = "a1b2c3d4e5f6";
@@ -525,75 +526,6 @@ describe("packageMacRelease", () => {
   });
 });
 
-async function seedCrossPlatformRepo(
-  baseDir: string,
-  platform: "linux" | "windows",
-  arch: "x64" | "arm64",
-): Promise<{
-  readonly repoRoot: string;
-  readonly binDir: string;
-  readonly electronDist: string;
-  readonly pubKeyFile: string;
-  readonly serverRuntimeDir: string;
-}> {
-  const repoRoot = join(baseDir, "repo");
-  const binDir = join(baseDir, "target-release");
-  const electronDist = join(baseDir, "electron-dist");
-  await mkdir(join(repoRoot, "apps", "desktop", "dist"), { recursive: true });
-  await mkdir(join(repoRoot, "apps", "desktop", "scripts"), { recursive: true });
-  await mkdir(join(repoRoot, "apps", "web", "dist"), { recursive: true });
-  await mkdir(join(repoRoot, "assets", "goat2"), { recursive: true });
-  for (const helper of GOAT2_SERVER_HELPERS) {
-    await mkdir(join(repoRoot, "build", `${helper}-deploy`, "dist"), { recursive: true });
-    await mkdir(join(repoRoot, "build", `${helper}-deploy`, "node_modules"), { recursive: true });
-    await writeFile(join(repoRoot, "build", `${helper}-deploy`, "package.json"), "{}");
-    await writeFile(join(repoRoot, "build", `${helper}-deploy`, "dist", "main.js"), "// helper\n");
-  }
-  await mkdir(binDir, { recursive: true });
-  await mkdir(join(electronDist, "resources"), { recursive: true });
-
-  await writeFile(join(repoRoot, "LICENSE"), "MIT\n");
-  await writeFile(join(repoRoot, "NOTICE"), "Notice\n");
-  await writeFile(join(repoRoot, "apps", "desktop", "dist", "main.js"), "console.log('ok');\n");
-  await writeFile(join(repoRoot, "apps", "desktop", "scripts", "pack-app-asar.ts"), "// stub\n");
-  await writeFile(join(repoRoot, "apps", "web", "dist", "index.html"), "<html></html>\n");
-  await writeFile(join(repoRoot, "assets", "goat2", "goat2-512.png"), "png");
-  await writeFile(join(electronDist, "resources", "default_app.asar"), "default");
-  const binBytes = platform === "windows" ? buildMinimalPeBuffer(arch) : buildMinimalElfBuffer(arch);
-  await writeFile(join(electronDist, platform === "windows" ? "electron.exe" : "electron"), withElectronFuseWire(binBytes, platform));
-  for (const bin of [...GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY]) {
-    const name = platform === "windows" ? `${bin}.exe` : bin;
-    await writeFile(join(binDir, name), binBytes, { mode: 0o755 });
-  }
-  await writeFile(join(binDir, platform === "windows" ? `${GOAT2_PEN_BINARY}.exe` : GOAT2_PEN_BINARY), binBytes, { mode: 0o755 });
-  // What scripts/release/fetch-server-runtime.ts lays out: the pinned Node, and hc where the target ships it.
-  const serverRuntimeDir = join(baseDir, "server-runtime");
-  const nodeRel = platform === "windows" ? join("node", "node.exe") : join("node", "bin", "node");
-  await mkdir(join(serverRuntimeDir, nodeRel, ".."), { recursive: true });
-  await writeFile(join(serverRuntimeDir, nodeRel), binBytes, { mode: 0o755 });
-  await writeFile(join(serverRuntimeDir, "node", "LICENSE"), "Node license\n");
-  if (platform === "linux") {
-    await writeFile(join(serverRuntimeDir, "hc"), binBytes, { mode: 0o755 });
-    await writeFile(join(serverRuntimeDir, "libonnxruntime.so"), binBytes, { mode: 0o755 });
-    await mkdir(join(serverRuntimeDir, "herdr-core"), { recursive: true });
-    await writeFile(join(serverRuntimeDir, "herdr-core", "LICENSE"), "Apache-2.0\n");
-    await writeFile(join(serverRuntimeDir, "herdr-core", "THIRD-PARTY-NOTICES"), "notices\n");
-  } else {
-    await writeFile(join(serverRuntimeDir, "hc.exe"), buildMinimalPeBuffer("x64"));
-    await writeFile(join(serverRuntimeDir, "onnxruntime.dll"), binBytes);
-    await mkdir(join(serverRuntimeDir, "conpty", "x64"), { recursive: true });
-    await writeFile(join(serverRuntimeDir, "conpty", "conpty.dll"), buildMinimalPeBuffer("x64"));
-    await writeFile(join(serverRuntimeDir, "conpty", "x64", "OpenConsole.exe"), buildMinimalPeBuffer("x64"));
-    await mkdir(join(serverRuntimeDir, "herdr-core", "THIRD-PARTY-NOTICES"), { recursive: true });
-    await writeFile(join(serverRuntimeDir, "herdr-core", "LICENSE"), "Apache-2.0\n");
-    await writeFile(join(serverRuntimeDir, "herdr-core", "THIRD-PARTY-NOTICES", "herdr-core.txt"), "notices\n");
-  }
-  const { publicKey } = generateKeyPairSync("ed25519");
-  const pubKeyFile = join(baseDir, "release-public-key.pem");
-  await writeFile(pubKeyFile, publicKey.export({ type: "spki", format: "pem" }).toString());
-  return { repoRoot, binDir, electronDist, pubKeyFile, serverRuntimeDir };
-}
-
 async function listTree(root: string, rel = ""): Promise<string[]> {
   const out: string[] = [];
   for (const entry of await readdir(join(root, rel), { withFileTypes: true })) {
@@ -704,6 +636,11 @@ describe("packagePlatformRelease", () => {
             const pen = await lstat(join(root, "resources", "bin", GOAT2_PEN_BINARY));
             assert.ok(pen.isFile() && (pen.mode & 0o111) !== 0, "resources/bin/goat2-pen is an executable file beside goat2-host");
             assert.ok((await lstat(join(root, "resources", "bin", "libonnxruntime.so"))).isFile());
+            assert.ok((await lstat(join(root, "resources", "bin", "cua-driver"))).isFile());
+            assert.ok((await lstat(join(root, "resources", "bin", "cua-cursor-theme"))).isFile());
+            assert.ok((await lstat(join(root, "resources", "bin", "wayland-helper", "install.sh"))).isFile());
+            assert.ok((await lstat(join(root, "resources", "bin", "wayland-helper", "winrects@cua", "metadata.json"))).isFile());
+            assert.ok((await lstat(join(root, "resources", "bin", "wayland-helper", "winrects@cua", "extension.js"))).isFile());
             assert.ok((await lstat(join(root, "resources", "browser-helper", "dist", "main.js"))).isFile());
             try {
               await lstat(join(root, "resources", "default_app.asar"));
@@ -827,6 +764,9 @@ describe("packagePlatformRelease", () => {
       assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\bin\\hc\.exe"/u);
       assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\bin\\goat2-pen\.exe"/u);
       assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\bin\\onnxruntime\.dll"/u);
+      assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\bin\\cua-driver\.exe"/u);
+      assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\bin\\cua-cursor-theme\.exe"/u);
+      assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\bin\\cua-driver-uia\.exe"/u);
       assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\bin\\conpty\\conpty\.dll"/u);
       assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\browser-helper\\dist\\main\.js"/u);
       // R5-P1-1: Hoisted helper packages appear as exact Delete/RMDir targets.

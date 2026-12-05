@@ -196,11 +196,20 @@ describe("4-plist minimal macOS entitlements", () => {
     assert.deepEqual(empty.trueKeys, []);
   });
 
-  it("routes each macOS helper bundle to its minimal entitlement plist", () => {
+  it("routes each macOS helper bundle to its minimal entitlement plist and strips entitlements from leaf utilities", () => {
     const app = "/Applications/GOAT 2 (Dev).app";
+    assert.equal(classifyMacEntitlementRole(app), "main");
     assert.equal(classifyMacEntitlementRole(`${app}/Contents/MacOS/GOAT 2 (Dev)`), "main");
     assert.equal(classifyMacEntitlementRole(`${app}/Contents/Frameworks/GOAT 2 (Dev) Helper.app`), "main");
+    assert.equal(
+      classifyMacEntitlementRole(`${app}/Contents/Frameworks/GOAT 2 (Dev) Helper.app/Contents/MacOS/GOAT 2 (Dev) Helper`),
+      "main",
+    );
     assert.equal(classifyMacEntitlementRole(`${app}/Contents/Frameworks/GOAT 2 (Dev) Helper (GPU).app`), "gpu");
+    assert.equal(
+      classifyMacEntitlementRole(`${app}/Contents/Frameworks/GOAT 2 (Dev) Helper (GPU).app/Contents/MacOS/GOAT 2 (Dev) Helper (GPU)`),
+      "gpu",
+    );
     assert.equal(
       classifyMacEntitlementRole(`${app}/Contents/Frameworks/GOAT 2 (Dev) Helper (Renderer).app`),
       "renderer",
@@ -209,6 +218,22 @@ describe("4-plist minimal macOS entitlements", () => {
       classifyMacEntitlementRole(`${app}/Contents/Frameworks/GOAT 2 (Dev) Helper (Plugin).app`),
       "plugin",
     );
+
+    // Leaf utility executables and framework libraries must never inherit main's allow-jit/audio-input.
+    for (const utilityPath of [
+      `${app}/Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt`,
+      `${app}/Contents/Frameworks/Electron Framework.framework/Versions/A/Helpers/chrome_crashpad_handler`,
+      `${app}/Contents/Frameworks/Electron Framework.framework/Versions/A/Libraries/libffmpeg.dylib`,
+      `${app}/Contents/Resources/app.asar.unpacked/node_modules/@vscode/ripgrep/bin/rg`,
+      `${app}/Contents/Frameworks/GOAT 2 (Dev) Helper.app/Contents/Resources/app_shim_loader`,
+      `${app}/Contents/Resources/engine-helper/node_modules/bin/sandbox_helper`,
+    ]) {
+      assert.equal(classifyMacEntitlementRole(utilityPath), "plugin", utilityPath);
+      assert.ok(
+        selectMacEntitlementsPath(utilityPath).endsWith(MAC_ENTITLEMENT_FILENAMES.plugin),
+        utilityPath,
+      );
+    }
 
     assert.ok(selectMacEntitlementsPath(`${app}/Contents/Frameworks/GOAT 2 (Dev) Helper (Plugin).app`).endsWith(MAC_ENTITLEMENT_FILENAMES.plugin));
 

@@ -21,6 +21,7 @@ import {
 import { MACOS_SERVER_NODE_MAX_MINOS_VERSION, auditLinuxTreeElfFloors, auditMacTreeMachOFloors } from "./verify-abi-floor.ts";
 import { checkServerPieces } from "./verify-server-archive.ts";
 import { removeTempTree } from "./temp-cleanup.ts";
+import { checkRegularFile, verifyCuaDriverFiles } from "./cua-artifacts.ts";
 
 export { parseXmlPlist } from "./release-types.ts";
 export { checkEntitlementsProblems, checkInfoPlistProblems } from "./verify-binary-format.ts";
@@ -62,20 +63,6 @@ async function collectExpectedArtifacts(
     }
   }
   return { inputs, present };
-}
-
-async function checkRegularFile(filePath: string, label: string, item: string, problems: string[]): Promise<boolean> {
-  try {
-    const st = await lstat(filePath);
-    if (!st.isFile() || st.isSymbolicLink()) {
-      problems.push(`${label}: ${item} is not a regular file`);
-      return false;
-    }
-    return true;
-  } catch {
-    problems.push(`${label}: missing ${item}`);
-    return false;
-  }
 }
 
 async function readXmlDict(
@@ -532,6 +519,7 @@ export async function verifyPlatformArtifacts(
             const exeName = options.channel === "nightly" ? "goat2-desktop-nightly" : "goat2-desktop"; // archived exe: macOS fuse policy
             const { checkDesktopFuses } = await import("./desktop-fuses.ts");
             await checkDesktopFuses({ platform: "linux", appDir: appRoot, exeName, label: desktopName, problems, checks });
+            const desktopCuaOk = await verifyCuaDriverFiles({ binDir: join(appRoot, "resources", "bin"), label: desktopName, prefix: "resources/bin", platform: "linux", arch, problems, checks });
             if (tree.smokeReady) {
               const resBin = join(appRoot, "resources", "bin");
               const hostVer = await runner(join(resBin, "goat2-host"), ["version"]);
@@ -548,6 +536,11 @@ export async function verifyPlatformArtifacts(
               if (hcVer.exitCode !== 0) problems.push(`${desktopName}: resources/bin/hc --version failed (exit ${hcVer.exitCode})`);
               else checks.push(`${desktopName}: resources/bin/hc --version`);
               if (tree.penOk) await checkBundledPenVersion({ runner, penPath: join(resBin, rt.GOAT2_PEN_BINARY), version, label: desktopName, problems, checks });
+              if (desktopCuaOk) {
+                const cuaVer = await runner(join(resBin, "cua-driver"), ["--version"]);
+                if (cuaVer.exitCode !== 0) problems.push(`${desktopName}: resources/bin/cua-driver --version failed (exit ${cuaVer.exitCode})`);
+                else checks.push(`${desktopName}: resources/bin/cua-driver --version`);
+              }
             }
           }
         } finally {
@@ -566,6 +559,7 @@ export async function verifyPlatformArtifacts(
         const exeName = `${options.channel === "nightly" ? "GOAT 2 (Nightly)" : "GOAT 2"}.exe`; // installed exe: fuses + integrity
         const { checkDesktopFuses } = await import("./desktop-fuses.ts");
         await checkDesktopFuses({ platform: "windows", appDir: stagedAppDir, exeName, label: `${desktopName} installed ${exeName}`, problems, checks });
+        await verifyCuaDriverFiles({ binDir: join(stagedAppDir, "resources", "bin"), label: "staged-app-dir", prefix: "resources/bin", platform: "windows", arch, problems, checks });
       }
     }
   }
@@ -625,6 +619,7 @@ export async function verifyPlatformArtifacts(
               ...(expectedPubSha256 !== undefined ? [{ sha256: expectedPubSha256, source: "--expect-public-key-file" }] : []),
             ],
           });
+          await verifyCuaDriverFiles({ binDir: rootDir, label: cliName, prefix: "", platform, arch, problems, checks });
           if (platform === "linux") {
             await auditLinuxTreeElfFloors({ rootDir, label: cliName, arch, problems, checks });
           }

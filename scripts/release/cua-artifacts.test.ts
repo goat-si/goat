@@ -1,0 +1,108 @@
+import assert from "node:assert/strict";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import { verifyCuaDriverFiles } from "./cua-artifacts.ts";
+import { packagePlatformRelease } from "./package-platform-release.ts";
+import { seedCrossPlatformRepo } from "./release-test-fixtures.ts";
+import { GOAT2_LINUX_CUA_ENTRIES, GOAT2_WINDOWS_CUA_ENTRIES, type CommandRunner } from "./release-types.ts";
+import { buildMinimalElfBuffer, buildMinimalPeBuffer } from "./verify-binary-format.ts";
+
+const TEST_SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+const NIGHTLY_VERSION = "0.2.0-nightly.20261203.1";
+const refuseCommands: CommandRunner = async (program, args) => {
+  throw new Error(`unexpected command ${program} ${args.join(" ")}`);
+};
+
+async function seedLinuxCuaTree(binDir: string, elf: Buffer): Promise<void> {
+  await mkdir(join(binDir, "wayland-helper", "winrects@cua"), { recursive: true });
+  await writeFile(join(binDir, "cua-driver"), elf, { mode: 0o755 });
+  await writeFile(join(binDir, "cua-cursor-theme"), elf, { mode: 0o755 });
+  await writeFile(join(binDir, "wayland-helper", "install.sh"), "#!/usr/bin/env sh\n", { mode: 0o755 });
+  await writeFile(join(binDir, "wayland-helper", "winrects@cua", "metadata.json"), '{"uuid":"winrects@cua"}\n');
+  await writeFile(join(binDir, "wayland-helper", "winrects@cua", "extension.js"), "// ext\n");
+}
+
+describe("packagePlatformRelease cua-driver pieces", () => {
+  it("refuses a Linux server archive without a CUA driver companion (wayland-helper/winrects@cua/metadata.json)", async () => {
+    const work = await mkdtemp(join(tmpdir(), "goat2-pkg-cua-linux-"));
+    try {
+      const { repoRoot, binDir, serverRuntimeDir, pubKeyFile } = await seedCrossPlatformRepo(work, "linux", "x64");
+      const options = {
+        platform: "linux", arch: "x64", channel: "nightly", version: NIGHTLY_VERSION, sha: TEST_SHA,
+        binDir, outputDir: join(work, "out"), repoRoot, serverRuntimeDir, hostOnly: true, publicKeyFile: pubKeyFile,
+      } as const;
+      await rm(join(serverRuntimeDir, "wayland-helper", "winrects@cua", "metadata.json"));
+      await assert.rejects(() => packagePlatformRelease(options, refuseCommands), /wayland-helper\/winrects@cua\/metadata\.json/u);
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a Windows server archive without cua-driver-uia.exe", async () => {
+    const work = await mkdtemp(join(tmpdir(), "goat2-pkg-cua-win-"));
+    try {
+      const { repoRoot, binDir, electronDist, pubKeyFile, serverRuntimeDir } = await seedCrossPlatformRepo(work, "windows", "arm64");
+      await rm(join(serverRuntimeDir, "cua-driver-uia.exe"));
+      await assert.rejects(
+        () => packagePlatformRelease({
+          platform: "windows", arch: "arm64", channel: "stable", version: "1.0.0", sha: TEST_SHA,
+          binDir, outputDir: join(work, "out"), publicKeyFile: pubKeyFile, repoRoot, electronDist, serverRuntimeDir,
+        }, refuseCommands),
+        /cua-driver-uia\.exe/u,
+      );
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("verifyCuaDriverFiles", () => {
+  it("accepts a complete Linux tree and reports a missing companion, a non-executable binary and a wrong ELF arch", async () => {
+    const work = await mkdtemp(join(tmpdir(), "goat2-verify-cua-linux-"));
+    try {
+      await seedLinuxCuaTree(work, buildMinimalElfBuffer("x64"));
+      const run = async () => {
+        const problems: string[] = [];
+        const checks: string[] = [];
+        const ok = await verifyCuaDriverFiles({ binDir: work, label: "cli", prefix: "", platform: "linux", arch: "x64", problems, checks });
+        return { ok, problems, checks };
+      };
+      const good = await run();
+      assert.equal(good.ok, true);
+      assert.deepEqual(good.problems, []);
+      assert.equal(good.checks.length, GOAT2_LINUX_CUA_ENTRIES.length);
+
+      await rm(join(work, "wayland-helper", "winrects@cua", "metadata.json"));
+      await chmod(join(work, "cua-cursor-theme"), 0o644);
+      await writeFile(join(work, "cua-driver"), buildMinimalElfBuffer("arm64"), { mode: 0o755 });
+      const bad = await run();
+      assert.equal(bad.ok, false);
+      assert.deepEqual(bad.problems, [
+        "cli: cua-driver: ELF arch mismatch (expected x64, got arm64)",
+        "cli: cua-cursor-theme is not executable",
+        "cli: missing wayland-helper/winrects@cua/metadata.json",
+      ]);
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+
+  it("checks every Windows CUA binary's PE machine", async () => {
+    const work = await mkdtemp(join(tmpdir(), "goat2-verify-cua-win-"));
+    try {
+      for (const rel of GOAT2_WINDOWS_CUA_ENTRIES) await writeFile(join(work, rel), buildMinimalPeBuffer("arm64"));
+      const problems: string[] = [];
+      const checks: string[] = [];
+      const args = { binDir: work, label: "staged-app-dir", prefix: "resources/bin", platform: "windows", arch: "arm64", problems, checks } as const;
+      assert.equal(await verifyCuaDriverFiles(args), true);
+      assert.deepEqual(problems, []);
+      await writeFile(join(work, "cua-driver-uia.exe"), buildMinimalPeBuffer("x64"));
+      assert.equal(await verifyCuaDriverFiles(args), true);
+      assert.deepEqual(problems, ["staged-app-dir: resources/bin/cua-driver-uia.exe: PE arch mismatch (expected arm64, got x64)"]);
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+});

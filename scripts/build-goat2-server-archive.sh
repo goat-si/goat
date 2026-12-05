@@ -32,8 +32,8 @@ done
 PUBLIC_KEY_FILE="$(cd "$(dirname "$PUBLIC_KEY_FILE")" && pwd)/$(basename "$PUBLIC_KEY_FILE")"
 [[ "$(uname -s)" == Linux ]] || { echo "build-goat2-server-archive: Linux only (macOS builds come from the release)" >&2; exit 1; }
 case "$(uname -m)" in
-  x86_64|amd64) ARCH=x64; GOARCH=amd64 ;;
-  aarch64|arm64) ARCH=arm64; GOARCH=arm64 ;;
+  x86_64|amd64) ARCH=x64; GOARCH=amd64; CUA_PLATFORM=linux-x86_64 ;;
+  aarch64|arm64) ARCH=arm64; GOARCH=arm64; CUA_PLATFORM=linux-arm64 ;;
   *) echo "unsupported architecture $(uname -m)" >&2; exit 1 ;;
 esac
 cd "$REPO"
@@ -61,10 +61,14 @@ GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-browser-helper.sh build/brow
 echo "==> pinned Node and herdr-core"
 node scripts/release/fetch-server-runtime.ts --platform linux --arch "$ARCH" --out "$RUNTIME" --cache-dir "$DOWNLOADS"
 
+echo "==> pinned cua-driver ($CUA_PLATFORM)"
+CUA_DRIVER_BIN="$(bash scripts/fetch-cua-driver.sh --platform "$CUA_PLATFORM")"
+CUA_DRIVER_DIR="$(dirname "$CUA_DRIVER_BIN")"
+
 echo "==> server core archive"
 node scripts/release/package-platform-release.ts --host-only \
   --platform linux --arch "$ARCH" --channel "$CHANNEL" --version "$VERSION" --sha "$SHA" \
-  --bin-dir target/release --output-dir "$OUT" --server-runtime-dir "$RUNTIME" --public-key-file "$PUBLIC_KEY_FILE"
+  --bin-dir target/release --output-dir "$OUT" --server-runtime-dir "$RUNTIME" --cua-driver-dir "$CUA_DRIVER_DIR" --public-key-file "$PUBLIC_KEY_FILE"
 ARCHIVE="goat2-host-linux-$ARCH.tar.gz"
 (cd "$OUT" && sha256sum "$ARCHIVE" > SHA256SUMS)
 

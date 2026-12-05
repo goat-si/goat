@@ -214,11 +214,88 @@ stage_cursor_theme_binary() {
   install -m 755 "$src" "$dst"
 }
 
+list_toolchain_rpaths() {
+  local bin="$1"
+  otool -arch all -l "$bin" 2>/dev/null | awk '
+    $1 == "cmd" && $2 == "LC_RPATH" { in_rpath = 1; next }
+    in_rpath && $1 == "path" {
+      p = $2
+      if (p ~ /^\/Applications\/Xcode/ || p ~ /\.xctoolchain\// || p ~ /^\/Library\/Developer\// || p ~ /^\/Users\// || p ~ /^\/private\/tmp\// || p ~ /^\/var\/folders\//) {
+        print p
+      }
+      in_rpath = 0
+    }
+  ' | LC_ALL=C sort -u
+}
+
+list_non_system_dylibs() {
+  local bin="$1"
+  otool -arch all -L "$bin" 2>/dev/null | awk '
+    /^[[:space:]]+/ {
+      p = $1
+      if (p ~ /^\// && p !~ /^\/System\/Library\// && p !~ /^\/usr\/lib\//) {
+        print p
+      }
+    }
+  ' | LC_ALL=C sort -u
+}
+
+strip_toolchain_rpaths_single() {
+  local bin="$1"
+  local rpath
+  while IFS= read -r rpath; do
+    [[ -n "$rpath" ]] || continue
+    install_name_tool -delete_rpath "$rpath" "$bin"
+  done < <(list_toolchain_rpaths "$bin")
+}
+
+strip_toolchain_rpaths() {
+  local bin="$1" work_dir="$2"
+  local archs slice
+  archs="$(lipo -archs "$bin" 2>/dev/null || true)"
+  if [[ -z "$archs" ]]; then
+    return 0
+  fi
+  local arch_list=()
+  read -r -a arch_list <<< "$archs"
+  if [[ "${#arch_list[@]}" -le 1 ]]; then
+    strip_toolchain_rpaths_single "$bin"
+  else
+    mkdir -p "$work_dir"
+    local thin_files=()
+    local base
+    base="$(basename "$bin")"
+    for slice in "${arch_list[@]}"; do
+      local thin="$work_dir/${base}-${slice}"
+      lipo "$bin" -thin "$slice" -output "$thin"
+      strip_toolchain_rpaths_single "$thin"
+      thin_files+=("$thin")
+    done
+    lipo -create -output "$bin" "${thin_files[@]}"
+    chmod 755 "$bin"
+    rm -f "${thin_files[@]}"
+  fi
+  if [[ -n "$(list_toolchain_rpaths "$bin")" ]]; then
+    echo "build-computer-use-helper: failed to strip toolchain LC_RPATH from $bin" >&2
+    return 1
+  fi
+  local bad_dylibs
+  bad_dylibs="$(list_non_system_dylibs "$bin")"
+  if [[ -n "$bad_dylibs" ]]; then
+    echo "build-computer-use-helper: non-system absolute dylib install name(s) in $bin: $bad_dylibs" >&2
+    return 1
+  fi
+}
+
 verify() {
   local app="$1" want_team="$2"
   [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null)" == "$BUNDLE_ID" ]] \
     && verify_arch_slices "$app/Contents/MacOS/$NAME" 2>/dev/null \
     && verify_arch_slices "$app/Contents/Resources/cua-driver/cua-driver" 2>/dev/null \
+    && [[ -z "$(list_toolchain_rpaths "$app/Contents/Resources/cua-driver/cua-driver")" ]] \
+    && [[ -z "$(list_toolchain_rpaths "$app/Contents/Resources/cua-driver/cua-cursor-theme")" ]] \
+    && [[ -z "$(list_non_system_dylibs "$app/Contents/Resources/cua-driver/cua-driver")" ]] \
+    && [[ -z "$(list_non_system_dylibs "$app/Contents/Resources/cua-driver/cua-cursor-theme")" ]] \
     && codesign --verify --strict --deep "$app" 2>/dev/null \
     && [[ "$(env -i "$app/Contents/Resources/cua-driver/cua-driver" --version 2>/dev/null)" == "cua-driver $VERSION" ]] \
     || return 1
@@ -255,9 +332,12 @@ APP="$STAGE/$NAME.app"
 C="$APP/Contents"
 mkdir -p "$C/MacOS" "$C/Resources/cua-driver" "$C/Resources/notices" "$STAGE/work"
 
-# Driver: stage universal or thinned target-arch binaries.
+# Driver: stage universal or thinned target-arch binaries and strip embedded toolchain LC_RPATHs
+# before inside-out signing.
 stage_driver_binary "$DRIVER_DIR/cua-driver" "$C/Resources/cua-driver/cua-driver"
 stage_cursor_theme_binary "$DRIVER_DIR/cua-cursor-theme" "$C/Resources/cua-driver/cua-cursor-theme"
+strip_toolchain_rpaths "$C/Resources/cua-driver/cua-driver" "$STAGE/work"
+strip_toolchain_rpaths "$C/Resources/cua-driver/cua-cursor-theme" "$STAGE/work"
 cp "$DRIVER_DIR/LICENSE" "$C/Resources/notices/cua-driver-LICENSE"
 cp "$DRIVER_DIR/THIRD_PARTY_NOTICES.md" "$C/Resources/notices/cua-driver-THIRD_PARTY_NOTICES.md"
 
