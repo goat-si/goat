@@ -8,32 +8,49 @@ import type { OpenCode2Runtime } from "./runtime.ts";
 
 /** How long a withdrawal may take to replace the entry. */
 export const GOAT_ENTRY_WITHDRAW_MS = 10_000;
+/** How long a withdrawal waits before writing the replacement again after an earlier write was abandoned. */
+export const GOAT_ENTRY_SETTLE_MS = 1_000;
 
 export class GoatInstructionsEntry {
   readonly #runtime: OpenCode2Runtime;
   readonly #sessionID: string;
-  /** The last write (settled either way): writes go out one at a time, in call order. */
+  /** The last write (settled either way): writes go out one at a time, in call order. That order is the helper's: */
   #last: Promise<void> = Promise.resolve();
+  /** an earlier write abandoned (aborted, timed out) before the server answered may still land after a later one (review R1 P2-2). */
+  #abandoned = false;
   constructor(runtime: OpenCode2Runtime, sessionID: string) { this.#runtime = runtime; this.#sessionID = sessionID; }
 
   /** Writes `value` after any earlier write has settled, so the last call's value lands last; ends when `signal` aborts. */
   write(value: string, signal: AbortSignal): Promise<void> {
     const write = this.#last.then(() => {
       if (signal.aborted) throw new Error("OpenCode 2 instructions write cancelled");
-      const aborted = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(new Error("OpenCode 2 instructions write cancelled")), { once: true }));
-      return Promise.race([this.#runtime.client.session.instructions.entry.put({ sessionID: this.#sessionID, key: "goat", value }, { signal }), aborted]);
+      let answered = false;
+      const put = this.#runtime.client.session.instructions.entry.put({ sessionID: this.#sessionID, key: "goat", value }, { signal }).finally(() => { answered = true; });
+      // Abort listeners run before the put's own rejection settles, so an abort before the server answered is seen as abandoned.
+      const aborted = new Promise<never>((_, reject) => signal.addEventListener("abort", () => { if (!answered) this.#abandoned = true; reject(new Error("OpenCode 2 instructions write cancelled")); }, { once: true }));
+      return Promise.race([put, aborted]);
     }).then(() => undefined);
     this.#last = write.catch(() => undefined);
     return write;
   }
 
-  /** Rewrites the entry with `value`, bounded at 10 s by `wait` (the session's timer) and cancelled with `parent`. */
+  /**
+   * Rewrites the entry with `value`, bounded at 10 s by `wait` (the session's timer) and cancelled with `parent`. When an
+   * earlier write was abandoned, it may reach the server after this one: wait `GOAT_ENTRY_SETTLE_MS` and write `value` again.
+   */
   async replace(value: string, wait: (milliseconds: number, signal: AbortSignal) => Promise<void>, parent: AbortSignal): Promise<void> {
     const controller = new AbortController(); const stop = () => controller.abort();
     parent.addEventListener("abort", stop, { once: true });
+    const rewrite = async () => {
+      await this.write(value, controller.signal);
+      if (!this.#abandoned) return;
+      await wait(GOAT_ENTRY_SETTLE_MS, controller.signal);
+      await this.write(value, controller.signal);
+      this.#abandoned = false;
+    };
     try {
       await Promise.race([
-        this.write(value, controller.signal).catch(() => { throw new HelperError("transport", "OpenCode 2 could not replace GOAT's instructions"); }),
+        rewrite().catch(() => { throw new HelperError("transport", "OpenCode 2 could not replace GOAT's instructions"); }),
         wait(GOAT_ENTRY_WITHDRAW_MS, controller.signal).then(() => { throw new HelperError("transport", "OpenCode 2 did not replace GOAT's instructions within 10 s"); }),
       ]);
     } finally { parent.removeEventListener("abort", stop); controller.abort(); }

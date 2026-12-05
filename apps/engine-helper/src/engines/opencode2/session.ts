@@ -50,7 +50,7 @@ export class OpenCode2Session implements EngineSession {
   private readonly runtime: OpenCode2Runtime;
   private readonly host: EngineHost;
   private readonly params: InitializeParams;
-  /** GOAT's instructions, written to the server's "goat" instructions entry before every turn; withdrawMemory replaces them. */
+  /** GOAT's instructions, written to the server's "goat" instructions entry at start and before every turn; withdrawMemory replaces them. */
   private instructions: Instructions | null | undefined;
   private readonly goatEntry: GoatInstructionsEntry;
   private readonly timer: OpenCode2Delay;
@@ -135,6 +135,8 @@ export class OpenCode2Session implements EngineSession {
         if (native.location?.directory && native.location.directory !== params.cwd) await bounded(5_000, undefined, (signal) => client.session.move({ sessionID: native.id, directory: params.cwd }, { signal }));
       }
       const result = new OpenCode2Session(runtime, params, host, native.id, native.model ?? selected, catalog, wait);
+      // P0-01.8 (review R1 P2-1): overwrite what an earlier session may have left in the "goat" entry ("" without instructions).
+      await bounded(10_000, undefined, (signal) => result.goatEntry.write(result.instructions?.appendSystemPrompt ?? "", signal)).catch(() => { throw new HelperError("start_failed", "OpenCode 2 could not write GOAT's instructions"); });
       if (cancelledRequest) result.waitForCancelledForm(cancelledRequest, cancelledRequestIds);
       void runtime.failure.then((error) => { if (error && !result.closed) result.broken("OpenCode 2 server exited"); });
       void result.consume();

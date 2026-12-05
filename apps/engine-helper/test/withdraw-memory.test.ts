@@ -65,12 +65,13 @@ test("OpenCode 2 writes its goat entry when a session starts or resumes, memory-
 test("OpenCode 2 writes the replacement after an entry write already in flight", async () => {
   const fake = scriptedRuntime(); const session = await OpenCode2Session.fromRuntime(fake.runtime, v2Params, host());
   try {
+    const atStart = entryPuts(fake).length;
     const held = fake.holdInstructions();
     const turn = session.startTurn(input("i", "hello"), v2Settings);
     await held.reached;
     const withdrawn = session.withdrawMemory(PLAIN);
     await tick();
-    assert.equal(entryPuts(fake).length, 1, "the withdrawal waits for the write in flight");
+    assert.equal(entryPuts(fake).length, atStart + 1, "the withdrawal waits for the write in flight");
     held.release();
     await withdrawn;
     assert.equal((await turn).status, "accepted");
