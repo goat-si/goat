@@ -265,6 +265,7 @@ struct PeerWatcher {
     owner: String,
     handle: JoinHandle<()>,
     _hub_lease: Option<super::HubLeaseGuard>,
+    _emu_viewer: Option<super::serve_emu_idle::ServeEmuViewerGuard>,
 }
 
 #[derive(Default)]
@@ -333,6 +334,7 @@ impl WebRtcPeerRegistry {
         mut stop_rx: watch::Receiver<bool>,
         http: reqwest::Client,
         hub_lease: Option<super::HubLeaseGuard>,
+        emu_viewer: Option<super::serve_emu_idle::ServeEmuViewerGuard>,
     ) {
         let inner = self.inner.clone();
         let owner_for_task = owner.clone();
@@ -384,6 +386,7 @@ impl WebRtcPeerRegistry {
                 owner,
                 handle,
                 _hub_lease: hub_lease,
+                _emu_viewer: emu_viewer,
             },
         ) {
             prev.handle.abort();
