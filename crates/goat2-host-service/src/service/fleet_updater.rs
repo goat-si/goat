@@ -161,6 +161,13 @@ pub trait FleetBackend: Send + Sync + 'static {
         target: &FleetTarget,
         role: OpenCodexRole,
     ) -> Result<u32, String>;
+
+    /// The newest GOAT 2 server release this machine's release source names (the host feed's
+    /// tag), read alone: a small cached HTTP read, without probing any runtime. None when it
+    /// cannot be read now.
+    async fn latest_server_release(&self) -> Option<String> {
+        None
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -301,6 +308,12 @@ impl FleetUpdater {
         hosts: Option<Vec<String>>,
     ) -> FleetUpdateCheckResult {
         self.check_with_force(include_runtimes, hosts, false).await
+    }
+
+    /// The newest GOAT 2 server release named by this machine's release source
+    /// ([FleetBackend::latest_server_release]).
+    pub async fn latest_server_release(&self) -> Option<String> {
+        self.backend.latest_server_release().await
     }
 
     /// Like `check`, but a forced check refreshes completed probes while joining those in flight.
@@ -3486,6 +3499,10 @@ impl FleetBackend for LiveFleetBackend {
             ));
         }
         Ok(parse_opencodex_sync_models_count(&out.stdout))
+    }
+
+    async fn latest_server_release(&self) -> Option<String> {
+        self.fetch_latest_server_version().await
     }
 }
 
