@@ -11059,8 +11059,16 @@
         "threadKey": {
           "$ref": "#/$defs/ScreenRelayThreadKey"
         },
+        "title": {
+          "maxLength": 4096,
+          "type": "string"
+        },
         "type": {
           "const": "screen_tab_event",
+          "type": "string"
+        },
+        "url": {
+          "maxLength": 4096,
           "type": "string"
         }
       },

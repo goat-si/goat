@@ -243,6 +243,10 @@ computerUsePermissionGuide?: boolean,
  */
 screenRelay?: boolean,
 /**
+ * The relay accepts redacted browser-owner metadata on tab events.
+ */
+screenRelayOwnerMetadata?: boolean,
+/**
  * True while a desktop adapter is attached to this host's screen relay, so screen cells
  * can drive its tabs (P3-S). Meaningful only together with `screenRelay`: the host sends
  * it only when both hold, and a client ignores it without `screenRelay`. Omitted when
@@ -454,6 +458,10 @@ card?: ThreadCard,
  * opened before the compact tail window. Absent-only.
  */
 fold?: Fold, } | { "type": "browser_tab_owner", machine?: MachineRef, subId: string, threadId: ThreadId, tabId: string, generation: number, owner: BrowserTabOwner, sequence: number,
+/**
+ * Redacted navigation metadata, present only for an agent-owned tab.
+ */
+title?: string, url?: string,
 /**
  * True on a closing transition; the tab is absent from later replays.
  */

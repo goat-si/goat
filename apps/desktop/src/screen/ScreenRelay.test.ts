@@ -118,11 +118,11 @@ function harness(port = fakePort(), guide?: ScreenRelayDeps["guide"], permission
     },
     retryMs: { min: 100, max: 1_000 },
   });
-  const attach = () => {
+  const attach = (ownerMetadata = false) => {
     relay.update({ wsUrl: "ws://127.0.0.1:3873/ws", token: "ui-token", credential: CREDENTIAL });
     const socket = sockets.at(-1)!;
     socket.onopen?.({});
-    socket.receive({ type: "host_status", subId: "screen-relay-status", screenRelay: true });
+    socket.receive({ type: "host_status", subId: "screen-relay-status", screenRelay: true, ...(ownerMetadata ? { screenRelayOwnerMetadata: true } : {}) });
     const frame = socket.sent.at(-1)!;
     socket.receive({ type: "command_result", reqId: frame["reqId"], ok: true });
     return socket;
@@ -271,6 +271,18 @@ test("state and lease_lost events go to the host only while attached", () => {
     { type: "screen_tab_event", threadKey: "env:t", tabRef: REF, kind: "lease_lost" },
   ]);
   assert.equal(eventFrame("env:t", { kind: "overflow", dropped: 1 }), null);
+});
+
+test("owner metadata is never sent even when a host advertises support", () => {
+  for (const supported of [false, true]) {
+    const h = harness();
+    const socket = h.attach(supported);
+    socket.receive({ type: "screen_tab_request", id: ID, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "observe", tabRef: REF } });
+    h.port.emit({ kind: "state", ref: REF, surfaceGeneration: 1, controller: "agent", title: "Example", url: "https://example.test/", nav: { phase: "loaded", canGoBack: false, canGoForward: false } } as unknown as AutomationEvent);
+    const frame = socket.sent.findLast((item) => item.type === "screen_tab_event")!;
+    assert.equal(frame.title, undefined);
+    assert.equal(frame.url, undefined);
+  }
 });
 
 test("a non-owner state update is not sent to the relay", () => {

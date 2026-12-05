@@ -4460,6 +4460,12 @@ GOAT 1 source pin: `916b5ccc1b2`.
 | `apps/web/src/v1/seam/goat2/newThreadDraft.ts` (carried project) | `apps/web/src/components/ChatView.tsx:1148-1158`, `hooks/useLogicalProjectEnvironments.ts:57-64`, `lib/retargetDraftWorkspace.ts:80-89`, `packages/contracts/src/environment.ts:428-430` | Adapted: switching machine keeps the same project there (repository grouping key; GOAT 2 adds a folder-name match for projects without an identity, as `remoteProject.ts`), and an explicit workspace choice carries. |
 | `apps/web/src/v1/seam/goat2/browser/forwardedShortcuts.ts`, `Goat2BrowserHost.tsx` (forwarded list), `ui-state/v1ShortcutsDispatch.ts` `dispatchForwardedCommand`, `App.tsx` (menu-action route) | `apps/web/src/components/ReopenClosedViewShortcut.tsx:50-63,233-261` | ported: v1's layout chords (sidebar.toggle, sidebar.toggleActivity, rightPanel.toggle/new/close, view.reopenClosed while a closed view exists) forwarded out of a focused guest page from the person's keybindings; rightPanel.toggleMaximized and workspace.focus* now routed through the same guarded dispatcher. |
 
+## Phone browser ownership metadata (2026-12-05)
+
+| GOAT 2 | GOAT 1 (`916b5ccc1b2`) | Treatment |
+|---|---|---|
+| `apps/desktop/src/preview/automation/AutomationPorts.ts`, `apps/desktop/src/screen/ScreenRelay.ts`, `crates/goat2-host-screen/src/screen/relay.rs`, `crates/goat2-host-ws/src/ws/mod.rs`, `crates/goat2-contracts/src/subscribe.rs` | `apps/mobile/src/features/browser/ThreadBrowserFloat.tsx:21-141` | New: local phone subscriptions receive host-owned tab state and redacted agent-only navigation metadata. No phone pixel stream; remote-machine tabs stay masked. |
+
 ## Composer screenshots fitted and compressed before upload (goat2_ts_p6_voice_offline S5, 2026-12-05)
 
 | GOAT 2 | GOAT 1 (`916b5ccc1b2`) | Treatment |

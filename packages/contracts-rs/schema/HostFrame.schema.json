@@ -25517,6 +25517,10 @@
           "description": "True when this host serves the screen relay to the desktop (P3-S; GOAT2_SCREEN_RELAY on\nand relay protocol 2). The desktop attaches only when this is true. Omitted when false,\nas a host before this field sends.",
           "type": "boolean"
         },
+        "screenRelayOwnerMetadata": {
+          "description": "The relay accepts redacted browser-owner metadata on tab events.",
+          "type": "boolean"
+        },
         "screenRelayReady": {
           "description": "True while a desktop adapter is attached to this host's screen relay, so screen cells\ncan drive its tabs (P3-S). Meaningful only together with `screenRelay`: the host sends\nit only when both hold, and a client ignores it without `screenRelay`. Omitted when\nfalse (no desktop attached, or the relay off), as a host before this field sends; tab\ncalls then answer browser_unavailable with a next step.",
           "type": "boolean"
@@ -26294,8 +26298,17 @@
         "threadId": {
           "$ref": "#/$defs/ThreadId"
         },
+        "title": {
+          "description": "Redacted navigation metadata, present only for an agent-owned tab.",
+          "maxLength": 4096,
+          "type": "string"
+        },
         "type": {
           "const": "browser_tab_owner",
+          "type": "string"
+        },
+        "url": {
+          "maxLength": 4096,
           "type": "string"
         }
       },
