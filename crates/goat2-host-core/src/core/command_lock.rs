@@ -254,6 +254,8 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::SshHostsList { .. } => "SshHostsList",
         crate::api::Command::SshConnect { .. } => "SshConnect",
         crate::api::Command::SshForget { .. } => "SshForget",
+        crate::api::Command::IdentityRead { .. } => "IdentityRead",
+        crate::api::Command::IdentitySet { .. } => "IdentitySet",
         crate::api::Command::FleetUpdateCheck { .. } => "FleetUpdateCheck",
         crate::api::Command::FleetUpdateApply { .. } => "FleetUpdateApply",
         crate::api::Command::OpencodexSync { .. } => "OpencodexSync",

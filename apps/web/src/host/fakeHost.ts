@@ -1503,6 +1503,10 @@ export class FakeHost implements Transport {
       case "ssh_connect":
       case "ssh_forget":
         return this.fail("not_available", "Add a machine over SSH needs a real host.");
+      // The owner and machine name live in a real Pen node; the fake host does not advertise machineIdentity.
+      case "identity_read":
+      case "identity_set":
+        return this.fail("not_available", "Owner and machine names need a real host.");
       case "fork_thread": {
         const source = this.world.threads[frame.threadId];
         if (!source) return this.fail("thread_not_found", "No such thread.");

@@ -1210,6 +1210,20 @@ export const client_frame__handoff_worktree = {
   "type": "handoff_worktree"
 } satisfies ClientFrame;
 
+export const client_frame__identity_read = {
+  "clientRequestId": "cli-identity-read-1",
+  "reqId": "req-identity-read-1",
+  "type": "identity_read"
+} satisfies ClientFrame;
+
+export const client_frame__identity_set = {
+  "clientRequestId": "cli-identity-set-1",
+  "machineName": "home-mac",
+  "ownerName": "Jun Kim",
+  "reqId": "req-identity-set-1",
+  "type": "identity_set"
+} satisfies ClientFrame;
+
 export const client_frame__import_from_dev = {
   "clientRequestId": "example",
   "reqId": "example",
@@ -4423,6 +4437,24 @@ export const host_frame__command_result_desktop_apps = {
       "threadId": "thread-1",
       "unavailableReason": "permissions_needed",
       "windowTitlesAvailable": false
+    }
+  }
+} satisfies HostFrame;
+
+export const host_frame__command_result_identity = {
+  "ok": true,
+  "reqId": "req-identity-read-1",
+  "type": "command_result",
+  "value": {
+    "identity": {
+      "account": "anonymous",
+      "machineName": "cursor",
+      "machines": 3,
+      "needsConfirmation": true,
+      "ownerName": "Jun Kim",
+      "sharedName": "image_hostname",
+      "suggestedOwnerName": "Jun Kim",
+      "tailscale": "running"
     }
   }
 } satisfies HostFrame;

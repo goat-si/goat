@@ -673,6 +673,7 @@ The state folder (default `~/.goat2/pen`, Dev `~/.goat2-dev/pen`; `GOAT2_PEN_HOM
 | `leave` | | `{"results":[...]}`, then the node stops |
 | `join` | `token`, `name`? | Ls |
 | `name` | `name` | Status |
+| `owner` | `ownerName` | Status with `owner`: signs an `owner` record with the new name (Pen 2 meshes only), keeping the current record's `accountId` and `avatar`; the same name again signs nothing; an invalid name is refused |
 | `reconnect` | | Status: rereads the relay list and reconnects when it changed or an uplink was replaced |
 | `stop` | | `{"ok":true}`, then the node stops |
 | `login-bind` | `account`: `{"loginUrl","loginKey":{"kid","pub"},"sub"}` | `{"results":[...],"status":Status}` |
@@ -692,7 +693,7 @@ The state folder (default `~/.goat2/pen`, Dev `~/.goat2-dev/pen`; `GOAT2_PEN_HOM
 
 A push result is `taken`, `offline`, `refused`, `not taken: the relay is busy (4429); …`, `not taken: its mesh is full (4508)`, `not taken: it runs an older Pen than this mesh needs (4509)`, `not taken: it cannot write its state folder (4507)`, or `error: <text>`. A `leave` signs a revoke of the node's own key, pushes it, and deletes the node's keys only if at least one member took it (a member that refuses the key already holds its revoke and counts as taking it). A `join` is refused when the node is already in a mesh with more than one member.
 
-**Status**: `{"nodeId","fingerprint","name","relay","relays":[{"url","uplink","rttMs"?,"rttAt"?}],"uplink","meshId","members","pid","features"?}`. `relay` is the first relay; `rttMs` is the last ping round trip (at least 1) and `rttAt` when it was measured; a halted node reports its halt reason as every relay's uplink.
+**Status**: `{"nodeId","fingerprint","name","relay","relays":[{"url","uplink","rttMs"?,"rttAt"?}],"uplink","meshId","members","pid","features"?,"owner"?}`. `relay` is the first relay; `rttMs` is the last ping round trip (at least 1) and `rttAt` when it was measured; a halted node reports its halt reason as every relay's uplink. `owner` (`{"ownerName","accountId"?,"updatedAt"}`, the winning owner record) is carried only by the `status` and `owner` ops, and only once the mesh has an owner record.
 
 **Ls**: `{"self","meshId","relay","uplink","members":[...],"revoked":[...],"account"?,"locked","pending","unforgotten"?,"saveError"?,"records","hostKeysError"?,"relays24h"?,"trafficSince"?}`. Each member carries its view entry (`nodeId`, `signPub`, `noisePub`, `name`, `admittedBy`?, `hostKeys`?, `user`?, `addrs`?, `addrsN`?, `since`, `via`?, `email`?) plus `fingerprint`, `self`, `online`, `lastSeen`? (ms), `admittedByName`?, `relay`? (the path of its last session with this node) and `traffic24h`?. Revoked entries carry their last member entry and `traffic24h`?.
 

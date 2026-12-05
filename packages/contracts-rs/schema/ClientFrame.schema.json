@@ -11165,6 +11165,75 @@
     },
     {
       "additionalProperties": false,
+      "description": "Read this machine's owner name, machine name and how it reaches its other machines (first run, account\nmenu). Never replayed: a repeat reads Pen and Tailscale again. Local UI socket only.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "identity_read",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Confirm or change the owner name (Pen's signed, mesh-wide owner record) and this machine's name (its Pen\nname), and mark both confirmed on this machine. An absent field keeps its value. Local UI socket only.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machineName": {
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,31}$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ownerName": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "identity_set",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Check local and remote fleet machines for `goat2-host`, provider CLI, and OpenCodex updates.",
       "properties": {
         "clientRequestId": {

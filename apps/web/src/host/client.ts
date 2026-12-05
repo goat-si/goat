@@ -5,7 +5,7 @@ import { findThreadCard, threadKey, threadKeyParts } from "./threadIdentity.ts";
 import { effectiveThreadCwd, isLegacyWorktreeCard, LEGACY_WORKTREE_UPDATE_REASON } from "./threadCwd.ts";
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
 import type { StorageCleanupReport, StorageCleanupSettingsPatch } from "./wire.ts";
-import type { ProjectCloneSnapshot, SourceControlCloneProtocol, SshConnectResult, SshForgetResult, SshHostList } from "@goat2/contracts-rs";
+import type { MachineIdentity, ProjectCloneSnapshot, SourceControlCloneProtocol, SshConnectResult, SshForgetResult, SshHostList } from "@goat2/contracts-rs";
 import { hostStatusBotModelPolicy, remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
 import { goat2PerfHook } from "./perfHook.ts";
 import { apply, botRows, clearEndedThreadTransient, presentFenced, dropToolOutput, emptyState, emptyThread, isEndedCardStatus, isToolOutputFrame, type HostState, type ThreadView } from "./store.ts";
@@ -3127,6 +3127,8 @@ export class HostClient {
   watchRemoteThreadContextCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "remoteThreadContext"); }
   /** host_status.sshConnect: this host answers ssh_hosts_list / ssh_connect / ssh_forget (Add a machine). */
   watchSshConnectCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "sshConnect"); }
+  /** host_status.machineIdentity: this host answers identity_read / identity_set (owner and machine name). */
+  watchMachineIdentityCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "machineIdentity"); }
   getRemoteThreadContextSupported(): boolean | null { return this.remoteThreadContextSupported; }
   /** S5c-C1b host_status.botModelPolicy: send modelOverride / approvedFallbacks only while this is true. */
   watchBotModelPolicyCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "botModelPolicy"); }
@@ -3798,6 +3800,23 @@ export class HostClient {
   async sshForget(alias: string): Promise<{ readonly ok: true; readonly value: SshForgetResult } | { readonly ok: false; readonly message: string }> {
     const result = await this.command({ type: "ssh_forget", alias } as CommandBody);
     const value = (result.value as { sshForget?: SshForgetResult } | undefined)?.sshForget;
+    if (!result.ok || value === undefined) return { ok: false, message: result.error?.message ?? "The host did not answer." };
+    return { ok: true, value };
+  }
+
+  /** This machine's owner name, machine name and Tailscale-only state (identity_read; never replayed by the host). */
+  async identityRead(): Promise<{ readonly ok: true; readonly value: MachineIdentity } | { readonly ok: false; readonly message: string; readonly retryable: boolean }> {
+    const result = await this.command({ type: "identity_read" } as CommandBody, newId(), { readOnly: true });
+    const value = (result.value as { identity?: MachineIdentity } | undefined)?.identity;
+    if (!result.ok || value === undefined) return { ok: false, message: result.error?.message ?? "The host did not answer.", retryable: result.error?.retryable === true };
+    return { ok: true, value };
+  }
+
+  /** Confirm or change the owner name and this machine's name (identity_set); an absent field keeps its value. */
+  async identitySet(input: { readonly ownerName?: string; readonly machineName?: string }): Promise<{ readonly ok: true; readonly value: MachineIdentity } | { readonly ok: false; readonly message: string }> {
+    // Two Pen writes (up to 30 s each on the host) and a read: wait longer than the default command timeout.
+    const result = await this.command({ type: "identity_set", ...input } as CommandBody, newId(), { timeoutMs: 90_000 });
+    const value = (result.value as { identity?: MachineIdentity } | undefined)?.identity;
     if (!result.ok || value === undefined) return { ok: false, message: result.error?.message ?? "The host did not answer." };
     return { ok: true, value };
   }

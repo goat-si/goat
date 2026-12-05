@@ -1679,6 +1679,10 @@
           ],
           "description": "Result of `rescan_global_skills` and `remove_global_skill` (W4-3)."
         },
+        "identity": {
+          "$ref": "#/$defs/MachineIdentity",
+          "description": "Result of `identity_read` and `identity_set`."
+        },
         "inputId": {
           "anyOf": [
             {
@@ -6501,6 +6505,21 @@
       ],
       "type": "object"
     },
+    "IdentityAccountMode": {
+      "description": "How this machine reaches its other machines today. Signing in needs the GOAT cloud service, which is not\nrunning yet, so every host answers \"anonymous\" until a Pen account binding exists.",
+      "oneOf": [
+        {
+          "const": "anonymous",
+          "description": "No GOAT account: machines reach each other over Tailscale only (owner decision 2026-11-29).",
+          "type": "string"
+        },
+        {
+          "const": "account",
+          "description": "The mesh is bound to a GOAT account.",
+          "type": "string"
+        }
+      ]
+    },
     "IdentityCapabilities": {
       "description": "v1 `OrchestrationV2IdentityCapabilities`.",
       "properties": {
@@ -7526,6 +7545,83 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "MachineIdentity": {
+      "additionalProperties": false,
+      "description": "Result of \"identity_read\" and \"identity_set\".",
+      "properties": {
+        "account": {
+          "$ref": "#/$defs/IdentityAccountMode"
+        },
+        "machineName": {
+          "description": "This machine's Pen name; absent when Pen is not running here.",
+          "maxLength": 32,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "machines": {
+          "description": "Machines in this mesh, this one included (0 when Pen is not running).",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "needsConfirmation": {
+          "description": "True until a person confirmed the owner name and this machine's name on this machine.",
+          "type": "boolean"
+        },
+        "ownerName": {
+          "description": "The mesh owner's name from Pen's signed owner record; absent until someone sets one.",
+          "maxLength": 64,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sharedName": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SharedNameReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set when \"machineName\" is likely the same on several machines: first run asks a person to confirm or change it."
+        },
+        "suggestedMachineName": {
+          "description": "A better machine name than \"machineName\" when that one is likely shared (from the computer's own label).",
+          "maxLength": 32,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "suggestedOwnerName": {
+          "description": "What to put in an empty owner-name field: the Tailscale user's display name, else the OS account's name.",
+          "maxLength": 64,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tailscale": {
+          "$ref": "#/$defs/TailscaleState"
+        }
+      },
+      "required": [
+        "account",
+        "tailscale",
+        "machines",
+        "needsConfirmation"
+      ],
       "type": "object"
     },
     "MachineNewThreadOptions": {
@@ -16285,6 +16381,21 @@
       ],
       "type": "object"
     },
+    "SharedNameReason": {
+      "description": "Why a machine name is likely the same on several machines.",
+      "oneOf": [
+        {
+          "const": "image_hostname",
+          "description": "A hostname images give every machine made from them (Cursor Cloud's \"cursor\", \"ubuntu\", a container id).",
+          "type": "string"
+        },
+        {
+          "const": "tailnet_duplicate",
+          "description": "Another device on this tailnet has the same name.",
+          "type": "string"
+        }
+      ]
+    },
     "SkillSource": {
       "description": "Origin root that provided a discovered skill, ordered by resolution precedence:\n`workspace` > `goat` > `antigravity` > `codex` > `claude` > `agents` > `builtin`.",
       "enum": [
@@ -17723,6 +17834,27 @@
           "type": "string"
         },
         {
+          "type": "string"
+        }
+      ]
+    },
+    "TailscaleState": {
+      "description": "Tailscale on this machine, as \"tailscale status --json\" says.",
+      "oneOf": [
+        {
+          "enum": [
+            "running"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "stopped",
+          "description": "Installed but not connected (or it gave no readable answer).",
+          "type": "string"
+        },
+        {
+          "const": "missing",
+          "description": "Not installed here.",
           "type": "string"
         }
       ]
@@ -22652,6 +22784,10 @@
         },
         "keepAwakeWhileAgentsWork": {
           "description": "True when this host can keep the machine awake while agents work (C5-35; v1 environment\ncapability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and\nWindows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when\nfalse, which is also what a host before this field sends.",
+          "type": "boolean"
+        },
+        "machineIdentity": {
+          "description": "True when this host answers `identity_read` and `identity_set` (owner and machine name, first run).\nOmitted when false, as a host before this field sends.",
           "type": "boolean"
         },
         "phones": {

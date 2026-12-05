@@ -402,6 +402,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn serves_ssh_connect(&self) -> bool {
         false
     }
+    /// This host answers `identity_read` and `identity_set` (owner and machine name, first run): sent as
+    /// `host_status.machineIdentity`.
+    fn serves_machine_identity(&self) -> bool {
+        false
+    }
     /// Thread files for frames and the URLs that serve them (P3-R asset service); none in hosts
     /// built without it (test doubles).
     fn assets(&self) -> Option<Arc<crate::assets::AssetService>> {

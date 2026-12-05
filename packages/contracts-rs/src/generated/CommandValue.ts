@@ -25,6 +25,7 @@ import type { GitPullResult } from "./GitPullResult.ts";
 import type { GitStatusResult } from "./GitStatusResult.ts";
 import type { GlobalSkillsInventory } from "./GlobalSkillsInventory.ts";
 import type { InputId } from "./InputId.ts";
+import type { MachineIdentity } from "./MachineIdentity.ts";
 import type { MachineNewThreadOptions } from "./MachineNewThreadOptions.ts";
 import type { ManagedSecretEntry } from "./ManagedSecretEntry.ts";
 import type { McpAppCallToolResult } from "./McpAppCallToolResult.ts";
@@ -403,6 +404,10 @@ sshConnect?: SshConnectResult,
  * Result of `ssh_forget`.
  */
 sshForget?: SshForgetResult,
+/**
+ * Result of `identity_read` and `identity_set`.
+ */
+identity?: MachineIdentity,
 /**
  * Result of `fleet_update_check`.
  */

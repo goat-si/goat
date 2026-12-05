@@ -8,6 +8,7 @@ pub mod auto_update;
 pub mod desktop_app;
 pub mod identity;
 pub mod label;
+pub mod naming;
 pub mod placement;
 pub mod probe;
 pub mod work;
