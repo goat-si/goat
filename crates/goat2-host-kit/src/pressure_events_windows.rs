@@ -12,10 +12,7 @@ use tokio::sync::Notify;
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
     System::{
-        Memory::{
-            CreateMemoryResourceNotification, HighMemoryResourceNotification,
-            LowMemoryResourceNotification,
-        },
+        Memory::{CreateMemoryResourceNotification, LowMemoryResourceNotification},
         Power::{
             DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, PowerSettingRegisterNotification,
             PowerSettingUnregisterNotification,
@@ -120,60 +117,33 @@ struct MemoryState {
     low_seen: bool,
 }
 impl MemoryState {
-    fn update(&mut self, low: bool, _high: bool) -> bool {
-        let changed = low && !self.low_seen;
+    fn update(&mut self, low: bool) -> bool {
+        let changed = low != self.low_seen;
         self.low_seen = low;
         changed
     }
 }
 
-// Each signalled level is excluded from the blocking wait. A bounded timeout
-// checks for its clearing even when the opposite level never becomes signalled.
-fn monitor(
-    stop: Handle,
-    sources: Vec<Handle>,
-    notify: Arc<Notify>,
-    mut observed: impl FnMut(&[bool]),
-) {
-    let mut seen = vec![false; sources.len()];
-    let mut low = MemoryState::default();
+// Low is level-signalled, so wait for it only while clear. While low is
+// active, bounded rechecks detect recovery even when high never signals.
+fn monitor(stop: Handle, low: Handle, notify: Arc<Notify>, mut observed: impl FnMut(bool)) {
+    let mut state = MemoryState::default();
     loop {
-        let mut signalled = Vec::with_capacity(sources.len());
-        for source in &sources {
-            // SAFETY: source lives for the entire worker, and a zero-time wait does not retain it.
-            signalled.push(unsafe { WaitForSingleObject(source.raw(), 0) } == WAIT_OBJECT_0);
-        }
-        // The first available source uses the same edge detection, whether low or high.
-        if low.update(signalled.first().copied().unwrap_or(false), false) {
+        // SAFETY: low lives for the worker; a zero-time wait does not retain it.
+        let signalled = unsafe { WaitForSingleObject(low.raw(), 0) } == WAIT_OBJECT_0;
+        if state.update(signalled) {
             notify.notify_one();
         }
-        for i in 1..sources.len() {
-            if signalled[i] && !seen[i] {
-                notify.notify_one();
-            }
-        }
-        seen.clone_from(&signalled);
-        observed(&signalled);
-        let mut handles = vec![stop.raw()];
-        for (source, active) in sources.iter().zip(&signalled) {
-            if !active {
-                handles.push(source.raw());
-            }
-        }
-        let timeout = if signalled.iter().any(|s| *s) {
-            1000
-        } else {
-            u32::MAX
-        };
+        observed(signalled);
+        let handles = [stop.raw(), low.raw()];
+        let count = if signalled { 1 } else { 2 };
+        let timeout = if signalled { 1000 } else { u32::MAX };
         // SAFETY: all handles remain open until this wait has returned.
-        let result =
-            unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, timeout) };
+        let result = unsafe { WaitForMultipleObjects(count, handles.as_ptr(), 0, timeout) };
         if result == WAIT_OBJECT_0 {
             break;
         }
-        if result != WAIT_TIMEOUT
-            && !(WAIT_OBJECT_0 + 1..WAIT_OBJECT_0 + handles.len() as u32).contains(&result)
-        {
+        if result != WAIT_TIMEOUT && !(WAIT_OBJECT_0 + 1..WAIT_OBJECT_0 + count).contains(&result) {
             break;
         }
     }
@@ -219,19 +189,10 @@ fn start_memory(notify: Arc<Notify>) -> Option<Worker> {
     let worker_stop = Handle::new(duplicate)?;
     // SAFETY: native registrations have no pointer arguments.
     let low =
-        Handle::new(unsafe { CreateMemoryResourceNotification(LowMemoryResourceNotification) });
-    let high =
-        Handle::new(unsafe { CreateMemoryResourceNotification(HighMemoryResourceNotification) });
-    // Each available source is monitored even if the other registration failed.
-    let sources = match (low, high) {
-        (Some(low), Some(high)) => vec![low, high],
-        (Some(low), None) => vec![low],
-        (None, Some(high)) => vec![high],
-        (None, None) => return None,
-    };
+        Handle::new(unsafe { CreateMemoryResourceNotification(LowMemoryResourceNotification) })?;
     let thread = thread::Builder::new()
         .name("goat-pressure-windows".into())
-        .spawn(move || monitor(worker_stop, sources, notify, |_| {}))
+        .spawn(move || monitor(worker_stop, low, notify, |_| {}))
         .ok()?;
     Some(Worker {
         stop,
@@ -251,6 +212,7 @@ mod tests {
     use super::*;
     use std::{sync::mpsc, time::Duration};
     use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle};
+    use windows_sys::Win32::System::Memory::HighMemoryResourceNotification;
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, ResetEvent};
 
     fn event() -> Handle {
@@ -276,9 +238,9 @@ mod tests {
         );
         Handle::new(copy).unwrap()
     }
-    fn await_state(rx: &mpsc::Receiver<Vec<bool>>, wanted: bool) {
+    fn await_state(rx: &mpsc::Receiver<bool>, wanted: bool) {
         loop {
-            if rx.recv_timeout(Duration::from_secs(3)).unwrap()[0] == wanted {
+            if rx.recv_timeout(Duration::from_secs(3)).unwrap() == wanted {
                 break;
             }
         }
@@ -286,12 +248,39 @@ mod tests {
     #[test]
     fn sustained_low_and_neutral_rearm() {
         let mut state = MemoryState::default();
-        assert!(state.update(true, false));
-        assert!(!state.update(true, false));
-        assert!(!state.update(false, false));
+        assert!(state.update(true));
+        assert!(!state.update(true));
+        assert!(state.update(false));
+        assert!(state.update(true), "second low after neutral must notify");
+    }
+
+    #[tokio::test]
+    async fn healthy_high_does_not_cause_periodic_wakes() {
+        let stop = event();
+        let low = event();
+        let high = event();
+        // SAFETY: high is a live test event.
+        unsafe {
+            SetEvent(high.raw());
+        }
+        let (tx, rx) = mpsc::channel();
+        let worker_stop = duplicate(&stop);
+        let worker_low = duplicate(&low);
+        let worker = thread::spawn(move || {
+            monitor(worker_stop, worker_low, Arc::new(Notify::new()), |state| {
+                let _ = tx.send(state);
+            });
+        });
+        assert!(!rx.recv_timeout(Duration::from_secs(3)).unwrap());
+        let extra = rx.recv_timeout(Duration::from_millis(1400));
+        // SAFETY: stop remains live until after the worker exits.
+        unsafe {
+            SetEvent(stop.raw());
+        }
+        worker.join().unwrap();
         assert!(
-            state.update(true, false),
-            "second low after neutral must notify"
+            matches!(extra, Err(mpsc::RecvTimeoutError::Timeout)),
+            "healthy high must wait indefinitely"
         );
     }
 
@@ -306,8 +295,8 @@ mod tests {
         let worker_stop = duplicate(&stop);
         let worker_low = duplicate(&low);
         let worker = thread::spawn(move || {
-            monitor(worker_stop, vec![worker_low], target, |state| {
-                let _ = tx.send(state.to_vec());
+            monitor(worker_stop, worker_low, target, |state| {
+                let _ = tx.send(state);
             });
             let _ = done_tx.send(());
         });
@@ -331,6 +320,9 @@ mod tests {
             ResetEvent(low.raw());
         }
         await_state(&rx, false);
+        tokio::time::timeout(Duration::from_secs(3), notify.notified())
+            .await
+            .expect("recovery hint");
         unsafe {
             SetEvent(low.raw());
         }
