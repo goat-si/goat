@@ -59,7 +59,7 @@ interface CardsProps {
  * unknown ownership, so it fails closed while a person holds any browser tab of its thread (personHold.ts).
  * A window that could not know who held what (personHold.ts) says so in the mask.
  */
-function CardPicture({ card, stopped, large, controls, agentCursor }: { readonly card: PreviewCard; readonly stopped: boolean; readonly large: boolean; readonly controls: (layer: { readonly overWebview: boolean }) => ReactNode; readonly agentCursor: boolean }) {
+function CardPicture({ card, stopped, large, dockedHidden, hasActiveDesktop, controls, agentCursor }: { readonly card: PreviewCard; readonly stopped: boolean; readonly large: boolean; readonly dockedHidden: boolean; readonly hasActiveDesktop: boolean; readonly controls: (layer: { readonly overWebview: boolean }) => ReactNode; readonly agentCursor: boolean }) {
   const t = useWebT();
   const client = useOptionalHostClient();
   const isRemote = card.machine != null;
@@ -72,10 +72,14 @@ function CardPicture({ card, stopped, large, controls, agentCursor }: { readonly
   const connected = connectionEpoch.slice(0, colon) === "1";
   const layoutVersion = useContext(AgentStackLayoutContext);
   // Privacy Rule 5: remote-machine cards stay masked with 0 preview subscriptions until explicitly
-  // opened, and re-mask + wipe + release on hide, blur, disconnect, stop, or thread/card switch.
+  // opened, and re-mask + wipe + release on hide, blur, disconnect, stop, dockedHidden, or switch.
   const [remoteOpenedFor, setRemoteOpenedFor] = useState<string | null>(null);
   const remoteOpenKey = isRemote ? `${card.id}\0${card.threadId ?? ""}\0${connectionEpoch}` : null;
-  const remoteOpened = isRemote && visible && connected && !stopped && remoteOpenedFor === remoteOpenKey;
+  const remoteCanStayOpen = isRemote && visible && connected && !stopped && !dockedHidden;
+  if (remoteOpenedFor !== null && (!remoteCanStayOpen || remoteOpenedFor !== remoteOpenKey)) {
+    setRemoteOpenedFor(null);
+  }
+  const remoteOpened = remoteCanStayOpen && remoteOpenedFor === remoteOpenKey;
   // oxlint-disable-next-line goat/react-effect-budget -- re-masks open remote live view on window blur (Privacy Rule 5)
   useEffect(() => {
     if (!remoteOpened) return;
@@ -122,8 +126,9 @@ function CardPicture({ card, stopped, large, controls, agentCursor }: { readonly
           card={card}
           stopped={stopped}
           agentCursor={agentCursor && !isRemote}
-          allowLive={!isRemote || remoteOpened}
-          interactive={!hosted && (large || remoteOpened)}
+          allowLive={!hosted && !dockedHidden && (!isRemote || remoteOpened)}
+          interactive={!hosted && !dockedHidden && (large || remoteOpened)}
+          hasActiveDesktop={hasActiveDesktop}
         />
       </TimelineThreadContext.Provider>
     </div>
@@ -213,7 +218,7 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
           {threadId && <button type="button" className="rounded focus-visible:outline focus-visible:outline-2" aria-label={t("previewSessions.close")} onClick={() => dismiss(threadId, card.id)}><XIcon className="size-4" /></button>}
         </div>
         <div className={`relative aspect-[16/10] overflow-hidden rounded-xl bg-muted/70 ring-1 ring-inset ring-border ${large ? "p-4" : "p-2"}`}>
-          <CardPicture card={card} stopped={(!card.machine && stopped) || card.status === "stopped"} large={large} controls={controls} agentCursor={card.kind === "desktop" && card.threadId !== undefined && cards.filter((other) => other.kind === "desktop" && other.threadId === card.threadId && other.status !== "stopped").length === 1} />
+          <CardPicture card={card} stopped={(!card.machine && stopped) || card.status === "stopped"} large={large} dockedHidden={dockedHidden} hasActiveDesktop={hasActiveDesktop} controls={controls} agentCursor={card.kind === "desktop" && card.threadId !== undefined && cards.filter((other) => other.kind === "desktop" && other.threadId === card.threadId && other.status !== "stopped").length === 1} />
         </div>
         {card.kind === "browser" && <div className="mt-2 flex min-w-0"><BrowserEnginePill engine="builtin" device={card.machine?.name ?? card.machine?.nodeId ?? machineName} /></div>}
         {card.kind !== "desktop" && card.status !== "stopped" && <p className="mt-2 text-xs text-muted-foreground">{t("previewSessions.browserStopHint")}</p>}

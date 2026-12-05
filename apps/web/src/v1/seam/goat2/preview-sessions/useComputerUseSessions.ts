@@ -301,7 +301,7 @@ export function useComputerUseSessions({
     const st = read().state;
     const card = st.cards[threadId];
     if (!card?.machine) return null;
-    return st.threads[threadId] ?? st.threads[card.id] ?? null;
+    return st.threads[threadId] ?? null;
   });
   const [cursors, setCursors] = useState<readonly Cursor[]>([]);
   const sessions = useAgentBrowserSessions((state) => (trackPreviewExpiry ? state.sessions : EMPTY_SESSIONS));

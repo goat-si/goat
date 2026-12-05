@@ -56,6 +56,19 @@ function mouseButtonFromCode(button: number): LiveViewMouseButton {
   return "none";
 }
 
+function textForKeyDown(
+  key: string,
+  event: { readonly altKey: boolean; readonly ctrlKey: boolean; readonly metaKey: boolean },
+): string | undefined {
+  if (event.altKey || event.ctrlKey || event.metaKey) return undefined;
+  if (key === "Enter") return "\r";
+  if (Array.from(key).length === 1) {
+    const clean = sanitizeText(key);
+    return clean || undefined;
+  }
+  return undefined;
+}
+
 export interface LiveViewInteractiveBarProps {
   readonly client: HostClient | null;
   readonly threadId: string;
@@ -63,9 +76,12 @@ export interface LiveViewInteractiveBarProps {
   readonly surface: PreviewFrameSurface;
   readonly tabId?: string | undefined;
   readonly active: boolean;
+  readonly hasActiveDesktop?: boolean | undefined;
   readonly disconnectEpoch: number;
-  readonly viewportWidth: number;
-  readonly viewportHeight: number;
+  readonly frameViewportWidth?: number | undefined;
+  readonly frameViewportHeight?: number | undefined;
+  readonly fallbackViewportWidth: number;
+  readonly fallbackViewportHeight: number;
   readonly onControlChange?: (controlling: boolean) => void;
 }
 
@@ -89,9 +105,12 @@ export function useWebLiveViewControl(props: LiveViewInteractiveBarProps): LiveV
     surface,
     tabId,
     active,
+    hasActiveDesktop = false,
     disconnectEpoch,
-    viewportWidth: frameViewportW,
-    viewportHeight: frameViewportH,
+    frameViewportWidth,
+    frameViewportHeight,
+    fallbackViewportWidth,
+    fallbackViewportHeight,
     onControlChange,
   } = props;
   const [controller, setController] = useState<LiveViewControlState["controller"]>("none");
@@ -101,15 +120,21 @@ export function useWebLiveViewControl(props: LiveViewInteractiveBarProps): LiveV
 
   const controllerRef = useRef<LiveViewControlState["controller"]>("none");
   const activeRef = useRef(active);
+  const hasActiveDesktopRef = useRef(hasActiveDesktop);
+  const machineRef = useRef(machine);
   const mountedRef = useRef(true);
   const epochRef = useRef(0);
   const lastGenRef = useRef(0);
+  const prevDisconnectEpochRef = useRef(disconnectEpoch);
   const onControlChangeRef = useRef(onControlChange);
 
   controllerRef.current = controller;
   activeRef.current = active;
+  hasActiveDesktopRef.current = hasActiveDesktop;
+  machineRef.current = machine;
   onControlChangeRef.current = onControlChange;
 
+  const machineNodeId = machine?.nodeId ?? "";
   const rawThreadId = threadKeyParts(threadId)?.threadId ?? threadId;
 
   function applyController(next: LiveViewControlState["controller"]) {
@@ -121,12 +146,13 @@ export function useWebLiveViewControl(props: LiveViewInteractiveBarProps): LiveV
     }
   }
 
-  function releaseOnHost() {
+  function releaseOnHost(overrideMachine?: MachineRef | null) {
     if (!client || typeof client.releaseLiveViewControl !== "function") return;
+    const targetMachine = overrideMachine !== undefined ? overrideMachine : machineRef.current;
     void client
       .releaseLiveViewControl({
         threadId,
-        ...(machine ? { machine } : {}),
+        ...(targetMachine ? { machine: targetMachine } : {}),
         surface,
         ...(tabId !== undefined ? { tabId } : {}),
       })
@@ -146,11 +172,12 @@ export function useWebLiveViewControl(props: LiveViewInteractiveBarProps): LiveV
       setPending(false);
       return;
     }
+    const targetMachine = machineRef.current;
     setPending(true);
     void client
       .releaseLiveViewControl({
         threadId,
-        ...(machine ? { machine } : {}),
+        ...(targetMachine ? { machine: targetMachine } : {}),
         surface,
         ...(tabId !== undefined ? { tabId } : {}),
       })
@@ -162,12 +189,13 @@ export function useWebLiveViewControl(props: LiveViewInteractiveBarProps): LiveV
   function takeControl() {
     if (!activeRef.current || !client || typeof client.takeLiveViewControl !== "function") return;
     const epoch = ++epochRef.current;
+    const targetMachine = machineRef.current;
     setPending(true);
     setError(null);
     void client
       .takeLiveViewControl({
         threadId,
-        ...(machine ? { machine } : {}),
+        ...(targetMachine ? { machine: targetMachine } : {}),
         surface,
         ...(tabId !== undefined ? { tabId } : {}),
       })
@@ -175,7 +203,7 @@ export function useWebLiveViewControl(props: LiveViewInteractiveBarProps): LiveV
         const stale = !mountedRef.current || epochRef.current !== epoch || !activeRef.current;
         const nextCtrl = res.ok ? res.value?.liveViewControl : undefined;
         if (stale) {
-          if (nextCtrl?.controller === "you") releaseOnHost();
+          if (nextCtrl?.controller === "you") releaseOnHost(targetMachine);
           return;
         }
         if (res.ok && nextCtrl) {
@@ -214,10 +242,11 @@ export function useWebLiveViewControl(props: LiveViewInteractiveBarProps): LiveV
     ) {
       return;
     }
+    const targetMachine = machineRef.current;
     void client
       .sendLiveViewInput({
         threadId,
-        ...(machine ? { machine } : {}),
+        ...(targetMachine ? { machine: targetMachine } : {}),
         surface,
         ...(tabId !== undefined ? { tabId } : {}),
         event,
@@ -236,14 +265,21 @@ export function useWebLiveViewControl(props: LiveViewInteractiveBarProps): LiveV
   // oxlint-disable-next-line goat/react-effect-budget -- listens to external host live_view_control_changed push frames, window blur, and Escape for Rule 4 auto-release
   useEffect(() => {
     mountedRef.current = true;
+    const effectMachine = machineRef.current;
     lastGenRef.current = 0;
     setServerViewport(null);
+    setPending(false);
+    setError(null);
+    if (controllerRef.current !== "none") {
+      applyController("none");
+    }
     const onBlur = () => {
+      // Unconditionally invalidate any in-flight takeControl() reply on blur (Rule 4).
+      epochRef.current += 1;
+      setPending(false);
       if (controllerRef.current === "you") {
-        epochRef.current += 1;
         applyController("none");
-        setPending(false);
-        releaseOnHost();
+        releaseOnHost(effectMachine);
       }
     };
     const onEscape = (event: KeyboardEvent) => {
@@ -258,8 +294,11 @@ export function useWebLiveViewControl(props: LiveViewInteractiveBarProps): LiveV
       ) {
         return;
       }
-      event.preventDefault();
-      event.stopPropagation();
+      // Always give back control; let local desktop emergency stop win if active.
+      if (!hasActiveDesktopRef.current) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
       giveBack();
     };
     window.addEventListener("blur", onBlur);
@@ -289,20 +328,23 @@ export function useWebLiveViewControl(props: LiveViewInteractiveBarProps): LiveV
       epochRef.current += 1;
       if (controllerRef.current === "you") {
         controllerRef.current = "none";
-        releaseOnHost();
+        releaseOnHost(effectMachine);
       }
     };
-  }, [client, threadId, rawThreadId, machine, surface, tabId]);
+  }, [client, threadId, rawThreadId, machineNodeId, surface, tabId]);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- synchronizes Rule 4 release when card becomes inactive, hidden, collapsed, or WS disconnects
+  // oxlint-disable-next-line goat/react-effect-budget -- synchronizes Rule 4 release and generation reset when card becomes inactive, hidden, collapsed, or WS disconnects
   useEffect(() => {
-    if (active) return;
+    const disconnected = disconnectEpoch !== prevDisconnectEpochRef.current;
+    prevDisconnectEpochRef.current = disconnectEpoch;
+    if (active && !disconnected) return;
     epochRef.current += 1;
+    lastGenRef.current = 0;
     setPending(false);
     setError(null);
     if (controllerRef.current === "you") {
       applyController("none");
-      releaseOnHost();
+      if (!disconnected) releaseOnHost();
     } else if (controllerRef.current !== "none") {
       applyController("none");
     }
@@ -313,8 +355,8 @@ export function useWebLiveViewControl(props: LiveViewInteractiveBarProps): LiveV
     anotherViewer: active && controller === "anotherViewer",
     pending,
     error,
-    viewportWidth: serverViewport?.w ?? frameViewportW,
-    viewportHeight: serverViewport?.h ?? frameViewportH,
+    viewportWidth: frameViewportWidth ?? serverViewport?.w ?? fallbackViewportWidth,
+    viewportHeight: frameViewportHeight ?? serverViewport?.h ?? fallbackViewportHeight,
     takeControl,
     giveBack,
     sendEvent,
@@ -329,8 +371,17 @@ export function LiveViewInteractiveSurface({
   readonly children: React.ReactNode;
 }) {
   const surfaceRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const controlRef = useRef(control);
+  const composingRef = useRef(false);
   const lastMoveAtRef = useRef(0);
-  const lastClickRef = useRef<{ readonly at: number; readonly x: number; readonly y: number; readonly button: number; readonly count: number }>({
+  const lastClickRef = useRef<{
+    readonly at: number;
+    readonly x: number;
+    readonly y: number;
+    readonly button: number;
+    readonly count: number;
+  }>({
     at: 0,
     x: 0,
     y: 0,
@@ -338,16 +389,44 @@ export function LiveViewInteractiveSurface({
     count: 0,
   });
 
+  controlRef.current = control;
+
   function mapPoint(clientX: number, clientY: number): { readonly x: number; readonly y: number } {
     const rect = surfaceRef.current?.getBoundingClientRect();
     if (!rect || rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 };
     const fx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
     const fy = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+    const current = controlRef.current;
     return {
-      x: clampInt(fx * control.viewportWidth, 0, COORD_MAX),
-      y: clampInt(fy * control.viewportHeight, 0, COORD_MAX),
+      x: clampInt(fx * current.viewportWidth, 0, COORD_MAX),
+      y: clampInt(fy * current.viewportHeight, 0, COORD_MAX),
     };
   }
+
+  // oxlint-disable-next-line goat/react-effect-budget -- attaches non-passive wheel listener to prevent outer page scroll and focuses hidden IME textarea on takeover
+  useEffect(() => {
+    const el = surfaceRef.current;
+    if (!control.controlling || !el) return;
+    inputRef.current?.focus({ preventScroll: true });
+    const onWheel = (event: WheelEvent) => {
+      if (!controlRef.current.controlling) return;
+      event.preventDefault();
+      const pt = mapPoint(event.clientX, event.clientY);
+      const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 400 : 1;
+      controlRef.current.sendEvent({
+        type: "wheel",
+        x: pt.x,
+        y: pt.y,
+        deltaX: clampInt(event.deltaX * scale, WHEEL_MIN, WHEEL_MAX),
+        deltaY: clampInt(event.deltaY * scale, WHEEL_MIN, WHEEL_MAX),
+        modifiers: eventModifiers(event),
+      });
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+    };
+  }, [control.controlling]);
 
   return (
     <div
@@ -361,7 +440,16 @@ export function LiveViewInteractiveSurface({
       onPointerDown={(event) => {
         if (!control.controlling) return;
         event.preventDefault();
-        surfaceRef.current?.focus({ preventScroll: true });
+        try {
+          event.currentTarget.setPointerCapture?.(event.pointerId);
+        } catch {
+          /* Ignore unsupported pointer capture (e.g. synthetic events). */
+        }
+        if (inputRef.current) {
+          inputRef.current.focus({ preventScroll: true });
+        } else {
+          surfaceRef.current?.focus({ preventScroll: true });
+        }
         const pt = mapPoint(event.clientX, event.clientY);
         const now = Date.now();
         const prev = lastClickRef.current;
@@ -386,6 +474,11 @@ export function LiveViewInteractiveSurface({
       onPointerUp={(event) => {
         if (!control.controlling) return;
         event.preventDefault();
+        try {
+          event.currentTarget.releasePointerCapture?.(event.pointerId);
+        } catch {
+          /* Ignore uncaptured pointer release. */
+        }
         const pt = mapPoint(event.clientX, event.clientY);
         const clickCount = lastClickRef.current.button === event.button ? Math.max(1, lastClickRef.current.count) : 1;
         control.sendEvent({
@@ -399,8 +492,15 @@ export function LiveViewInteractiveSurface({
           modifiers: eventModifiers(event),
         });
       }}
+      onPointerCancel={(event) => {
+        try {
+          event.currentTarget.releasePointerCapture?.(event.pointerId);
+        } catch {
+          /* Ignore uncaptured pointer cancel. */
+        }
+      }}
       onPointerMove={(event) => {
-        if (!control.controlling || event.buttons === 0) return;
+        if (!control.controlling) return;
         const now = Date.now();
         if (now - lastMoveAtRef.current < MOVE_THROTTLE_MS) return;
         lastMoveAtRef.current = now;
@@ -416,26 +516,17 @@ export function LiveViewInteractiveSurface({
           modifiers: eventModifiers(event),
         });
       }}
-      onWheel={(event) => {
-        if (!control.controlling) return;
-        event.preventDefault();
-        const pt = mapPoint(event.clientX, event.clientY);
-        control.sendEvent({
-          type: "wheel",
-          x: pt.x,
-          y: pt.y,
-          deltaX: clampInt(event.deltaX, WHEEL_MIN, WHEEL_MAX),
-          deltaY: clampInt(event.deltaY, WHEEL_MIN, WHEEL_MAX),
-          modifiers: eventModifiers(event),
-        });
-      }}
       onKeyDown={(event) => {
         if (!control.controlling) return;
-        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+        if (event.nativeEvent.isComposing || event.keyCode === 229 || composingRef.current) return;
         if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
           control.giveBack();
+          return;
+        }
+        // Allow Cmd+V / Ctrl+V through so the native paste event fires and sends sanitized text.
+        if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "v") {
           return;
         }
         event.preventDefault();
@@ -443,18 +534,23 @@ export function LiveViewInteractiveSurface({
         const key = sanitizeKeyToken(event.key);
         if (!key) return;
         const code = sanitizeKeyToken(event.code);
+        const text = textForKeyDown(key, event);
         control.sendEvent({
           type: "key",
           action: "down",
           key,
           code,
           ...(Number.isFinite(event.keyCode) ? { keyCode: clampInt(event.keyCode, 0, 65_535) } : {}),
+          ...(text !== undefined ? { text } : {}),
           modifiers: eventModifiers(event),
         });
       }}
       onKeyUp={(event) => {
         if (!control.controlling) return;
-        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+        if (event.nativeEvent.isComposing || event.keyCode === 229 || composingRef.current) return;
+        if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "v") {
+          return;
+        }
         event.preventDefault();
         event.stopPropagation();
         const key = sanitizeKeyToken(event.key);
@@ -469,7 +565,12 @@ export function LiveViewInteractiveSurface({
           modifiers: eventModifiers(event),
         });
       }}
+      onCompositionStart={() => {
+        if (control.controlling) composingRef.current = true;
+      }}
       onCompositionEnd={(event) => {
+        composingRef.current = false;
+        if (inputRef.current) inputRef.current.value = "";
         if (!control.controlling) return;
         const text = sanitizeText(event.data);
         if (!text) return;
@@ -478,11 +579,28 @@ export function LiveViewInteractiveSurface({
       onPaste={(event) => {
         if (!control.controlling) return;
         event.preventDefault();
+        if (inputRef.current) inputRef.current.value = "";
         const text = sanitizeText(event.clipboardData.getData("text/plain"));
         if (!text) return;
         control.sendEvent({ type: "text", text });
       }}
     >
+      {control.controlling ? (
+        <textarea
+          ref={inputRef}
+          data-live-view-ime-input="true"
+          aria-hidden="true"
+          tabIndex={0}
+          autoCapitalize="off"
+          autoComplete="off"
+          autoCorrect="off"
+          spellCheck={false}
+          onChange={(event) => {
+            if (!composingRef.current) event.currentTarget.value = "";
+          }}
+          className="pointer-events-none absolute top-0 left-0 size-px opacity-0"
+        />
+      ) : null}
       {children}
     </div>
   );

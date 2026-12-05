@@ -18,7 +18,8 @@ import type { ConnectionState, Transport } from "../../../../host/transport.ts";
 import type { ClientFrame, HostFrame, ThreadCard } from "../../../../host/wire.ts";
 import { thread_card__example } from "../../../../../../../packages/contracts-rs/test/fixtures.gen.ts";
 import { PreviewSessionCards, type PreviewCard } from "./PreviewSessionStack.tsx";
-import { collectRemoteThreadPreviewCards } from "./useComputerUseSessions.ts";
+import { collectRemoteThreadPreviewCards, useComputerUseSessions } from "./useComputerUseSessions.ts";
+import { useAgentBrowserSessions } from "./agentBrowserSessions.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -61,6 +62,7 @@ describe("S5 Web desktop live-view parity", () => {
       root.unmount();
     });
     container.remove();
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
     vi.restoreAllMocks();
   });
 
@@ -271,19 +273,55 @@ describe("S5 Web desktop live-view parity", () => {
     }
     await act(async () => {
       surface?.dispatchEvent(new MouseEvent("pointerdown", { clientX: 250, clientY: 125, button: 0, buttons: 1, bubbles: true }));
+      surface?.dispatchEvent(new KeyboardEvent("keydown", { key: "a", code: "KeyA", keyCode: 65, bubbles: true }));
       surface?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
       surface?.dispatchEvent(new CompositionEvent("compositionend", { data: "안녕", bubbles: true }));
     });
-    expect(mock.sendLiveViewInput).toHaveBeenCalledTimes(3);
+    expect(mock.sendLiveViewInput).toHaveBeenCalledTimes(4);
     expect(mock.sendLiveViewInput.mock.calls[0]?.[0]).toMatchObject({
       event: { type: "mouse", action: "down", x: 500, y: 250, button: "left" },
     });
     expect(mock.sendLiveViewInput.mock.calls[1]?.[0]).toMatchObject({
-      event: { type: "key", action: "down", key: "Enter", code: "Enter" },
+      event: { type: "key", action: "down", key: "a", code: "KeyA", text: "a" },
     });
     expect(mock.sendLiveViewInput.mock.calls[2]?.[0]).toMatchObject({
+      event: { type: "key", action: "down", key: "Enter", code: "Enter", text: "\r" },
+    });
+    expect(mock.sendLiveViewInput.mock.calls[3]?.[0]).toMatchObject({
       event: { type: "text", text: "안녕" },
     });
+
+    // P1-3: hidden editable IME textarea mounts while controlling; Cmd+V is NOT prevented so onPaste runs
+    const imeInput = container.querySelector<HTMLTextAreaElement>('[data-live-view-ime-input="true"]');
+    expect(imeInput).not.toBeNull();
+    const cmdV = new KeyboardEvent("keydown", { key: "v", code: "KeyV", metaKey: true, bubbles: true, cancelable: true });
+    await act(async () => {
+      imeInput?.dispatchEvent(cmdV);
+    });
+    expect(cmdV.defaultPrevented).toBe(false);
+    expect(mock.sendLiveViewInput).toHaveBeenCalledTimes(4);
+
+    // P1-2: new machine object reference (card_changed) must NOT tear down stream or release control
+    const clonedMachineCard: PreviewCard = {
+      ...remoteCard,
+      machine: { nodeId: "peer-studio", name: "Mac Studio" },
+    };
+    await act(async () => {
+      root.render(
+        <HostProvider value={{ client: mock.client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}>
+          <PreviewSessionCards
+            cards={[clonedMachineCard]}
+            stopped={false}
+            onStop={() => {}}
+            onTakeOver={() => {}}
+            onResume={() => {}}
+          />
+        </HostProvider>,
+      );
+    });
+    expect(mock.subs[0]?.unsub).toHaveBeenCalledTimes(0);
+    expect(mock.releaseLiveViewControl).toHaveBeenCalledTimes(0);
+    expect(container.querySelector('[data-live-view-controlling="true"]')).not.toBeNull();
 
     // Rule 4 + Rule 5: window blur immediately re-masks remote card, unsubscribes, and releases control
     await act(async () => {
@@ -293,6 +331,188 @@ describe("S5 Web desktop live-view parity", () => {
     expect(container.querySelector('img[data-live-frame="true"]')).toBeNull();
     expect(mock.subs[0]?.unsub).toHaveBeenCalledTimes(1);
     expect(mock.releaseLiveViewControl).toHaveBeenCalled();
+  });
+
+  it("P1-1: never auto-reopens remote card after document hide/show or dockedHidden toggle, and releases control while dockedHidden", async () => {
+    const mock = makeMockClient();
+    const machine = { nodeId: "peer-studio", name: "Mac Studio" };
+    const remoteCard: PreviewCard = {
+      id: "remote-hide-1",
+      threadId: threadKey("thr-h1", machine),
+      machine,
+      target: "example.com",
+      thread: "Remote hide",
+      status: "working",
+      kind: "browser",
+      tabId: "tab-h1",
+    };
+
+    const renderWith = async (dockedHidden: boolean) => {
+      await act(async () => {
+        root.render(
+          <HostProvider value={{ client: mock.client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}>
+            <PreviewSessionCards
+              cards={[remoteCard]}
+              stopped={false}
+              dockedHidden={dockedHidden}
+              onStop={() => {}}
+              onTakeOver={() => {}}
+              onResume={() => {}}
+            />
+          </HostProvider>,
+        );
+      });
+    };
+
+    await renderWith(false);
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-remote-preview-open="true"]')?.click();
+    });
+    expect(mock.client.subscribePreviewFrames).toHaveBeenCalledTimes(1);
+
+    // Document hide -> re-masks & unsubscribes; returning to visible MUST stay masked (no auto-reopen)
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(container.querySelector('[data-remote-preview-mask="true"]')).not.toBeNull();
+    expect(mock.subs[0]?.unsub).toHaveBeenCalledTimes(1);
+
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(container.querySelector('[data-remote-preview-mask="true"]')).not.toBeNull();
+    expect(mock.client.subscribePreviewFrames).toHaveBeenCalledTimes(1);
+
+    // Re-open explicitly, claim control, then dockedHidden=true -> unsubscribes & releases control; dockedHidden=false stays masked
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-remote-preview-open="true"]')?.click();
+    });
+    expect(mock.client.subscribePreviewFrames).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      mock.subs[1]?.cb({
+        type: "frame",
+        seq: 1,
+        capturedAt: 1000,
+        mime: "image/jpeg",
+        width: 800,
+        height: 400,
+        viewportWidth: 1000,
+        viewportHeight: 500,
+        data: SAMPLE_JPEG_B64,
+      });
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-live-view-take-control="true"]')?.click();
+    });
+    expect(container.querySelector('[data-live-view-controlling="true"]')).not.toBeNull();
+
+    await renderWith(true);
+    expect(mock.subs[1]?.unsub).toHaveBeenCalledTimes(1);
+    expect(mock.releaseLiveViewControl).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-remote-preview-mask="true"]')).not.toBeNull();
+
+    await renderWith(false);
+    expect(container.querySelector('[data-remote-preview-mask="true"]')).not.toBeNull();
+    expect(mock.client.subscribePreviewFrames).toHaveBeenCalledTimes(2);
+  });
+
+  it("P1-4 & P1-5: hosted local browser card runs 0 preview_frame subs, and remote view lookup never falls back to local card.id", async () => {
+    const mock = makeMockClient();
+    useAgentBrowserSessions.setState({
+      sessions: {
+        "local-t1:tab-hosted": {
+          key: "local-t1:tab-hosted",
+          environmentId: "goat2" as never,
+          threadId: "local-t1",
+          tabId: "tab-hosted",
+          runtimeTabId: "tab-hosted",
+          url: "https://example.com",
+        } as never,
+      },
+    });
+    const hostedCard: PreviewCard = {
+      id: "hosted-browser-1",
+      threadId: "local-t1",
+      target: "example.com",
+      thread: "Local browser",
+      status: "working",
+      kind: "browser",
+      tabId: "tab-hosted",
+    };
+
+    try {
+      await act(async () => {
+        root.render(
+          <HostProvider value={{ client: mock.client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}>
+            <PreviewSessionCards
+              cards={[hostedCard]}
+              stopped={false}
+              onStop={() => {}}
+              onTakeOver={() => {}}
+              onResume={() => {}}
+            />
+          </HostProvider>,
+        );
+      });
+      // P1-4: hosted Electron webview fallback must NOT start background subscribe_preview_frames capture
+      expect(mock.client.subscribePreviewFrames).toHaveBeenCalledTimes(0);
+    } finally {
+      useAgentBrowserSessions.setState({ sessions: {} });
+    }
+
+    // P1-5: remote thread with unloaded remote view must NOT fall back to local st.threads[card.id]
+    const machine = { nodeId: "peer-studio", name: "Mac Studio" };
+    const rKey = threadKey("shared-id", machine);
+    const at = new Date().toISOString();
+    const localCall = item("shared-id", "run-1", "c1", at, {
+      type: "dynamic_tool",
+      toolName: "goat_screen_run",
+      outputMeta: { screenRun: { targets: [{ kind: "app", label: "LocalNotes", bundleId: "com.apple.Notes" }] } },
+    });
+    const state = {
+      ...emptyState(),
+      cards: {
+        [rKey]: {
+          ...thread_card__example,
+          id: "shared-id",
+          title: "Remote thread",
+          activeRunId: "run-1",
+          archivedAt: null,
+          fenced: null,
+          machine,
+        } as unknown as ThreadCard,
+      },
+      threads: {
+        // Only local raw id view exists; machine-scoped remote view `rKey` is absent
+        "shared-id": {
+          ...emptyThread("shared-id"),
+          lines: [line(1, at, { type: "item.completed", runId: "run-1", engineLocator: null, item: localCall })],
+        },
+      },
+    };
+    const collisionClient = {
+      ...mock.client,
+      getSnapshot: () => ({ state, connection: "open" as const }),
+      watchThread: () => () => {},
+      subscribeAgentCursor: () => () => {},
+      subscribeAgentCursorReset: () => () => {},
+    };
+    let observedCards: readonly PreviewCard[] = [];
+    function Probe() {
+      const { cards } = useComputerUseSessions({ threadId: rKey });
+      observedCards = cards;
+      return null;
+    }
+    await act(async () => {
+      root.render(
+        <HostProvider value={{ client: collisionClient as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}>
+          <Probe />
+        </HostProvider>,
+      );
+    });
+    expect(observedCards).toHaveLength(0);
   });
 
   it("keeps remote desktop card isolated from local stopComputerUse, releases via Escape without collapsing, and ignores stale generations", async () => {

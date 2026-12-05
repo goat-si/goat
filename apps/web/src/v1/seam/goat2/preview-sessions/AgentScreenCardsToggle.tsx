@@ -6,12 +6,12 @@ import { usePreviewSessionStack } from "./previewSessionStackStore.ts";
 
 export function AgentScreenCardsToggle({ threadId }: { readonly threadId: string }) {
   const t = useWebT();
-  const { cards, stopped, client } = useComputerUseSessions();
+  const { cards, stopped, client } = useComputerUseSessions({ threadId });
   const shown = usePreviewSessionStack((s) => s.shown[threadId] !== false);
   const hidden = usePreviewSessionStack((s) => s.hidden[threadId] ?? EMPTY);
   const setShown = usePreviewSessionStack((s) => s.setShown);
   const own = cards.filter((card) => card.threadId === threadId);
-  const canStop = !stopped && cards.some((card) => card.kind === "desktop" && card.status !== "stopped");
+  const canStop = !stopped && cards.some((card) => !card.machine && card.kind === "desktop" && card.status !== "stopped");
   const pressed = shown && !own.some((card) => hidden.includes(card.id));
   if (!own.length && !canStop) return null;
   return <span className="flex shrink-0 items-center gap-1" data-agent-screen-controls="">

@@ -1,6 +1,6 @@
 // Adapted from GOAT 1 apps/web/src/components/preview/sessions/PreviewSessionThumbnail.tsx:28-36,225-245
 // and apps/web/src/state/previewSessions.ts:25-46 @916b5ccc1b2.
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   PREVIEW_FRAME_MAX_WIDTH,
   PREVIEW_FRAME_MIN_INTERVAL_MS,
@@ -123,6 +123,8 @@ export function useLiveDesktopFrame(
   const threadId = target?.threadId ?? null;
   const machine = target?.machine ?? null;
   const machineNodeId = machine?.nodeId ?? "";
+  const machineRef = useRef(machine);
+  machineRef.current = machine;
   const surface = target?.surface;
   const tabId = target?.tabId;
   const bundleId = target?.bundleId;
@@ -138,10 +140,11 @@ export function useLiveDesktopFrame(
   useEffect(() => {
     if (!subKey || !client || !threadId || typeof client.subscribePreviewFrames !== "function") return;
     let active = true;
+    const currentMachine = machineRef.current;
     const unsubscribe = client.subscribePreviewFrames(
       {
         threadId,
-        ...(machine ? { machine } : {}),
+        ...(currentMachine ? { machine: currentMachine } : {}),
         ...(surface ? { surface } : {}),
         ...(tabId ? { tabId } : {}),
         ...(bundleId ? { bundleId } : {}),
@@ -164,7 +167,7 @@ export function useLiveDesktopFrame(
       unsubscribe();
       setState((prev) => (prev.client === client && prev.subKey === subKey ? EMPTY_FRAME_STATE : prev));
     };
-  }, [client, subKey, cardId, threadId, machine, surface, tabId, bundleId, label, maxWidth, frameIntervalMs]);
+  }, [client, subKey, cardId, threadId, machineNodeId, surface, tabId, bundleId, label, maxWidth, frameIntervalMs]);
 
   return subKey !== null && state.subKey === subKey && state.client === client ? state.event : null;
 }

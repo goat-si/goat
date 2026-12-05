@@ -2,6 +2,8 @@
 import { type ReactNode, useEffect, useState } from "react";
 import type { AssetResource } from "@goat/contracts";
 import {
+  PREVIEW_FRAME_BROWSER_MAX_WIDTH,
+  PREVIEW_FRAME_BROWSER_MIN_INTERVAL_MS,
   PREVIEW_FRAME_STALE_MS,
   type PreviewFrameEvent,
   type PreviewFrameNoPicture,
@@ -112,12 +114,14 @@ export function PreviewSessionPicture({
   agentCursor = false,
   allowLive = true,
   interactive = false,
+  hasActiveDesktop = false,
 }: {
   readonly card: PreviewCard;
   readonly stopped?: boolean;
   readonly agentCursor?: boolean;
   readonly allowLive?: boolean;
   readonly interactive?: boolean;
+  readonly hasActiveDesktop?: boolean;
 }) {
   const t = useWebT();
   const client = useOptionalHostClient();
@@ -137,7 +141,11 @@ export function PreviewSessionPicture({
         target: card.target,
       }
     : null;
-  const event = useLiveDesktopFrame(client, liveTarget, watching);
+  const liveOptions =
+    card.kind === "browser"
+      ? { maxWidth: PREVIEW_FRAME_BROWSER_MAX_WIDTH, frameIntervalMs: PREVIEW_FRAME_BROWSER_MIN_INTERVAL_MS }
+      : undefined;
+  const event = useLiveDesktopFrame(client, liveTarget, watching, liveOptions);
 
   const connectionEpoch = useHostConnectionEpoch(client);
   const colon = connectionEpoch.indexOf(":");
@@ -170,9 +178,9 @@ export function PreviewSessionPicture({
     clearPreviewCardPrivate(card.id);
     clearPreviewCardDisconnected(card.id);
   }
-  // Clear retained JPEGs on document hide, WS disconnect/teardown, or Private lock so pre-hide
-  // or pre-disconnect pixels never resurrect when a card stops or reconnects before a fresh frame.
-  const nextLastLive = !visible || reason === "private" || disconnected
+  // Clear retained JPEGs on document hide, live-off, WS disconnect/teardown, or Private lock so
+  // pre-hide or pre-disconnect pixels never resurrect when a card stops or reconnects before a fresh frame.
+  const nextLastLive = !visible || !allowLive || reason === "private" || disconnected
     ? null
     : (liveNow ?? sameCardMemory?.lastLive ?? null);
   const nextHadPrivate = liveNow !== null
@@ -214,9 +222,12 @@ export function PreviewSessionPicture({
     surface,
     tabId: card.tabId,
     active: interactiveActive,
+    hasActiveDesktop,
     disconnectEpoch,
-    viewportWidth: liveFrame?.viewportWidth ?? liveFrame?.width ?? 1280,
-    viewportHeight: liveFrame?.viewportHeight ?? liveFrame?.height ?? 800,
+    frameViewportWidth: liveFrame?.viewportWidth,
+    frameViewportHeight: liveFrame?.viewportHeight,
+    fallbackViewportWidth: liveFrame?.width ?? 1280,
+    fallbackViewportHeight: liveFrame?.height ?? 800,
   });
 
   const resources: AssetResource[] = card.imageRef
@@ -300,7 +311,7 @@ export function PreviewSessionPicture({
   }
 
   if (reason !== undefined) {
-    return <Placeholder icon="monitor" text={isStopped ? undefined : t(REASON_KEY[reason])} dimmed={isStopped} />;
+    return <Placeholder icon={card.kind === "browser" ? "globe" : "monitor"} text={isStopped ? undefined : t(REASON_KEY[reason])} dimmed={isStopped} />;
   }
 
   if (nextHadPrivate) {
