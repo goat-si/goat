@@ -1,3 +1,4 @@
+import { HostErrorText } from "../i18n/HostErrorText";
 import { localizeHostError } from "../i18n/hostErrors";
 // Add a machine over SSH (lane goat2_ssh_fleet_connect): pick an ~/.ssh/config, Pen or known_hosts host or type an
 // address, review the host key once, and GOAT installs itself there and joins it to this fleet.
@@ -210,7 +211,7 @@ export function AddMachineDialog({ port, onClose }: { readonly port: AddMachineP
             </div>
             <div style={text(12, FAINT)}>{webT("fleet.add.keysOnly")}</div>
             {phase.kind === "form" && phase.error ? (
-              <div role="alert" style={text(13, "var(--goat2-danger-text, #b42318)")}>{phase.error}</div>
+              <div role="alert" style={text(13, "var(--goat2-danger-text, #b42318)")}><HostErrorText message={phase.error} /></div>
             ) : null}
             {phase.kind === "connecting" ? (
               <div role="status" style={text(13, MUTED)}>
@@ -224,7 +225,7 @@ export function AddMachineDialog({ port, onClose }: { readonly port: AddMachineP
                   forgetting === h.target ? (
                     <div key={h.target} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                       <div style={text(13, INK)}>{webT("fleet.add.forgetConfirm", { alias: h.target })}</div>
-                      {forgetError ? <div role="alert" style={text(12, "var(--goat2-danger-text, #b42318)")}>{forgetError}</div> : null}
+                      {forgetError ? <div role="alert" style={text(12, "var(--goat2-danger-text, #b42318)")}><HostErrorText message={forgetError} /></div> : null}
                       <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
                         <Button onClick={() => setForgetting(null)}>{webT("fleet.add.cancel")}</Button>
                         <Button danger onClick={() => void confirmForget(h.target)}>{webT("fleet.add.forgetHost")}</Button>

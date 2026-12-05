@@ -655,7 +655,7 @@ export function AccountSettingsMain({
               />
               {effectiveSession.error ? (
                 <div role="alert" data-account-session-error="" style={ALERT_BOX_STYLE}>
-                  {effectiveSession.error}
+                  <HostErrorText message={effectiveSession.error} />
                 </div>
               ) : null}
               {onStartSignIn || (hasLocalOnlyControl && !effectiveSession.localOnly) ? (
