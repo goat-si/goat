@@ -1905,3 +1905,127 @@ async fn the_newest_launches_win_the_child_links_over_more_recently_active_old_o
     assert!((13..=20).all(|i| now.contains(&i)), "{now:?}");
     pen.stop();
 }
+
+/// A fleet of n machines (all bound and online, links never connect) under the default caps.
+fn fleet_of(n: usize) -> (Arc<PenLinks>, Arc<RemoteLinks>) {
+    let bindings = Arc::new(Bindings::in_memory());
+    for i in 1..=n {
+        bindings
+            .check_and_bind(&fleet_dev(i), &fleet_node(i), T)
+            .unwrap();
+    }
+    let remote_links = RemoteLinks::new();
+    let pen = PenLinks::with_transport_and_config(
+        Arc::new(NeverConnectTransport),
+        "self".into(),
+        remote_links.clone(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+        PenLinksConfig::default(),
+    );
+    pen.sync(&(1..=n).map(|i| member(&fleet_node(i))).collect::<Vec<_>>());
+    (pen, remote_links)
+}
+
+/// Record a status for machine i through the real status path (as a probe or link status answer would).
+fn report_threads(pen: &Arc<PenLinks>, i: usize, running: u32, waiting: u32) {
+    let node = fleet_node(i);
+    let device = fleet_dev(i);
+    let member_gen = pen.members.lock().unwrap().get(&node).unwrap().member_gen;
+    let status: PeerHostStatus = serde_json::from_value(serde_json::json!({
+        "machine": {"nodeId": device, "name": device},
+        "serverVersion": "1",
+        "platform": "linux",
+        "arch": "x86_64",
+        "collectedAt": "2026-12-05T00:00:00Z",
+        "protocolVersion": 1,
+        "minProtocolVersion": 1,
+        "threads": {"running": running, "waiting": waiting, "queued": 0, "subagentsRunning": 0},
+    }))
+    .unwrap();
+    let seq = pen.next_gen();
+    let outcome = pen.record_host_status(
+        &node,
+        &device,
+        member_gen,
+        seq,
+        hello(&device),
+        &status,
+        0,
+        0,
+        false,
+    );
+    assert_eq!(outcome, RecordStatusOutcome::Applied);
+}
+
+fn linked_of(remote_links: &RemoteLinks, n: usize) -> HashSet<usize> {
+    (1..=n)
+        .filter(|i| remote_links.has_link(&fleet_dev(*i)))
+        .collect()
+}
+
+/// Fleet scale F1 (owner 2026-12-05, docs/lanes/goat2_fleet_scale_100.md: "if 100 machines are working at once, all
+/// 100 must be visible"): with 100 machines, every machine whose status shows running or waiting threads gets a card
+/// link even though no UI or thread asked for it, the 8 machines a person looks at keep theirs, idle machines get
+/// none, and the total stays bounded by the work pool.
+#[tokio::test]
+async fn every_working_machine_of_a_100_machine_fleet_is_linked_and_idle_ones_are_not() {
+    let (pen, remote_links) = fleet_of(100);
+    for i in 1..=8 {
+        pen.set_machine_interest(1, None, &fleet_dev(i), MachineInterest::Visible)
+            .unwrap();
+    }
+    // 60 machines run or wait on work; none of them is shown, held or a launched child's machine.
+    for i in 31..=90 {
+        report_threads(&pen, i, (i % 2) as u32, (1 - i % 2) as u32);
+    }
+    let started = std::time::Instant::now();
+    pen.reconcile_links();
+    let reconcile = started.elapsed();
+    let now = linked_of(&remote_links, 100);
+    assert!(
+        (1..=8).all(|i| now.contains(&i)),
+        "the person's machines stay linked: {now:?}"
+    );
+    assert!(
+        (31..=90).all(|i| now.contains(&i)),
+        "every working machine is linked: {now:?}"
+    );
+    assert!(
+        !(9..=30).chain(91..=100).any(|i| now.contains(&i)),
+        "idle machines get no link: {now:?}"
+    );
+    assert_eq!(now.len(), 68);
+    assert_eq!(pen.interest_level(&fleet_dev(50)), MachineInterest::Visible);
+    assert_eq!(pen.interest_level(&fleet_dev(95)), MachineInterest::Summary);
+    eprintln!("100-machine reconcile with 68 links: {reconcile:?}");
+
+    // All 100 working: the work pool is bounded (8 base + 96 work = 104 at most; the 8 shown machines keep theirs).
+    for i in (1..=30).chain(91..=100) {
+        report_threads(&pen, i, 1, 0);
+    }
+    pen.reconcile_links();
+    let all = linked_of(&remote_links, 100);
+    // DEFAULT_MAX_ACTIVE_LINKS + DEFAULT_MAX_WORK_LINKS = 8 + 96.
+    assert!(all.len() <= 8 + 96, "{}", all.len());
+    assert_eq!(
+        all.len(),
+        100,
+        "100 working machines fit the 8 + 96 budget: {all:?}"
+    );
+
+    // A status that starts showing work wakes the reaper's re-check: reconcile_working links it without any other
+    // reconcile trigger.
+    let (pen2, remote_links2) = fleet_of(20);
+    report_threads(&pen2, 17, 0, 1);
+    pen2.reconcile_working();
+    assert_eq!(linked_of(&remote_links2, 20), HashSet::from([17]));
+    pen2.stop();
+
+    // An idle status does not drop a working machine's link inside its grace period.
+    report_threads(&pen, 50, 0, 0);
+    pen.reconcile_links();
+    assert!(linked_of(&remote_links, 100).contains(&50));
+    pen.stop();
+}
