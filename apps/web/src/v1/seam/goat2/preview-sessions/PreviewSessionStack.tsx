@@ -31,6 +31,8 @@ export interface PreviewCard {
   readonly imageRef?: ScreenCellImageRef;
   readonly bundleId?: string;
   readonly tabId?: string;
+  /** The run whose screen_run call shows this target; an app card draws only that run's cursor. */
+  readonly runId?: string;
 }
 
 interface CardsProps {
@@ -53,14 +55,14 @@ interface CardsProps {
  * unknown ownership, so it fails closed while a person holds any browser tab of its thread (personHold.ts).
  * A window that could not know who held what (personHold.ts) says so in the mask.
  */
-function CardPicture({ card, stopped, large, controls }: { readonly card: PreviewCard; readonly stopped: boolean; readonly large: boolean; readonly controls: (layer: { readonly overWebview: boolean }) => ReactNode }) {
+function CardPicture({ card, stopped, large, controls, agentCursor }: { readonly card: PreviewCard; readonly stopped: boolean; readonly large: boolean; readonly controls: (layer: { readonly overWebview: boolean }) => ReactNode; readonly agentCursor: boolean }) {
   const t = useWebT();
   const browser = card.kind === "browser";
   const hosted = useGoat2HostedBrowserTab(browser ? card.threadId : undefined, browser ? card.tabId : undefined);
   const threadHold = useThreadHold(browser ? card.threadId : undefined);
   const visible = useDocumentVisible();
   const layoutVersion = useContext(AgentStackLayoutContext);
-  const picture = <div className="flex size-full items-center justify-center overflow-hidden text-muted-foreground"><TimelineThreadContext.Provider value={card.threadId ?? null}><PreviewSessionPicture card={card} stopped={stopped} /></TimelineThreadContext.Provider></div>;
+  const picture = <div className="flex size-full items-center justify-center overflow-hidden text-muted-foreground"><TimelineThreadContext.Provider value={card.threadId ?? null}><PreviewSessionPicture card={card} stopped={stopped} agentCursor={agentCursor} /></TimelineThreadContext.Provider></div>;
   const mask = !browser ? null : hosted ? (large ? null : hosted.overlay?.controller === "human" ? "person" : hosted.hold) : threadHold;
   if (mask) {
     return <><div data-browser-card-mask={mask} className="flex size-full items-center justify-center overflow-hidden"><Placeholder icon={mask === "person" ? "person" : "lock"} text={t(mask === "person" ? "previewSessions.personInControl" : "previewSessions.ownershipUnknown")} /></div>{controls({ overWebview: false })}</>;
@@ -148,7 +150,7 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
           {threadId && <button type="button" className="rounded focus-visible:outline focus-visible:outline-2" aria-label={t("previewSessions.close")} onClick={() => dismiss(threadId, card.id)}><XIcon className="size-4" /></button>}
         </div>
         <div className={`relative aspect-[16/10] overflow-hidden rounded-xl bg-muted/70 ring-1 ring-inset ring-border ${large ? "p-4" : "p-2"}`}>
-          <CardPicture card={card} stopped={stopped || card.status === "stopped"} large={large} controls={controls} />
+          <CardPicture card={card} stopped={stopped || card.status === "stopped"} large={large} controls={controls} agentCursor={card.kind === "desktop" && card.threadId !== undefined && cards.filter((other) => other.kind === "desktop" && other.threadId === card.threadId && other.status !== "stopped").length === 1} />
         </div>
         {card.kind === "browser" && <div className="mt-2 flex min-w-0"><BrowserEnginePill engine="builtin" device={machineName} /></div>}
         {card.kind !== "desktop" && card.status !== "stopped" && <p className="mt-2 text-xs text-muted-foreground">{t("previewSessions.browserStopHint")}</p>}

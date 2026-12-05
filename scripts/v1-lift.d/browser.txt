@@ -29,7 +29,7 @@ apps/web/src/components/preview/previewAddressError.ts
 apps/web/src/browser/browserRecording.ts
 apps/web/src/components/preview/fileExplorerLabel.ts
 # Adapted (header names every change): agent cursor via @goat2/agent-cursor/canvas, a plain human arrow, the private frame.
-adapted:apps/web/src/browser/recordingCompositor.ts 5eac5a413ebd0d208e330ab95f124f798dfbbe67dac2ab14561d34d78bb7341b
+adapted:apps/web/src/browser/recordingCompositor.ts e1667b652d66b735bc7435a70640a85a5359780293ca86f566aa202a4814ff8c
 # v1 tests with a GOAT 2 runner (vitest unit).
 apps/web/src/browser/browserSurfaceStore.test.ts
 apps/web/src/browser/hostedBrowserWebviewStyle.test.ts

@@ -386,7 +386,6 @@ Lifted files: 1450. Bridges: 238. Externals: 54.
 | apps/web/src/browser/recordingCompositor.browser.test.ts | vite-plus/test | EXTERNAL | vite-plus |
 | apps/web/src/browser/recordingCompositor.browser.test.ts | ./recordingCompositor | LIFT | apps/web/src/browser/recordingCompositor.ts |
 | apps/web/src/browser/recordingCompositor.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
-| apps/web/src/browser/recordingCompositor.ts | @goat2/agent-cursor | EXTERNAL | @goat2/agent-cursor |
 | apps/web/src/browser/recordingCompositor.ts | @goat2/agent-cursor/canvas | EXTERNAL | @goat2/agent-cursor |
 | apps/web/src/browser/useBrowserLayoutZoomFactor.ts | react | EXTERNAL | react |
 | apps/web/src/browser/useBrowserLayoutZoomFactor.ts | ./browserViewportLayout | LIFT | apps/web/src/browser/browserViewportLayout.ts |

@@ -1,17 +1,20 @@
-// Agent cursor rendered as a non-interactive DOM overlay above a surface (right-panel browser,
-// mirrors, or streams). Reads all visual, motion, ripple, halo, and label tokens from
-// cursorSpec.json; maps normalized host coordinates (fx, fy) onto surface CSS pixels and reflects
-// the host's authoritative cursor phase without injecting into guest pages.
+// The agent cursor as a non-interactive DOM overlay above a surface (the right-panel browser, the browser card and the
+// app picture card). Every visual and motion value comes from cursorSpec.json: GOAT 1's helper arrow, think ring, glide
+// and window colours (apps/desktop/native/computer-use-helper/Overlay.swift:24-31,132-154,256-306 @ 916b5ccc1b2), the
+// web mark's dims (agentBrowserCursorLogic.ts:3-6), the recording click ring (recordingCompositor.ts:157-183) and
+// GOAT 2's native name pill. Maps the host's fraction (fx, fy) onto this surface's CSS pixels; never touches the page.
 import type { AgentCursorSnapshot } from "@goat2/contracts-rs";
-import { useEffect, useRef, type CSSProperties } from "react";
-import { cursorSpec, phaseLook, type CursorSurface } from "../spec.ts";
+import { useEffect, useRef } from "react";
+import { arrowPath, cursorSpec, phaseLook, withAlpha, type CursorSurface } from "../spec.ts";
 import { pointToPixels, snapshotSeed, type TargetSize } from "../snapshot.ts";
 import { usePrefersReducedMotion, useAgentCursorMotion } from "./useAgentCursorMotion.ts";
 
 const arrow = cursorSpec.arrow;
-const arrowScale = arrow.sizePx / arrow.viewBox.width;
 const label = cursorSpec.label;
-const ambientHalo = cursorSpec.halo;
+const think = cursorSpec.think;
+const ripple = cursorSpec.ripple;
+const ARROW_PATH = arrowPath();
+const SHADOW = `drop-shadow(${arrow.shadow.offsetXPx}px ${arrow.shadow.offsetYPx}px ${arrow.shadow.blurPx}px ${arrow.shadow.color})`;
 
 export interface AgentCursorProps {
   readonly snapshot: AgentCursorSnapshot | null;
@@ -20,12 +23,9 @@ export interface AgentCursorProps {
   readonly surface?: CursorSurface;
   /** A person is using this surface right now. */
   readonly humanInput?: boolean;
-  /** Show the name tag (when two or more agents share the surface or label mode is always); always shown when needsYou is true. */
+  /** Show the name pill (when two or more agents share the surface or label mode is always); always shown when needsYou is true. */
   readonly showLabel?: boolean;
-  /**
-   * This tag's place among the name tags drawn on the surface; each further tag sits one
-   * stackStepPx lower.
-   */
+  /** This pill's place among the name pills drawn on the surface; each further pill sits one stackStepPx lower. */
   readonly labelStackIndex?: number;
   /** Explicit reduced-motion override; falls back to OS prefers-reduced-motion when omitted. */
   readonly reducedMotion?: boolean;
@@ -47,40 +47,29 @@ export function AgentCursor(props: AgentCursorProps) {
   const point = snapshot?.point && look?.visible ? pointToPixels(snapshot.point, size) : null;
   const seed = snapshot ? snapshotSeed(snapshot) : "";
   const phase = snapshot?.phase ?? "hidden";
-  const { element, body, floatBody, arrow: arrowEl, halo } = useAgentCursorMotion(point, seed, phase, reducedMotion);
-  const ripple = useRef<HTMLSpanElement>(null);
+  const { element, body, think: thinkRing } = useAgentCursorMotion(point, seed, phase, reducedMotion);
+  const rippleRing = useRef<HTMLSpanElement>(null);
   const drawable = point !== null;
 
-  // One ripple per acting report, disabled under reduced motion.
+  // One ring per click report, off under reduced motion.
   useEffect(() => {
-    const node = ripple.current;
+    const node = rippleRing.current;
     if (node === null || phase !== "acting" || reducedMotion || typeof node.animate !== "function") return;
-    const r = cursorSpec.phases.acting.ripple;
     const animation = node.animate(
       [
-        { opacity: 1, transform: `scale(${r.fromScale})` },
-        { opacity: 0, transform: `scale(${r.toScale})` },
+        { opacity: ripple.fromOpacity, transform: "scale(1)" },
+        { opacity: 0, transform: `scale(${ripple.toScale})` },
       ],
-      { duration: r.durationMs, easing: r.easing },
+      { duration: ripple.durationMs, easing: "linear" },
     );
     return () => animation.cancel();
   }, [phase, seed, reducedMotion, drawable]);
 
   if (snapshot === null || look === null || point === null) return null;
   const needsYou = snapshot.needsYou === true;
+  const accent = needsYou ? arrow.needsYouFill : arrow.fill;
   const tag = snapshot.label !== undefined && (showLabel || needsYou) ? snapshot.label : null;
-  const breathe = cursorSpec.phases.thinking.breathe;
-  const showAmbientHalo = phase === "moving" || phase === "acting" || phase === "thinking";
-  const dot = (diameter: number, color: string, opacity: number): CSSProperties => ({
-    position: "absolute",
-    left: -diameter / 2,
-    top: -diameter / 2,
-    width: diameter,
-    height: diameter,
-    borderRadius: "50%",
-    background: color,
-    opacity,
-  });
+  const rippleBox = ripple.radiusPx * 2 + ripple.strokeWidthPx;
 
   return (
     <div
@@ -96,83 +85,90 @@ export function AgentCursor(props: AgentCursorProps) {
         zIndex: 40,
         pointerEvents: "none",
         opacity: look.opacity,
-        transition: `opacity ${reducedMotion ? cursorSpec.reducedMotion.fadeMs : 150}ms ease-out`,
         transform: `translate3d(${point.x}px, ${point.y}px, 0)`,
       }}
     >
       <div ref={body}>
-        <div ref={floatBody}>
+        {phase === "thinking" && !reducedMotion ? (
           <span
-            data-agent-cursor-halo=""
-            style={{
-              ...dot(ambientHalo.radiusPt * 2, ambientHalo.color, showAmbientHalo ? ambientHalo.peakAlpha : 0),
-              background: `radial-gradient(circle, ${ambientHalo.color} 0%, transparent 72%)`,
-            }}
-          />
-          <span ref={halo} style={dot(breathe.diameterPx, breathe.color, phase === "thinking" ? breathe.opacityFrom : 0)} />
-          <span
-            ref={ripple}
-            key={seed}
-            style={dot(cursorSpec.phases.acting.ripple.diameterPx, cursorSpec.phases.acting.ripple.color, 0)}
-          />
-          <svg
-            ref={arrowEl}
-            width={arrow.sizePx}
-            height={arrow.sizePx}
-            viewBox={`${arrow.viewBox.x} ${arrow.viewBox.y} ${arrow.viewBox.width} ${arrow.viewBox.height}`}
+            ref={thinkRing}
+            data-agent-cursor-think=""
             style={{
               position: "absolute",
-              left: -arrow.hotspot.x * arrowScale,
-              top: -arrow.hotspot.y * arrowScale,
-              overflow: "visible",
-              transformOrigin: `${arrow.hotspot.x * arrowScale}px ${arrow.hotspot.y * arrowScale}px`,
-              filter: `drop-shadow(${arrow.shadow})`,
+              left: -think.diameterPx / 2,
+              top: -think.diameterPx / 2,
+              width: think.diameterPx,
+              height: think.diameterPx,
+              boxSizing: "border-box",
+              borderRadius: "50%",
+              border: `${think.strokeWidthPx}px solid ${withAlpha(accent, think.strokeAlpha)}`,
+              opacity: think.opacityFrom,
+            }}
+          />
+        ) : null}
+        <span
+          ref={rippleRing}
+          key={seed}
+          data-agent-cursor-ripple=""
+          style={{
+            position: "absolute",
+            left: -rippleBox / 2,
+            top: -rippleBox / 2,
+            width: rippleBox,
+            height: rippleBox,
+            boxSizing: "border-box",
+            borderRadius: "50%",
+            border: `${ripple.strokeWidthPx}px solid ${accent}`,
+            background: withAlpha(accent, ripple.fillAlpha),
+            opacity: 0,
+          }}
+        />
+        <svg
+          data-agent-cursor-arrow=""
+          width={arrow.widthPx}
+          height={arrow.heightPx}
+          viewBox={`0 0 ${arrow.widthPx} ${arrow.heightPx}`}
+          style={{ position: "absolute", left: 0, top: 0, overflow: "visible", filter: SHADOW }}
+        >
+          <path
+            d={ARROW_PATH}
+            fill={accent}
+            stroke={arrow.stroke}
+            strokeWidth={arrow.strokeWidthPx}
+            strokeLinejoin={arrow.strokeLinejoin as "miter"}
+          />
+        </svg>
+        {tag !== null ? (
+          <span
+            data-agent-cursor-label
+            data-needs-you={needsYou ? "" : undefined}
+            style={{
+              position: "absolute",
+              left: label.offsetPx.x,
+              top: label.offsetPx.y + labelStackIndex * label.stackStepPx,
+              height: label.heightPx,
+              minWidth: label.minWidthPx,
+              maxWidth: label.maxWidthPx,
+              boxSizing: "border-box",
+              padding: `0 ${label.paddingXPx}px`,
+              borderRadius: label.radiusPx,
+              border: `${label.borderWidthPx}px solid ${label.border}`,
+              background: needsYou ? label.needsYouBackground : label.background,
+              boxShadow: label.shadow,
+              color: label.color,
+              fontFamily: "system-ui, -apple-system, sans-serif",
+              fontSize: label.fontSizePx,
+              fontWeight: label.fontWeight,
+              lineHeight: `${label.heightPx - 2 * label.borderWidthPx}px`,
+              textAlign: "center",
+              whiteSpace: "nowrap",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
             }}
           >
-            <path
-              d={arrow.path}
-              fill={arrow.fill}
-              stroke={arrow.stroke}
-              strokeWidth={arrow.strokeWidthPx / arrowScale}
-              strokeLinejoin={arrow.strokeLinejoin as "round"}
-            />
-          </svg>
-          {tag !== null ? (
-            <span
-              data-agent-cursor-label
-              style={{
-                position: "absolute",
-                left: label.offsetPx.x,
-                top: label.offsetPx.y + labelStackIndex * label.stackStepPx,
-                height: label.heightPx,
-                borderRadius: label.radiusPx,
-                padding: `0 ${label.paddingXPx}px`,
-                background: label.background,
-                color: label.color,
-                fontSize: label.fontSizePx,
-                fontWeight: label.fontWeight,
-                lineHeight: `${label.heightPx}px`,
-                whiteSpace: "nowrap",
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 4,
-              }}
-            >
-              {needsYou ? (
-                <span
-                  data-needs-you
-                  style={{
-                    width: label.needsYouDot.sizePx,
-                    height: label.needsYouDot.sizePx,
-                    borderRadius: "50%",
-                    background: label.needsYouDot.color,
-                  }}
-                />
-              ) : null}
-              {tag}
-            </span>
-          ) : null}
-        </div>
+            {tag}
+          </span>
+        ) : null}
       </div>
     </div>
   );
