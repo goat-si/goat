@@ -1335,8 +1335,17 @@ impl Store {
         timings.lock_ms = ms(t);
 
         let t = Instant::now();
+        // A read-only store never opens cards.sqlite at all (review R2 P1-3): another process may
+        // write it at any time, and an immutable read would not see that. The rows are always
+        // built in memory from the thread folders.
         let (index, rebuild) = if read_only.is_some() {
-            Index::open_read_only(&root.join(INDEX_FILE))?
+            (
+                Index::in_memory()?,
+                Some(RebuildReason::ReadOnly(
+                    "cards.sqlite is not opened; rows built in memory from the thread folders"
+                        .into(),
+                )),
+            )
         } else {
             Index::open(&root.join(INDEX_FILE), opts.fsync)?
         };

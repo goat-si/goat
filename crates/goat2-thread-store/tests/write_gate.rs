@@ -708,3 +708,46 @@ fn an_unfinished_create_is_kept_when_its_logs_identity_cannot_be_read() {
     let (_store, report) = open(dir.path());
     assert_eq!(report.abandoned_creates, vec!["t".to_string()]);
 }
+
+/// Review R2 P1-3: a read-only open never opens cards.sqlite (another process may be writing it;
+/// an immutable read would not see that). The rows come from the thread folders, so an index row
+/// whose folder is gone is not served. At a1881959aa6 a complete index was read (immutable) and the
+/// row was served.
+#[test]
+fn a_read_only_open_builds_rows_from_the_folders_and_never_reads_the_index() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let (store, _) = open(dir.path());
+        for name in ["kept", "gone"] {
+            store
+                .create_thread(Some(tid(name)), created(name, "/w"))
+                .unwrap();
+        }
+        store.flush().unwrap();
+        store.close().unwrap();
+    }
+    // The folder goes behind the index's back; the index still holds its row.
+    std::fs::remove_dir_all(thread_dir(dir.path(), "gone")).unwrap();
+    assert_eq!(
+        index_rows(dir.path()),
+        vec!["gone".to_string(), "kept".to_string()]
+    );
+    let (store, report) = Store::open(
+        dir.path(),
+        StoreOptions {
+            faults: Faults {
+                fake_unsupported_volume: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .expect("a read-only store opens");
+    assert!(store.card(&tid("kept")).unwrap().is_some());
+    assert!(
+        store.card(&tid("gone")).unwrap().is_none(),
+        "a row read from cards.sqlite was served"
+    );
+    let reason = serde_json::to_string(&report.index).unwrap();
+    assert!(reason.contains("cards.sqlite is not opened"), "{reason}");
+}

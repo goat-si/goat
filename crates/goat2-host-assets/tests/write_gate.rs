@@ -272,3 +272,168 @@ fn a_thread_deleted_while_an_upload_streams_is_never_written_to() {
         "left in threads/: {leftovers:?}"
     );
 }
+
+/// Every file and folder under `dir` (relative path -> bytes and modification time).
+fn snapshot(dir: &Path) -> std::collections::BTreeMap<String, (Vec<u8>, std::time::SystemTime)> {
+    fn walk(
+        root: &Path,
+        dir: &Path,
+        out: &mut std::collections::BTreeMap<String, (Vec<u8>, std::time::SystemTime)>,
+    ) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let meta = entry.metadata().unwrap();
+            let rel = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            if meta.is_dir() {
+                out.insert(format!("{rel}/"), (Vec::new(), meta.modified().unwrap()));
+                walk(root, &path, out);
+            } else {
+                out.insert(
+                    rel,
+                    // store.lock is locked by the open store (Windows refuses the read): its
+                    // time is still compared.
+                    (std::fs::read(&path).unwrap_or_default(), meta.modified().unwrap()),
+                );
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    walk(dir, dir, &mut out);
+    out
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+/// Review R2 P1-2: an upload is refused before anything is staged when its thread's own write
+/// gate refuses (here a supported volume whose hot-log identity cannot be read, the thread's
+/// append handle evicted). At a1881959aa6 only the volume was checked, so the body was staged in
+/// upload-parts and refused only at publication.
+#[test]
+fn an_upload_is_refused_before_staging_when_its_threads_gate_refuses() {
+    let fx = fixture();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let url = fx.uploads.create(Some(&fx.t), "key", request()).unwrap();
+    // u's write evicts t's append handle: t's next check opens and identifies a new one.
+    fx.uploads
+        .create(Some(&ThreadId::from("u")), "evict", request())
+        .unwrap();
+    fx.store.set_faults(StoreFaults {
+        fail_file_id: true,
+        ..Default::default()
+    });
+    let token = url.relative_url.rsplit('/').next().unwrap().to_owned();
+    let put = runtime.block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            fx.uploads
+                .clone()
+                .put(token, Some(3), axum::body::Body::from("abc")),
+        )
+        .await
+        .expect("the upload answered")
+    });
+    assert!(put.is_err(), "{put:?}");
+    let parts = fx.threads.parent().unwrap().join("upload-parts");
+    assert!(
+        !parts.exists() || names(&parts).is_empty(),
+        "staged although the thread's gate refuses: {:?}",
+        names(&parts)
+    );
+}
+
+/// Review R2 P1-1: in a read-only data folder the host's upload maintenance (`uploads.sweep()`,
+/// the path the host runs on its timer) and draft uploads change nothing anywhere: no stale part,
+/// draft or thread upload is removed or rewritten, no draft is created. The whole data folder
+/// (bytes and times, upload-parts and the draft area included) is compared before and after. At
+/// a1881959aa6 the sweep removed the stale part and the draft area was written.
+#[test]
+fn a_read_only_data_folder_is_not_swept_and_takes_no_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = ThreadId::from("t");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    {
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let store = Arc::new(store);
+        store.create(&t, created("t")).unwrap();
+        let threads = dir.path().join("threads");
+        let assets = Arc::new(AssetService::new(
+            threads.clone(),
+            store.clone(),
+            Some(dir.path().to_path_buf()),
+        ));
+        let uploads = Arc::new(AttachmentUploads::new(threads, assets, Arc::new(now_ms)));
+        for (thread, key) in [(Some(&t), "thread"), (None, "draft")] {
+            let url = uploads.create(thread, key, request()).unwrap();
+            let token = url.relative_url.rsplit('/').next().unwrap().to_owned();
+            runtime
+                .block_on(
+                    uploads
+                        .clone()
+                        .put(token, Some(3), axum::body::Body::from("abc")),
+                )
+                .unwrap();
+        }
+        // A stale part file a crash left behind.
+        let parts = dir.path().join("upload-parts");
+        let _ = std::fs::create_dir(&parts);
+        let stale = parts.join("att_stale.0000000000000000.part");
+        std::fs::write(&stale, b"ab").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&stale)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(3 * 3600))
+            .unwrap();
+    }
+    let (store, _) = LaneAStore::open_with_options(
+        dir.path(),
+        goat2_thread_store::StoreOptions {
+            faults: StoreFaults {
+                fake_unsupported_volume: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let store = Arc::new(store);
+    let threads = dir.path().join("threads");
+    let assets = Arc::new(AssetService::new(
+        threads.clone(),
+        store,
+        Some(dir.path().to_path_buf()),
+    ));
+    // Far past every upload's age limit.
+    let later: Arc<dyn Fn() -> u64 + Send + Sync> = Arc::new(|| now_ms() + 30 * 24 * 3600 * 1000);
+    let uploads = Arc::new(AttachmentUploads::new(threads, assets, later));
+    std::thread::sleep(Duration::from_millis(20));
+    let before = snapshot(dir.path());
+    let _ = uploads.sweep();
+    assert!(uploads.create(None, "draft-2", request()).is_err());
+    let after = snapshot(dir.path());
+    let changed: Vec<&String> = before
+        .keys()
+        .chain(after.keys())
+        .filter(|k| before.get(*k) != after.get(*k))
+        .collect();
+    assert!(
+        changed.is_empty(),
+        "the read-only data folder changed: {changed:?}"
+    );
+}

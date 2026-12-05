@@ -25,8 +25,8 @@ pub enum RebuildReason {
     SchemaMismatch(i64),
     /// A previous rebuild did not finish or could not index every folder.
     Incomplete,
-    /// The store is read-only (coordinator decision 1): the file on disk was not usable as it is
-    /// (missing, stale, a pending WAL, another schema), so the rows were built in memory only.
+    /// The store is read-only (coordinator decision 1): cards.sqlite is never opened, and the
+    /// rows are always built in memory from the thread folders.
     ReadOnly(String),
 }
 
@@ -156,62 +156,6 @@ impl Index {
         Self::init(Connection::open_in_memory()?, false)
     }
 
-    /// Open the index of a read-only store (coordinator decision 1): the file is never created,
-    /// deleted, recreated or written, and SQLite touches nothing next to it. An existing, complete
-    /// index of this schema with no pending WAL is read as it is on disk (`immutable=1`); anything
-    /// else answers an in-memory index and the reason, and the caller rebuilds the rows into it.
-    pub fn open_read_only(path: &Path) -> Result<(Index, Option<RebuildReason>)> {
-        let in_memory = |why: String| Ok((Self::in_memory()?, Some(RebuildReason::ReadOnly(why))));
-        if !path.exists() {
-            return in_memory("no cards.sqlite".into());
-        }
-        let mut wal = path.as_os_str().to_owned();
-        wal.push("-wal");
-        if std::fs::metadata(&wal).is_ok_and(|m| m.len() > 0) {
-            return in_memory("cards.sqlite has a pending write-ahead log".into());
-        }
-        let conn = match Connection::open_with_flags(
-            read_only_uri(path),
-            OpenFlags::SQLITE_OPEN_READ_ONLY
-                | OpenFlags::SQLITE_OPEN_URI
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        ) {
-            Ok(conn) => conn,
-            Err(e) => return in_memory(format!("cards.sqlite cannot be read: {e}")),
-        };
-        let usable = (|| -> rusqlite::Result<std::result::Result<(), String>> {
-            let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-            if version != SCHEMA_VERSION {
-                return Ok(Err(format!("schema version {version}")));
-            }
-            conn.query_row("SELECT count(*) FROM cards", [], |r| r.get::<_, i64>(0))?;
-            let complete: Option<String> =
-                match conn.query_row("SELECT value FROM meta WHERE key = 'complete'", [], |r| {
-                    r.get(0)
-                }) {
-                    Ok(v) => Some(v),
-                    Err(rusqlite::Error::QueryReturnedNoRows) => None,
-                    Err(e) => return Err(e),
-                };
-            Ok(match complete.as_deref() {
-                Some("1") => Ok(()),
-                _ => Err("incomplete".into()),
-            })
-        })();
-        match usable {
-            Ok(Ok(())) => Ok((
-                Index {
-                    conn,
-                    fsync: false,
-                    ops_since_maintain: Cell::new(0),
-                },
-                None,
-            )),
-            Ok(Err(why)) => in_memory(why),
-            Err(e) => in_memory(format!("cards.sqlite cannot be read: {e}")),
-        }
-    }
-
     fn init(conn: Connection, fsync: bool) -> Result<Index> {
         let index = Index {
             conn,
@@ -242,29 +186,6 @@ impl Index {
         )?;
         Ok(index)
     }
-}
-
-/// `file:` URI opening `path` read-only and immutable: SQLite then never writes (no journal, no
-/// `-shm`) and takes no locks on it.
-fn read_only_uri(path: &Path) -> String {
-    let mut text = path.to_string_lossy().replace('\\', "/");
-    if !text.starts_with('/') {
-        text.insert(0, '/');
-    }
-    let mut encoded = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '%' => encoded.push_str("%25"),
-            '?' => encoded.push_str("%3f"),
-            '#' => encoded.push_str("%23"),
-            ' ' => encoded.push_str("%20"),
-            c => encoded.push(c),
-        }
-    }
-    format!("file://{encoded}?mode=ro&immutable=1")
-}
-
-impl Index {
     fn configure(&self) -> rusqlite::Result<()> {
         self.conn
             .execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")?;

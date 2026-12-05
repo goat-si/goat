@@ -768,6 +768,11 @@ impl AttachmentUploads {
         let thread_id = match thread_id {
             Some(id) => id,
             None => {
+                // The draft area is in the data folder: nothing is made there when the thread
+                // store refuses writes (review R2 P1-1).
+                if self.assets.write_refusal().is_some() {
+                    return Err(CreateError::Storage);
+                }
                 match std::fs::create_dir(&self.drafts_dir) {
                     Ok(()) => {}
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -884,6 +889,9 @@ impl AttachmentUploads {
         attachment_id: &str,
     ) -> Result<(), DiscardError> {
         if is_draft(thread_id) {
+            if self.assets.write_refusal().is_some() {
+                return Err(DiscardError::Storage);
+            }
             return self.discard_unlocked(thread_id, caller, attachment_id);
         }
         self.assets
@@ -1017,9 +1025,28 @@ impl AttachmentUploads {
         if self.thread_dir(&thread_id).is_none() {
             return Err(UploadError::NotFound);
         }
-        // Nothing at all is written into a data folder whose thread store refuses writes.
-        if self.assets.write_refusal().is_some() {
-            return Err(UploadError::Storage);
+        // Nothing is staged unless the write it is for would be accepted now (review R2 P1-2):
+        // a thread upload passes that thread's own write gate (volume and hot-log identity, the
+        // check publishing repeats under the gate); a draft, the data folder's refusal.
+        {
+            let this = self.clone();
+            let thread_id = thread_id.clone();
+            tokio::task::spawn_blocking(move || -> Result<(), UploadError> {
+                if is_draft(&thread_id) {
+                    return match this.assets.write_refusal() {
+                        Some(_) => Err(UploadError::Storage),
+                        None => Ok(()),
+                    };
+                }
+                this.assets
+                    .gated(&thread_id, || ())
+                    .map_err(|refusal| match refusal {
+                        GateRefusal::Missing => UploadError::NotFound,
+                        GateRefusal::Refused => UploadError::Storage,
+                    })
+            })
+            .await
+            .map_err(|_| UploadError::Storage)??;
         }
         // The body streams into a part file outside every thread folder, with no lock held;
         // publishing moves it into the thread under the thread store's write gate.
@@ -1144,7 +1171,12 @@ impl AttachmentUploads {
         let published = {
             let _publishing = publishing.lock().expect("publish");
             if is_draft(thread_id) {
-                self.publish_one(thread_id, attachment_id, upload, part, digest)
+                // Rechecked at publication: the draft area takes no write when the store refuses.
+                if self.assets.write_refusal().is_some() {
+                    Err(UploadError::Storage)
+                } else {
+                    self.publish_one(thread_id, attachment_id, upload, part, digest)
+                }
             } else {
                 self.assets
                     .gated(thread_id, || {
@@ -1794,7 +1826,10 @@ impl AttachmentUploads {
                 self.undo_binding(thread_id, &thread_dir, &drafts_dir, bound, key, attempt);
             }
         };
-        if written {
+        if self.assets.write_refusal().is_some() {
+            // The data folder takes no write (the draft area included); a later settle retries.
+            tracing::warn!(thread = %thread_id, "binding not settled: the thread store refuses writes");
+        } else if written {
             // Only the draft area is written.
             settle();
         } else {
@@ -1953,6 +1988,11 @@ impl AttachmentUploads {
     /// the threads that have an uploads folder. A sent upload is never removed.
     pub fn sweep(&self) -> SweepReport {
         let mut report = SweepReport::default();
+        // A data folder whose thread store refuses writes (read-only) is not swept at all: no
+        // upload record, blob, draft or part file is rewritten or removed (review R2 P1-1).
+        if self.assets.write_refusal().is_some() {
+            return report;
+        }
         let Ok(entries) = std::fs::read_dir(&self.threads_dir) else {
             return report;
         };
