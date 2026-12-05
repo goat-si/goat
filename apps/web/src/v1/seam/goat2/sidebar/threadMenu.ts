@@ -1,3 +1,4 @@
+import { localizeHostError } from "../../../../i18n/hostErrors";
 import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
 // GOAT 2 seam (P5-T; owner 2026-11-30: port v1's sidebar thread context menu fully): the row menu is v1's
 // buildThreadActionMenuItems (lifted verbatim, components/threadActionMenu.logic.ts) over a host card, drawn by v1's
@@ -389,7 +390,7 @@ export async function stopDelegatedChildThread(input: {
       toastManager.add({
         type: "error",
         title: webT("sidebar.toast.stopFailed"),
-        ...(result.error?.message ? { description: result.error.message } : {}),
+        ...(result.error?.message ? { description: localizeHostError(result.error.message) } : {}),
       });
       return false;
     }

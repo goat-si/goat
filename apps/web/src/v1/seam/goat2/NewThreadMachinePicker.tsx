@@ -1,3 +1,4 @@
+import { localizeHostError } from "../../../i18n/hostErrors";
 import { useEffect, useState } from "react";
 import { ComposerControlChevron } from "../../components/chat/ComposerControl";
 import type { MachineRef } from "@goat2/contracts-rs";
@@ -24,7 +25,7 @@ export function NewThreadMachinePicker() {
     void client.command({ type: "get_machine_new_thread_options", machine }).then((result) => {
       if (!active) return;
       const options = result.value?.machineNewThreadOptions;
-      if (!result.ok || !options) { setError(result.error?.message ?? t("newThread.machineOptionsError")); return; }
+      if (!result.ok || !options) { setError((result.error?.message ? localizeHostError(result.error.message) : null) ?? t("newThread.machineOptionsError")); return; }
       setRemoteNewThreadOptions(machine, options.projects, options.providers, options.worktreeProjectIds);
     }).catch((reason: unknown) => { if (active) setError(reason instanceof Error ? reason.message : t("newThread.machineOptionsError")); });
     return () => { active = false; };
