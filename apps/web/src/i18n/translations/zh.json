@@ -4626,5 +4626,9 @@
   "browser.copyImage": "复制图像",
   "browser.copyScreenshotPathFailed": "无法复制截图路径",
   "browser.copyScreenshotFailed": "无法复制截图",
-  "browser.captureFailed": "无法截取屏幕"
+  "browser.captureFailed": "无法截取屏幕",
+  "browser.annotationsToSend": "待发送的预览批注",
+  "browser.removeAnnotation": "删除预览批注 {label}",
+  "browser.annotationOne": "{count} 条批注",
+  "browser.annotationOther": "{count} 条批注"
 }

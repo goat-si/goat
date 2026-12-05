@@ -4626,5 +4626,9 @@
   "browser.copyImage": "이미지 복사",
   "browser.copyScreenshotPathFailed": "스크린샷 경로를 복사하지 못했어요",
   "browser.copyScreenshotFailed": "스크린샷을 복사하지 못했어요",
-  "browser.captureFailed": "스크린샷을 캡처하지 못했어요"
+  "browser.captureFailed": "스크린샷을 캡처하지 못했어요",
+  "browser.annotationsToSend": "보낼 미리보기 주석",
+  "browser.removeAnnotation": "미리보기 주석 {label} 삭제",
+  "browser.annotationOne": "주석 {count}개",
+  "browser.annotationOther": "주석 {count}개"
 }

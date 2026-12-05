@@ -4626,5 +4626,9 @@
   "browser.copyImage": "Bild kopieren",
   "browser.copyScreenshotPathFailed": "Screenshot-Pfad konnte nicht kopiert werden",
   "browser.copyScreenshotFailed": "Screenshot konnte nicht kopiert werden",
-  "browser.captureFailed": "Screenshot konnte nicht erstellt werden"
+  "browser.captureFailed": "Screenshot konnte nicht erstellt werden",
+  "browser.annotationsToSend": "Zu sendende Vorschau-Anmerkungen",
+  "browser.removeAnnotation": "Vorschau-Anmerkung {label} entfernen",
+  "browser.annotationOne": "{count} Anmerkung",
+  "browser.annotationOther": "{count} Anmerkungen"
 }

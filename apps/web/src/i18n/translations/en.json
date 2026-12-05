@@ -4626,5 +4626,9 @@
   "browser.copyImage": "Copy image",
   "browser.copyScreenshotPathFailed": "Unable to copy screenshot path",
   "browser.copyScreenshotFailed": "Unable to copy screenshot",
-  "browser.captureFailed": "Unable to capture screenshot"
+  "browser.captureFailed": "Unable to capture screenshot",
+  "browser.annotationsToSend": "Preview annotations to send",
+  "browser.removeAnnotation": "Remove preview annotation {label}",
+  "browser.annotationOne": "{count} annotation",
+  "browser.annotationOther": "{count} annotations"
 }

@@ -4626,5 +4626,9 @@
   "browser.copyImage": "Copiar imagen",
   "browser.copyScreenshotPathFailed": "No se pudo copiar la ruta de la captura",
   "browser.copyScreenshotFailed": "No se pudo copiar la captura",
-  "browser.captureFailed": "No se pudo tomar la captura"
+  "browser.captureFailed": "No se pudo tomar la captura",
+  "browser.annotationsToSend": "Anotaciones de vista previa para enviar",
+  "browser.removeAnnotation": "Eliminar anotación de vista previa {label}",
+  "browser.annotationOne": "{count} anotación",
+  "browser.annotationOther": "{count} anotaciones"
 }

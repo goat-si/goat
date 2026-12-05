@@ -4626,5 +4626,9 @@
   "browser.copyImage": "画像をコピー",
   "browser.copyScreenshotPathFailed": "スクリーンショットのパスをコピーできません",
   "browser.copyScreenshotFailed": "スクリーンショットをコピーできません",
-  "browser.captureFailed": "スクリーンショットを撮影できません"
+  "browser.captureFailed": "スクリーンショットを撮影できません",
+  "browser.annotationsToSend": "送信するプレビュー注釈",
+  "browser.removeAnnotation": "プレビュー注釈 {label} を削除",
+  "browser.annotationOne": "注釈 {count} 件",
+  "browser.annotationOther": "注釈 {count} 件"
 }

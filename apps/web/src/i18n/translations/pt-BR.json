@@ -4626,5 +4626,9 @@
   "browser.copyImage": "Copiar imagem",
   "browser.copyScreenshotPathFailed": "Não foi possível copiar o caminho da captura",
   "browser.copyScreenshotFailed": "Não foi possível copiar a captura",
-  "browser.captureFailed": "Não foi possível capturar a tela"
+  "browser.captureFailed": "Não foi possível capturar a tela",
+  "browser.annotationsToSend": "Anotações de prévia para enviar",
+  "browser.removeAnnotation": "Remover anotação de prévia {label}",
+  "browser.annotationOne": "{count} anotação",
+  "browser.annotationOther": "{count} anotações"
 }

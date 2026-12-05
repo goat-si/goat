@@ -4626,5 +4626,9 @@
   "browser.copyImage": "Копировать изображение",
   "browser.copyScreenshotPathFailed": "Не удалось скопировать путь снимка экрана",
   "browser.copyScreenshotFailed": "Не удалось скопировать снимок экрана",
-  "browser.captureFailed": "Не удалось сделать снимок экрана"
+  "browser.captureFailed": "Не удалось сделать снимок экрана",
+  "browser.annotationsToSend": "Аннотации предпросмотра для отправки",
+  "browser.removeAnnotation": "Удалить аннотацию предпросмотра {label}",
+  "browser.annotationOne": "{count} аннотация",
+  "browser.annotationOther": "{count} аннотаций"
 }
