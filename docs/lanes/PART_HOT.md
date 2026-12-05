@@ -2,6 +2,8 @@
 
 Owner decision 2026-12-03 (evening): split the goat2-host god crate as far as it pays, in one push across the fleet, then carry repo conventions for many concurrent lanes. UI lanes pause while this runs. Design: coordinator draft, measured and corrected by a Claude Fable 5.2 review (read-only, `origin/goat2` `a9bed88c6ae`), plus public best-practice research (sources at the end). Every lane reads `AGENTS.md`, `docs/lanes/PART1.md` and this file.
 
+State: **done**. Wave 2 finished with W2-core `e152788a075`; backlog P0 'goat2-host is a god crate' closed by `c8dff9d56ef`. Each wave's landing SHAs are in the Landed column of §5; the Wave 2 lanes are in `docs/lanes/PART_HOT_W2.md`.
+
 ## 1. Why
 
 - `goat2-host` is about 610k lines (src 527k in 445 files, `tests/` 85k, about 4,000 tests), seven times the next crate. Any host change rebuilds and retests all of it; host merge gates took 10-20 minutes on 2026-12-03 and lanes collided in the same files.
@@ -51,13 +53,14 @@ Rules: a crate depends only on lower layers; same-layer dependencies are listed 
 
 ## 5. Waves (one merge desk, trains of 3-5 lanes)
 
-| Time | Wave | Lanes | Work | Gate |
-| --- | --- | --- | --- | --- |
-| T+0-1h | 0a | 1 (Mac) | Root workspace table and lints, empty crates with layers, goat2-host deps pre-filled, kit + testkit moved, layer check, ratchet paths (`scripts/ratchets.ts` lines 617-633, 681, 785), lane-merge rule "touching goat2-host-* also tests goat2-host and parity", goat2-memory default features emptied (fixes CI ort-sys) | fmt, clippy --workspace, cargo test --workspace (Mac), Linux check, layer check |
-| T+1-3.5h | 0b + 1a | 3 + 6 | 0b: api, peer, store (independent review for api and peer). 1a on Linux cc: secrets, checkpoint, skills, channels, speech, diagnostics (need only kit, may start right after 0a) | 2 trains |
-| T+3.5-6.5h | 1b | 8 | screen, assets (Mac), engines, worktree, memory, search, gateway (cc, lidge) | 2 trains |
-| T+6.5-8.5h | 1c | 4 | cua (Mac), projects, forge, terminal | 1 train |
-| T+8.5-10h | close | 1 | Drop unused deps, crate READMEs, full gate (Mac + Linux + Windows check), parity, `build-dev-app.sh --with-tests` | full |
+| Time | Wave | Lanes | Work | Gate | Landed |
+| --- | --- | --- | --- | --- | --- |
+| T+0-1h | 0a | 1 (Mac) | Root workspace table and lints, empty crates with layers, goat2-host deps pre-filled, kit + testkit moved, layer check, ratchet paths (`scripts/ratchets.ts` lines 617-633, 681, 785), lane-merge rule "touching goat2-host-* also tests goat2-host and parity", goat2-memory default features emptied (fixes CI ort-sys) | fmt, clippy --workspace, cargo test --workspace (Mac), Linux check, layer check | done: `1cfc19032f8` |
+| T+1-3.5h | 0b + 1a | 3 + 6 | 0b: api, peer, store (independent review for api and peer). 1a on Linux cc: secrets, checkpoint, skills, channels, speech, diagnostics (need only kit, may start right after 0a) | 2 trains | done: api `d70b631b4fc`, peer `c36d2fcacdd`, store `5b43a4bb28c`; secrets `b9f6d8bd22a`, checkpoint `513b52078b8`, skills `d0e04217424`, channels `f3edaeec3c8`, speech `744bd3c00cf`, diagnostics `2eb4e04a5be` |
+| T+3.5-6.5h | 1b | 8 | screen, assets (Mac), engines, worktree, memory, search, gateway (cc, lidge) | 2 trains | done: engines `82ec6da6158`, worktree `5c1e337eef4`, gateway `45c35aa65fb`; screen `85a43493ae1`, assets `8a105da82e6`, memory `43762cd2ba1` and search `33063c90ad7` landed under the 1c name |
+| T+6.5-8.5h | 1c | 4 | cua (Mac), projects, forge, terminal | 1 train | done: cua `2db144b54c7`, projects `ae18972b82a`, forge `6801273f8ad`, terminal `bbbf40ac3de` |
+| T+8.5-10h | close | 1 | Drop unused deps, crate READMEs, full gate (Mac + Linux + Windows check), parity, `build-dev-app.sh --with-tests` | full | no separate close lane landed; Wave 2 followed |
+| next session | 2 | 13 | core, ws, mcp, cli and the ports between them (`docs/lanes/PART_HOT_W2.md`) | per lane | done: W2-core `e152788a075` was the last of 13 lanes |
 
 - Lane gate: fmt, `cargo check --workspace --all-targets --locked`, clippy `-D warnings` on the new crate and goat2-host, the new crate's tests plus the facade tests left for that module, layer check, `git diff -M90%` rename summary, test count unchanged (`-- --list` totals equal before and after). Light review once (same reviewer for follow-ups).
 - Train gate: `lane-merge --full-tests` on Mac (`RUST_TEST_THREADS=4`), Linux `cargo build -p goat2-screen-cell && cargo test -p 'goat2-host*'` (goat2-host and every goat2-host-* crate), parity.

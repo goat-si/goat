@@ -7,6 +7,10 @@ folders, layers, slot rules, shims, gates). Every Wave 2 lane reads `AGENTS.md`,
 `docs/lanes/PART_HOT.md` and this file. Design reviewed by Claude Fable 5.2 (read-only; round 1 CHANGES with 2 P0 and 7 P1, round 2 CHANGES with
 5 P1; all folded in below).
 
+State: **done**. All 13 Wave 2 lanes landed on `origin/goat2`; W2-core `e152788a075` was the last, and the facade's
+`crates/goat2-host/src` is down to 17,291 lines. The Landed column of §4.1 and §4.2 has each lane's squash SHA. The
+numbers below are design-time measurements.
+
 Base of every number below: `origin/goat2` `513b52078b8` (2026-12-04 02:27 KST). At that commit Wave 0a, 0b, 1a and 1b
 have landed (14 crates, `docs/structure/41_host_crates.md`) and **Wave 1c has not**: assets, files, html_render, screen,
 cursor, memory, search, cua, projects, forge and terminal still live in `crates/goat2-host/src` (8 lanes are moving
@@ -283,26 +287,26 @@ Differences from the sketch in PART_HOT §3, and why:
 None of these edits a file a 1c lane moves. The one overlap risk is goat2-host-peer: if a 1c terminal or assets lane
 moves `ws::Tagged` / `ws::Sub` into peer, W2-boot rebases on it (check the ledger before dispatch).
 
-| Lane | Branch | Scope | New trait | Machine | Needs | Estimate |
-|---|---|---|---|---|---|---|
-| W2-0 | `goat2_hot_w2_0` | empty crates with layers and a `test-support = []` feature for device, service, mesh, mcp-catalog, ports, core, ws, mcp, cli; root `[workspace.dependencies]` (`Cargo.toml:34-56`) and `crates/goat2-host/Cargo.toml` pre-filled, dev-dependencies with `features = ["test-support"]` as for the five Wave 1 crates (`crates/goat2-host/Cargo.toml:121-128`) (PART_HOT §4 rule 3 forbids lanes from editing them) | none | any; desk commit | `513b52078b8` | 0.5 h |
-| W2-boot | `goat2_hot_w2_boot` | BuildInfo in kit (§3 rule 6); `bind_exclusive` -> kit; `PeerPolicy`, `PeerAccess`, `this_hello` (`ws/peer.rs`), `SERVICE`, `pen_node`, `pen_channel` (`pen_service.rs`) and the remote_links hello helpers -> peer; `HostDiagnostics` glue (`diagnostics/mod.rs`) -> goat2-host-diagnostics | `goat2_host_peer::DrainSource: Debug + Send + Sync` (`state`, `add_change_listener`, `remove_change_listener`: the 3 calls `PeerAccess` makes, `ws/peer.rs:149`, `:193`, `:320`), implemented by `MachineDrainRegistry` | Linux cc + Windows `cargo check` (`bind_exclusive` has unix and windows branches) | W2-0 | 3 h |
-| W2-device | `goat2_hot_w2_device` | `device/` (17 files) -> goat2-host-device (L2) | none | Mac (simulator and emulator code) | W2-0 | 1.5 h |
-| W2-service | `goat2_hot_w2_service` | `service/` (8 files + fixtures), `update.rs`, `config.rs`, `ssh/`, the host-process helpers of `server.rs` (incl. `HostJsonSnapshots`), `normalize_alias` -> kit | none | Mac + Windows `cargo check` | W2-0; lands after W2-boot (both edit `server.rs`) | 2.5 h |
-| W2-engines | `goat2_hot_w2_engines` | `providers/mod.rs` and `engine/acp.rs` -> goat2-host-engines; `SigninLink` (`core/mod.rs:537`) and `ProviderList` (`providers/mod.rs:28`) -> engines | `goat2_host_engines::ProvidersHost` (6 methods, see brief); about 30 `host: &Host` parameters change type | Linux cc | W2-0 | 2.5 h |
-| W2-catalog | `goat2_hot_w2_catalog` | the catalog files and functions of §2 -> goat2-host-mcp-catalog (L1) | none | Linux cc | W2-0 | 1.5 h |
+| Lane | Branch | Scope | New trait | Machine | Needs | Estimate | Landed |
+|---|---|---|---|---|---|---|---|
+| W2-0 | `goat2_hot_w2_0` | empty crates with layers and a `test-support = []` feature for device, service, mesh, mcp-catalog, ports, core, ws, mcp, cli; root `[workspace.dependencies]` (`Cargo.toml:34-56`) and `crates/goat2-host/Cargo.toml` pre-filled, dev-dependencies with `features = ["test-support"]` as for the five Wave 1 crates (`crates/goat2-host/Cargo.toml:121-128`) (PART_HOT §4 rule 3 forbids lanes from editing them) | none | any; desk commit | `513b52078b8` | 0.5 h | done, `b584cdc8b90` |
+| W2-boot | `goat2_hot_w2_boot` | BuildInfo in kit (§3 rule 6); `bind_exclusive` -> kit; `PeerPolicy`, `PeerAccess`, `this_hello` (`ws/peer.rs`), `SERVICE`, `pen_node`, `pen_channel` (`pen_service.rs`) and the remote_links hello helpers -> peer; `HostDiagnostics` glue (`diagnostics/mod.rs`) -> goat2-host-diagnostics | `goat2_host_peer::DrainSource: Debug + Send + Sync` (`state`, `add_change_listener`, `remove_change_listener`: the 3 calls `PeerAccess` makes, `ws/peer.rs:149`, `:193`, `:320`), implemented by `MachineDrainRegistry` | Linux cc + Windows `cargo check` (`bind_exclusive` has unix and windows branches) | W2-0 | 3 h | done, `1cccd56f116` |
+| W2-device | `goat2_hot_w2_device` | `device/` (17 files) -> goat2-host-device (L2) | none | Mac (simulator and emulator code) | W2-0 | 1.5 h | done, `b05c0e25fab` |
+| W2-service | `goat2_hot_w2_service` | `service/` (8 files + fixtures), `update.rs`, `config.rs`, `ssh/`, the host-process helpers of `server.rs` (incl. `HostJsonSnapshots`), `normalize_alias` -> kit | none | Mac + Windows `cargo check` | W2-0; lands after W2-boot (both edit `server.rs`) | 2.5 h | done, `941fdda2677` |
+| W2-engines | `goat2_hot_w2_engines` | `providers/mod.rs` and `engine/acp.rs` -> goat2-host-engines; `SigninLink` (`core/mod.rs:537`) and `ProviderList` (`providers/mod.rs:28`) -> engines | `goat2_host_engines::ProvidersHost` (6 methods, see brief); about 30 `host: &Host` parameters change type | Linux cc | W2-0 | 2.5 h | done, `2d414e33078` |
+| W2-catalog | `goat2_hot_w2_catalog` | the catalog files and functions of §2 -> goat2-host-mcp-catalog (L1) | none | Linux cc | W2-0 | 1.5 h | done, `586f000aa65` |
 
 ### 4.2 After Wave 1c
 
-| Lane | Branch | Scope | New trait | Machine | Needs | Estimate |
-|---|---|---|---|---|---|---|
-| W2-memA | `goat2_hot_w2_mem_a` | the memory glue 1c left in the facade (landed `43762cd2ba1`: `memory/{service,dream,mcp,commands,context,recall,links,peer}.rs`, 19.1k lines, none names `Host`; they stayed for `ws::peer`, `remote_links`, `pen_links` and `control_plane`) -> goat2-host-memory, `dream.rs` minus the leader oracle; `HostDreamLeaderOracle` and its tests stay in the facade file (split file) | none | Linux cc | W2-boot (1c memory landed) | 2 h |
-| W2-mesh | `goat2_hot_w2_mesh` | mesh modules of §2, `PenPeerSearchClient` and `HostDreamLeaderOracle` -> goat2-host-mesh (L3); `phone_pairing.rs` waits for W2-ws; `pen_links_integration_tests.rs` (builds a Host) stays | none | Linux cc | W2-memA | 3 h |
-| W2-ports | `goat2_hot_w2_ports` | every "ports" row of §1.3 and §1.4, the shared MCP model, `api.rs`'s traits and args -> goat2-host-ports (L4); `redact_value` -> goat2-host-secrets; `resolve_existing_thread_cwd` -> goat2-host-worktree | none (whole traits move) | Linux cc, then a Mac `cargo check` | all of 1c, W2-boot, W2-engines, W2-catalog, W2-mesh | 5 h |
-| W2-ws | `goat2_hot_w2_ws` | `ws/` router, `phone_pairing.rs`, `files/ws.rs` and `search/ws.rs` glue, checkpoint serve glue -> goat2-host-ws (L5); host half of `ws/remote_panel/mod.rs` stays | none | Linux cc | W2-ports | 3 h |
-| W2-mcp | `goat2_hot_w2_mcp` | router files and router halves -> goat2-host-mcp (L5); host halves stay | none | Linux cc | W2-ports | 5 h (hand split of 9 files, the riskiest lane) |
-| W2-cli | `goat2_hot_w2_cli` | `cli/` + `connect.rs` -> goat2-host-cli (L5) | none | Linux cc + Windows `cargo check` | W2-ports, W2-service | 2 h |
-| W2-core | `goat2_hot_w2_core` | everything left except `server.rs`, `pen_service.rs`, `pen_supervisor.rs`, `logging.rs`, `shell_environment.rs`, `main.rs`, `bin/` -> goat2-host-core (L5); facade `lib.rs` becomes the list of shims | none | Mac (full gate) + Linux post-merge + Windows check | W2-ws, W2-mcp, W2-cli | 4 h |
+| Lane | Branch | Scope | New trait | Machine | Needs | Estimate | Landed |
+|---|---|---|---|---|---|---|---|
+| W2-memA | `goat2_hot_w2_mem_a` | the memory glue 1c left in the facade (landed `43762cd2ba1`: `memory/{service,dream,mcp,commands,context,recall,links,peer}.rs`, 19.1k lines, none names `Host`; they stayed for `ws::peer`, `remote_links`, `pen_links` and `control_plane`) -> goat2-host-memory, `dream.rs` minus the leader oracle; `HostDreamLeaderOracle` and its tests stay in the facade file (split file) | none | Linux cc | W2-boot (1c memory landed) | 2 h | done, `b82882220d9` |
+| W2-mesh | `goat2_hot_w2_mesh` | mesh modules of §2, `PenPeerSearchClient` and `HostDreamLeaderOracle` -> goat2-host-mesh (L3); `phone_pairing.rs` waits for W2-ws; `pen_links_integration_tests.rs` (builds a Host) stays | none | Linux cc | W2-memA | 3 h | done, `3faadd5074e` |
+| W2-ports | `goat2_hot_w2_ports` | every "ports" row of §1.3 and §1.4, the shared MCP model, `api.rs`'s traits and args -> goat2-host-ports (L4); `redact_value` -> goat2-host-secrets; `resolve_existing_thread_cwd` -> goat2-host-worktree | none (whole traits move) | Linux cc, then a Mac `cargo check` | all of 1c, W2-boot, W2-engines, W2-catalog, W2-mesh | 5 h | done, `41862c39670` |
+| W2-ws | `goat2_hot_w2_ws` | `ws/` router, `phone_pairing.rs`, `files/ws.rs` and `search/ws.rs` glue, checkpoint serve glue -> goat2-host-ws (L5); host half of `ws/remote_panel/mod.rs` stays | none | Linux cc | W2-ports | 3 h | done, `f39a4d74c2d` |
+| W2-mcp | `goat2_hot_w2_mcp` | router files and router halves -> goat2-host-mcp (L5); host halves stay | none | Linux cc | W2-ports | 5 h (hand split of 9 files, the riskiest lane) | done, `be597e8fb17` |
+| W2-cli | `goat2_hot_w2_cli` | `cli/` + `connect.rs` -> goat2-host-cli (L5) | none | Linux cc + Windows `cargo check` | W2-ports, W2-service | 2 h | done, `cf97ad28d24` |
+| W2-core | `goat2_hot_w2_core` | everything left except `server.rs`, `pen_service.rs`, `pen_supervisor.rs`, `logging.rs`, `shell_environment.rs`, `main.rs`, `bin/` -> goat2-host-core (L5); facade `lib.rs` becomes the list of shims | none | Mac (full gate) + Linux post-merge + Windows check | W2-ws, W2-mcp, W2-cli | 4 h | done, `e152788a075` |
 
 Critical path: W2-0 -> W2-boot (3 h, during 1c) -> W2-memA (2 h; 1c memory has landed, so it can follow W2-boot at once) -> W2-mesh (3 h) -> W2-ports (5 h)
 -> W2-mcp (5 h) -> W2-core (4 h), about 19 h of lane time after 1c memory lands, plus merge trains. W2-ws and W2-cli run
