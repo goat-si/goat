@@ -246,6 +246,8 @@ vi.mock("../state/entities", () => ({
     return [...bridge.projects];
   },
   useEnvironmentServerConfig: () => null,
+  useLiveThreadLinkLabels: (markdown: string) => markdown,
+  useContextChipIcons: () => new Map(),
 }));
 vi.mock("../state/use-remote-environment-registry", () => ({
   useSavedRemoteConnections: () => ({
@@ -702,6 +704,21 @@ export function createNativeMemoryHarness(
     },
     active: () => {
       for (const listener of bridge.active) listener("active");
+    },
+    /** The app moves to another AppState ("background", "inactive", "active"). */
+    appState: (state: string) => {
+      for (const listener of bridge.active) listener(state);
+    },
+    /** Another screen covers the focused ones (their focus effects clean up). */
+    blur: () => {
+      for (const [callback, cleanup] of bridge.focus) {
+        cleanup?.();
+        bridge.focus.set(callback, undefined);
+      }
+    },
+    /** The covered screens are on top again. */
+    refocus: () => {
+      for (const [callback] of bridge.focus) bridge.focus.set(callback, callback());
     },
     setPlatform: (platform: string) => {
       bridge.platform = platform;
