@@ -150,6 +150,41 @@ it("removes and adds a member in the selected group", async () => {
   await expect.element(screen.getByText("Group members (1)")).toBeVisible();
 });
 
+it("opens the selected member model without leaving the roster over the dialog", async () => {
+  const model = '["minimx","MiniMax-M3.1-Flash"]';
+  const provider = {
+    handle: "harness",
+    label: "DeepSeek Harness",
+    modelSelection: { instanceId: "harness", model },
+    models: [{ slug: model, name: "MiniMax-M3.1-Flash" }],
+  };
+  read.mockReset().mockResolvedValue({
+    _tag: "Success",
+    value: {
+      enabled: true,
+      limit: 2,
+      providers: [provider],
+      members: [{ ...provider, threadId: "harness-thread" }],
+      messages: [],
+      deliveries: [],
+    },
+  });
+  await using screen = await render(
+    <RoomPanel
+      environmentId={EnvironmentId.make("groups")}
+      projectId={ProjectId.make("project")}
+    />,
+  );
+  const group = screen.getByRole("button", { name: "Group members (1)" });
+  const trigger = group.element();
+  await group.click();
+  await page.getByRole("button", { name: "MiniMax-M3.1-Flash", exact: true }).click();
+  await expect.element(page.getByRole("dialog", { name: "Member model" })).toBeVisible();
+  await vi.waitFor(() => expect(trigger.getAttribute("aria-expanded")).toBe("false"));
+  await userEvent.keyboard("{Escape}");
+  await expect.element(group).toHaveFocus();
+});
+
 it("broadcasts by default even with a saved note preference, with no audience picker", async () => {
   const provider = {
     handle: "codex",

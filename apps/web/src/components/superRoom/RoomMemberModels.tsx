@@ -6,7 +6,7 @@ import {
 import { getProviderOptionCurrentValue } from "@goat/shared/model";
 import * as Schema from "effect/Schema";
 import { useGT } from "gt-react";
-import { useState } from "react";
+import { useState, type RefObject } from "react";
 import { Button } from "../ui/button";
 import { Dialog, DialogPopup, DialogTitle, DialogFooter, DialogHeader } from "../ui/dialog";
 import { OptionSelect } from "../ui/OptionSelect";
@@ -47,6 +47,7 @@ function restoreSelection(p: RoomProvider, saved: ModelSelection): ModelSelectio
 export function RoomMemberModels({
   providers,
   initial,
+  finalFocus,
   previous,
   creating,
   busy,
@@ -56,6 +57,7 @@ export function RoomMemberModels({
 }: {
   providers: readonly RoomProvider[];
   initial?: ModelSelection | undefined;
+  finalFocus?: RefObject<HTMLElement | null>;
   previous?: RoomCreationSettings | null;
   creating?: boolean;
   busy: boolean;
@@ -96,7 +98,7 @@ export function RoomMemberModels({
         if (!open && !busy) onClose();
       }}
     >
-      <DialogPopup>
+      <DialogPopup finalFocus={finalFocus}>
         <DialogHeader>
           <DialogTitle>{creating ? gt("New group chat") : gt("Member model")}</DialogTitle>
         </DialogHeader>
@@ -228,7 +230,7 @@ export function RoomMemberModels({
             disabled={busy || !ready}
             onClick={() =>
               onConfirm(
-                included.map((p) => selections[p.handle]!),
+                included.map((p) => selections[p.handle]).filter((s) => s !== undefined),
                 { excluded, selections: Object.values(selections).filter((s) => s !== undefined) },
               )
             }

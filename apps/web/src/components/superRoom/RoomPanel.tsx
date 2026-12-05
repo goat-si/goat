@@ -25,11 +25,11 @@ import { readRoom, changeRoom } from "./roomCommands";
 import { randomUUID } from "../../lib/utils";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { ArrowUpIcon, LoaderCircleIcon, SquareIcon } from "../solar";
+import { ArrowUpIcon, LoaderCircleIcon, PencilIcon, SquareIcon } from "../solar";
 import { Popover, PopoverTrigger, PopoverPopup } from "../ui/popover";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { providerInstanceInitials } from "@goat/client-runtime/state/provider-instance-display";
-import { Button } from "../ui/button";
+import { Button, InlineButton } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useClientSettings } from "../../hooks/useSettings";
 import {
@@ -223,6 +223,8 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
     return sent;
   }
   const disabled = !canWrite || busy;
+  const memberTrigger = useRef<HTMLButtonElement>(null);
+  const [membersOpen, setMembersOpen] = useState(false);
   const [editingProvider, setEditingProvider] = useState<RoomProvider | null>(null);
   const editedMember = data?.members.find((m) => m.handle === editingProvider?.handle);
   const canManageMembers = config?.environment.capabilities.superRoomSessions === true;
@@ -306,6 +308,7 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
       {editingProvider && (
         <RoomMemberModels
           providers={[editingProvider]}
+          finalFocus={memberTrigger}
           initial={editedMember?.modelSelection}
           busy={busy}
           error={roomErrorText(gt, changeError)}
@@ -346,8 +349,11 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
         <>
           <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 pb-2">
             {canManageMembers && (
-              <Popover>
-                <PopoverTrigger render={<Button variant="ghost-muted" size="compact" />}>
+              <Popover open={membersOpen} onOpenChange={setMembersOpen}>
+                <PopoverTrigger
+                  ref={memberTrigger}
+                  render={<Button variant="ghost-muted" size="compact" />}
+                >
                   <span aria-hidden="true" className="flex -space-x-1.5">
                     {data.members.slice(0, MAX_HEADER_AVATARS).map(({ handle }) => {
                       const entry = iconsByHandle.get(handle);
@@ -385,8 +391,13 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
                   )}
                   <span>{gt("Group members ({count})", { count: data.members.length })}</span>
                 </PopoverTrigger>
-                <PopoverPopup width="md" align="start">
-                  <ul className="mt-2 space-y-1">
+                <PopoverPopup
+                  width="lg"
+                  align="start"
+                  padding="none"
+                  finalFocus={editingProvider ? false : undefined}
+                >
+                  <ul className="divide-y divide-border/55 px-3">
                     {Array.from(
                       new Set([
                         ...data.members.map((m) => m.handle),
@@ -401,27 +412,72 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
                       const edit = () => {
                         if (provider) {
                           setChangeError("");
+                          setMembersOpen(false);
                           setEditingProvider(provider);
                         }
                       };
+                      const name = addresses.name(handle);
+                      const icon = iconsByHandle.get(handle);
+                      const model = member?.modelSelection?.model;
+                      const modelLabel =
+                        provider?.models?.find((m) => m.slug === model)?.name ?? model;
                       return (
-                        <li key={handle} className="flex items-center justify-between">
+                        <li
+                          key={handle}
+                          className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 py-2.5"
+                        >
+                          <span
+                            aria-hidden="true"
+                            className="grid size-8 place-items-center rounded-lg bg-muted text-xs font-semibold text-foreground ring-1 ring-inset ring-border/60"
+                          >
+                            {icon ? (
+                              <ProviderInstanceIcon
+                                {...icon}
+                                displayName={name}
+                                iconClassName="size-4"
+                              />
+                            ) : (
+                              providerInstanceInitials(name)
+                            )}
+                          </span>
                           <div className="min-w-0">
-                            <span>{addresses.name(handle)}</span>
-                            {member?.modelSelection && (
-                              <Button
-                                size="xs"
-                                variant="link"
-                                disabled={disabled || !provider}
-                                onClick={edit}
-                              >
-                                {member.modelSelection.model}
-                              </Button>
+                            <span className="block text-sm font-medium leading-5 [overflow-wrap:anywhere]">
+                              {name}
+                            </span>
+                            {model && (
+                              <div className="flex min-w-0 text-xs leading-5">
+                                <Tooltip>
+                                  <TooltipTrigger
+                                    render={
+                                      provider && !disabled ? (
+                                        <InlineButton
+                                          tone="muted"
+                                          className="max-w-full"
+                                          onClick={edit}
+                                        />
+                                      ) : (
+                                        <span className="flex max-w-full text-muted-foreground" />
+                                      )
+                                    }
+                                  >
+                                    <span className="truncate">{modelLabel}</span>
+                                    {provider && !disabled && (
+                                      <PencilIcon
+                                        className="ms-1 size-3 shrink-0 opacity-60"
+                                        aria-hidden="true"
+                                      />
+                                    )}
+                                  </TooltipTrigger>
+                                  <TooltipPopup>
+                                    <span className="[overflow-wrap:anywhere]">{model}</span>
+                                  </TooltipPopup>
+                                </Tooltip>
+                              </div>
                             )}
                           </div>
                           <Button
                             size="xs"
-                            variant="outline"
+                            variant={joined ? "ghost-destructive" : "secondary"}
                             disabled={disabled}
                             onClick={() =>
                               !joined && provider
