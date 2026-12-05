@@ -4744,5 +4744,6 @@
   "forge.threadPrLoadFailed": "Impossible de charger la pull request du fil.",
   "forge.prLoadFailed": "Impossible de charger la pull request.",
   "forge.providersLoadFailed": "Impossible de charger les fournisseurs forge.",
-  "sideChat.numbered": "Discussion parallèle {number}"
+  "sideChat.numbered": "Discussion parallèle {number}",
+  "forge.hostTimeout": "{message} : délai d’attente de l’hôte dépassé."
 }

@@ -4744,5 +4744,6 @@
   "forge.threadPrLoadFailed": "Não foi possível carregar a pull request da conversa.",
   "forge.prLoadFailed": "Não foi possível carregar a pull request.",
   "forge.providersLoadFailed": "Não foi possível carregar os provedores forge.",
-  "sideChat.numbered": "Conversa paralela {number}"
+  "sideChat.numbered": "Conversa paralela {number}",
+  "forge.hostTimeout": "{message}: tempo de espera pelo host esgotado."
 }

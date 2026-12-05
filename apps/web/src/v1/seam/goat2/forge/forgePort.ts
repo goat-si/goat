@@ -116,7 +116,7 @@ export function toForgeReadError(
   const code = error?.code ?? "internal";
   const reason = error?.reason ?? "internal";
   if (reason === "no_answer" || code === "timeout") {
-    return new ForgeReadError(`${fallbackMessage.replace(/\.$/, "")}: timed out waiting for the host.`, {
+    return new ForgeReadError(webT("forge.hostTimeout", { message: fallbackMessage.replace(/[.。]$/, "") }), {
       code,
       reason,
       retryable: true,

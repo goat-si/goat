@@ -4744,5 +4744,6 @@
   "forge.threadPrLoadFailed": "Не удалось загрузить pull request треда.",
   "forge.prLoadFailed": "Не удалось загрузить pull request.",
   "forge.providersLoadFailed": "Не удалось загрузить провайдеры forge.",
-  "sideChat.numbered": "Боковой чат {number}"
+  "sideChat.numbered": "Боковой чат {number}",
+  "forge.hostTimeout": "{message}: время ожидания хоста истекло."
 }

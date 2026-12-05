@@ -4744,5 +4744,6 @@
   "forge.threadPrLoadFailed": "Could not load thread pull request.",
   "forge.prLoadFailed": "Could not load pull request.",
   "forge.providersLoadFailed": "Could not load forge providers.",
-  "sideChat.numbered": "Side {number}"
+  "sideChat.numbered": "Side {number}",
+  "forge.hostTimeout": "{message}: timed out waiting for the host."
 }

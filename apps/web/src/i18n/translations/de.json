@@ -4744,5 +4744,6 @@
   "forge.threadPrLoadFailed": "Pull Request des Threads konnte nicht geladen werden.",
   "forge.prLoadFailed": "Pull Request konnte nicht geladen werden.",
   "forge.providersLoadFailed": "Forge-Anbieter konnten nicht geladen werden.",
-  "sideChat.numbered": "Nebenchat {number}"
+  "sideChat.numbered": "Nebenchat {number}",
+  "forge.hostTimeout": "{message}: Zeitüberschreitung beim Warten auf den Host."
 }
