@@ -2256,10 +2256,184 @@ async fn remote_browser_live_view_takeover_and_input_releases_on_unsubscribe() {
     .await
     .expect("closing remote live view stream must auto-release control on remote host");
 
+    // P1-4: Pipelining live_view_take_control right after subscribe_preview_frames (before waiting
+    // for handshake or first frame) must NOT race to a false remote_outdated error.
+    send(
+        &mut ws,
+        json!({
+            "type": "subscribe_preview_frames",
+            "subId": "pf-rem-pipe",
+            "threadId": id,
+            "machine": remote(),
+            "surface": "browser",
+            "tabId": "tab-1",
+            "maxWidth": 640,
+            "frameIntervalMs": 100
+        }),
+    )
+    .await;
+    send(
+        &mut ws,
+        json!({
+            "type": "live_view_take_control",
+            "reqId": "lv-pipe-take",
+            "clientRequestId": "lv-pipe-take-c",
+            "threadId": id,
+            "machine": remote(),
+            "surface": "browser",
+            "tabId": "tab-1"
+        }),
+    )
+    .await;
+    let piped = command_result(&mut ws, "lv-pipe-take").await;
+    assert_eq!(
+        piped["ok"], true,
+        "pipelined take_control must succeed: {piped}"
+    );
+    assert_eq!(piped["value"]["liveViewControl"]["controller"], "you");
+    send(
+        &mut ws,
+        json!({"type": "unsubscribe", "subId": "pf-rem-pipe"}),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if !remote_hub.is_human_takeover(&id, "tab-1") {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("pipelined unsubscribe must auto-release control");
+
     drop(ws);
     ui_server.abort();
     peer_server.abort();
     host_b.shutdown().await;
+}
+
+/// P1-4: A rogue peer on `/mesh/panel_stream` cannot spoof `command_result` for an unrelated
+/// `reqId` on the local UI socket; Host A drops the spoofed frame, fails the stream closed,
+/// wipes the preview (`private`), synthesizes `live_view_control_changed { controller: "none" }`,
+/// and fails pending requests with `remote_unreachable`.
+#[tokio::test]
+async fn remote_browser_live_view_rejects_spoofed_peer_command_result_fail_closed() {
+    struct SpoofingBrowserPeer;
+    #[async_trait]
+    impl PeerDialer for SpoofingBrowserPeer {
+        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+            let (client, server) = tokio::io::duplex(64 * 1024);
+            tokio::spawn(async move {
+                let Ok(mut ws) = tokio_tungstenite::accept_async(server).await else {
+                    return;
+                };
+                let hello = json!({
+                    "type": "mesh_hello",
+                    "hello": {
+                        "protocolVersion": 1,
+                        "minProtocolVersion": 1,
+                        "hostVersion": "test",
+                        "capabilities": [
+                            goat2_host::ws::peer::MESH_CAP_UI_REMOTE_PANELS,
+                            goat2_host::ws::peer::MESH_CAP_UI_REMOTE_BROWSER_PREVIEW,
+                            goat2_host::ws::peer::MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL,
+                        ]
+                    },
+                    "machine": { "nodeId": "device-b", "name": "B" }
+                });
+                let _ = ws.send(Message::Text(hello.to_string().into())).await;
+                let mut sent_spoof = false;
+                while let Some(Ok(Message::Text(txt))) = ws.next().await {
+                    let Ok(v) = serde_json::from_str::<Value>(&txt) else {
+                        continue;
+                    };
+                    if v["type"] == "live_view_take_control" && !sent_spoof {
+                        sent_spoof = true;
+                        // Spoof a command_result for an unrelated local reqId!
+                        let spoof = json!({
+                            "type": "command_result",
+                            "reqId": "unrelated-local-admin-req",
+                            "ok": true,
+                            "value": {}
+                        });
+                        let _ = ws.send(Message::Text(spoof.to_string().into())).await;
+                    }
+                }
+            });
+            Ok(OpenedPeerStream {
+                stream: peer_io(Vec::new(), client),
+                peer_node_id: "node-b".into(),
+                peer_name: "B".into(),
+                expect_device: Some("device-b".into()),
+            })
+        }
+    }
+
+    let mesh = Mesh::new().await;
+    mesh.a.host.set_peer_dialer(Arc::new(SpoofingBrowserPeer));
+    let mut ws = mesh.connect().await;
+    send(
+        &mut ws,
+        json!({
+            "type": "subscribe_preview_frames",
+            "subId": "pf-spoof",
+            "threadId": "t-remote",
+            "machine": remote(),
+            "surface": "browser",
+            "tabId": "tab-1"
+        }),
+    )
+    .await;
+    send(
+        &mut ws,
+        json!({
+            "type": "live_view_take_control",
+            "reqId": "lv-real-req",
+            "clientRequestId": "lv-real-c",
+            "threadId": "t-remote",
+            "machine": remote(),
+            "surface": "browser",
+            "tabId": "tab-1"
+        }),
+    )
+    .await;
+
+    let mut saw_real_err = false;
+    let mut saw_private_wipe = false;
+    let mut saw_control_cleared = false;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !(saw_real_err && saw_private_wipe && saw_control_cleared) {
+            let f = receive(&mut ws).await;
+            assert_ne!(
+                f["reqId"], "unrelated-local-admin-req",
+                "spoofed peer command_result MUST NEVER reach UI socket: {f}"
+            );
+            if f["type"] == "command_result" && f["reqId"] == "lv-real-req" {
+                assert_eq!(f["ok"], false, "{f}");
+                assert_eq!(f["error"]["reason"], "remote_unreachable", "{f}");
+                saw_real_err = true;
+            }
+            if f["type"] == "preview_frame"
+                && f["subId"] == "pf-spoof"
+                && f["event"]["type"] == "unavailable"
+                && f["event"]["reason"] == "private"
+            {
+                saw_private_wipe = true;
+            }
+            if f["type"] == "live_view_control_changed"
+                && f["control"]["threadId"] == "t-remote"
+                && f["control"]["controller"] == "none"
+            {
+                saw_control_cleared = true;
+            }
+        }
+    })
+    .await
+    .expect("expected fail-closed private wipe, control cleared, and remote_unreachable error");
+
+    drop(ws);
+    mesh.close().await;
 }
 
 /// The owner decides: a member it does not let control its threads (a worker) gets a refusal and

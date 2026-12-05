@@ -393,16 +393,44 @@ fn live_view_control_and_input_round_trip_redact_debug_and_validate_bounds() {
         );
     }
 
-    // Reject out-of-bounds coords, invalid modifiers, and empty text.
+    // Key events must ALSO redact key/code/text in Debug output (Rule 1).
+    let secret_key = LiveViewInputEvent::Key {
+        action: LiveViewKeyAction::Down,
+        key: "S".into(),
+        code: "KeyS".into(),
+        key_code: Some(83),
+        text: Some(LiveViewInputText::new("S").expect("key text")),
+        modifiers: 8,
+    };
+    let key_dbg = format!("{secret_key:?}");
+    assert!(!key_dbg.contains("KeyS"));
+    assert!(!key_dbg.contains("\"S\""));
+    assert!(key_dbg.contains("<redacted>"));
+
+    // Reject out-of-bounds coords, invalid modifiers/buttons/clickCount/keyCode/viewport, closed machine, and empty text.
     for bad in [
         json!({"type":"live_view_input","reqId":"r","threadId":"t","surface":"browser","event":{"type":"probe","x":-1,"y":10}}),
         json!({"type":"live_view_input","reqId":"r","threadId":"t","surface":"browser","event":{"type":"probe","x":20000,"y":10}}),
+        json!({"type":"live_view_input","reqId":"r","threadId":"t","surface":"browser","event":{"type":"mouse","action":"down","x":10,"y":10,"button":"left","buttons":8,"clickCount":1,"modifiers":0}}),
+        json!({"type":"live_view_input","reqId":"r","threadId":"t","surface":"browser","event":{"type":"mouse","action":"down","x":10,"y":10,"button":"left","buttons":1,"clickCount":11,"modifiers":0}}),
+        json!({"type":"live_view_input","reqId":"r","threadId":"t","surface":"browser","event":{"type":"key","action":"down","key":"a","code":"KeyA","keyCode":65536,"modifiers":0}}),
         json!({"type":"live_view_input","reqId":"r","threadId":"t","surface":"browser","event":{"type":"key","action":"down","key":"a","code":"KeyA","modifiers":16}}),
         json!({"type":"live_view_input","reqId":"r","threadId":"t","surface":"browser","event":{"type":"text","text":""}}),
+        json!({"type":"live_view_take_control","reqId":"r","clientRequestId":"c","threadId":"t","surface":"browser","machine":{"nodeId":"n1","extra":true}}),
     ] {
         assert!(
             serde_json::from_value::<ClientFrame>(bad.clone()).is_err(),
             "expected invalid live_view_input to fail: {bad}"
+        );
+    }
+    for bad_host in [
+        json!({"type":"live_view_control_changed","control":{"threadId":"t","surface":"browser","controller":"you","canOperate":true,"generation":1,"viewportWidth":0}}),
+        json!({"type":"live_view_control_changed","control":{"threadId":"t","surface":"browser","controller":"you","canOperate":true,"generation":1,"viewportHeight":16385}}),
+        json!({"type":"preview_frame","subId":"pf","threadId":"t","event":{"type":"frame","seq":1,"width":320,"height":200,"viewportWidth":0,"mime":"image/jpeg","data":"/9j/4AAQ"}}),
+    ] {
+        assert!(
+            serde_json::from_value::<HostFrame>(bad_host.clone()).is_err(),
+            "expected invalid host viewport bounds to fail: {bad_host}"
         );
     }
 

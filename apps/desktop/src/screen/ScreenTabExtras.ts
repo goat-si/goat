@@ -312,6 +312,19 @@ export async function serveLiveFrameOp(input: ExtraOpInput): Promise<ScreenTabOu
   return Buffer.byteLength(JSON.stringify(value), "utf8") <= maxReplyBytes ? { kind: "ok", value } : refused("image_too_large");
 }
 
+const DISALLOWED_LIVE_CONTROL_CHAR = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/u;
+
+function isValidLiveInputText(value: unknown): value is string {
+  if (typeof value !== "string" || value.length === 0) return false;
+  if (DISALLOWED_LIVE_CONTROL_CHAR.test(value)) return false;
+  let scalars = 0;
+  for (const _ of value) {
+    scalars += 1;
+    if (scalars > 10_000) return false;
+  }
+  return true;
+}
+
 function parseLiveViewInputEvent(
   raw: unknown,
 ): import("../preview/automation/AutomationLiveControl.ts").LiveViewInputEventPayload | null {
@@ -377,7 +390,7 @@ function parseLiveViewInputEvent(
         typeof code !== "string" ||
         code.length > 64 ||
         (keyCode !== undefined && !inRange(keyCode, 0, 65_535)) ||
-        (text !== undefined && (typeof text !== "string" || text.length === 0 || text.length > 10_000)) ||
+        (text !== undefined && !isValidLiveInputText(text)) ||
         !inRange(obj["modifiers"], 0, 15)
       ) {
         return null;
@@ -393,7 +406,7 @@ function parseLiveViewInputEvent(
       };
     }
     case "text":
-      if (typeof obj["text"] !== "string" || obj["text"].length === 0 || obj["text"].length > 10_000) {
+      if (!isValidLiveInputText(obj["text"])) {
         return null;
       }
       return { type: "text", text: obj["text"] };

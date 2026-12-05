@@ -1,14 +1,13 @@
 //! Sending-host UI socket bridge for remote-thread Files, terminal and Git/Version Control frames.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
     AgentSurfaceErrorCode, ClientFrame, CommandError, CommandValue, HostFrame,
-    LiveViewControlState, LiveViewController, MachineRef, PreviewFrameSurface,
+    LiveViewControlState, LiveViewController, MachineRef, PreviewFrameSurface, ThreadId,
 };
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -30,8 +29,8 @@ use crate::ws::{Sub, Tx, WsHost, error, send};
 type TerminalInputMap =
     Arc<Mutex<HashMap<(String, String), (String, mpsc::UnboundedSender<ClientFrame>)>>>;
 type PreviewControlKey = (String, String, PreviewFrameSurface);
-type PreviewControlEntry = (String, Arc<AtomicBool>, mpsc::UnboundedSender<ClientFrame>);
-type PreviewControlMap = Arc<Mutex<HashMap<PreviewControlKey, PreviewControlEntry>>>;
+type PreviewControlEntry = (String, mpsc::UnboundedSender<ClientFrame>);
+type PreviewControlMap = Arc<Mutex<HashMap<PreviewControlKey, Vec<PreviewControlEntry>>>>;
 
 /// Per-UI-connection remote panel subscription registry (terminal streams, workspace watches, PR leases, live-view control).
 #[derive(Default)]
@@ -60,8 +59,11 @@ impl RemotePanelConn {
                 .preview_controls
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            if guard.get(&key).is_some_and(|(id, _, _)| id == sub_id) {
-                guard.remove(&key);
+            if let Some(entries) = guard.get_mut(&key) {
+                entries.retain(|(id, _)| id != sub_id);
+                if entries.is_empty() {
+                    guard.remove(&key);
+                }
             }
         }
     }
@@ -76,16 +78,17 @@ fn route_remote_live_view_control(
     peer_frame: ClientFrame,
     silent_when_absent: bool,
 ) -> bool {
-    let entry = {
+    let sender = {
         let guard = conn
             .preview_controls
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         guard
             .get(&key)
-            .map(|(_, supports_control, sender)| (supports_control.clone(), sender.clone()))
+            .and_then(|entries| entries.last())
+            .map(|(_, sender)| sender.clone())
     };
-    let Some((supports_control, sender)) = entry else {
+    let Some(sender) = sender else {
         if !silent_when_absent {
             send(
                 tx,
@@ -103,25 +106,9 @@ fn route_remote_live_view_control(
         }
         return false;
     };
-    if !supports_control.load(Ordering::Acquire) {
-        send(
-            tx,
-            HostFrame::command_err(
-                req_id,
-                CommandError {
-                    code: AgentSurfaceErrorCode::Unavailable,
-                    reason: "remote_outdated".into(),
-                    message: format!(
-                        "{} runs an older GOAT 2; update it to control its live view",
-                        machine_label(machine)
-                    ),
-                    retryable: false,
-                    details: None,
-                },
-            ),
-        );
-        return true;
-    }
+    // Defer capability gating (`MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL`) to `forward_panel_stream`
+    // right after `open_capable` finishes, so pipelined take-control requests during handshake
+    // never race to a false `remote_outdated` refusal (P1-4).
     if sender.send(peer_frame).is_err() {
         if !silent_when_absent {
             send(
@@ -428,34 +415,31 @@ pub(in crate::ws) fn handle_ui_frame(
                 max_width,
                 frame_interval_ms,
             };
-            let (commands_rx, supports_control, cleanup_key) =
-                if matches!(stream_kind, StreamKind::BrowserPreview) {
-                    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-                    let supports_control = Arc::new(AtomicBool::new(false));
-                    let key = (
-                        machine.node_id.clone(),
-                        thread_id.as_str().to_owned(),
-                        effective_surface,
-                    );
-                    conn.preview_sub_keys.insert(sub_id.clone(), key.clone());
-                    conn.preview_controls
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .insert(
-                            key.clone(),
-                            (sub_id.clone(), supports_control.clone(), cmd_tx),
-                        );
-                    (Some(cmd_rx), Some(supports_control), Some(key))
-                } else {
-                    (None, None, None)
-                };
+            let (commands_rx, cleanup_key) = if matches!(stream_kind, StreamKind::BrowserPreview) {
+                let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+                let key = (
+                    machine.node_id.clone(),
+                    thread_id.as_str().to_owned(),
+                    effective_surface,
+                );
+                conn.preview_sub_keys.insert(sub_id.clone(), key.clone());
+                conn.preview_controls
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .entry(key.clone())
+                    .or_default()
+                    .push((sub_id.clone(), cmd_tx));
+                (Some(cmd_rx), Some(key))
+            } else {
+                (None, None)
+            };
             let cleanup_map = conn.preview_controls.clone();
             let sub_tx = tx.for_subscription();
             let live = sub_tx.live.clone();
             let host = host.clone();
             let id = sub_id.clone();
             let handle = goat2_host_mesh::caller_authority::spawn(async move {
-                forward_panel_stream_with_caps(
+                forward_panel_stream(
                     host,
                     sub_tx,
                     machine,
@@ -463,13 +447,15 @@ pub(in crate::ws) fn handle_ui_frame(
                     peer_frame,
                     commands_rx,
                     stream_kind,
-                    supports_control,
                 )
                 .await;
                 if let Some(key) = cleanup_key {
                     let mut guard = cleanup_map.lock().unwrap_or_else(|p| p.into_inner());
-                    if guard.get(&key).is_some_and(|(sub, _, _)| sub == &id) {
-                        guard.remove(&key);
+                    if let Some(entries) = guard.get_mut(&key) {
+                        entries.retain(|(sub, _)| sub != &id);
+                        if entries.is_empty() {
+                            guard.remove(&key);
+                        }
                     }
                 }
             });
@@ -1058,20 +1044,86 @@ pub(super) fn is_terminal_stream_error(kind: StreamKind, code: Option<&str>) -> 
     true
 }
 
-async fn forward_panel_stream(
-    host: Arc<dyn WsHost>,
-    tx: Tx,
-    machine: MachineRef,
-    sub_id: String,
-    initial: ClientFrame,
-    commands: Option<mpsc::UnboundedReceiver<ClientFrame>>,
-    kind: StreamKind,
-) {
-    forward_panel_stream_with_caps(host, tx, machine, sub_id, initial, commands, kind, None).await;
+fn extract_live_view_req_id(frame: &ClientFrame) -> Option<&str> {
+    match frame {
+        ClientFrame::LiveViewTakeControl { req_id, .. }
+        | ClientFrame::LiveViewReleaseControl { req_id, .. }
+        | ClientFrame::LiveViewInput { req_id, .. } => Some(req_id.as_str()),
+        _ => None,
+    }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn forward_panel_stream_with_caps(
+fn is_allowed_remote_live_view_value(
+    value: Option<&CommandValue>,
+    expected_thread: &ThreadId,
+) -> bool {
+    let Some(val) = value else {
+        return true;
+    };
+    let mut stripped = val.clone();
+    let control_ok = stripped
+        .live_view_control
+        .take()
+        .is_none_or(|ctrl| ctrl.thread_id == *expected_thread);
+    let _ = stripped.live_view_input.take();
+    control_ok && stripped == CommandValue::default()
+}
+
+fn drain_failed_live_view_reqs(
+    tx: &Tx,
+    pending_reqs: &mut HashSet<String>,
+    commands: &mut Option<mpsc::UnboundedReceiver<ClientFrame>>,
+    subscribed_thread_id: Option<&ThreadId>,
+    kind: StreamKind,
+    code: &str,
+    message: &str,
+) {
+    if !matches!(kind, StreamKind::BrowserPreview) {
+        return;
+    }
+    if let Some(rx) = commands.as_mut() {
+        while let Ok(cmd) = rx.try_recv() {
+            if let Some(req_id) = extract_live_view_req_id(&cmd) {
+                pending_reqs.insert(req_id.to_owned());
+            }
+        }
+    }
+    let unbounded = tx.unbounded();
+    for req_id in pending_reqs.drain() {
+        send(
+            &unbounded,
+            HostFrame::command_err(
+                req_id,
+                CommandError {
+                    code: AgentSurfaceErrorCode::Unavailable,
+                    reason: code.to_owned(),
+                    message: message.to_owned(),
+                    retryable: false,
+                    details: None,
+                },
+            ),
+        );
+    }
+    if let Some(tid) = subscribed_thread_id {
+        send(
+            &unbounded,
+            HostFrame::LiveViewControlChanged {
+                control: LiveViewControlState {
+                    thread_id: tid.clone(),
+                    surface: PreviewFrameSurface::Browser,
+                    tab_id: None,
+                    controller: LiveViewController::None,
+                    can_operate: false,
+                    generation: 0,
+                    viewport_width: None,
+                    viewport_height: None,
+                },
+            },
+        );
+    }
+}
+
+async fn forward_panel_stream(
     host: Arc<dyn WsHost>,
     tx: Tx,
     machine: MachineRef,
@@ -1079,21 +1131,21 @@ async fn forward_panel_stream_with_caps(
     initial: ClientFrame,
     mut commands: Option<mpsc::UnboundedReceiver<ClientFrame>>,
     kind: StreamKind,
-    live_view_control_cap: Option<Arc<AtomicBool>>,
 ) {
     // A remote preview fails closed: on any loss of the stream this host first wipes the picture
     // (Private, its gate closed) before the error, and B must show life (its 1 s preview keepalive)
     // within PREVIEW_SILENCE or the stream counts as lost.
-    let preview = match (&kind, &initial) {
-        (
-            StreamKind::Preview | StreamKind::BrowserPreview,
-            ClientFrame::SubscribePreviewFrames { thread_id, .. },
-        ) => Some(super::super::PreviewRelay::new(
-            sub_id.clone(),
-            thread_id.clone(),
-        )),
+    let subscribed_thread_id = match &initial {
+        ClientFrame::SubscribePreviewFrames { thread_id, .. } => Some(thread_id.clone()),
         _ => None,
     };
+    let preview = match (&kind, &subscribed_thread_id) {
+        (StreamKind::Preview | StreamKind::BrowserPreview, Some(thread_id)) => Some(
+            super::super::PreviewRelay::new(sub_id.clone(), thread_id.clone()),
+        ),
+        _ => None,
+    };
+    let mut pending_control_reqs: HashSet<String> = HashSet::new();
     let silence = if preview.is_some() {
         PREVIEW_SILENCE
     } else {
@@ -1101,15 +1153,32 @@ async fn forward_panel_stream_with_caps(
     };
     // A preview's every wait in the loop ends by its silence deadline (fail closed on expiry).
     let bounded = preview.is_some();
-    let fail = |code: &str, message: String| {
+    let fail = |code: &str,
+                message: String,
+                pending_reqs: &mut HashSet<String>,
+                cmds: &mut Option<mpsc::UnboundedReceiver<ClientFrame>>| {
         if let Some(relay) = preview.as_ref() {
             relay.fail_closed(&tx.unbounded());
         }
+        drain_failed_live_view_reqs(
+            &tx,
+            pending_reqs,
+            cmds,
+            subscribed_thread_id.as_ref(),
+            kind,
+            code,
+            &message,
+        );
         error(&tx.unbounded(), Some(sub_id.clone()), None, code, message);
     };
     let offline = || format!("{} is offline or unreachable", machine_label(&machine));
     let Some(dialer) = host.peer_dialer() else {
-        fail("remote_unreachable", offline());
+        fail(
+            "remote_unreachable",
+            offline(),
+            &mut pending_control_reqs,
+            &mut commands,
+        );
         return;
     };
     // One dial: the panel stream's own hello says whether the owner serves remote panels (and,
@@ -1121,55 +1190,68 @@ async fn forward_panel_stream_with_caps(
         _ => MESH_CAP_UI_REMOTE_PANELS,
     };
     let setup = open_capable(&*dialer, &machine, PEER_PANEL_STREAM_PATH, capability);
-    let (mut socket, panel_hello) = match tokio::time::timeout(Duration::from_secs(10), setup).await
-    {
-        Ok(Ok(opened))
-            if matches!(kind, StreamKind::Preview | StreamKind::BrowserPreview)
-                || opened
-                    .hello
-                    .hello
-                    .capabilities
-                    .iter()
-                    .any(|c| c == MESH_CAP_UI_REMOTE_PANELS) =>
-        {
-            if let Some(flag) = live_view_control_cap.as_ref()
-                && opened
-                    .hello
-                    .hello
-                    .capabilities
-                    .iter()
-                    .any(|c| c == MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL)
+    let (mut socket, panel_hello, peer_supports_live_control) =
+        match tokio::time::timeout(Duration::from_secs(10), setup).await {
+            Ok(Ok(opened))
+                if matches!(kind, StreamKind::Preview | StreamKind::BrowserPreview)
+                    || opened
+                        .hello
+                        .hello
+                        .capabilities
+                        .iter()
+                        .any(|c| c == MESH_CAP_UI_REMOTE_PANELS) =>
             {
-                flag.store(true, Ordering::Release);
+                let supports_ctrl = opened
+                    .hello
+                    .hello
+                    .capabilities
+                    .iter()
+                    .any(|c| c == MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL);
+                (opened.socket, opened.hello, supports_ctrl)
             }
-            (opened.socket, opened.hello)
-        }
-        Ok(Ok(_)) | Ok(Err(OpenRefusal::Outdated)) => {
-            let what = match kind {
-                StreamKind::BrowserPreview => "its live browser preview",
-                StreamKind::Preview => "its live preview",
-                _ => "remote Files, terminal and Git",
-            };
-            fail(
-                "remote_outdated",
-                format!(
-                    "{} runs an older GOAT 2; update it to use {what}",
-                    machine_label(&machine)
-                ),
-            );
-            return;
-        }
-        _ => {
-            fail("remote_unreachable", offline());
-            return;
-        }
-    };
+            Ok(Ok(_)) | Ok(Err(OpenRefusal::Outdated)) => {
+                let what = match kind {
+                    StreamKind::BrowserPreview => "its live browser preview",
+                    StreamKind::Preview => "its live preview",
+                    _ => "remote Files, terminal and Git",
+                };
+                fail(
+                    "remote_outdated",
+                    format!(
+                        "{} runs an older GOAT 2; update it to use {what}",
+                        machine_label(&machine)
+                    ),
+                    &mut pending_control_reqs,
+                    &mut commands,
+                );
+                return;
+            }
+            _ => {
+                fail(
+                    "remote_unreachable",
+                    offline(),
+                    &mut pending_control_reqs,
+                    &mut commands,
+                );
+                return;
+            }
+        };
     let Ok(encoded) = serde_json::to_string(&initial) else {
-        fail("remote_unreachable", offline());
+        fail(
+            "remote_unreachable",
+            offline(),
+            &mut pending_control_reqs,
+            &mut commands,
+        );
         return;
     };
     if !write_text(&mut socket, encoded).await {
-        fail("remote_unreachable", offline());
+        fail(
+            "remote_unreachable",
+            offline(),
+            &mut pending_control_reqs,
+            &mut commands,
+        );
         return;
     }
     let deadline = tokio::time::sleep(silence);
@@ -1177,7 +1259,7 @@ async fn forward_panel_stream_with_caps(
     loop {
         tokio::select! {
             _ = &mut deadline => {
-                fail("remote_unreachable", offline());
+                fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                 break;
             }
             cmd = async {
@@ -1190,9 +1272,33 @@ async fn forward_panel_stream_with_caps(
                     commands = None;
                     continue;
                 };
+                if matches!(kind, StreamKind::BrowserPreview)
+                    && let Some(req_id) = extract_live_view_req_id(&cmd)
+                {
+                    if !peer_supports_live_control {
+                        send(
+                            &tx.unbounded(),
+                            HostFrame::command_err(
+                                req_id.to_owned(),
+                                CommandError {
+                                    code: AgentSurfaceErrorCode::Unavailable,
+                                    reason: "remote_outdated".into(),
+                                    message: format!(
+                                        "{} runs an older GOAT 2; update it to control its live view",
+                                        machine_label(&machine)
+                                    ),
+                                    retryable: false,
+                                    details: None,
+                                },
+                            ),
+                        );
+                        continue;
+                    }
+                    pending_control_reqs.insert(req_id.to_owned());
+                }
                 let Ok(encoded) = serde_json::to_string(&cmd) else { continue };
                 if !write_text(&mut socket, encoded).await {
-                    fail("remote_unreachable", offline());
+                    fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                     break;
                 }
             }
@@ -1202,7 +1308,7 @@ async fn forward_panel_stream_with_caps(
                     Some(Ok(Message::Ping(payload))) => {
                         deadline.as_mut().reset(tokio::time::Instant::now() + silence);
                         if !within(bounded, deadline.deadline(), write_message(&mut socket, Message::Pong(payload))).await {
-                            fail("remote_unreachable", offline());
+                            fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                             break;
                         }
                         continue;
@@ -1212,12 +1318,12 @@ async fn forward_panel_stream_with_caps(
                         continue;
                     }
                     _ => {
-                        fail("remote_unreachable", offline());
+                        fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                         break;
                     }
                 };
                 let Ok(mut value) = serde_json::from_str::<Value>(&text) else {
-                    fail("remote_unreachable", offline());
+                    fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                     break;
                 };
                 let frame_type = value.get("type").and_then(Value::as_str).unwrap_or("");
@@ -1226,7 +1332,7 @@ async fn forward_panel_stream_with_caps(
                     deadline.as_mut().reset(tokio::time::Instant::now() + silence);
                     let pong = write_text(&mut socket, serde_json::json!({"type":"pong", "at":at}).to_string());
                     if !within(bounded, deadline.deadline(), pong).await {
-                        fail("remote_unreachable", offline());
+                        fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                         break;
                     }
                     continue;
@@ -1244,7 +1350,7 @@ async fn forward_panel_stream_with_caps(
                     ),
                 };
                 if !allowed {
-                    fail("remote_unreachable", offline());
+                    fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                     break;
                 }
                 let frame_sub = value.get("subId").and_then(Value::as_str);
@@ -1254,7 +1360,7 @@ async fn forward_panel_stream_with_caps(
                     && !unsubscribed_control_reply
                     && frame_sub != Some(sub_id.as_str())
                 {
-                    fail("remote_unreachable", offline());
+                    fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                     break;
                 }
                 if frame_type == "error" && frame_sub.is_some() && frame_sub != Some(sub_id.as_str()) {
@@ -1265,6 +1371,8 @@ async fn forward_panel_stream_with_caps(
                     && is_terminal_stream_error(kind, value.get("code").and_then(Value::as_str));
                 let is_vcs_frame = matches!(frame_type, "vcs_status_changed" | "vcs_branch_changed");
                 let is_preview_frame = frame_type == "preview_frame";
+                let is_command_result = frame_type == "command_result";
+                let is_control_changed = frame_type == "live_view_control_changed";
                 if is_vcs_frame
                     && let Some(obj) = value.as_object_mut()
                     && let Ok(machine_val) = serde_json::to_value(&panel_hello.machine)
@@ -1272,6 +1380,52 @@ async fn forward_panel_stream_with_caps(
                     obj.insert("machine".to_owned(), machine_val);
                 }
                 deadline.as_mut().reset(tokio::time::Instant::now() + silence);
+                if matches!(kind, StreamKind::BrowserPreview) && is_command_result {
+                    let Ok(frame) = serde_json::from_value::<HostFrame>(value) else {
+                        fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
+                        break;
+                    };
+                    let HostFrame::CommandResult {
+                        ref req_id,
+                        ok,
+                        ref value,
+                        ..
+                    } = frame
+                    else {
+                        fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
+                        break;
+                    };
+                    let Some(expected_tid) = subscribed_thread_id.as_ref() else {
+                        fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
+                        break;
+                    };
+                    if !pending_control_reqs.remove(req_id)
+                        || (ok && !is_allowed_remote_live_view_value(value.as_ref(), expected_tid))
+                    {
+                        fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
+                        break;
+                    }
+                    send(&tx.unbounded(), frame);
+                    tx.burst_done();
+                    continue;
+                }
+                if matches!(kind, StreamKind::BrowserPreview) && is_control_changed {
+                    let Ok(frame) = serde_json::from_value::<HostFrame>(value) else {
+                        fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
+                        break;
+                    };
+                    let HostFrame::LiveViewControlChanged { ref control } = frame else {
+                        fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
+                        break;
+                    };
+                    if subscribed_thread_id.as_ref() != Some(&control.thread_id) {
+                        fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
+                        break;
+                    }
+                    send(&tx.unbounded(), frame);
+                    tx.burst_done();
+                    continue;
+                }
                 if let Some(relay) = preview.as_ref()
                     && is_preview_frame
                 {
@@ -1279,7 +1433,7 @@ async fn forward_panel_stream_with_caps(
                     // from the owner (Paused, Private, Stopped, ...) closes the gate first, so a
                     // queued or in-flight JPEG from before it is dropped or cancelled here too.
                     let Ok(frame) = serde_json::from_value::<HostFrame>(value) else {
-                        fail("remote_unreachable", offline());
+                        fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                         break;
                     };
                     relay.put(&tx.unbounded(), frame);

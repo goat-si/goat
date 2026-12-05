@@ -108,20 +108,60 @@ export function editingCommand(key: string, modifiers: number): { readonly comma
 
 /**
  * Rejects dangerous host/window/DevTools shortcuts before dispatching to the browser tab.
+ * Checks `key`, `code`, and `keyCode` so macOS Alt-composed glyphs (e.g. Cmd+Opt+I -> "ˆ") and
+ * crafted `Unidentified` payloads cannot bypass the guard.
  * Modifier bits (GOAT 1 `serverBrowserStream.ts:206-209`): Alt=1, Ctrl=2, Meta=4, Shift=8.
  */
-export function isForbiddenLiveKey(key: string, modifiers: number): boolean {
+export function isForbiddenLiveKey(
+  key: string,
+  modifiers: number,
+  code?: string,
+  keyCode?: number,
+): boolean {
   const lower = key.toLowerCase();
-  if (lower === "f12") return true;
+  const normCode = (code ?? "").toLowerCase();
+  if (lower === "f12" || normCode === "f12" || keyCode === 123) return true;
   const alt = (modifiers & 1) !== 0;
   const ctrl = (modifiers & 2) !== 0;
   const meta = (modifiers & 4) !== 0;
   const shift = (modifiers & 8) !== 0;
-  if (alt && lower === "f4") return true;
-  if (meta && (lower === "q" || lower === "w" || lower === "n" || lower === "h" || lower === "m" || lower === ",")) {
+  if (alt && (lower === "f4" || normCode === "f4" || keyCode === 115)) return true;
+  if (
+    meta &&
+    (lower === "q" ||
+      lower === "w" ||
+      lower === "n" ||
+      lower === "h" ||
+      lower === "m" ||
+      lower === "," ||
+      normCode === "keyq" ||
+      normCode === "keyw" ||
+      normCode === "keyn" ||
+      normCode === "keyh" ||
+      normCode === "keym" ||
+      normCode === "comma" ||
+      keyCode === 81 ||
+      keyCode === 87 ||
+      keyCode === 78 ||
+      keyCode === 72 ||
+      keyCode === 77 ||
+      keyCode === 188)
+  ) {
     return true;
   }
-  if ((meta || ctrl) && (shift || alt) && (lower === "i" || lower === "j" || lower === "c")) {
+  if (
+    (meta || ctrl) &&
+    (shift || alt) &&
+    (lower === "i" ||
+      lower === "j" ||
+      lower === "c" ||
+      normCode === "keyi" ||
+      normCode === "keyj" ||
+      normCode === "keyc" ||
+      keyCode === 73 ||
+      keyCode === 74 ||
+      keyCode === 67)
+  ) {
     return true;
   }
   return false;
@@ -188,6 +228,30 @@ async function probeEditableIsolated(session: AutomationCdpSession, x: number, y
 
 export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
   const heldByTab = new Map<string, HeldInputState>();
+  const opQueueByTab = new Map<string, Promise<unknown>>();
+  const dispatchingByTab = new Map<string, number>();
+
+  /** Per-tab FIFO serialization chain (port of GOAT 1 `ServerBrowser.ts:2490-2522`). */
+  const enqueueTab = <T>(tabId: string, run: () => Promise<T>): Promise<T> => {
+    const prev = opQueueByTab.get(tabId) ?? Promise.resolve();
+    const next = prev.catch(() => undefined).then(run);
+    opQueueByTab.set(tabId, next);
+    void next.finally(() => {
+      if (opQueueByTab.get(tabId) === next) opQueueByTab.delete(tabId);
+    });
+    return next;
+  };
+
+  const withRemoteDispatch = async <T>(tabId: string, run: () => Promise<T>): Promise<T> => {
+    dispatchingByTab.set(tabId, (dispatchingByTab.get(tabId) ?? 0) + 1);
+    try {
+      return await run();
+    } finally {
+      const remaining = (dispatchingByTab.get(tabId) ?? 1) - 1;
+      if (remaining <= 0) dispatchingByTab.delete(tabId);
+      else dispatchingByTab.set(tabId, remaining);
+    }
+  };
 
   const heldFor = (tabId: string): HeldInputState => {
     let entry = heldByTab.get(tabId);
@@ -221,152 +285,209 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
     if (!held) return;
     heldByTab.delete(tabId);
     if (!session) return;
-    for (const { key, code } of held.pressedKeys.values()) {
-      await session.send("Input.dispatchKeyEvent", { type: "keyUp", key, code }).catch(() => undefined);
-    }
-    for (const [button, point] of held.pressedButtons) {
-      await session
-        .send("Input.dispatchMouseEvent", {
-          type: "mouseReleased",
-          button,
-          x: point.x,
-          y: point.y,
-          buttons: 0,
-          clickCount: 1,
-        })
-        .catch(() => undefined);
-    }
+    await withRemoteDispatch(tabId, async () => {
+      for (const { key, code } of held.pressedKeys.values()) {
+        await session.send("Input.dispatchKeyEvent", { type: "keyUp", key, code }).catch(() => undefined);
+      }
+      for (const [button, point] of held.pressedButtons) {
+        await session
+          .send("Input.dispatchMouseEvent", {
+            type: "mouseReleased",
+            button,
+            x: point.x,
+            y: point.y,
+            buttons: 0,
+            clickCount: 1,
+          })
+          .catch(() => undefined);
+      }
+    });
   };
 
   return {
     forgetTab(runtimeTabId: string): void {
       heldByTab.delete(runtimeTabId);
+      dispatchingByTab.delete(runtimeTabId);
     },
 
-    async humanTakeControl(ref: AgentTabRef): Promise<HumanTakeControlResult | AutomationRefusal> {
-      const resolved = resolveOwnedTab(ref);
-      if ("kind" in resolved) return resolved;
-      const { tab, state } = resolved;
-      tab.remoteHumanTakeover = true;
-      tab.controller = "human";
-      ctx.emitState(ref.tabId, tab, state);
-      const session = await ctx.getSession(ref.tabId);
-      return session ? readViewportCssSize(session) : {};
+    isDispatchingInput(runtimeTabId: string): boolean {
+      return (dispatchingByTab.get(runtimeTabId) ?? 0) > 0;
     },
 
-    async humanReleaseControl(ref: AgentTabRef): Promise<HumanTakeControlResult | AutomationRefusal> {
-      const resolved = resolveOwnedTab(ref);
-      if ("kind" in resolved) {
-        heldByTab.delete(ref.tabId);
-        return resolved;
+    releaseHeldOnLocalTakeover(runtimeTabId: string): Promise<void> {
+      return enqueueTab(runtimeTabId, async () => {
+        const session = await ctx.getSession(runtimeTabId).catch(() => null);
+        await releaseHeldInput(runtimeTabId, session);
+      });
+    },
+
+    disposeAll(): Promise<void> {
+      const ownedRemoteTabs: Array<[string, LiveControlAgentTab]> = [];
+      for (const [runtimeTabId, tab] of ctx.agentTabs) {
+        if (tab.threadKey === ctx.threadKey && tab.remoteHumanTakeover === true) {
+          tab.remoteHumanTakeover = false;
+          const liveState = ctx.tabs.state(runtimeTabId);
+          if (!tab.closed && liveState !== null && liveState.controller !== "human" && tab.controller === "human") {
+            tab.controller = "agent";
+          }
+          ownedRemoteTabs.push([runtimeTabId, tab]);
+        }
       }
-      const { tab, state } = resolved;
-      const session = await ctx.getSession(ref.tabId);
-      await releaseHeldInput(ref.tabId, session);
-      const wasRemote = tab.remoteHumanTakeover === true;
-      tab.remoteHumanTakeover = false;
-      if (wasRemote && tab.controller === "human") {
-        tab.controller = "agent";
+      return Promise.all(
+        ownedRemoteTabs.map(([runtimeTabId]) =>
+          enqueueTab(runtimeTabId, async () => {
+            const session = await ctx.getSession(runtimeTabId).catch(() => null);
+            await releaseHeldInput(runtimeTabId, session);
+          }),
+        ),
+      ).then(() => undefined);
+    },
+
+    humanTakeControl(ref: AgentTabRef): Promise<HumanTakeControlResult | AutomationRefusal> {
+      return enqueueTab(ref.tabId, async () => {
+        const resolved = resolveOwnedTab(ref);
+        if ("kind" in resolved) return resolved;
+        const { tab, state } = resolved;
+        // Never hijack a tab already controlled by the local desktop user (Rules 1 & 4).
+        if (state.controller === "human" || (tab.controller === "human" && tab.remoteHumanTakeover !== true)) {
+          return refusal("user_in_control", "The person at the desktop has control of this tab.");
+        }
+        tab.remoteHumanTakeover = true;
+        tab.controller = "human";
         ctx.emitState(ref.tabId, tab, state);
-      }
-      return session ? readViewportCssSize(session) : {};
+        const session = await ctx.getSession(ref.tabId);
+        return session ? readViewportCssSize(session) : {};
+      });
     },
 
-    async humanInput(
+    humanReleaseControl(ref: AgentTabRef): Promise<HumanTakeControlResult | AutomationRefusal> {
+      return enqueueTab(ref.tabId, async () => {
+        const resolved = resolveOwnedTab(ref);
+        if ("kind" in resolved) {
+          heldByTab.delete(ref.tabId);
+          return resolved;
+        }
+        const { tab } = resolved;
+        const session = await ctx.getSession(ref.tabId);
+        await releaseHeldInput(ref.tabId, session);
+        const wasRemote = tab.remoteHumanTakeover === true;
+        tab.remoteHumanTakeover = false;
+        const currentState = ctx.tabs.state(ref.tabId);
+        if (wasRemote && tab.controller === "human" && currentState !== null && currentState.controller !== "human") {
+          tab.controller = "agent";
+          ctx.emitState(ref.tabId, tab, currentState);
+        }
+        return session ? readViewportCssSize(session) : {};
+      });
+    },
+
+    humanInput(
       ref: AgentTabRef,
       event: LiveViewInputEventPayload,
     ): Promise<HumanInputResult | AutomationRefusal> {
-      const resolved = resolveOwnedTab(ref);
-      if ("kind" in resolved) return resolved;
-      const { tab } = resolved;
-      if (tab.remoteHumanTakeover !== true || tab.controller !== "human") {
-        return refusal("not_in_control", "Take control before sending live-view input.");
-      }
-      if (event.type === "key" && isForbiddenLiveKey(event.key, event.modifiers)) {
-        return refusal("params_not_allowed", "That shortcut is blocked in remote live view.");
-      }
-      if (event.type === "history") {
-        if (event.direction === "back") await ctx.tabs.goBack(ref.tabId);
-        else await ctx.tabs.goForward(ref.tabId);
-        return {};
-      }
-      const session = await ctx.getSession(ref.tabId);
-      if (!session) return refusal("unavailable", "Tab debugger session is unavailable.");
-      if (session.devtoolsOpen?.()) return refusal("devtools_open", "DevTools holds this tab's debugger.");
-      const held = heldFor(ref.tabId);
-      switch (event.type) {
-        case "mouse": {
-          const type =
-            event.action === "down"
-              ? "mousePressed"
-              : event.action === "up"
-                ? "mouseReleased"
-                : "mouseMoved";
-          await session.send("Input.dispatchMouseEvent", {
-            type,
-            x: event.x,
-            y: event.y,
-            button: event.button,
-            buttons: event.buttons,
-            clickCount: event.clickCount,
-            modifiers: event.modifiers,
-          });
-          if (event.button !== "none") {
-            if (event.action === "down") held.pressedButtons.set(event.button, { x: event.x, y: event.y });
-            else if (event.action === "up") held.pressedButtons.delete(event.button);
-          }
+      return enqueueTab(ref.tabId, async () => {
+        const resolved = resolveOwnedTab(ref);
+        if ("kind" in resolved) return resolved;
+        const { tab } = resolved;
+        if (tab.remoteHumanTakeover !== true || tab.controller !== "human") {
+          return refusal("not_in_control", "Take control before sending live-view input.");
+        }
+        if (event.type === "key" && isForbiddenLiveKey(event.key, event.modifiers, event.code, event.keyCode)) {
+          return refusal("params_not_allowed", "That shortcut is blocked in remote live view.");
+        }
+        if (event.type === "history") {
+          if (event.direction === "back") await ctx.tabs.goBack(ref.tabId);
+          else await ctx.tabs.goForward(ref.tabId);
           return {};
         }
-        case "wheel":
-          await session.send("Input.dispatchMouseEvent", {
-            type: "mouseWheel",
-            x: event.x,
-            y: event.y,
-            deltaX: event.deltaX,
-            deltaY: event.deltaY,
-            modifiers: event.modifiers,
-          });
-          return {};
-        case "key": {
-          if (event.action === "up") {
-            await session.send("Input.dispatchKeyEvent", {
-              type: "keyUp",
-              key: event.key,
-              code: event.code,
-              modifiers: event.modifiers,
-            });
-            held.pressedKeys.delete(event.code || event.key);
+        const session = await ctx.getSession(ref.tabId);
+        if (!session) return refusal("unavailable", "Tab debugger session is unavailable.");
+        if (session.devtoolsOpen?.()) return refusal("devtools_open", "DevTools holds this tab's debugger.");
+        const held = heldFor(ref.tabId);
+        switch (event.type) {
+          case "mouse": {
+            const type =
+              event.action === "down"
+                ? "mousePressed"
+                : event.action === "up"
+                  ? "mouseReleased"
+                  : "mouseMoved";
+            await withRemoteDispatch(ref.tabId, () =>
+              session.send("Input.dispatchMouseEvent", {
+                type,
+                x: event.x,
+                y: event.y,
+                button: event.button,
+                buttons: event.buttons,
+                clickCount: event.clickCount,
+                modifiers: event.modifiers,
+              }),
+            );
+            if (event.button !== "none") {
+              if (event.action === "down") held.pressedButtons.set(event.button, { x: event.x, y: event.y });
+              else if (event.action === "up") held.pressedButtons.delete(event.button);
+            }
             return {};
           }
-          const cmd = editingCommand(event.key, event.modifiers);
-          await session.send("Input.dispatchKeyEvent", {
-            type: event.text ? "keyDown" : "rawKeyDown",
-            key: event.key,
-            code: event.code,
-            modifiers: event.modifiers,
-            ...(event.text ? { text: event.text, unmodifiedText: event.text } : {}),
-            ...(cmd ? cmd : {}),
-            windowsVirtualKeyCode:
-              event.keyCode !== undefined
-                ? event.keyCode
-                : event.key.length === 1
-                  ? event.key.toUpperCase().charCodeAt(0)
-                  : 0,
-          });
-          held.pressedKeys.set(event.code || event.key, { key: event.key, code: event.code });
-          return {};
-        }
-        case "text":
-          if (event.text.length > 0) {
-            await session.send("Input.insertText", { text: event.text.slice(0, MAX_TEXT_CHARS) });
+          case "wheel":
+            await withRemoteDispatch(ref.tabId, () =>
+              session.send("Input.dispatchMouseEvent", {
+                type: "mouseWheel",
+                x: event.x,
+                y: event.y,
+                deltaX: event.deltaX,
+                deltaY: event.deltaY,
+                modifiers: event.modifiers,
+              }),
+            );
+            return {};
+          case "key": {
+            if (event.action === "up") {
+              await withRemoteDispatch(ref.tabId, () =>
+                session.send("Input.dispatchKeyEvent", {
+                  type: "keyUp",
+                  key: event.key,
+                  code: event.code,
+                  modifiers: event.modifiers,
+                }),
+              );
+              held.pressedKeys.delete(event.code || event.key);
+              return {};
+            }
+            const cmd = editingCommand(event.key, event.modifiers);
+            await withRemoteDispatch(ref.tabId, () =>
+              session.send("Input.dispatchKeyEvent", {
+                type: event.text ? "keyDown" : "rawKeyDown",
+                key: event.key,
+                code: event.code,
+                modifiers: event.modifiers,
+                ...(event.text ? { text: event.text, unmodifiedText: event.text } : {}),
+                ...(cmd ? cmd : {}),
+                windowsVirtualKeyCode:
+                  event.keyCode !== undefined
+                    ? event.keyCode
+                    : event.key.length === 1
+                      ? event.key.toUpperCase().charCodeAt(0)
+                      : 0,
+              }),
+            );
+            held.pressedKeys.set(event.code || event.key, { key: event.key, code: event.code });
+            return {};
           }
-          return {};
-        case "probe":
-          return { editable: await probeEditableIsolated(session, event.x, event.y) };
-        case "reload":
-          await session.send("Page.reload", { ignoreCache: event.ignoreCache === true });
-          return {};
-      }
+          case "text":
+            if (event.text.length > 0) {
+              await withRemoteDispatch(ref.tabId, () =>
+                session.send("Input.insertText", { text: event.text.slice(0, MAX_TEXT_CHARS) }),
+              );
+            }
+            return {};
+          case "probe":
+            return { editable: await probeEditableIsolated(session, event.x, event.y) };
+          case "reload":
+            await session.send("Page.reload", { ignoreCache: event.ignoreCache === true });
+            return {};
+        }
+      });
     },
   };
 }

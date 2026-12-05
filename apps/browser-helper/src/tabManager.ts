@@ -27,6 +27,7 @@ import {
   type PageDialogHandle,
   type PageLike,
 } from "./pageAdapter.ts";
+import { isHumanTakeoverActive } from "./liveControl.ts";
 import { ThreadReceiptLedger } from "./receiptLedger.ts";
 import {
   EFFECTING_OPS,
@@ -460,6 +461,7 @@ export class TabManager {
         return { outcome: refused("expired") };
       }
       if (op === "close") {
+        if (isHumanTakeoverActive(resolved.page)) return { outcome: refused("user_in_control") };
         await this.closeTabInternal(resolved);
         return { outcome: dispatchedOk(requestId) };
       }
