@@ -593,7 +593,7 @@ mod tests {
         use goat2_contracts::{
             Fold, InputId, InputMode, InputSource, QueuedInput, RunId, ThreadStatus,
         };
-        use goat2_host_diagnostics::storage_approval::{PlanItem, request};
+        use goat2_host_diagnostics::storage_approval::{PlanItem, PlanTarget, request};
         let card: ThreadCard = serde_json::from_str(include_str!(
             "../../../goat2-contracts/tests/fixtures/thread_card/part5.json"
         ))
@@ -608,6 +608,7 @@ mod tests {
                 path: "/tmp/example".into(),
                 bytes: 1,
                 mtime_hash: "hash".into(),
+                target: PlanTarget::Worktree,
             }],
             1,
         )
