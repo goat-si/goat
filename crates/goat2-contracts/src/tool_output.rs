@@ -256,6 +256,26 @@ fn bounded_id(value: Option<&Value>) -> Option<String> {
     (utf16_len(s) <= MAX_ID_LENGTH && !js_trim(s).is_empty()).then(|| s.to_owned())
 }
 
+/// GOAT 2: a machine name as a result wrote it (`host`), kept whole or not at all: at most
+/// [MAX_NAME_LENGTH] UTF-16 units, not blank, no control or line-separator characters (the
+/// `MachineRef.name` rule), so a name is never clipped into another machine's.
+fn machine_name(value: Option<&Value>) -> Option<String> {
+    let s = as_str(value)?;
+    let control = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    (utf16_len(s) <= MAX_NAME_LENGTH && !js_trim(s).is_empty() && !s.contains(control))
+        .then(|| s.to_owned())
+}
+
+/// GOAT 2: the machine a thread-launching result names (`host`, `peerNodeId`), copied onto `row`.
+fn copy_target_machine(data: &Map<String, Value>, row: &mut Map<String, Value>) {
+    if let Some(name) = machine_name(data.get("host")) {
+        row.insert("host".into(), Value::String(name));
+    }
+    if let Some(node) = bounded_id(data.get("peerNodeId")) {
+        row.insert("peerNodeId".into(), Value::String(node));
+    }
+}
+
 /// JavaScript `Number.isSafeInteger`.
 fn safe_integer(value: Option<&Value>) -> Option<Value> {
     let n = integer(value?)?;
@@ -286,6 +306,7 @@ pub fn compact_dynamic_tool_output(value: Option<&Value>) -> Option<Value> {
                 output.insert(key.into(), Value::String(id));
             }
         }
+        copy_target_machine(&data, &mut output);
         if as_str(data.get("status")) == Some("rolled_back") {
             output.insert("status".into(), "rolled_back".into());
         }
@@ -330,6 +351,9 @@ pub fn compact_dynamic_tool_output(value: Option<&Value>) -> Option<Value> {
                     }
                     if rolled_back {
                         row.insert("status".into(), "rolled_back".into());
+                    }
+                    if let Some(entry) = entry.as_object() {
+                        copy_target_machine(entry, &mut row);
                     }
                     threads.push(Value::Object(row));
                 }
@@ -382,6 +406,8 @@ pub fn compact_dynamic_tool_output(value: Option<&Value>) -> Option<Value> {
         output.remove("threads");
         output.remove("threadId");
         output.remove("status");
+        output.remove("host");
+        output.remove("peerNodeId");
     }
     let has_csp = output
         .get(MCP_APP_OUTPUT_KEY)

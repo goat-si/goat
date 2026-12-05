@@ -502,6 +502,14 @@
       "additionalProperties": true,
       "description": "v1 `CompactToolOutput.threads` entry: a thread id, a rollback flag, or both.",
       "properties": {
+        "host": {
+          "description": "GOAT 2: the machine name this row's thread was started on ([CompactToolOutput::host]).",
+          "type": "string"
+        },
+        "peerNodeId": {
+          "description": "GOAT 2: the Pen 2 node id of that machine ([CompactToolOutput::peer_node_id]).",
+          "type": "string"
+        },
         "status": {
           "$ref": "#/$defs/CompactToolStatus"
         },
@@ -532,6 +540,10 @@
           "$ref": "#/$defs/McpAppReference",
           "description": "v1 `MCP_APP_OUTPUT_KEY` (`goatMcpApp`, legacyT3Names.ts:182)."
         },
+        "host": {
+          "description": "GOAT 2: the machine name a remote thread.launch / task.create / thread.send result named\n(`host`), so a line whose output is omitted still says where the thread runs. A local\nlaunch names this machine here and carries no [Self::peer_node_id].",
+          "type": "string"
+        },
         "htmlRender": {
           "$ref": "#/$defs/HtmlRenderReference"
         },
@@ -555,6 +567,10 @@
           "type": "number"
         },
         "messageId": {
+          "type": "string"
+        },
+        "peerNodeId": {
+          "description": "GOAT 2: the Pen 2 node id of the peer that ran the call (`peerNodeId`); present only when\nthe call reached another machine.",
           "type": "string"
         },
         "scheduledTaskId": {
@@ -4337,7 +4353,17 @@
         {
           "description": "Part 3: this thread started another thread (v1 `thread_created`).",
           "properties": {
+            "targetMachine": {
+              "$ref": "#/$defs/MachineRef",
+              "description": "GOAT 2: the machine the thread was started on when it is another machine (a remote\n`thread.launch`): its R-E device id and name, the same [crate::MachineRef] as\n`ThreadCard.machine` and `set_machine_interest`. Absent for a launch on this machine and\non lines written before it existed (v1 kept one connection per environment and needed none)."
+            },
             "targetModel": {
+              "type": "string"
+            },
+            "targetPeerNodeId": {
+              "description": "GOAT 2: that machine's Pen 2 node id (the launch result's `peerNodeId`).",
+              "maxLength": 256,
+              "minLength": 1,
               "type": "string"
             },
             "targetProviderInstanceId": {

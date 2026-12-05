@@ -216,6 +216,61 @@ fn nested_thread_and_task_ids() {
     );
 }
 
+/// GOAT 2 (lane goat2_p0_remote_dispatch_visible): a thread started on another machine keeps the
+/// machine the result named (remote_dispatch.rs launch_on_remote_peer writes `host` + `peerNodeId`),
+/// at the top and per `threads[]` row, so a line whose output is omitted still says where the child
+/// runs. v1 had one live connection per environment and never needed it (remoteLauncherFamilies.ts:44-63).
+#[test]
+fn remote_launch_keeps_the_target_machine() {
+    let node = "abcdefghijklmnopqrstuvwxyz";
+    let launch = json!({
+        "status": "ok",
+        "value": {"threadId": "thr_r", "runId": "run_1", "host": "cc-02", "peerNodeId": node,
+                  "link": "[t](goat-thread://v1/thr_r)", "report": {"correlationId": "c"}}
+    })
+    .to_string();
+    assert_eq!(
+        c(json!(launch)),
+        Some(json!({"threadId": "thr_r", "host": "cc-02", "peerNodeId": node}))
+    );
+    // task.create on target.host: the same two beside taskId.
+    assert_eq!(
+        c(
+            json!({"taskId": "task_1", "threadId": "thr_c", "host": "Mac Studio", "peerNodeId": node})
+        ),
+        Some(
+            json!({"threadId": "thr_c", "taskId": "task_1", "host": "Mac Studio", "peerNodeId": node})
+        )
+    );
+    // Batches keep each row's machine.
+    assert_eq!(
+        c(json!({"threads": [
+            {"threadId": "a", "host": "cc-02", "peerNodeId": node, "title": "private"},
+            {"threadId": "b"}
+        ]})),
+        Some(
+            json!({"threads": [{"threadId": "a", "host": "cc-02", "peerNodeId": node}, {"threadId": "b"}]})
+        )
+    );
+    // Bounded: a blank, multi-line or over-long name and an over-long node id are dropped, never clipped.
+    for (host, peer) in [
+        (json!("  "), json!("x".repeat(257))),
+        (json!("a\nb"), json!("")),
+        (json!("n".repeat(257)), json!(7)),
+        (json!("bad\u{7}bell"), json!(null)),
+    ] {
+        assert_eq!(
+            c(json!({"threadId": "t", "host": host, "peerNodeId": peer})),
+            Some(json!({"threadId": "t"}))
+        );
+    }
+    // The typed field carries both.
+    let typed = goat2_contracts::tool_output::compact_tool_output(Some(&json!(launch))).unwrap();
+    assert_eq!(typed.host.as_deref(), Some("cc-02"));
+    assert_eq!(typed.peer_node_id.as_deref(), Some(node));
+    assert!(typed.extra.is_empty());
+}
+
 /// toolOutput.test.ts:179-195 "keeps explicit envelope failure while dropping error text and arbitrary output"
 #[test]
 fn failure_markers_without_error_text() {
@@ -598,6 +653,7 @@ fn every_compact_shape_converts_to_the_typed_field_and_back() {
         json!({"isError": true, "structuredContent": {"threadId": "t", "messageId": "m", "taskId": "k", "scheduledTaskId": "s"}}),
         json!({"threadId": "reverted", "status": "rolled_back", "linkedCount": 2, "unlinkedCount": 0}),
         json!({"thread": {"threadId": "n"}, "threads": [{"threadId": "a"}, {"threadId": "b", "status": "rolled_back"}, {"status": "rolled_back"}]}),
+        json!({"threadId": "r", "host": "cc-02", "peerNodeId": "p", "threads": [{"threadId": "r", "host": "cc-02", "peerNodeId": "p"}]}),
         json!({"htmlRender": {"attachmentId": "p", "title": "T", "height": 2500.4, "mode": "wide"}}),
         json!({"htmlRender": {"attachmentId": "p", "title": "Auto"}}),
         json!({"goatMcpApp": app}),

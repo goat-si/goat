@@ -9190,6 +9190,32 @@ impl WsHost for Host {
     ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
         self.watch(thread_id)
     }
+    fn open_thread_view(&self, thread_id: &ThreadId) -> Option<Box<dyn Send + Sync>> {
+        Some(Box::new(
+            self.inner.remote_dispatch.view_thread(self, thread_id),
+        ))
+    }
+    fn open_remote_thread_view(&self) -> Option<Box<dyn crate::api::RemoteThreadView>> {
+        Some(Box::new(self.inner.remote_dispatch.open_remote_view(self)))
+    }
+    fn thread_child_machines(
+        &self,
+        thread_id: &ThreadId,
+        devices: &[String],
+    ) -> Vec<serde_json::Value> {
+        self.inner
+            .remote_dispatch
+            .thread_child_machines(self, thread_id, devices)
+    }
+    fn mesh_bound_devices(&self) -> Vec<String> {
+        self.inner
+            .pen_links
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|links| links.bound_devices(64))
+            .unwrap_or_default()
+    }
 
     fn live_streams(
         &self,

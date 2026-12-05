@@ -18,6 +18,13 @@ use tokio::sync::broadcast;
 
 use crate::store::ThreadStore;
 
+/// One open view of a thread on another machine ([WsHost::open_remote_thread_view]).
+pub trait RemoteThreadView: Send + Sync {
+    /// The viewed thread started a child on `machine` (a `thread_created` item's `targetMachine`);
+    /// `at` is the line's RFC 3339 time (an unreadable one counts as the oldest launch).
+    fn launched_on(&self, machine: &goat2_contracts::MachineRef, at: &str);
+}
+
 /// What the WebSocket module needs from the host.
 #[async_trait]
 pub trait WsHost: Send + Sync + 'static {
@@ -53,6 +60,36 @@ pub trait WsHost: Send + Sync + 'static {
         &self,
         thread_id: &ThreadId,
     ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>);
+    /// A person opened `thread_id` (a live thread subscription on this host); the view stays open
+    /// until the returned value is dropped. The host keeps card links to the machines the thread
+    /// launched children on while it is open. The default is a host without that bookkeeping.
+    fn open_thread_view(&self, _thread_id: &ThreadId) -> Option<Box<dyn Send + Sync>> {
+        None
+    }
+    /// A person opened a thread that runs on another machine through this host (a forwarded
+    /// thread subscription); the view stays open until the returned value is dropped. The relay
+    /// reports each machine the thread started a child on (its `thread_created` items), and this
+    /// host keeps card links to them while the view is open, as [Self::open_thread_view] does for
+    /// its own threads. The default is a host without that bookkeeping.
+    fn open_remote_thread_view(&self) -> Option<Box<dyn RemoteThreadView>> {
+        None
+    }
+    /// The machines `thread_id` (a thread of this host) launched children on that are among
+    /// `devices` (the asking peer's bound machines), newest first, each as
+    /// `{"machine": MachineRef, "at": RFC 3339}`: the answer to a peer that shows the thread and asks on
+    /// its thread stream (`ui_thread_view.child_machines/1`). The default is a host that launched none.
+    fn thread_child_machines(
+        &self,
+        _thread_id: &ThreadId,
+        _devices: &[String],
+    ) -> Vec<serde_json::Value> {
+        Vec::new()
+    }
+    /// The device ids this host's mesh is bound to (at most 64, sorted): the machines it could link,
+    /// named in a child_machines ask so the owner answers only with those. The default is none.
+    fn mesh_bound_devices(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// Which of `streams` (stream ids of the thread) are still live now. A stream leaves the
     /// live set before the line that ends it (its item.completed, or the run's run.finished) is
     /// appended, so text sent for a stream found live here always reaches the subscriber before

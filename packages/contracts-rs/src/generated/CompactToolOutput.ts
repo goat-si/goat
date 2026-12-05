@@ -12,7 +12,18 @@ import type { ToolOutputSettle } from "./ToolOutputSettle.ts";
  * v1 `CompactToolOutput`. Built by the engines from a raw tool result (lane B's port of
  * `compactDynamicToolOutput`); at most [COMPACT_TOOL_OUTPUT_MAX_BYTES] as compact JSON.
  */
-export type CompactToolOutput = { isError?: boolean, threadId?: string, messageId?: string, taskId?: string, scheduledTaskId?: string, status?: CompactToolStatus, htmlRender?: HtmlRenderReference,
+export type CompactToolOutput = { isError?: boolean, threadId?: string, messageId?: string, taskId?: string, scheduledTaskId?: string,
+/**
+ * GOAT 2: the machine name a remote thread.launch / task.create / thread.send result named
+ * (`host`), so a line whose output is omitted still says where the thread runs. A local
+ * launch names this machine here and carries no [Self::peer_node_id].
+ */
+host?: string,
+/**
+ * GOAT 2: the Pen 2 node id of the peer that ran the call (`peerNodeId`); present only when
+ * the call reached another machine.
+ */
+peerNodeId?: string, status?: CompactToolStatus, htmlRender?: HtmlRenderReference,
 /**
  * v1 `MCP_APP_OUTPUT_KEY` (`goatMcpApp`, legacyT3Names.ts:182).
  */

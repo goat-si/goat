@@ -5222,6 +5222,8 @@ async fn thread(
     coalesce: Coalesce,
 ) {
     let full = tx.unbounded();
+    // While this subscription lives the thread is open: its remote children's machines stay linked.
+    let _view = host.open_thread_view(&id);
     let (mut rx, snapshot) = host.watch_thread(&id);
     let Some(mut sent) = do_replay(
         &host,

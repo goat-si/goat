@@ -1877,6 +1877,27 @@ pub enum TurnItemBody {
         target_run_id: Option<RunId>,
         target_provider_instance_id: ProviderInstanceId,
         target_model: String,
+        /// GOAT 2: the machine the thread was started on when it is another machine (a remote
+        /// `thread.launch`): its R-E device id and name, the same [crate::MachineRef] as
+        /// `ThreadCard.machine` and `set_machine_interest`. Absent for a launch on this machine and
+        /// on lines written before it existed (v1 kept one connection per environment and needed none).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        target_machine: Option<crate::MachineRef>,
+        /// GOAT 2: that machine's Pen 2 node id (the launch result's `peerNodeId`).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 256))]
+        target_peer_node_id: Option<String>,
     },
     /// MCP and dynamic tool calls.
     DynamicTool {

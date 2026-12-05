@@ -2882,8 +2882,259 @@ async fn thread_launch_emits_thread_created_timeline_item_without_duplicates_and
         "local task.create should still emit ChildStarted"
     );
 
+    // The remote item names the machine its thread runs on (the peer's verified mesh hello), read
+    // back from the thread's log as a replay after a reload does; the local one names none (P0
+    // remote dispatch visible: a client resolves the child's machine from the item alone).
+    let machines: Vec<(ThreadId, Option<MachineRef>, Option<String>)> = peer_a
+        .host
+        .store()
+        .read_after(&coord_id, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|l| match l.event {
+            LogEvent::ItemCompleted(done) => match done.item.body {
+                TurnItemBody::ThreadCreated {
+                    target_thread_id,
+                    target_machine,
+                    target_peer_node_id,
+                    ..
+                } => Some((target_thread_id, target_machine, target_peer_node_id)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    let peer_b_machine: MachineRef =
+        serde_json::from_value(serde_json::json!({"nodeId": "peer-b", "name": "peer-b"})).unwrap();
+    assert_eq!(
+        machines,
+        vec![
+            (created_targets[0].clone(), None, None),
+            (
+                created_targets[1].clone(),
+                Some(peer_b_machine),
+                Some("peer-b".to_owned())
+            ),
+        ]
+    );
+
     peer_a.host.shutdown().await;
     peer_b.host.shutdown().await;
+}
+
+/// P0 remote dispatch visible: while a thread is open (a live thread subscription, through
+/// `WsHost::open_thread_view`) the machine it launched a child on is a launched-child machine of
+/// the mesh, even when the launch is older than the seven-day card hold; closing the last view
+/// releases it.
+#[tokio::test]
+async fn an_open_thread_keeps_its_launched_child_machines_wanted_until_its_last_view_closes() {
+    use goat2_contracts::MachineInterest;
+    use goat2_host::mcp::remote_dispatch::{DispatchedThread, RemoteDispatchService};
+    use goat2_host::pen_links::{
+        Bindings, IdentityAlerts, PeerTransport, PenLinks, TransportFuture,
+    };
+    use goat2_host::remote_links::RemoteLinks;
+
+    struct Pending;
+    impl PeerTransport for Pending {
+        fn open(&self, _target: goat2_mesh::pen::ServiceTarget) -> TransportFuture {
+            Box::pin(std::future::pending())
+        }
+    }
+    const NODE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const DEVICE: &str = "dev-remote-box";
+    const NEW_NODE: &str = "cccccccccccccccccccccccccc";
+    const NEW_DEVICE: &str = "dev-new-box";
+
+    let peer = make_peer("peer-a", &["peer-a"], manual_script()).await;
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings
+        .check_and_bind(DEVICE, NODE, "2026-12-05T00:00:00Z")
+        .unwrap();
+    bindings
+        .check_and_bind(NEW_DEVICE, NEW_NODE, "2026-12-05T00:00:00Z")
+        .unwrap();
+    let links = PenLinks::with_transport(
+        Arc::new(Pending),
+        "aaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    *peer.host.inner.pen_links.lock().unwrap() = Some(links.clone());
+
+    // A ledger whose launches from "coordinator" onto Remote Box are eight and ten days old (past
+    // the card hold) and onto New Box an hour old.
+    let ledger = tempfile::tempdir().unwrap();
+    let launch = |correlation: &str, node: &str, age: chrono::Duration| DispatchedThread {
+        correlation_id: correlation.into(),
+        origin_thread_id: "coordinator".into(),
+        remote_peer_node_id: node.into(),
+        remote_peer_name: "Remote Box".into(),
+        remote_thread_id: Some("child".into()),
+        remote_device_id: None,
+        work_kind: RemoteWorkKind::Launch,
+        notify_on_completion: true,
+        report_delivery: ReportDeliveryMode::Wake,
+        created_at: (chrono::Utc::now() - age).to_rfc3339(),
+    };
+    std::fs::create_dir_all(ledger.path().join("remote-dispatch")).unwrap();
+    std::fs::write(
+        ledger.path().join("remote-dispatch/state.json"),
+        serde_json::to_vec(&serde_json::json!({"dispatched": {
+            "corr-a": launch("corr-a", NODE, chrono::Duration::days(8)),
+            "corr-b": launch("corr-b", NEW_NODE, chrono::Duration::hours(1)),
+            "corr-c": launch("corr-c", NODE, chrono::Duration::days(10)),
+        }}))
+        .unwrap(),
+    )
+    .unwrap();
+    let service = RemoteDispatchService::open(Some(ledger.path()), None);
+    service.reconcile_card_holds(&links);
+    assert_eq!(
+        links.interest_level(DEVICE),
+        MachineInterest::Summary,
+        "an eight-day-old launch holds no card on its own"
+    );
+
+    let coordinator = ThreadId::new("coordinator".to_owned());
+    let first = service.view_thread(&peer.host, &coordinator);
+    let second = service.view_thread(&peer.host, &coordinator);
+    let other = service.view_thread(&peer.host, &ThreadId::new("someone-else".to_owned()));
+    // Newest launch first (review r1 P1: the mesh links child machines in this order), each once.
+    assert_eq!(
+        links.child_machines(),
+        vec![NEW_DEVICE.to_owned(), DEVICE.to_owned()]
+    );
+    assert_eq!(links.interest_level(DEVICE), MachineInterest::Visible);
+    // The periodic reconcile keeps it while the thread is open.
+    service.reconcile_card_holds(&links);
+    assert_eq!(links.child_machines().len(), 2);
+    drop(first);
+    assert_eq!(links.child_machines().len(), 2, "one view is still open");
+    drop(second);
+    assert!(links.child_machines().is_empty());
+    assert_eq!(links.interest_level(DEVICE), MachineInterest::Summary);
+    drop(other);
+
+    // The hook a thread subscription takes (ws thread()) opens a view on the host's own service,
+    // whose ledger has no launch from this thread: nothing is wanted.
+    let view = WsHost::open_thread_view(&peer.host, &coordinator);
+    assert!(view.is_some());
+    assert!(links.child_machines().is_empty());
+    drop(view);
+    links.stop();
+    peer.host.shutdown().await;
+}
+
+/// P0 remote dispatch visible 2, review r1 P1: a host answers a viewer's child_machines ask from its
+/// dispatch ledger with every machine one of its threads launched onto (the verified device id and
+/// name of each launch), however old; and a viewer ignores a machine its own mesh has no binding for.
+#[tokio::test]
+async fn the_owner_answers_child_machines_from_its_ledger_and_viewers_skip_unknown_machines() {
+    use goat2_host::pen_links::{
+        Bindings, IdentityAlerts, PeerTransport, PenLinks, TransportFuture,
+    };
+    use goat2_host::remote_links::RemoteLinks;
+
+    struct Pending;
+    impl PeerTransport for Pending {
+        fn open(&self, _target: goat2_mesh::pen::ServiceTarget) -> TransportFuture {
+            Box::pin(std::future::pending())
+        }
+    }
+    let members = ["peer-a", "peer-c"];
+    let peer_a = make_peer("peer-a", &members, manual_script()).await;
+    let peer_c = make_peer("peer-c", &members, manual_script()).await;
+    let dialer_a = LoopbackMeshDialer::new("peer-a", "peer-a");
+    dialer_a.register("peer-c", "peer-c", peer_c.streams.clone());
+    peer_a.host.set_peer_dialer(dialer_a);
+
+    // The coordinator on A launches a child on C.
+    let (coord_id, coord_caller) = create_active_thread(
+        &peer_a.host,
+        &peer_a.fake,
+        "coord-snapshot",
+        "Snapshot Coord",
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    unwrap_ok(
+        peer_a
+            .host
+            .thread_launch(
+                &coord_caller,
+                ThreadLaunchArgs {
+                    interaction_mode: None,
+                    title: "Child on C".into(),
+                    host: Some("peer-c".into()),
+                    project_id: None,
+                    cwd: Some("/tmp".into()),
+                    scratch: Some(true),
+                    generate_title: None,
+                    model_selection: None,
+                    runtime_mode: None,
+                    workspace_strategy: None,
+                    message: Some("Start".into()),
+                    notify_on_completion: Some(false),
+                    report_delivery: None,
+                    client_request_id: Some("snapshot-launch".into()),
+                    bot_work_kind: None,
+                },
+            )
+            .await,
+    );
+    let answer = WsHost::thread_child_machines(&peer_a.host, &coord_id, &["peer-c".to_owned()]);
+    assert_eq!(answer.len(), 1, "{answer:?}");
+    assert_eq!(
+        answer[0]["machine"],
+        serde_json::json!({"nodeId": "peer-c", "name": "peer-c"})
+    );
+    assert!(answer[0]["at"].as_str().is_some_and(|at| !at.is_empty()));
+    assert!(
+        WsHost::thread_child_machines(
+            &peer_a.host,
+            &ThreadId::new("other".to_owned()),
+            &["peer-c".to_owned()]
+        )
+        .is_empty()
+    );
+    // Only the machines the asking viewer named.
+    assert!(
+        WsHost::thread_child_machines(&peer_a.host, &coord_id, &["peer-z".to_owned()]).is_empty()
+    );
+
+    // A viewer (here A itself, with C bound in its mesh and "peer-x" not) records only C.
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings
+        .check_and_bind(
+            "peer-c",
+            "cccccccccccccccccccccccccc",
+            "2026-12-05T00:00:00Z",
+        )
+        .unwrap();
+    let links = PenLinks::with_transport(
+        Arc::new(Pending),
+        "aaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    *peer_a.host.inner.pen_links.lock().unwrap() = Some(links.clone());
+    let view = WsHost::open_remote_thread_view(&peer_a.host).expect("remote views");
+    let machine = |id: &str| -> MachineRef {
+        serde_json::from_value(serde_json::json!({"nodeId": id, "name": id})).unwrap()
+    };
+    view.launched_on(&machine("peer-x"), "2030-01-01T00:00:00Z");
+    view.launched_on(&machine("peer-c"), "2026-11-01T00:00:00Z");
+    assert_eq!(links.child_machines(), ["peer-c"]);
+    drop(view);
+    assert!(links.child_machines().is_empty());
+    links.stop();
+    peer_a.host.shutdown().await;
+    peer_c.host.shutdown().await;
 }
 
 #[tokio::test]

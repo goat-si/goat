@@ -77,6 +77,24 @@ const MAX_OPENED_PER_CONN: usize = 2;
 /// Default maximum concurrent active peer card links and pooled mux streams kept open at once (R5).
 pub const DEFAULT_MAX_ACTIVE_LINKS: usize = 8;
 
+/// Default extra card links, beyond [DEFAULT_MAX_ACTIVE_LINKS], kept for machines that a thread a person
+/// has open launched children on (P0 remote dispatch visible: a coordinator on a 23-machine fleet launched onto
+/// machines that lost the 8-slot race and its children never showed). The total stays bounded at
+/// `max_active_links + max_child_links`.
+pub const DEFAULT_MAX_CHILD_LINKS: usize = 8;
+
+/// Default extra card links for machines whose last status shows running or waiting threads and that nothing else
+/// links (owner 2026-12-05, docs/lanes/goat2_fleet_scale_100.md F1: "if 100 machines are working at once, all 100 must
+/// be visible"). One link per working machine, so the pool scales with the work, never with the fleet's idle size; card
+/// links stay bounded at `max_active_links + max_child_links + max_work_links` (8 + 8 + 96 = 112, each one card
+/// projection of at most [crate::remote_links::REMOTE_CARDS_CAP] cards), and pooled mux streams (status refresh, RPCs)
+/// by the same number, so at most 224 Pen streams to other machines in all.
+pub const DEFAULT_MAX_WORK_LINKS: usize = 96;
+
+/// A machine counts as working for this long after a status last showed running or waiting threads, so a finished
+/// thread's last card change still arrives and a machine between two turns does not flap its link.
+pub const WORK_GRACE: Duration = Duration::from_secs(120);
+
 /// Default idle duration after which non-Focus active links and pooled mux streams are evicted (R5).
 pub const DEFAULT_IDLE_EVICT_AFTER: Duration = Duration::from_secs(120);
 
@@ -84,6 +102,13 @@ pub const DEFAULT_IDLE_EVICT_AFTER: Duration = Duration::from_secs(120);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PenLinksConfig {
     pub max_active_links: usize,
+    /// Extra links only for launched-child machines of open threads ([PenLinks::set_child_machines])
+    /// that did not fit in `max_active_links`; 0 turns the extra pool off.
+    pub max_child_links: usize,
+    /// Extra links only for working machines (a status with running or waiting threads within [WORK_GRACE]) that
+    /// did not fit in the other pools; 0 turns work-driven links off entirely (working machines are then wanted only
+    /// when a UI, thread or host hold wants them).
+    pub max_work_links: usize,
     pub idle_evict_after: Duration,
 }
 
@@ -91,7 +116,20 @@ impl Default for PenLinksConfig {
     fn default() -> Self {
         Self {
             max_active_links: DEFAULT_MAX_ACTIVE_LINKS,
+            max_child_links: DEFAULT_MAX_CHILD_LINKS,
+            max_work_links: DEFAULT_MAX_WORK_LINKS,
             idle_evict_after: DEFAULT_IDLE_EVICT_AFTER,
+        }
+    }
+}
+
+impl PenLinksConfig {
+    /// Most card links and pooled mux streams open at once (0 = unbounded, as `max_active_links = 0`).
+    fn total_links(&self) -> usize {
+        if self.max_active_links == 0 {
+            0
+        } else {
+            self.max_active_links + self.max_child_links + self.max_work_links
         }
     }
 }
@@ -213,6 +251,15 @@ impl Bindings {
             .iter()
             .find(|b| b.pen_node_id == node)
             .map(|b| b.device_id.clone())
+    }
+
+    /// Every bound device id.
+    pub fn devices(&self) -> Vec<String> {
+        self.lock()
+            .bindings
+            .iter()
+            .map(|b| b.device_id.clone())
+            .collect()
     }
 
     /// Trust on first use: bind the device to this node, or say why not. Never rebinds.
@@ -748,6 +795,9 @@ struct InterestState {
     opened_by_conn: HashMap<u64, Vec<String>>,
     /// Host-owned pins survive UI disconnects; each device is held idempotently.
     host_holds: HashSet<String>,
+    /// Machines that threads a person has open (a live thread subscription on this host) launched
+    /// children on, newest launch first, set as a whole by the host ([PenLinks::set_child_machines]).
+    child_machines: Vec<String>,
 }
 
 fn interest_rank(level: &MachineInterest) -> u8 {
@@ -757,6 +807,35 @@ fn interest_rank(level: &MachineInterest) -> u8 {
         MachineInterest::Summary => 1,
         MachineInterest::Unknown(_) => 0,
     }
+}
+
+/// Which wanted machines keep a card link first when more are wanted than `max_active_links`:
+/// `Focus`, then a machine a person's UI shows (`Visible` or recently opened), then a machine an open
+/// thread launched children on, then one only a host hold keeps (an idle link: evicted first).
+const PRIORITY_FOCUS: u8 = 5;
+const PRIORITY_UI: u8 = 4;
+const PRIORITY_CHILD: u8 = 3;
+/// A machine with running or waiting threads that nothing else wants (fleet scale F1): above idle host holds.
+const PRIORITY_WORK: u8 = 2;
+const PRIORITY_HOLD: u8 = 1;
+
+/// Whether a host status shows threads running or waiting on a person: host-maintained work counts, the sample's or
+/// status's admission, or the thread counts.
+fn status_busy(status: &PeerHostStatus) -> bool {
+    status
+        .work
+        .as_ref()
+        .is_some_and(|w| w.running.saturating_add(w.attention) > 0)
+        || status
+            .admission
+            .as_ref()
+            .is_some_and(|a| a.running.saturating_add(a.waiting) > 0)
+        || status
+            .threads
+            .running
+            .saturating_add(status.threads.waiting)
+            .saturating_add(status.threads.subagents_running)
+            > 0
 }
 
 impl InterestState {
@@ -832,6 +911,47 @@ impl InterestState {
         for device in &self.host_holds {
             out.entry(device.clone())
                 .or_insert(MachineInterest::Visible);
+        }
+        for device in &self.child_machines {
+            out.entry(device.clone())
+                .or_insert(MachineInterest::Visible);
+        }
+        out
+    }
+
+    /// Each launched-child machine's place in launch order (0 = the newest launch).
+    fn child_ranks(&self) -> HashMap<String, usize> {
+        self.child_machines
+            .iter()
+            .enumerate()
+            .map(|(rank, device)| (device.clone(), rank))
+            .collect()
+    }
+
+    /// Link priority of each wanted (`Focus` / `Visible`) device, see [PRIORITY_FOCUS].
+    fn priorities(&self) -> HashMap<String, u8> {
+        let mut out: HashMap<String, u8> = HashMap::new();
+        let mut raise = |device: &String, priority: u8| {
+            let cur = out.entry(device.clone()).or_insert(priority);
+            *cur = (*cur).max(priority);
+        };
+        for map in self.by_conn.values() {
+            for (device, level) in map {
+                match level {
+                    MachineInterest::Focus => raise(device, PRIORITY_FOCUS),
+                    MachineInterest::Visible => raise(device, PRIORITY_UI),
+                    MachineInterest::Summary | MachineInterest::Unknown(_) => {}
+                }
+            }
+        }
+        for device in self.opened_by_conn.values().flatten() {
+            raise(device, PRIORITY_UI);
+        }
+        for device in &self.child_machines {
+            raise(device, PRIORITY_CHILD);
+        }
+        for device in &self.host_holds {
+            raise(device, PRIORITY_HOLD);
         }
         out
     }
@@ -1149,6 +1269,10 @@ pub struct PenLinks {
     /// Serializes link lifecycle transitions (`sync`, `reconcile_links`, `evict_idle_links`,
     /// `forget`, `trust`, `stop`) so `has_link` checks, `wanted_tx` updates, detaches, and
     /// `attach_link` calls never race across concurrent UI / phone / snapshot tasks.
+    /// Wakes the reaper when a status starts or stops showing running or waiting threads (fleet scale F1).
+    work_wake: Arc<tokio::sync::Notify>,
+    /// The working machines (device ids) the last reconcile linked for; a change re-runs reconcile.
+    last_working: Mutex<HashSet<String>>,
     reconcile_lock: Mutex<()>,
     /// Set once `stop()` begins so late callers never attach zombie links into shared `RemoteLinks`.
     stopped: AtomicBool,
@@ -1180,6 +1304,15 @@ struct Member {
     status_task: Option<tokio::task::JoinHandle<()>>,
     last_activity_at: std::time::Instant,
     last_activity_seq: u64,
+    /// When a status last showed running or waiting threads (fleet scale F1); working while within [WORK_GRACE].
+    last_busy_at: Option<std::time::Instant>,
+}
+
+impl Member {
+    fn working(&self) -> bool {
+        self.last_busy_at
+            .is_some_and(|at| at.elapsed() < WORK_GRACE)
+    }
 }
 
 impl PenLinks {
@@ -1273,6 +1406,8 @@ impl PenLinks {
             unlinked_probe_task: Mutex::new(None),
             pending_rechecks: Mutex::new(HashMap::new()),
             probe_wake: Arc::new(tokio::sync::Notify::new()),
+            work_wake: Arc::new(tokio::sync::Notify::new()),
+            last_working: Mutex::new(HashSet::new()),
             reconcile_lock: Mutex::new(()),
             stopped: AtomicBool::new(false),
         });
@@ -1281,7 +1416,7 @@ impl PenLinks {
                 .idle_evict_after
                 .clamp(Duration::from_millis(25), Duration::from_secs(30));
             let weak = Arc::downgrade(&this);
-            let task = handle.spawn(idle_reaper(weak, interval));
+            let task = handle.spawn(idle_reaper(weak, interval, Arc::clone(&this.work_wake)));
             *this.reaper_task.lock().unwrap_or_else(|p| p.into_inner()) = Some(task);
 
             let probe_weak = Arc::downgrade(&this);
@@ -1560,17 +1695,53 @@ impl PenLinks {
         self.wanted_tx.subscribe()
     }
 
-    /// Observe the current folded interest level for a device id (defaults to `Summary`).
+    /// Observe the current folded interest level for a device id (defaults to `Summary`; a working machine,
+    /// fleet scale F1, reads `Visible`).
     pub fn interest_level(&self, device_id: &str) -> MachineInterest {
         let folded = self
             .interests
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .folded();
-        folded
-            .get(device_id)
-            .cloned()
-            .unwrap_or(MachineInterest::Summary)
+        match folded.get(device_id) {
+            Some(level) => level.clone(),
+            None if self.device_working(device_id) => MachineInterest::Visible,
+            None => MachineInterest::Summary,
+        }
+    }
+
+    /// Whether a bound machine's last status showed running or waiting threads within [WORK_GRACE].
+    fn device_working(&self, device_id: &str) -> bool {
+        let Some(node_id) = self.bindings.node_of(device_id) else {
+            return false;
+        };
+        self.members
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&node_id)
+            .is_some_and(|m| self.member_working(m))
+    }
+
+    /// Whether work-driven links are on ([PenLinksConfig::max_work_links] > 0) and this member is working.
+    fn member_working(&self, m: &Member) -> bool {
+        self.config.max_work_links > 0 && m.working()
+    }
+
+    /// Re-run reconcile when the set of working machines changed since the last one (a status started or stopped
+    /// showing running or waiting threads, or a machine's [WORK_GRACE] ran out). Fleet scale F1.
+    pub fn reconcile_working(self: &Arc<Self>) {
+        let working: HashSet<String> = {
+            let held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+            held.iter()
+                .filter(|(_, m)| self.member_working(m))
+                .filter_map(|(node_id, _)| self.bindings.device_of(node_id))
+                .collect()
+        };
+        let changed = *self.last_working.lock().unwrap_or_else(|p| p.into_inner()) != working;
+        if changed {
+            self.reconcile_links();
+            self.notify_change();
+        }
     }
 
     /// Hold a machine's card link independently of any UI connection.
@@ -1601,9 +1772,58 @@ impl PenLinks {
         }
     }
 
+    /// Replace the machines that threads a person has open launched children on (the host computes
+    /// them from its dispatch ledger and live thread subscriptions), newest launch first. They are
+    /// wanted like a host hold, rank above idle holds for the `max_active_links` slots, and those
+    /// that still miss out (also ones a UI shows) get up to `max_child_links` extra links in launch
+    /// order, so a just-launched child's card shows while its parent is open. Repeats keep their first
+    /// (newest) place.
+    pub fn set_child_machines(self: &Arc<Self>, devices: Vec<String>) {
+        let mut seen = HashSet::new();
+        let devices: Vec<String> = devices
+            .into_iter()
+            .filter(|device| seen.insert(device.clone()))
+            .collect();
+        let changed = {
+            let mut interests = self.interests.lock().unwrap_or_else(|p| p.into_inner());
+            if interests.child_machines == devices {
+                false
+            } else {
+                interests.child_machines = devices;
+                true
+            }
+        };
+        if changed {
+            self.reconcile_links();
+            self.notify_change();
+        }
+    }
+
+    /// The machines last given to [Self::set_child_machines], newest launch first.
+    pub fn child_machines(&self) -> Vec<String> {
+        self.interests
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .child_machines
+            .clone()
+    }
+
     /// Resolve a Pen node to its persisted device binding, including offline peers.
     pub fn bound_device_for_node(&self, node_id: &str) -> Option<String> {
         self.bindings.device_of(node_id)
+    }
+
+    /// Whether this host's mesh has a binding for `device_id` (only a bound machine is ever linked).
+    pub fn is_bound_device(&self, device_id: &str) -> bool {
+        self.bindings.node_of(device_id).is_some()
+    }
+
+    /// The device ids this host's mesh is bound to, sorted, at most `limit`.
+    pub fn bound_devices(&self, limit: usize) -> Vec<String> {
+        let mut devices = self.bindings.devices();
+        devices.sort();
+        devices.truncate(limit);
+        devices
     }
 
     /// Follow the mesh's members: a new member gets its probe task, one that left loses its link and alert (its binding
@@ -1696,6 +1916,7 @@ impl PenLinks {
                                 status_task: None,
                                 last_activity_at: std::time::Instant::now(),
                                 last_activity_seq: seq,
+                                last_busy_at: None,
                             },
                         );
                     }
@@ -2323,10 +2544,10 @@ impl PenLinks {
                     evicted_conns.push(removed);
                 }
             }
-            if self.config.max_active_links > 0 {
-                while pool.conns.len() >= self.config.max_active_links
-                    && !pool.conns.contains_key(pen_node_id)
-                {
+            // As many pooled streams as card links can be open (launched-child links included).
+            let cap = self.config.total_links();
+            if cap > 0 {
+                while pool.conns.len() >= cap && !pool.conns.contains_key(pen_node_id) {
                     let victim = pool
                         .conns
                         .iter()
@@ -2640,6 +2861,13 @@ impl PenLinks {
                 m.reachability_seq = obs_seq;
                 m.last_hello = Some(hello);
                 m.last_seen_at = Some(now);
+                let was_working = m.working();
+                if status_busy(status) {
+                    m.last_busy_at = Some(std::time::Instant::now());
+                }
+                if m.working() != was_working && self.config.max_work_links > 0 {
+                    self.work_wake.notify_one();
+                }
                 m.last_status = Some(status.clone());
                 m.version_mismatch = false;
                 m.host_unreachable = false;
@@ -3084,11 +3312,14 @@ impl PenLinks {
         if self.stopped.load(Ordering::SeqCst) {
             return;
         }
-        let folded_by_device = self
-            .interests
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .folded();
+        let (mut folded_by_device, mut priorities, child_ranks) = {
+            let interests = self.interests.lock().unwrap_or_else(|p| p.into_inner());
+            (
+                interests.folded(),
+                interests.priorities(),
+                interests.child_ranks(),
+            )
+        };
         let mut wanted_by_node: BTreeMap<String, MachineInterest> = BTreeMap::new();
         let mut to_attach: Vec<(String, SnapshotMember, u64)> = Vec::new();
         let mut to_detach: Vec<String> = Vec::new();
@@ -3097,9 +3328,39 @@ impl PenLinks {
         {
             let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
 
+            // Working machines (a status with running or waiting threads within WORK_GRACE) are wanted like a host
+            // hold even when no UI or thread asks for them, ranked above idle holds (fleet scale F1).
+            let working: HashSet<String> = held
+                .iter()
+                .filter(|(_, m)| self.member_working(m))
+                .filter_map(|(node_id, _)| self.bindings.device_of(node_id))
+                .collect();
+            for device in &working {
+                folded_by_device
+                    .entry(device.clone())
+                    .or_insert(MachineInterest::Visible);
+                let priority = priorities.entry(device.clone()).or_insert(PRIORITY_WORK);
+                *priority = (*priority).max(PRIORITY_WORK);
+            }
+            *self.last_working.lock().unwrap_or_else(|p| p.into_inner()) = working.clone();
+
             // Collect all bound wanted candidates (`Focus` or `Visible`) and enforce `max_active_links`
-            // keeping `Focus` first, then most recently active peers (tie-break by `device_id`).
-            let mut candidates: Vec<(String, String, u8, std::time::Instant, u64)> = Vec::new();
+            // by priority (`Focus`, UI-visible, launched-child machines of open threads, host holds
+            // only); launched-child machines among themselves by launch order (newest first), all
+            // others by most recent activity (tie-break by `device_id`). Launched-child machines that
+            // miss those slots, whatever else wants them, take up to `max_child_links` extra ones in
+            // launch order. Working machines that still miss out take up to `max_work_links` extra ones, in the
+            // same order.
+            struct Candidate {
+                node_id: String,
+                device_id: String,
+                priority: u8,
+                child_rank: Option<usize>,
+                working: bool,
+                at: std::time::Instant,
+                seq: u64,
+            }
+            let mut candidates: Vec<Candidate> = Vec::new();
             for (node_id, m) in held.iter() {
                 let Some(device_id) = self.bindings.device_of(node_id) else {
                     continue;
@@ -3107,26 +3368,57 @@ impl PenLinks {
                 if let Some(level) = folded_by_device.get(&device_id)
                     && matches!(level, MachineInterest::Focus | MachineInterest::Visible)
                 {
-                    candidates.push((
-                        node_id.clone(),
+                    let priority = priorities
+                        .get(&device_id)
+                        .copied()
+                        .unwrap_or(interest_rank(level));
+                    candidates.push(Candidate {
+                        node_id: node_id.clone(),
+                        child_rank: child_ranks.get(&device_id).copied(),
+                        working: working.contains(&device_id),
                         device_id,
-                        interest_rank(level),
-                        m.last_activity_at,
-                        m.last_activity_seq,
-                    ));
+                        priority,
+                        at: m.last_activity_at,
+                        seq: m.last_activity_seq,
+                    });
                 }
             }
             candidates.sort_by(|a, b| {
-                b.2.cmp(&a.2)
-                    .then_with(|| b.3.cmp(&a.3))
-                    .then_with(|| b.4.cmp(&a.4))
-                    .then_with(|| a.1.cmp(&b.1))
+                b.priority
+                    .cmp(&a.priority)
+                    .then_with(|| {
+                        if a.priority == PRIORITY_CHILD {
+                            a.child_rank.cmp(&b.child_rank)
+                        } else {
+                            std::cmp::Ordering::Equal
+                        }
+                    })
+                    .then_with(|| b.at.cmp(&a.at))
+                    .then_with(|| b.seq.cmp(&a.seq))
+                    .then_with(|| a.device_id.cmp(&b.device_id))
             });
-            let admitted: HashSet<String> = candidates
-                .into_iter()
-                .take(self.config.max_active_links)
-                .map(|(node_id, _, _, _, _)| node_id)
-                .collect();
+            let base = self.config.max_active_links;
+            let mut admitted: HashSet<String> = HashSet::new();
+            let mut missed_children: Vec<(usize, String, bool)> = Vec::new();
+            let mut missed_work: Vec<String> = Vec::new();
+            for (index, candidate) in candidates.into_iter().enumerate() {
+                if index < base {
+                    admitted.insert(candidate.node_id);
+                } else if let Some(rank) = candidate.child_rank {
+                    missed_children.push((rank, candidate.node_id, candidate.working));
+                } else if candidate.working {
+                    missed_work.push(candidate.node_id);
+                }
+            }
+            missed_children.sort();
+            for (index, (_, node_id, working)) in missed_children.into_iter().enumerate() {
+                if index < self.config.max_child_links {
+                    admitted.insert(node_id);
+                } else if working {
+                    missed_work.push(node_id);
+                }
+            }
+            admitted.extend(missed_work.into_iter().take(self.config.max_work_links));
 
             for (node_id, m) in held.iter_mut() {
                 let Some(device_id) = self.bindings.device_of(node_id) else {
@@ -3241,7 +3533,7 @@ impl PenLinks {
                     let Some(device_id) = self.bindings.device_of(node_id) else {
                         continue;
                     };
-                    if wanted_devices.contains(&device_id) {
+                    if wanted_devices.contains(&device_id) || self.member_working(m) {
                         continue;
                     }
                     if m.last_activity_at.elapsed() < self.config.idle_evict_after {
@@ -3907,15 +4199,28 @@ impl Drop for PenLinks {
 
 /// Periodically reaps idle non-`Focus` links and pooled multiplexed streams (R5).
 /// Holds only a [Weak] reference so it never prevents [PenLinks] from dropping when a session ends.
-async fn idle_reaper(links: Weak<PenLinks>, interval: Duration) {
+///
+/// It also re-checks which machines are working (fleet scale F1): at once when a status starts or stops showing
+/// running or waiting threads (`work_wake`), and on every tick for machines whose [WORK_GRACE] ran out.
+async fn idle_reaper(
+    links: Weak<PenLinks>,
+    interval: Duration,
+    work_wake: Arc<tokio::sync::Notify>,
+) {
     let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        tick.tick().await;
+        let ticked = tokio::select! {
+            _ = tick.tick() => true,
+            _ = work_wake.notified() => false,
+        };
         let Some(links) = links.upgrade() else {
             return;
         };
-        let _ = links.evict_idle_links();
+        links.reconcile_working();
+        if ticked {
+            let _ = links.evict_idle_links();
+        }
     }
 }
 
