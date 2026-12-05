@@ -623,6 +623,8 @@
   "2799d07a911c9711": "Caixa de decisões",
   "cd5452cc9e13c818": "Agrupamento de projetos",
   "adc89efee1b73a95": "Comportamento das threads",
+  "5d4a5fb9d6fd8672": "O modo Plan não está disponível para este mecanismo em {Machine}. Mude para Build e envie de novo.",
+  "39588341bc2d7a99": "Build e Plan ficam disponíveis nas configurações da thread quando o mecanismo selecionado é compatível com o modo Plan.",
   "55534387a88d7a44": "Mensagens seguintes",
   "b9b1dccabd2ed00d": "Threads arquivadas",
   "0ad20b140afe67ce": "Sobre o GOAT 2",

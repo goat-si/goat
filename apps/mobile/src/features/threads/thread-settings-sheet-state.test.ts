@@ -27,8 +27,16 @@ vi.hoisted(() =>
   }),
 );
 
+const planSwitch = vi.hoisted(() => ({ on: false }));
+vi.mock("@goat/client-runtime/goat2/plan-mode-switch", () => ({
+  get GOAT2_PLAN_MODE_ENABLED() {
+    return planSwitch.on;
+  },
+}));
+
 const route = vi.hoisted(() => ({
-  session: null as { readonly ownerId: string } | null,
+  session: null as { readonly ownerId: string; readonly onUpdateInteractionMode?: unknown } | null,
+  menuMode: undefined as unknown,
   focus: () => {},
   screens: [] as string[],
 }));
@@ -162,7 +170,10 @@ vi.mock("../agent-awareness/remoteRegistration", () => ({
   armAgentAwarenessLiveActivityForLocalWork: () => {},
 }));
 vi.mock("./use-composer-command-menu", () => ({
-  useComposerCommandMenu: () => ({ trigger: null, items: [], skills: [], selection: null }),
+  useComposerCommandMenu: (options: { onUpdateInteractionMode?: unknown }) => {
+    route.menuMode = options.onUpdateInteractionMode;
+    return { trigger: null, items: [], skills: [], selection: null };
+  },
 }));
 vi.mock("./useForkThread", () => ({
   useComposerFork: () => ({ offersFork: false, startFork: () => {} }),
@@ -269,6 +280,7 @@ afterEach(() => {
 
 describe("thread settings sheet state", () => {
   it("clears the composer's settings session on return and can present it again", async () => {
+    planSwitch.on = true;
     route.session = null;
     route.screens = [];
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -288,7 +300,10 @@ describe("thread settings sheet state", () => {
       placeholder: "Message",
       environmentLabel: null,
       projectCwd: null,
-      serverConfig: null,
+      serverConfig: {
+        providers: [{ instanceId: "codex", driver: "codex", showInteractionModeToggle: true, models: [] }],
+        environment: { capabilities: { pullRequests: false } },
+      } as unknown as ThreadComposerProps["serverConfig"],
       connectionState: "offline",
       canOperateThread: true,
       canSwitchProvider: true,
@@ -311,6 +326,7 @@ describe("thread settings sheet state", () => {
       onShowUsageLimits: noop,
       onUpdateModelSelection: noop,
       onUpdateRuntimeMode: noop,
+      onUpdateInteractionMode: noop,
     };
     const container = document.createElement("div");
     const root = createRoot(container);
@@ -321,12 +337,28 @@ describe("thread settings sheet state", () => {
       await act(async () => button.click());
       expect(route.screens).toEqual(["ThreadSettingsSheet"]);
       expect(route.session).toMatchObject({ ownerId: "settings-environment:settings-thread" });
+      expect((route.session as { onUpdateInteractionMode?: unknown } | null)?.onUpdateInteractionMode).toBe(noop);
+      expect(route.menuMode).toBe(noop);
       await act(async () => route.focus());
       expect(route.session).toBeNull();
       await act(async () => button.click());
       expect(route.screens).toEqual(["ThreadSettingsSheet", "ThreadSettingsSheet"]);
       expect(route.session).toMatchObject({ ownerId: "settings-environment:settings-thread" });
+      await act(async () => root.render(createElement(ThreadComposer, {
+        ...props,
+        selectedThread: {
+          ...props.selectedThread,
+          source: { ...props.selectedThread.source, remoteMachine: { nodeId: "peer", name: "Studio Mac" } },
+        },
+      })));
+      expect.soft((route.session as { onUpdateInteractionMode?: unknown } | null)?.onUpdateInteractionMode).toBeUndefined();
+      expect.soft(route.menuMode).toBeUndefined();
+      // Plan mode off (owner 2026-12-05): the composer offers no /plan or /default, even for a provider with Plan.
+      planSwitch.on = false;
+      await act(async () => root.render(createElement(ThreadComposer, props)));
+      expect(route.menuMode).toBeUndefined();
     } finally {
+      planSwitch.on = false;
       await act(async () => root.unmount());
       route.session = null;
     }

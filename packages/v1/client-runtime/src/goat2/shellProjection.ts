@@ -11,6 +11,7 @@ import * as Schema from "effect/Schema";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { encodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
+import { GOAT2_PLAN_MODE_ENABLED } from "./planModeSwitch.ts";
 
 const date = (value: string | null | undefined) => value == null ? null : DateTime.makeUnsafe(value);
 const decodeThreadLauncher = Schema.decodeUnknownOption(OrchestrationV2ThreadLauncher);
@@ -62,7 +63,7 @@ export function deriveThreadAttribution(input: {
 }
 
 // M-B map B/G: these values are display stand-ins, not authoritative history.
-export const STAND_IN_FIELDS = ["createdAt", "latestUserMessageAt", "itemCount", "visibleItemCount", "latestVisibleMessage", "interactionMode", "lineage.rootThreadId", "createdBy", "creationSource", "workspaceRoot", "lastVisitedAt", "markedUnreadCompletionAt"] as const;
+export const STAND_IN_FIELDS = ["createdAt", "latestUserMessageAt", "itemCount", "visibleItemCount", "latestVisibleMessage", "lineage.rootThreadId", "createdBy", "creationSource", "workspaceRoot", "lastVisitedAt", "markedUnreadCompletionAt"] as const;
 const folderPrefix = "goat2-folder:";
 export const isGoat2FolderProjectId = (id: string): boolean => id.startsWith(folderPrefix);
 const folderId = (card: ThreadCard) => folderPrefix + (card.engine.cwd || "");
@@ -349,7 +350,8 @@ function shell(
     id: card.id, projectId: card.projectId ?? folderId(card), title: card.title,
     providerInstanceId: card.engine.providerInstanceId,
     modelSelection: { ...card.engine.modelSelection, options: card.engine.modelSelection.options ?? undefined },
-    runtimeMode: card.engine.runtimeMode, interactionMode: "default",
+    runtimeMode: card.engine.runtimeMode,
+    interactionMode: GOAT2_PLAN_MODE_ENABLED && (card.interactionMode ?? card.engine.interactionMode) === "plan" ? "plan" : "default",
     branch: card.workspace?.branch ?? null, worktreePath: card.workspace?.worktreePath ?? null,
     ...(card.effectiveCwd?.trim() ? { effectiveCwd: card.effectiveCwd.trim() } : {}),
     ...(card.workspace?.mode ? { workspaceMode: card.workspace.mode } : {}),

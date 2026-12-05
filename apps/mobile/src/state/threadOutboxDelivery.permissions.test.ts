@@ -42,10 +42,16 @@ const state = vi.hoisted(() => ({
   config: {
     shellThreadFamilies: false,
     providers: [{ instanceId: "codex", driver: "codex", models: [] }],
-    environment: { capabilities: {} },
+    environment: { label: "Studio", capabilities: {} },
   },
 }));
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
+const planSwitch = vi.hoisted(() => ({ on: false }));
+vi.mock("@goat/client-runtime/goat2/plan-mode-switch", () => ({
+  get GOAT2_PLAN_MODE_ENABLED() {
+    return planSwitch.on;
+  },
+}));
 vi.mock("@goat/client-runtime/state/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@goat/client-runtime/state/runtime")>()),
   runAtomCommand: (_registry: unknown, command: (input: unknown) => unknown, input: unknown) =>
@@ -240,6 +246,8 @@ function startDelivery(): void {
 }
 
 beforeEach(() => {
+  planSwitch.on = false;
+  state.config.providers = [{ instanceId: "codex", driver: "codex", models: [] }];
   setOperateGrant("primary", true);
   setOperateGrant("secondary", false);
   state.draftText = "Keep this draft separate";
@@ -638,6 +646,56 @@ describe("compaction before a queued send", () => {
 });
 
 describe("a mode change the server refuses while a turn runs", () => {
+  it("marks unsupported interaction mode refusals for a helpful message", async () => {
+    planSwitch.on = true;
+    setOperateGrant("secondary", true);
+    state.config.providers[0] = { ...state.config.providers[0]!, showInteractionModeToggle: true } as typeof state.config.providers[0];
+    const queued = message({ interactionMode: "plan" });
+    await state.manager.enqueue(queued);
+    state.interaction.mockResolvedValueOnce(AsyncResult.failure(Cause.fail(new Error('Command "thread.interaction-mode.set" is not supported by this host'))));
+    await runDrain();
+    expect(appAtomRegistry.get(queuedMessageWaitReasonsAtom)[queued.messageId]).toEqual({ type: "plan-unavailable", machine: "Studio" });
+    expect(remaining()).toEqual([queued]);
+  });
+
+  it("marks host permission_denied/not_allowed mode refusals for a helpful message", async () => {
+    planSwitch.on = true;
+    setOperateGrant("secondary", true);
+    state.config.providers[0] = { ...state.config.providers[0]!, showInteractionModeToggle: true } as typeof state.config.providers[0];
+    const queued = message({ interactionMode: "plan" });
+    await state.manager.enqueue(queued);
+    const refusal = Object.assign(new Error("this engine does not support Plan mode"), { cause: { code: "permission_denied", reason: "not_allowed" } });
+    state.interaction.mockResolvedValueOnce(AsyncResult.failure(Cause.fail(refusal)));
+    await runDrain();
+    expect(appAtomRegistry.get(queuedMessageWaitReasonsAtom)[queued.messageId]).toEqual({ type: "plan-unavailable", machine: "Studio" });
+    expect(remaining()).toEqual([queued]);
+  });
+
+  it("keeps the host's own reason for an unrelated not_allowed refusal, such as an archived bot", async () => {
+    planSwitch.on = true;
+    setOperateGrant("secondary", true);
+    state.config.providers[0] = { ...state.config.providers[0]!, showInteractionModeToggle: true } as typeof state.config.providers[0];
+    const queued = message({ interactionMode: "plan" });
+    await state.manager.enqueue(queued);
+    const archived = "this bot is archived; restore it before changing its settings";
+    const refusal = Object.assign(new Error(archived), { cause: { code: "permission_denied", reason: "not_allowed" } });
+    state.interaction.mockResolvedValueOnce(AsyncResult.failure(Cause.fail(refusal)));
+    await runDrain();
+    expect(appAtomRegistry.get(queuedMessageWaitReasonsAtom)[queued.messageId]).toBe(archived);
+    expect(remaining()).toEqual([queued]);
+  });
+  it("keeps the host's reason for an unrelated refusal the adapter marks unsupported (review P2)", async () => {
+    planSwitch.on = true;
+    setOperateGrant("secondary", true);
+    state.config.providers[0] = { ...state.config.providers[0]!, showInteractionModeToggle: true } as typeof state.config.providers[0];
+    const queued = message({ interactionMode: "plan" });
+    await state.manager.enqueue(queued);
+    const archived = "This bot is archived. Restore it before changing its settings.";
+    const refusal = Object.assign(new Error(archived), { detail: "unsupported", cause: { code: "permission_denied", reason: "not_allowed" } });
+    state.interaction.mockResolvedValueOnce(AsyncResult.failure(Cause.fail(refusal)));
+    await runDrain();
+    expect(appAtomRegistry.get(queuedMessageWaitReasonsAtom)[queued.messageId]).toBe(archived);
+  });
   it("regression goat#3558: the row shows the server's reason while refused and loses it when the message goes out", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     using _realTimers = { [Symbol.dispose]: () => vi.useRealTimers() };
@@ -997,4 +1055,24 @@ it("reconnect resets the upload attempt limit", async () => {
   await vi.advanceTimersByTimeAsync(120_000);
   expect(state.prepare).toHaveBeenCalledTimes(10);
   expect(remaining()).toEqual([queued]);
+});
+
+
+it("does not force Build on a Plan thread when the provider omits the mode toggle", async () => {
+  setOperateGrant("secondary", true);
+  appAtomRegistry.set(state.threadShells, [{ ...state.thread, interactionMode: "plan" }]);
+  await state.manager.enqueue(message({ interactionMode: "default" }));
+  await runDrain();
+  expect(state.start).toHaveBeenCalledOnce();
+  expect(state.interaction).not.toHaveBeenCalled();
+});
+
+it("sends a queued Plan message as default, with no mode change, while Plan mode is off", async () => {
+  setOperateGrant("secondary", true);
+  state.config.providers[0] = { ...state.config.providers[0]!, showInteractionModeToggle: true } as typeof state.config.providers[0];
+  await state.manager.enqueue(message({ interactionMode: "plan" }));
+  await runDrain();
+  expect(state.interaction).not.toHaveBeenCalled();
+  expect(state.start).toHaveBeenCalledOnce();
+  expect(state.start).not.toHaveBeenCalledWith(expect.objectContaining({ input: expect.objectContaining({ interactionMode: "plan" }) }));
 });

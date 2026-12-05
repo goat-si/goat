@@ -7,6 +7,7 @@ import {
   presentCloudRun,
 } from "@goat/client-runtime/state/cloud-task";
 import { useComposerAttachmentActions } from "./use-composer-attachment-actions";
+import { commandFailureText } from "../lib/commandFailureText";
 import { usePersistThreadModel } from "./use-persist-thread-model";
 import * as Dialog from "../components/ui/Dialog";
 import { AuthOrchestrationOperateScope } from "@goat/contracts";
@@ -63,7 +64,11 @@ import {
   describeUnavailableModelSelection,
   isModelSelectionUnavailable,
 } from "../lib/modelOptions";
-import { resolveProviderInteractionMode } from "./legacy-plan-mode";
+import {
+  providerOffersPlan,
+  resolveProviderInteractionMode,
+  resolveSendInteractionMode,
+} from "./legacy-plan-mode";
 import {
   createPastedTextComposerAttachment,
   pasteComposerClipboard,
@@ -173,6 +178,11 @@ export function useThreadComposerState() {
   const [feedbackSubmissionsByThreadKey, setFeedbackSubmissionsByThreadKey] = useState<
     Record<string, ReadonlyArray<CodexFeedbackSubmission>>
   >({});
+  const saveInteractionMode = useAtomCommand(threadEnvironment.setInteractionMode, {
+    label: "set thread interaction mode",
+    reportFailure: false,
+  });
+  const changingInteractionMode = useRef(false);
   const uploadThreadFeedback = useAtomCommand(threadEnvironment.uploadFeedback, {
     reportFailure: false,
   });
@@ -321,10 +331,9 @@ export function useThreadComposerState() {
     serverConfig?.providers ?? [],
   );
   const interactionMode = selectedThread
-    ? resolveProviderInteractionMode(
-        selectedProvider,
-        selectedDraft.interactionMode ?? selectedThread.interactionMode,
-      )
+    ? selectedThreadCreation !== null
+      ? resolveProviderInteractionMode(selectedProvider, selectedDraft.interactionMode ?? selectedThread.interactionMode)
+      : resolveSendInteractionMode(selectedProvider, undefined, selectedThread.interactionMode)
     : null;
   const canSwitchThreadProvider = threadAllowsProviderSwitch({
     thread: selectedThreadShell,
@@ -767,10 +776,7 @@ export function useThreadComposerState() {
       context: draft.context,
       modelSelection,
       runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
-      interactionMode: resolveProviderInteractionMode(
-        provider,
-        draft.interactionMode ?? thread.interactionMode,
-      ),
+      // Existing thread modes live on the host; no queued override is needed.
       ...(compactBeforeSend
         ? { compactBeforeSend, dispatchMode: "queue" as const }
         : followUpDispatchMode === null
@@ -916,14 +922,8 @@ export function useThreadComposerState() {
 
   const onUpdateModelSelection = (value: ModelSelection) => {
     if (!selectedThreadKey) return;
-    const provider = selectedEnvironmentRuntime?.serverConfig?.providers.find(
-      (candidate) => candidate.instanceId === value.instanceId,
-    );
     updateComposerDraftSettings(selectedThreadKey, {
       modelSelection: value,
-      ...(provider?.showInteractionModeToggle === false
-        ? { interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE }
-        : {}),
     });
     if (selectedThreadCreation === null) {
       persistThreadModel(selectedThreadShell, value, { allowProviderSwitch: canSwitchThreadProvider });
@@ -946,8 +946,33 @@ export function useThreadComposerState() {
     const provider = selectedEnvironmentRuntime?.serverConfig?.providers.find(
       (candidate) => candidate.instanceId === modelSelection?.instanceId,
     );
-    updateComposerDraftSettings(selectedThreadKey, {
-      interactionMode: resolveProviderInteractionMode(provider, value),
+    if (!providerOffersPlan(provider)) return;
+    const mode = resolveProviderInteractionMode(provider, value);
+    if (selectedThreadCreation !== null || !selectedThreadShell) {
+      updateComposerDraftSettings(selectedThreadKey, { interactionMode: mode });
+      return;
+    }
+    if (!readEnvironmentScope(selectedThreadShell.environmentId, AuthOrchestrationOperateScope)) {
+      updateComposerDraftSettings(selectedThreadKey, { interactionMode: mode });
+      Dialog.alert("Mode not changed", "This connection does not have permission to change the mode.");
+      return;
+    }
+    if (changingInteractionMode.current) return;
+    changingInteractionMode.current = true;
+    const key = selectedThreadKey;
+    void saveInteractionMode({
+      environmentId: selectedThreadShell.environmentId,
+      input: { threadId: selectedThreadShell.id, interactionMode: mode, createdAt: new Date().toISOString() },
+    }).then((result) => {
+      changingInteractionMode.current = false;
+      updateComposerDraftSettings(key, { interactionMode: undefined });
+      if (result._tag === "Failure") {
+        Dialog.alert("Mode not changed", commandFailureText(result));
+      }
+    }, () => {
+      changingInteractionMode.current = false;
+      updateComposerDraftSettings(key, { interactionMode: undefined });
+      Dialog.alert("Mode not changed", "The change was not saved. Try again.");
     });
   };
 

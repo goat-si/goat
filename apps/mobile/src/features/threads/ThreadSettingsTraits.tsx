@@ -16,6 +16,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { Menu } from "../../components/ui/Menu";
 import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
 import { cn } from "../../lib/cn";
+import { PLAN_MODE_ENABLED, providerOffersPlan } from "../../state/legacy-plan-mode";
 import { environmentServerConfigsAtom } from "../../state/server";
 import { ChatGptSharingStatus } from "./ChatGptSharingStatus";
 import { ReasoningStepSlider } from "./ReasoningStepSlider";
@@ -145,7 +146,14 @@ export function ThreadSettingsTraits(props: { readonly onOpenModelPicker: () => 
   const runtimeLabel =
     session.runtimeModeChoices.find((choice) => choice.mode === session.runtimeMode)?.label ??
     session.runtimeMode;
-  const optionCount = otherSelects.length + booleans.length + 1;
+  // Build/Plan only while the Plan switch is on and the host says this provider enforces Plan; a Plan thread on a
+  // provider that lost it (or a thread this phone cannot switch) shows its mode read-only.
+  const showInteractionMode =
+    providerOffersPlan(selectedProvider) && session.onUpdateInteractionMode !== undefined;
+  const showMirroredPlan =
+    PLAN_MODE_ENABLED && !showInteractionMode && session.interactionMode === "plan";
+  const optionCount =
+    otherSelects.length + booleans.length + 1 + (showInteractionMode || showMirroredPlan ? 1 : 0);
 
   return (
     <View className="gap-3 px-4 pb-1 pt-4">
@@ -237,6 +245,23 @@ export function ThreadSettingsTraits(props: { readonly onOpenModelPicker: () => 
             />
           ) : null,
         )}
+        {showInteractionMode ? (
+          <OptionRow
+            isLast={false}
+            label="Mode"
+            value={session.interactionMode === "plan" ? "Plan" : "Build"}
+            choices={[{ id: "default", label: "Build" }, { id: "plan", label: "Plan" }]}
+            selectedId={session.interactionMode ?? "default"}
+            onSelect={(id) => {
+              if (id === "default" || id === "plan") session.onUpdateInteractionMode?.(id);
+            }}
+          />
+        ) : showMirroredPlan ? (
+          <View className="min-h-11 flex-row items-center justify-between border-b border-border-subtle bg-grouped-card px-4 py-2">
+            <Text className="text-sm font-goat-medium text-foreground">Mode</Text>
+            <Text className="text-sm text-foreground-muted">Plan</Text>
+          </View>
+        ) : null}
         <OptionRow
           isLast
           label="Runtime"

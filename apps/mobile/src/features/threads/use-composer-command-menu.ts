@@ -26,7 +26,7 @@ const EMPTY_THREAD_SHELLS: ReadonlyArray<EnvironmentThreadShell> = [];
 import { COMPOSER_CONTEXT_MAX_RECORDS } from "@goat/contracts";
 import { formatComposerContextReference } from "@goat/shared/composerContextReferences";
 import { pullRequestComposerContext, threadComposerContext } from "../../lib/composerContext";
-import { PLAN_MODE_ENABLED } from "../../state/legacy-plan-mode";
+import { PLAN_MODE_ENABLED, providerOffersPlan } from "../../state/legacy-plan-mode";
 import { useThreadContextHosts } from "../../lib/useThreadContextHosts";
 import { uuidv4 } from "../../lib/uuid";
 import {
@@ -139,9 +139,7 @@ export function buildComposerSlashCommandItems(input: {
 }): ComposerCommandItem[] {
   const query = input.query.replace(/^\/+/, "").toLowerCase();
   const allowInteractionMode =
-    PLAN_MODE_ENABLED &&
-    input.allowInteractionMode &&
-    input.selectedProviderStatus?.showInteractionModeToggle !== false;
+    input.allowInteractionMode && providerOffersPlan(input.selectedProviderStatus);
   const builtInCandidates: Array<{
     readonly item: ComposerCommandItem;
     readonly name: string;
@@ -1027,8 +1025,7 @@ export function useComposerCommandMenu({
       trigger,
       item,
       allowInteractionMode:
-        onUpdateInteractionMode !== undefined &&
-        selectedProviderStatus?.showInteractionModeToggle !== false,
+        onUpdateInteractionMode !== undefined && providerOffersPlan(selectedProviderStatus),
     });
     setSelection({ start: result.cursor, end: result.cursor });
     onChangeDraftMessage(result.text);

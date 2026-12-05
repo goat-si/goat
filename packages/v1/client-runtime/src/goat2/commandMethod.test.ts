@@ -21,8 +21,8 @@ import {
   type OrchestrationV2ThreadLaunchInput,
 } from "@goat/contracts";
 import { appCapabilityContextRecord } from "@goat/shared/turnCapabilities";
-import type { TurnItem } from "@goat2/contracts-rs";
-import { Effect, Fiber } from "effect";
+import type { ProviderCapabilities, ServerProviderEntry, TurnItem } from "@goat2/contracts-rs";
+import { Effect, Fiber, Stream } from "effect";
 import { isTransportConnectionErrorMessage } from "../errors/transport.ts";
 import { isRpcClientError } from "../rpc/client.ts";
 import {
@@ -32,6 +32,7 @@ import {
   isGoat2SendOutcomeUnknown,
   launchGoat2Thread,
 } from "./commandMethod.ts";
+import { subscribeGoat2ProviderUpdates } from "./providersConfig.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 import { recordGoat2ThreadCardMeta, recordGoat2ThreadSeq } from "./threadRegistry.ts";
 import { Goat2ResultUnknownError, makeGoat2Wire } from "./wire.ts";
@@ -1016,7 +1017,14 @@ describe("GOAT 2 command methods", () => {
   });
 
   it("forwards interactionMode on start_thread and thread.interaction-mode.set on change_thread", async () => {
+    // Plan is sent only for a provider whose host entry advertises ServerProviderEntry.planMode.supported.
+    const planProvider: ServerProviderEntry = {
+      instanceId: "codex", driver: "codex", enabled: true, planMode: { supported: true },
+      capabilities: {} as ProviderCapabilities,
+      probe: { installed: true, version: "1", status: "ready", auth: { status: "authenticated" }, models: [], checkedAt: "2026-12-01T12:00:00Z" },
+    };
     const startHost = makeHostDouble({
+      subscriptions: { subscribe_providers: [{ type: "providers", providers: [planProvider] }] },
       command: (frame) => ({
         type: "command_result",
         ok: true,
@@ -1026,6 +1034,8 @@ describe("GOAT 2 command methods", () => {
     const result = await run(
       scoped((host, wire) =>
         Effect.gen(function* () {
+          yield* Stream.runHead(subscribeGoat2ProviderUpdates(wire));
+          recordGoat2ThreadCardMeta(wire, { threadId: "t-1", appliedSeq: 1, cwd: "/repo", projectId: null, providerInstanceId: "codex" });
           yield* launchGoat2Thread(wire, {
             commandId: cid("c-launch-plan"),
             projectId: ProjectId.make("proj-1"),
@@ -1055,7 +1065,7 @@ describe("GOAT 2 command methods", () => {
             threadId: tid("t-1"),
             interactionMode: "plan",
           });
-          return { sent: host.sent };
+          return { sent: host.sent.filter((frame) => "clientRequestId" in frame) };
         }),
         startHost,
       ),

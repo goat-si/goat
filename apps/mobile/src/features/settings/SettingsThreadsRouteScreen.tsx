@@ -55,7 +55,7 @@ export function SettingsThreadsRouteScreen() {
           <AutoSettleSettingsRows />
           <BetaSettingsSection />
           <ToolCallVisibilitySection />
-          {PLAN_MODE_ENABLED ? <LegacySettingsSection /> : null}
+          {PLAN_MODE_ENABLED ? <InteractionModeSettingsSection /> : null}
         </ScrollView>
       </SettingsScreen>
     </>
@@ -277,27 +277,12 @@ function BetaSettingsSection() {
   );
 }
 
-function LegacySettingsSection() {
-  const savePreferences = useAtomSet(updateMobilePreferencesAtom);
-  const preferences = useAtomValue(mobilePreferencesAtom);
-  const planModeEnabled =
-    AsyncResult.isSuccess(preferences) && preferences.value.planModeEnabled === true;
-
+function InteractionModeSettingsSection() {
+  const gt = useGT();
   return (
-    <View className="gap-3">
-      <SettingsSection title="Legacy">
-        <SettingsSwitchRow
-          icon="hammer"
-          label="Plan Mode"
-          value={planModeEnabled}
-          onValueChange={(value) => savePreferences({ planModeEnabled: value })}
-        />
-      </SettingsSection>
-      <Text className="px-2 text-sm text-foreground-muted">
-        Opt into retired interfaces kept for compatibility. Plan Mode restores the Build/Plan
-        control; otherwise every task runs in Build mode.
-      </Text>
-    </View>
+    <Text className="px-2 text-sm text-foreground-muted">
+      {gt("Build and Plan are available in thread settings when the selected engine supports Plan mode.")}
+    </Text>
   );
 }
 

@@ -4,7 +4,6 @@ import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@goat/contracts";
 import type { ModelOption } from "../../lib/modelOptions";
-import { PLAN_MODE_ENABLED } from "../../state/legacy-plan-mode";
 import { buildComposerModelItems } from "./composerModelMentions";
 
 vi.hoisted(() =>
@@ -19,6 +18,12 @@ vi.hoisted(() =>
 );
 
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
+const planSwitch = vi.hoisted(() => ({ on: false }));
+vi.mock("@goat/client-runtime/goat2/plan-mode-switch", () => ({
+  get GOAT2_PLAN_MODE_ENABLED() {
+    return planSwitch.on;
+  },
+}));
 vi.mock("expo", () => ({ requireNativeModule: vi.fn(), requireOptionalNativeModule: vi.fn() }));
 vi.mock("expo-crypto", () => ({
   EncryptionKey: class {
@@ -238,7 +243,17 @@ describe("mobile slash commands", () => {
     ).toEqual({ text: "/plan ", cursor: 6, interactionMode: null });
   });
 
-  it.skipIf(!PLAN_MODE_ENABLED)("still applies the GOAT plan command for supported providers", () => {
+  it("applies the GOAT plan command, with Plan mode on, only for providers the host says support Plan", () => {
+    planSwitch.on = true;
+    using _off = { [Symbol.dispose]: () => void (planSwitch.on = false) };
+    const unsupported = buildComposerSlashCommandItems({
+      query: "plan",
+      atMessageStart: true,
+      hasThread: true,
+      allowInteractionMode: true,
+      selectedProviderStatus: { driver: ProviderDriverKind.make("codex"), slashCommands: [] },
+    });
+    expect(unsupported.map((item) => item.id)).not.toContain("cmd:plan");
     const items = buildComposerSlashCommandItems({
       query: "plan",
       atMessageStart: true,
@@ -247,10 +262,11 @@ describe("mobile slash commands", () => {
       selectedProviderStatus: {
         driver: ProviderDriverKind.make("codex"),
         slashCommands: [],
+        showInteractionModeToggle: true,
       },
     });
     const item = items[0];
-    if (!item) throw new Error("Expected the T3 plan command");
+    if (!item) throw new Error("Expected the GOAT plan command");
     expect(
       resolveComposerCommandSelection({
         draftMessage: "/plan",

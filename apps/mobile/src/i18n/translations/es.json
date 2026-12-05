@@ -623,6 +623,8 @@
   "2799d07a911c9711": "Bandeja de decisiones",
   "cd5452cc9e13c818": "Agrupación de proyectos",
   "adc89efee1b73a95": "Comportamiento de hilos",
+  "5d4a5fb9d6fd8672": "El modo Plan no está disponible para este motor en {Machine}. Cambia a Build y vuelve a enviar.",
+  "39588341bc2d7a99": "Build y Plan están disponibles en los ajustes del hilo cuando el motor seleccionado admite el modo Plan.",
   "55534387a88d7a44": "Seguimientos",
   "b9b1dccabd2ed00d": "Hilos archivados",
   "0ad20b140afe67ce": "Acerca de GOAT 2",

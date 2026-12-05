@@ -4,7 +4,7 @@ import { COMPOSER_ATTACHMENT_ENTERING } from "./composerVisualConstants";
 export { COMPOSER_COLLAPSED_CHROME } from "./composerVisualConstants";
 import { composerAttachmentUploadKey } from "../../lib/composerAttachmentUploadQueue";
 import { setActiveComposerDraftText } from "../../state/queued-run-edit";
-import { PLAN_MODE_ENABLED } from "../../state/legacy-plan-mode";
+import { providerOffersPlan } from "../../state/legacy-plan-mode";
 import { useSidebarWorkspaceTabs } from "../workspace/useSystemWorkspaceTabBar";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
@@ -294,6 +294,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       }),
     );
   };
+  const onUpdateInteractionMode = isRemoteMachineThread(props.selectedThread)
+    ? undefined
+    : props.onUpdateInteractionMode;
   const composerMenu = useComposerCommandMenu({
     draftMessage: draftMessage,
     ownerKey: composerDraftKey,
@@ -318,9 +321,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     onOpenModelPicker: openSettings,
     onShowStatus: openStatusSheet,
     onUpdateInteractionMode:
-      !PLAN_MODE_ENABLED || selectedProviderStatus?.showInteractionModeToggle === false
-        ? undefined
-        : props.onUpdateInteractionMode,
+      providerOffersPlan(selectedProviderStatus) ? onUpdateInteractionMode : undefined,
     offersUsageLimits: usageLimitsOffered,
     ...modelMentions,
     onUsageLimits:
@@ -545,6 +546,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     },
     runtimeMode: currentRuntimeMode,
     onUpdateRuntimeMode: props.onUpdateRuntimeMode,
+    interactionMode: props.selectedThread.interactionMode,
+    onUpdateInteractionMode,
   } satisfies ExistingThreadSettingsRouteSession;
   function openSettings() {
     settingsRoutePresentation.present(settingsRouteSession);

@@ -82,6 +82,7 @@ const reactTests = [
   "src/widgets/useSubscriptionUsage.test.tsx",
   "src/features/threads/use-visible-second-clock.test.tsx",
   "src/features/threads/thread-settings-session.test.tsx",
+  "src/features/threads/ThreadSettingsTraits.plan.test.tsx",
   "src/features/threads/ThreadComputerUseHistory.test.tsx",
   "src/features/threads/threadComputerUseEntry.test.tsx",
   "src/features/threads/useThreadListV2.test.tsx",

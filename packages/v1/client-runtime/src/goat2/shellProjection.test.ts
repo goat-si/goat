@@ -1,4 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 import * as DateTime from "effect/DateTime";
 import { EnvironmentId, OrchestrationV2ShellSnapshot, OrchestrationV2ShellStreamItem } from "@goat/contracts";
@@ -8,7 +9,12 @@ import { presentThreadShell } from "../state/models.ts";
 import { threadWokeAt } from "../state/threadSettled.ts";
 import { applyCardChanged, applyCardRemoved, isGoat2FolderProjectId, projectShellSnapshot, STAND_IN_FIELDS } from "./shellProjection.ts";
 
-const at = "2026-11-01T00:00:00Z";
+const planSwitch = vi.hoisted(() => ({ on: false }));
+vi.mock("./planModeSwitch.ts", () => ({
+  get GOAT2_PLAN_MODE_ENABLED() {
+    return planSwitch.on;
+  },
+}));const at = "2026-11-01T00:00:00Z";
 const later = "2026-11-02T00:00:00Z";
 const card = (id: string, changes: Partial<ThreadCard> = {}): ThreadCard => ({
   id, kind: "human", title: id, projectId: null, botId: null, parent: null,
@@ -212,5 +218,25 @@ describe("GOAT 2 shell projection", () => {
     expect(wokeOf("expired-unread")).toBe(wokeAt);
     expect(wokeOf("manual-unsnooze")).toBeNull();
     expect(wokeOf("manual-unsnooze-unread")).toBeNull();
+  });
+});
+
+// Plan mode switch (owner 2026-12-05): off, a thread saved in Plan shows as default, as goat2-host serves and runs it.
+describe("Plan mode switch", () => {
+  it("projects a card saved in Plan as default while Plan is off", () => {
+    planSwitch.on = false;
+    const result = projectShellSnapshot([card("plan", { interactionMode: "plan" }), card("old")], [], "host");
+    expect(result.threads.map((thread) => thread.interactionMode)).toEqual(["default", "default"]);
+  });
+  it("shows the served Plan mode and defaults old cards while Plan is on", () => {
+    planSwitch.on = true;
+    try {
+      const result = projectShellSnapshot([card("plan", { interactionMode: "plan" }), card("old")], [], "host");
+      expect(result.threads.map((thread) => thread.interactionMode)).toEqual(["plan", "default"]);
+      const changed = applyCardChanged(card("plan", { cardSeq: 2, interactionMode: "default" }));
+      expect(changed?.kind === "thread.updated" && changed.thread.interactionMode).toBe("default");
+    } finally {
+      planSwitch.on = false;
+    }
   });
 });

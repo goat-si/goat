@@ -8,7 +8,7 @@ import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 const harness = vi.hoisted(() => ({
   uncertain: true,
   checking: false,
-  reason: undefined as string | undefined,
+  reason: undefined as import("../../state/threadOutboxWaitReasons").QueuedMessageWaitReason | undefined,
   conflict: null as QueuedThreadMessage | null,
   onCheck: vi.fn(async (_id: MessageId) => "still-uncertain" as const),
   onResend: vi.fn((_id: MessageId) => {}),
@@ -80,6 +80,21 @@ import { PendingMessageWaitReason } from "./PendingMessageWaitReason";
 const MSG_ID = MessageId.make("msg-pill-1");
 
 describe("PendingMessageWaitReason", () => {
+  it("explains a held mode refusal using the machine name", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    harness.uncertain = false;
+    harness.conflict = null;
+    harness.reason = { type: "plan-unavailable", machine: "Studio" };
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<PendingMessageWaitReason messageId={MSG_ID} />));
+      expect(container.textContent).toContain("Plan mode isn't available for this engine on Studio. Switch to Build, then send again.");
+    } finally {
+      harness.reason = undefined;
+      await act(async () => root.unmount());
+    }
+  });
   it("renders the inline muted pill for uncertain delivery and wires Check, Resend, and Discard", async () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     harness.uncertain = true;

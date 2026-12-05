@@ -7,6 +7,7 @@ import {
 } from "@goat/contracts";
 import type { DraftComposerImageAttachment } from "../lib/composerImages";
 import type { PendingThreadRequests } from "@goat/client-runtime/state/thread-requests";
+import * as Cause from "effect/Cause";
 import { AsyncResult, type Atom } from "effect/reactivity";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
@@ -18,11 +19,12 @@ const state = vi.hoisted(() => ({
     text: "Keep my draft",
     attachments: [] as DraftComposerImageAttachment[],
     modelSelection: undefined as ModelSelection | undefined,
+    interactionMode: undefined as "plan" | "default" | undefined,
   },
   serverConfig: null as ServerConfig | null,
   projection: null as OrchestrationV2ThreadProjection | null,
   pendingRequests: { approvals: [], userInputs: [] } as PendingThreadRequests,
-  enqueue: vi.fn(async () => undefined),
+  enqueue: vi.fn(async (_message: unknown) => undefined),
   compactModel: null as string | null,
   compactDueAt: "",
   sideChat: vi.fn(async (_input: { readonly text: string }) => false),
@@ -31,6 +33,8 @@ const state = vi.hoisted(() => ({
   answer: vi.fn(),
   feedback: vi.fn(),
   setRuntimeMode: vi.fn(),
+  setInteractionMode: vi.fn(),
+  alert: vi.fn(),
   composerError: vi.fn(),
   updateSettings: vi.fn(),
   question: {
@@ -85,7 +89,13 @@ vi.mock("./preferences", async () => {
   const { Atom, AsyncResult } = await import("effect/reactivity");
   return { mobilePreferencesAtom: Atom.make(AsyncResult.success({})) };
 });
-vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
+vi.mock("react-native", () => ({ Alert: { alert: state.alert } }));
+const planSwitch = vi.hoisted(() => ({ on: false }));
+vi.mock("@goat/client-runtime/goat2/plan-mode-switch", () => ({
+  get GOAT2_PLAN_MODE_ENABLED() {
+    return planSwitch.on;
+  },
+}));
 vi.mock("@effect/atom-react", async () => {
   const { appAtomRegistry } = await import("./atom-registry");
   return { useAtomValue: <A>(atom: Atom.Atom<A>) => appAtomRegistry.get(atom) };
@@ -126,6 +136,7 @@ vi.mock("./threads", async () => {
       respondToUserInput: state.answer,
       uploadFeedback: state.feedback,
       setRuntimeMode: state.setRuntimeMode,
+      setInteractionMode: state.setInteractionMode,
     },
   };
 });
@@ -188,9 +199,11 @@ vi.mock("./thread-composer-error", () => ({
 import { useThreadComposerState } from "./use-thread-composer-state";
 
 beforeEach(() => {
+  planSwitch.on = false;
   state.grantedEnvironments = new Set(["primary"]);
   state.connectionState = "connected";
-  state.draft = { text: "Keep my draft", attachments: [], modelSelection: undefined };
+  state.creation = null;
+  state.draft = { text: "Keep my draft", attachments: [], modelSelection: undefined, interactionMode: undefined };
   state.compactModel = null;
   state.compactDueAt = "";
   state.projection = null;
@@ -215,6 +228,7 @@ beforeEach(() => {
   state.answer.mockResolvedValue(AsyncResult.success(undefined));
   state.feedback.mockResolvedValue(AsyncResult.success({ feedbackId: "feedback" }));
   state.setRuntimeMode.mockResolvedValue(AsyncResult.success(undefined));
+  state.setInteractionMode.mockResolvedValue(AsyncResult.success(undefined));
   state.grantedEnvironments.add("secondary");
 });
 
@@ -242,4 +256,70 @@ it("keeps the first message attachment while its server projection is missing", 
   };
   const message = useThreadComposerState().selectedThreadFeed.find((entry) => entry.id === "first");
   expect(message).toMatchObject({ pendingMessage: { attachments: [attachment] } });
+});
+
+
+it("saves a thread mode change immediately and clears the draft override after success", async () => {
+  planSwitch.on = true;
+  state.serverConfig = { providers: [{ instanceId: "codex", showInteractionModeToggle: true }], environment: { capabilities: {} } } as unknown as ServerConfig;
+  useThreadComposerState().onUpdateInteractionMode("plan");
+  expect(state.setInteractionMode).toHaveBeenCalledWith({ environmentId: "secondary", input: expect.objectContaining({ threadId: "thread", interactionMode: "plan" }) });
+  await Promise.resolve();
+  expect(state.updateSettings).toHaveBeenCalledWith(expect.any(String), { interactionMode: undefined });
+});
+
+it("shows a mode refusal and clears the draft override", async () => {
+  planSwitch.on = true;
+  state.serverConfig = { providers: [{ instanceId: "codex", showInteractionModeToggle: true }], environment: { capabilities: {} } } as unknown as ServerConfig;
+  state.setInteractionMode.mockResolvedValue(AsyncResult.failure(Cause.fail(new Error("Plan mode isn't available for this engine on the connected machine."))));
+  useThreadComposerState().onUpdateInteractionMode("plan");
+  await Promise.resolve();
+  expect(state.updateSettings).toHaveBeenCalledWith(expect.any(String), { interactionMode: undefined });
+  expect(state.alert).toHaveBeenCalledWith("Mode not changed", expect.stringContaining("Plan mode isn't available"));
+});
+
+
+it("uses the host mode for an existing thread with a stale Plan draft", async () => {
+  state.draft.interactionMode = "plan";
+  const composer = useThreadComposerState();
+  expect(composer.interactionMode).toBe("default");
+  await composer.onSendMessage();
+  expect(state.enqueue).toHaveBeenCalledOnce();
+  expect(state.enqueue.mock.calls[0]?.[0]).not.toHaveProperty("interactionMode");
+});
+
+it("mirrors a host Plan thread with no toggle (default while Plan mode is off) and sends without changing it", async () => {
+  Object.assign(state.thread, { interactionMode: "plan" });
+  try {
+    for (const on of [false, true]) {
+      planSwitch.on = on;
+      state.enqueue.mockClear();
+      const composer = useThreadComposerState();
+      expect(composer.interactionMode).toBe(on ? "plan" : "default");
+      await composer.onSendMessage();
+      expect(state.enqueue).toHaveBeenCalledOnce();
+      expect(state.enqueue.mock.calls[0]?.[0]).not.toHaveProperty("interactionMode");
+      expect(state.setInteractionMode).not.toHaveBeenCalled();
+    }
+  } finally {
+    Object.assign(state.thread, { interactionMode: "default" });
+  }
+});
+
+it("refuses a mode change visibly when the target has no operate grant", async () => {
+  planSwitch.on = true;
+  state.serverConfig = { providers: [{ instanceId: "codex", showInteractionModeToggle: true }], environment: { capabilities: {} } } as unknown as ServerConfig;
+  state.grantedEnvironments.delete("secondary");
+  useThreadComposerState().onUpdateInteractionMode("plan");
+  expect(state.setInteractionMode).not.toHaveBeenCalled();
+  expect(state.alert).toHaveBeenCalledWith("Mode not changed", expect.any(String));
+});
+
+it("changes no thread mode and shows nothing while Plan mode is off, even for a provider that supports Plan", async () => {
+  state.serverConfig = { providers: [{ instanceId: "codex", showInteractionModeToggle: true }], environment: { capabilities: {} } } as unknown as ServerConfig;
+  useThreadComposerState().onUpdateInteractionMode("plan");
+  await Promise.resolve();
+  expect(state.setInteractionMode).not.toHaveBeenCalled();
+  expect(state.alert).not.toHaveBeenCalled();
+  expect(state.updateSettings).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ interactionMode: "plan" }));
 });

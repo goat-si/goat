@@ -418,6 +418,7 @@ it("preserves provider slashCommands, skills, workspaceSnapshots, showInteractio
   const entry: ServerProviderEntry = {
     ...makeProviderEntry("codex", "codex"),
     showInteractionModeToggle: true,
+    planMode: { supported: true },
     catalogDigest: "digest-abc-123",
     probe: {
       ...makeProviderEntry("codex", "codex").probe,
@@ -709,3 +710,11 @@ it("warns once on dropped nested optional fields and emits one warning without r
   }
 });
 
+
+it("projects only the host Plan capability to the phone control", () => {
+  const entry = makeProviderEntry("codex", "codex", { showInteractionModeToggle: false, planMode: { supported: true } });
+  expect(toV1ServerProvider(entry).showInteractionModeToggle).toBe(true);
+  expect(toV1ServerProvider({ ...entry, showInteractionModeToggle: true, planMode: { supported: false } }).showInteractionModeToggle).toBe(false);
+  const { planMode: _omitted, ...older } = entry;
+  expect(toV1ServerProvider({ ...older, showInteractionModeToggle: true }).showInteractionModeToggle).toBe(false);
+});
