@@ -7,6 +7,7 @@
 //! Driver results follow `docs/structure/30_wire.md`: a steer or turn start answers
 //! `Accepted | Declined | RefusedUnowned | Unknown`, which the host records as `input.delivered`.
 
+pub mod fs_gate;
 pub mod node_inspector;
 pub mod process;
 pub mod spawn_guard;

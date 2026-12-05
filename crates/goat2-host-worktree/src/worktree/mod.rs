@@ -20,7 +20,9 @@ pub mod carry;
 pub mod create;
 pub mod default_branch;
 pub mod directory;
-pub mod fs_gate;
+/// Bounded folder probes; the gate lives in goat2-engine-api (layer 0) so every host crate shares
+/// one per-folder bound.
+pub use goat2_engine_api::fs_gate;
 pub mod git;
 pub mod handles;
 pub mod home_path;

@@ -134,6 +134,16 @@ struct Gate {
     in_flight: Arc<Semaphore>,
 }
 
+/// Called (outside the gate's lock) each time a probe of a folder times out; the host logs it.
+static NOT_RESPONDING_HOOK: OnceLock<fn(&Path)> = OnceLock::new();
+
+/// Install the host's "folder not responding" notice (the first install wins). The gate lives
+/// in this layer-0 crate so every host crate (checkpoint included) can bound its folder probes;
+/// logging stays with the host.
+pub fn on_not_responding(hook: fn(&Path)) {
+    let _ = NOT_RESPONDING_HOOK.set(hook);
+}
+
 fn gate() -> &'static Gate {
     static GATE: OnceLock<Gate> = OnceLock::new();
     GATE.get_or_init(|| Gate {
@@ -233,11 +243,9 @@ impl Gate {
         let started = folder.running.get(&op.id).map(|(_, wall)| *wall);
         folder.since = started.or(folder.since).or_else(|| Some(SystemTime::now()));
         drop(folders);
-        tracing::warn!(
-            path = %key.display(),
-            timeout_secs = PROBE_TIMEOUT.as_secs(),
-            "workspace folder is not responding; its requests fail fast until it answers"
-        );
+        if let Some(hook) = NOT_RESPONDING_HOOK.get() {
+            hook(key);
+        }
         Some(FsGateError::NotResponding { path: display(key) })
     }
 }
@@ -590,6 +598,32 @@ mod tests {
     use super::test_hooks::stick;
     use super::*;
 
+    /// A fresh folder under the system temp folder, removed on drop (this crate has no tempfile).
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "goat2-fs-gate-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     fn runtime() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
@@ -609,7 +643,7 @@ mod tests {
     #[test]
     fn a_stuck_folder_answers_in_time_and_holds_few_threads() {
         let rt = runtime();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = TestDir::new();
         let stuck = dir.path().join("stuck");
         let other = dir.path().join("other");
         std::fs::create_dir_all(&stuck).unwrap();
@@ -698,7 +732,7 @@ mod tests {
     /// The blocking form, called from plain threads and from inside a runtime, is bounded the same.
     #[test]
     fn probe_blocking_is_bounded_too() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = TestDir::new();
         let stuck = dir.path().join("stuck");
         std::fs::create_dir_all(&stuck).unwrap();
         assert_eq!(probe_blocking(&stuck, is_dir(&stuck)), Ok(true));
@@ -747,7 +781,7 @@ mod tests {
     #[test]
     fn a_cancelled_request_still_marks_its_stuck_folder() {
         let rt = runtime();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = TestDir::new();
         let stuck = dir.path().join("stuck");
         std::fs::create_dir_all(&stuck).unwrap();
         let folder = stick(&stuck);
@@ -780,7 +814,7 @@ mod tests {
     /// so no prune can let more than PROBES_PER_FOLDER probes of one folder run.
     #[test]
     fn a_prune_keeps_folders_with_admitted_probes() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = TestDir::new();
         let path = dir.path().join("admitted");
         let admission = gate().admit(&path).unwrap();
         gate().lock().prune(Instant::now());
@@ -804,7 +838,7 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = TestDir::new();
         let path = dir.path().to_path_buf();
         // Occupy the only blocking thread until released, and wait until it holds it.
         let (hold_tx, hold_rx) = mpsc::channel::<()>();
@@ -847,7 +881,7 @@ mod tests {
     #[test]
     fn a_panicking_probe_releases_its_folder() {
         let rt = runtime();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = TestDir::new();
         let path = dir.path().to_path_buf();
         for _ in 0..PROBES_PER_FOLDER + 1 {
             let path = path.clone();
