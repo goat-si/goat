@@ -1,0 +1,36 @@
+{
+  "type": "host_status",
+  "subId": "status",
+  "pressure": {
+    "level": "ok",
+    "since": "2026-12-04T00:00:00Z",
+    "reasons": [],
+    "loadPerCore": 0.2,
+    "eventLoopDelayMs": null
+  },
+  "disk": {
+    "level": "ok",
+    "since": "2026-12-04T00:00:00Z",
+    "availableBytes": 100,
+    "totalBytes": 200
+  },
+  "admission": {
+    "running": 0,
+    "waiting": 0,
+    "waitingThreadIds": [],
+    "maxRuns": null
+  },
+  "providerRoutes": [
+    {
+      "providerInstanceId": "codex",
+      "state": "unreachable",
+      "checkedAt": "2026-12-04T15:00:00Z",
+      "reason": "model proxy at 127.0.0.1:8317 refused the connection"
+    },
+    {
+      "providerInstanceId": "claudeAgent",
+      "state": "ok",
+      "checkedAt": "2026-12-04T15:00:00Z"
+    }
+  ]
+}

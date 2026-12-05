@@ -1086,6 +1086,8 @@ impl McpHost for Fake {
             "ssh.host_list" => "ssh.host_list",
             "ssh.host_status" => "ssh.host_status",
             "ssh.host_prepare" => "ssh.host_prepare",
+            "ssh.host_add" => "ssh.host_add",
+            "ssh.host_forget" => "ssh.host_forget",
             "docs.search" => "docs.search",
             "docs.read" => "docs.read",
             "environment.read" => "environment.read",
@@ -1911,6 +1913,12 @@ fn registry_examples_decode() {
                 "ssh.host_prepare" => {
                     serde_json::from_value::<extra_dispatch::SshHostPrepareArgs>(a).map(|_| ())
                 }
+                "ssh.host_add" => {
+                    serde_json::from_value::<extra_dispatch::SshHostAddArgs>(a).map(|_| ())
+                }
+                "ssh.host_forget" => {
+                    serde_json::from_value::<extra_dispatch::SshHostForgetArgs>(a).map(|_| ())
+                }
                 "appearance.theme_read" => {
                     serde_json::from_value::<api::AppearanceThemeReadArgs>(a).map(|_| ())
                 }
@@ -2435,6 +2443,8 @@ fn registry_schema_fields_match_structs() {
             }
             "ssh.host_list" => fields::<extra_dispatch::SshHostListArgs>(e),
             "ssh.host_status" => fields::<extra_dispatch::SshHostStatusArgs>(e),
+            "ssh.host_add" => fields::<extra_dispatch::SshHostAddArgs>(e),
+            "ssh.host_forget" => fields::<extra_dispatch::SshHostForgetArgs>(e),
             "ssh.host_prepare" => {
                 let mut full = e.clone();
                 full["examples"][0]["args"] = json!({
@@ -2712,6 +2722,8 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "ssh.host_list"
                 | "ssh.host_status"
                 | "ssh.host_prepare"
+                | "ssh.host_add"
+                | "ssh.host_forget"
                 | "docs.search"
                 | "docs.read"
                 | "environment.read"

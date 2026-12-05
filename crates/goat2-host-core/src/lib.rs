@@ -55,6 +55,7 @@ pub mod settings;
 pub mod skills;
 pub mod speech;
 pub mod ssh;
+pub mod ssh_connect;
 pub mod stall;
 pub mod store;
 pub mod terminal;
