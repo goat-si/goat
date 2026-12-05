@@ -6128,7 +6128,8 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 if let Some(selection) = applied {
                     #[cfg(test)]
                     pause_test_memory(&format!("bot-profile-pause:{thread_id}")).await;
-                    crate::bot::registry::update_bot(host, &bot.bot_id, |b| {
+                    // The person's pick, even when it equals the host's own (no silent move).
+                    crate::bot::registry::update_bot_selecting(host, &bot.bot_id, true, |b| {
                         b.default_model_selection = selection
                     })
                     .map_err(store_error)?;
@@ -6220,7 +6221,8 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 sanitized_selection,
                 crate::bot::registry::bot_of_thread(host, &thread_id),
             ) {
-                crate::bot::registry::update_bot(host, &bot.bot_id, |b| {
+                // The person's pick, even when it equals the host's own (no silent move).
+                crate::bot::registry::update_bot_selecting(host, &bot.bot_id, true, |b| {
                     b.default_model_selection = selection
                 })
                 .map_err(store_error)?;

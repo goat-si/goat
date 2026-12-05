@@ -336,7 +336,9 @@ pub(crate) async fn update_bot_with_memory_isolation(
         }
         None => None,
     };
-    let updated = registry::update_bot(host, bot_id, |b| {
+    // A model sent here is the person's choice, even one equal to the host's own pick.
+    let model_selected = applied_selection.is_some();
+    let updated = registry::update_bot_selecting(host, bot_id, model_selected, |b| {
         if let Some(name) = change.name {
             b.name = name;
         }
