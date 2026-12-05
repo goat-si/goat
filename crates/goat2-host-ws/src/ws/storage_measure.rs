@@ -1,41 +1,50 @@
 //! Bounded, local-only measurement of the host's own data directory.
+use std::path::PathBuf;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::{
-    path::PathBuf,
     sync::OnceLock,
     time::{Duration, Instant},
 };
 
 use goat2_contracts::{StorageMeasurement, StorageMeasurementStatus};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use goat2_host_diagnostics::storage_measure::{Measurement, ScanLimits, ScanStatus, scan};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use tokio::sync::Semaphore;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const MAX_ENTRIES: usize = 100_000;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const MAX_DEPTH: usize = 24;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const MAX_ROWS: usize = 2_000;
 // The scanner admits ASCII thread IDs up to 128 bytes; this bounds the JSON result as well.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const MAX_RESULT_BYTES: usize = 512 * 1024;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const MAX_DURATION: Duration = Duration::from_secs(5);
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 static SCANS: OnceLock<Semaphore> = OnceLock::new();
 
 pub(super) async fn measure(
     dir: Option<PathBuf>,
 ) -> Result<StorageMeasurement, crate::api::CommandError> {
-    #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = dir;
-        return Ok(StorageMeasurement {
+        Ok(StorageMeasurement {
             status: StorageMeasurementStatus::Unsupported,
             categories: Default::default(),
             threads: Default::default(),
             total_bytes: None,
             recoverable_bytes: None,
-        });
+        })
     }
-    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     measure_supported(dir).await
 }
 
-#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn measure_supported(
     dir: Option<PathBuf>,
 ) -> Result<StorageMeasurement, crate::api::CommandError> {
@@ -46,7 +55,6 @@ async fn measure_supported(
         SCANS.get_or_init(|| Semaphore::new(1)),
         deadline,
         move || {
-            #[cfg(any(target_os = "linux", target_vendor = "apple"))]
             let root = {
                 use std::os::unix::fs::OpenOptionsExt;
                 std::fs::OpenOptions::new()
@@ -69,7 +77,7 @@ async fn measure_supported(
     .await
 }
 
-#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn run_blocking<T: Send + 'static>(
     scans: &'static Semaphore,
     deadline: Instant,
@@ -89,7 +97,7 @@ async fn run_blocking<T: Send + 'static>(
         .map_err(|_| err("storage measurement failed"))?
 }
 
-#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn to_wire(scan: Measurement) -> StorageMeasurement {
     const MAX_SAFE: u64 = 9_007_199_254_740_991;
     let total = scan.total_bytes();
@@ -150,7 +158,7 @@ fn to_wire(scan: Measurement) -> StorageMeasurement {
     }
 }
 
-#[cfg(all(test, any(target_os = "linux", target_vendor = "apple")))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;

@@ -2986,7 +2986,7 @@ async fn host_status(
                         // P6-K: keybindings_get / keybindings_save / keybindings_updated (Settings > Shortcuts).
                         keybindings: host.watch_keybindings().is_some(),
                         storage_measure: local
-                            && cfg!(any(target_os = "linux", target_vendor = "apple"))
+                            && cfg!(any(target_os = "linux", target_os = "macos"))
                             && host.storage_measure_dir().is_some(),
                         remote_secret_answers: true,
                         // lane goat2_decision_free_text: a typed answer to a durable decision.

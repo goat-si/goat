@@ -1,4 +1,4 @@
-#![cfg(any(target_os = "linux", target_vendor = "apple"))]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 use futures_util::{SinkExt, StreamExt};
 use goat2_host::{
     config::{EngineChoice, HostConfig},
