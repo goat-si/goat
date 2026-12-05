@@ -114,7 +114,7 @@ impl SshRunner for FakeSsh {
                         .unwrap_or_default()
                 };
                 return Ok(ok(format!(
-                    "hostname {}\nport {}\nuser {}\nhostkeyalias {dest}\nuserknownhostsfile {}\nglobalknownhostsfile /dev/null\nstricthostkeychecking true\nupdatehostkeys false\n",
+                    "hostname {}\nport {}\nuser {}\nhostkeyalias {dest}\nuserknownhostsfile {}\nglobalknownhostsfile {}\nstricthostkeychecking true\nupdatehostkeys false\n",
                     self.goat_hostname
                         .lock()
                         .unwrap()
@@ -122,7 +122,8 @@ impl SshRunner for FakeSsh {
                         .unwrap_or_else(|| get("HostName ")),
                     get("Port "),
                     get("User "),
-                    pin.display()
+                    pin.display(),
+                    super::super::host_key::NULL_FILE
                 )));
             }
             let hosts = self.hosts.lock().unwrap();

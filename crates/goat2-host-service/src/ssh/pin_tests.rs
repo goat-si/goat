@@ -153,7 +153,7 @@ fn the_effective_settings_must_be_the_pin() {
     let good = ResolvedSsh {
         host_key_alias: Some(alias.into()),
         user_known_hosts_files: vec![pin.to_string_lossy().into_owned()],
-        global_known_hosts_files: vec!["/dev/null".into()],
+        global_known_hosts_files: vec![super::super::host_key::NULL_FILE.into()],
         strict_host_key_checking: "true".into(),
         update_host_keys: "false".into(),
         ..resolved()
@@ -186,7 +186,7 @@ fn forget_removes_only_goats_own_files() {
 /// The conf GOAT writes is what the real OpenSSH resolves (`ssh -F <file> -G`, no network).
 #[test]
 fn real_openssh_resolves_the_written_pin() {
-    if std::process::Command::new("ssh")
+    if std::process::Command::new(super::super::host_key::openssh_program("ssh").unwrap())
         .arg("-V")
         .output()
         .is_err()
@@ -203,13 +203,17 @@ fn real_openssh_resolves_the_written_pin() {
         format!("Include {}/*.conf\n", hosts_dir(home.path()).display()),
     )
     .unwrap();
-    let out = std::process::Command::new("ssh")
+    let out = std::process::Command::new(super::super::host_key::openssh_program("ssh").unwrap())
         .arg("-F")
         .arg(&probe_config)
         .args(["-G", "--", alias])
         .output()
         .unwrap();
-    assert!(out.status.success(), "ssh -G failed");
+    assert!(
+        out.status.success(),
+        "ssh -G failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let effective = super::super::config_hosts::parse_ssh_g(&String::from_utf8_lossy(&out.stdout));
     assert_eq!(check_effective(home.path(), alias, &effective), Ok(()));
     assert_eq!(effective.hostname, "10.0.0.5");
@@ -279,7 +283,7 @@ fn a_managed_alias_is_refused_when_the_config_moves_it_or_its_files_are_wrong() 
     let effective = ResolvedSsh {
         host_key_alias: Some(alias.into()),
         user_known_hosts_files: vec![pin.to_string_lossy().into_owned()],
-        global_known_hosts_files: vec!["/dev/null".into()],
+        global_known_hosts_files: vec![super::super::host_key::NULL_FILE.into()],
         strict_host_key_checking: "true".into(),
         update_host_keys: "false".into(),
         ..resolved()
@@ -325,7 +329,7 @@ fn a_managed_alias_is_refused_when_the_config_moves_it_or_its_files_are_wrong() 
 /// With a stanza placed before GOAT's Include, real OpenSSH resolves the alias elsewhere; GOAT refuses to use it.
 #[test]
 fn real_openssh_override_before_the_include_is_refused() {
-    if std::process::Command::new("ssh")
+    if std::process::Command::new(super::super::host_key::openssh_program("ssh").unwrap())
         .arg("-V")
         .output()
         .is_err()
@@ -349,7 +353,7 @@ fn real_openssh_override_before_the_include_is_refused() {
         &hosts_dir(home.path()).join(format!("{alias}.known_hosts")),
         "ssh-ed25519",
     );
-    let out = std::process::Command::new("ssh")
+    let out = std::process::Command::new(super::super::host_key::openssh_program("ssh").unwrap())
         .arg("-F")
         .arg(&probe_config)
         .arg("-G")
@@ -357,7 +361,11 @@ fn real_openssh_override_before_the_include_is_refused() {
         .args(["--", alias])
         .output()
         .unwrap();
-    assert!(out.status.success());
+    assert!(
+        out.status.success(),
+        "ssh -G failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let effective = super::super::config_hosts::parse_ssh_g(&String::from_utf8_lossy(&out.stdout));
     assert_eq!(effective.hostname, "198.51.100.9");
     assert!(matches!(
@@ -559,4 +567,42 @@ fn reads_during_a_publish_refuse_or_see_the_whole_pin() {
         }
         assert_eq!(verify_managed(home.path(), alias, &effective), Ok(key()));
     }
+}
+
+/// GOAT's own ssh runner (the program it starts and the arguments it passes) resolves a written pin through real
+/// OpenSSH, and the result passes the check. On Windows that must hold whatever ssh comes first on PATH: Git for
+/// Windows' MSYS ssh misreads GOAT's quoted Windows paths ("invalid quotes") and its absolute Include paths.
+#[tokio::test]
+async fn goats_ssh_runner_resolves_the_pin_options_with_real_openssh() {
+    use super::super::host_key::{PROBE_TIMEOUT, ProcessSshRunner, SshRunner as _, pin_options};
+    let home = tempfile::tempdir().unwrap();
+    let alias = "goat2-10-0-0-5-1a2b3c4d";
+    write_pin(home.path(), alias, &resolved(), &key()).unwrap();
+    let probe_config = home.path().join("probe_config");
+    std::fs::write(
+        &probe_config,
+        format!("Include {}/*.conf\n", hosts_dir(home.path()).display()),
+    )
+    .unwrap();
+    let mut args = vec![
+        "-F".to_owned(),
+        probe_config.to_string_lossy().into_owned(),
+        "-G".to_owned(),
+    ];
+    args.extend(pin_options(
+        alias,
+        &pin_path(home.path(), alias),
+        "ssh-ed25519",
+    ));
+    args.extend(["--".to_owned(), alias.to_owned()]);
+    let out = match ProcessSshRunner::default().ssh(args, PROBE_TIMEOUT).await {
+        Ok(out) => out,
+        Err(e) => {
+            eprintln!("no ssh to start ({e}); skipped");
+            return;
+        }
+    };
+    assert_eq!(out.exit_code, 0, "ssh -G failed: {}", out.stderr);
+    let effective = super::super::config_hosts::parse_ssh_g(&out.stdout);
+    assert_eq!(verify_managed(home.path(), alias, &effective), Ok(key()));
 }

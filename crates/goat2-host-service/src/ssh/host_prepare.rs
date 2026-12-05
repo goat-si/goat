@@ -147,6 +147,9 @@ pub enum SshTransportError {
     TimedOut(String),
     #[error("SSH transport I/O error: {0}")]
     Io(String),
+    /// The OpenSSH client GOAT must use is not installed (Windows: the "OpenSSH Client" optional feature).
+    #[error("{0}")]
+    ClientMissing(String),
 }
 
 /// Injectable non-interactive SSH command and file-upload transport.
@@ -180,6 +183,8 @@ pub trait SshTransport: Send + Sync + 'static {
 pub struct ProcessSshTransport {
     /// Extra arguments (`-o key=value` pairs) placed before the destination.
     pub extra: Vec<String>,
+    /// Where the ssh and scp programs are found.
+    pub client: super::host_key::OpenSshClient,
 }
 
 impl ProcessSshTransport {
@@ -249,7 +254,10 @@ impl SshTransport for ProcessSshTransport {
     fn with_options(&self, options: Vec<String>) -> Option<std::sync::Arc<dyn SshTransport>> {
         let mut extra = self.extra.clone();
         extra.extend(options);
-        Some(std::sync::Arc::new(Self { extra }))
+        Some(std::sync::Arc::new(Self {
+            extra,
+            client: self.client.clone(),
+        }))
     }
 
     async fn exec(
@@ -258,7 +266,7 @@ impl SshTransport for ProcessSshTransport {
         remote_cmd: &str,
         timeout_duration: Duration,
     ) -> Result<SshExecOutput, SshTransportError> {
-        let mut cmd = Command::new("ssh");
+        let mut cmd = Command::new(self.client.program("ssh")?);
         cmd.args(self.exec_args(host, remote_cmd))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -299,7 +307,7 @@ impl SshTransport for ProcessSshTransport {
         timeout_duration: Duration,
     ) -> Result<(), SshTransportError> {
         let scp_target = format_scp_target(host, remote_path);
-        let mut cmd = Command::new("scp");
+        let mut cmd = Command::new(self.client.program("scp")?);
         cmd.args(self.scp_args(local_path, &scp_target))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

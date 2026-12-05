@@ -56,7 +56,7 @@ pub fn default_connector(data_dir: &Path) -> Arc<SshConnector> {
     let home =
         goat2_host_service::config::home_dir().unwrap_or_else(|| PathBuf::from("/nonexistent"));
     Arc::new(SshConnector::new(
-        Arc::new(ProcessSshRunner),
+        Arc::new(ProcessSshRunner::default()),
         home,
         data_dir.join("ssh-scratch"),
     ))
