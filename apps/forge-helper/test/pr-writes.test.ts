@@ -154,3 +154,11 @@ test("shutdown deadline reports an unknown outcome for a pending write", async (
   await server.close();
   assert.equal((responses.find((frame) => frame.id === 2)?.error as { code: string }).code, "result_unknown");
 });
+
+test("capability metadata is absent-only and validated", () => {
+  const base = { capabilities: { diff: true, comment: true, actions: ["merge"], mergeMethods: ["merge"], search: false, review: { inlineComment: true, reply: true, resolve: true, verdicts: ["approve"] }, reviewers: { request: true, listCandidates: true } }, viewerPermissions: { actions: ["merge"], comment: true, resolve: true, verdicts: ["approve"], requestReviewers: true } };
+  assert.equal(isWriteResult("pr.capabilities", { ...base, accountId: "42", autoMergeEnabled: false, autoMergeMethod: "squash", workflowApprovalsRequired: 0 }), true);
+  for (const extra of [{ accountId: "" }, { accountId: null }, { autoMergeEnabled: null }, { autoMergeMethod: "other" }, { workflowApprovalsRequired: -1 }, { workflowApprovalsRequired: 1.5 }, { workflowApprovalsRequired: null }]) {
+    assert.equal(isWriteResult("pr.capabilities", { ...base, ...extra }), false);
+  }
+});

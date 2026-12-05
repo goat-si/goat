@@ -1,3 +1,4 @@
+import { capabilityMetadata } from "./provider-writes.ts";
 import { createHash } from "node:crypto";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
@@ -186,10 +187,11 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
         const viewerPermissions = await read(pr.getViewerPermissions({ ...key, includeUpdateBranch: true }), key, credential, signal);
         const detail = await read(pr.getChangeRequest(key), key, credential, signal);
         verifyUrl(key, detail.url);
+        const identity = pr.getRoutingIdentity ? await read(pr.getRoutingIdentity(key), key, credential, signal) : undefined;
         // v1's gitHubViewerPermissions grants ready/draft exactly when viewerAccess.canUpdate.
         return { capabilities: pr.capabilities, viewerPermissions: failClosedPermissions({ ...viewerPermissions,
           editChangeRequest: viewerPermissions.actions.includes("ready"),
-          maintainerEdits: detail.viewerPermissions.maintainerEdits === true }) };
+          maintainerEdits: detail.viewerPermissions.maintainerEdits === true }), ...capabilityMetadata(detail, identity) };
       }
       if (method === "pr.routing_identity") {
         if (!pr.getRoutingIdentity) throw new ForgeError("unavailable");

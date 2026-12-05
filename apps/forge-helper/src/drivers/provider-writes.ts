@@ -5,6 +5,14 @@ import { ForgeError, type PullRequestKey } from "../protocol.ts";
 import { failClosedPermissions, pullRequestHoldReason, WritePreconditionError, type WriteMethod } from "../pr-writes.ts";
 import { toSummary } from "./mapping.ts";
 
+// Preserve absence: a provider that does not report a field must not imply a value.
+export function capabilityMetadata(detail: { autoMergeEnabled?: boolean | undefined; autoMergeMethod?: string | undefined; workflowApprovalsRequired?: number | undefined }, identity?: { accountId: string } | undefined) {
+  return { ...(identity === undefined ? {} : { accountId: identity.accountId }),
+    ...(detail.autoMergeEnabled === undefined ? {} : { autoMergeEnabled: detail.autoMergeEnabled }),
+    ...(detail.autoMergeMethod === undefined ? {} : { autoMergeMethod: detail.autoMergeMethod }),
+    ...(detail.workflowApprovalsRequired === undefined ? {} : { workflowApprovalsRequired: detail.workflowApprovalsRequired }) };
+}
+
 export async function runProviderWrite(
   api: PullRequestProviderApi, method: WriteMethod, key: PullRequestKey, input: Record<string, unknown>,
   invoke: <A>(effect: Effect.Effect<A, PullRequestProviderError>) => Promise<A>,
@@ -30,7 +38,9 @@ export async function runProviderWrite(
       const viewer = await invoke(api.getViewerPermissions({ ...key, includeUpdateBranch: true }));
       // v1 Forgejo permits close/reopen exactly when its per-PR canEdit check passes.
       const editChangeRequest = api.kind === "forgejo" ? viewer.actions.includes("close") : viewer.editChangeRequest;
-      return { capabilities: api.capabilities, viewerPermissions: failClosedPermissions({ ...viewer, ...(editChangeRequest === undefined ? {} : { editChangeRequest }) }) };
+      const detail = await invoke(api.getChangeRequest(key)); verify(detail);
+      const identity = api.getRoutingIdentity ? await invoke(api.getRoutingIdentity(key)) : undefined;
+      return { capabilities: api.capabilities, viewerPermissions: failClosedPermissions({ ...viewer, ...(editChangeRequest === undefined ? {} : { editChangeRequest }) }), ...capabilityMetadata(detail, identity) };
     }
     case "pr.merge_hold": { const detail = await invoke(api.getChangeRequest(key)); verify(detail); return { reason: await pullRequestHoldReason(detail) }; }
     case "pr.run_action": { const result = await invoke(api.runAction(args as Parameters<typeof api.runAction>[0])); if (result === undefined) return {}; verify(result); return { summary: toSummary(key, result, new Date().toISOString()) }; }

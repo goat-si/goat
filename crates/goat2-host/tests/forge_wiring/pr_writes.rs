@@ -40,7 +40,7 @@ impl ScopedForgeBackend for WriteBackend {
         let value = match method {
             "pr.routing_identity" => json!({"viewer":"octocat","accountId":"42"}),
             "pr.capabilities" => {
-                json!({"capabilities":{"diff":true,"comment":self.permission,"actions":["close"],"mergeMethods":[],"search":false,"reactions":true,"labels":true,"edit":{"changeRequest":true,"comment":true},"review":{"inlineComment":true,"reply":true,"resolve":true,"verdicts":["comment"]},"reviewers":{"request":true,"listCandidates":true}},"viewerPermissions":{"actions":["close"],"comment":self.permission,"resolve":true,"verdicts":["comment"],"requestReviewers":true,"labels":true,"editChangeRequest":true}})
+                json!({"capabilities":{"diff":true,"comment":self.permission,"actions":["close"],"mergeMethods":[],"search":false,"reactions":true,"labels":true,"edit":{"changeRequest":true,"comment":true},"review":{"inlineComment":true,"reply":true,"resolve":true,"verdicts":["comment"]},"reviewers":{"request":true,"listCandidates":true}},"viewerPermissions":{"actions":["close"],"comment":self.permission,"resolve":true,"verdicts":["comment"],"requestReviewers":true,"labels":true,"editChangeRequest":true},"accountId":"42","autoMergeEnabled":false,"autoMergeMethod":"squash","workflowApprovalsRequired":0})
             }
             "pr.reviewer_candidates" | "pr.label_candidates" => {
                 json!({"candidates":[],"truncated":false})
@@ -274,6 +274,13 @@ async fn ws_pr_capabilities_and_candidates_dispatch_as_reads() {
         let reply = recv_until(&mut ws, |v| v["reqId"] == kind).await;
         assert_eq!(reply["ok"], true, "{reply}");
         assert!(reply["value"].get(field).is_some(), "{reply}");
+        if kind == "pull_request_capabilities" {
+            let value = &reply["value"][field];
+            assert_eq!(value["accountId"], "42");
+            assert_eq!(value["autoMergeEnabled"], false);
+            assert_eq!(value["autoMergeMethod"], "squash");
+            assert_eq!(value["workflowApprovalsRequired"], 0);
+        }
     }
     assert!(backend.calls.lock().unwrap().is_empty());
     host.shutdown().await;
