@@ -804,6 +804,7 @@ async fn progress_wake_preserves_background_wake_flag_across_host_restart_before
         let tid = create_thread(&host, "restart-bg-create", &work).await;
         let input_id = goat2_contracts::InputId::new("in_restart_progress_wake");
         let accepted = goat2_contracts::InputAccepted {
+            limit_recovery_consumed: None,
             input_id,
             text: "Update on pull request #55".into(),
             mode: goat2_contracts::InputMode::Followup,
