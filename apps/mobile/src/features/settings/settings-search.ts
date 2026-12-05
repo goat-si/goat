@@ -8,6 +8,8 @@ import type { GoatSettingsPageTarget } from "./components/goat-settings-page-tar
 const SETTINGS_SEARCH_TERMS = {
   account: ["sign in", "sign out", "login", "clerk", "connect"],
   SettingsEnvironments: [
+    "machines",
+    "environments",
     "servers",
     "connections",
     "pair",
@@ -35,14 +37,13 @@ const SETTINGS_SEARCH_TERMS = {
   SettingsMicrophone: ["voice", "dictation", "audio input", "bluetooth"],
   SettingsScheduledTasks: ["automations", "schedule", "cron", "recurring", "webhook"],
   SettingsProjectOverview: ["project", "checkouts", "worktrees", "delete project"],
-  SettingsOrganization: ["project grouping", "group projects", "sidebar"],
+  SettingsOrganization: ["project grouping", "group projects", "organization", "sidebar"],
   SettingsThreads: [
     "auto-settle",
     "settle",
     "snooze",
     "usage limits",
     "auto-resume",
-    "plan mode",
     "working section",
     "use last project",
     "tool calls in chat",

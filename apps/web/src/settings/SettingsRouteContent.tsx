@@ -7,7 +7,7 @@ import { resetRailPrefs, type UiState, type UiStore } from "../ui-state/uiState.
 import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { SkillsMcpSettingsScreen, V1Boundary } from "@v1/surfaces";
 import { PermissionsSettingsMain, SETTINGS_PERMISSIONS_PATH, permissionsAvailable } from "./PermissionsPage.tsx";
-import { SETTINGS_ARCHIVED_PATH, SETTINGS_CHANNELS_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH, SETTINGS_ROUTINES_PATH, SETTINGS_SECRETS_PATH, SETTINGS_SOURCE_CONTROL_PATH } from "./SettingsMode.tsx";
+import { SETTINGS_ARCHIVED_PATH, SETTINGS_CHANNELS_PATH, SETTINGS_DEVICES_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH, SETTINGS_ROUTINES_PATH, SETTINGS_SECRETS_PATH, SETTINGS_SOURCE_CONTROL_PATH } from "./SettingsMode.tsx";
 import { ProjectsSettingsMain } from "./ProjectsSettingsPage.tsx";
 import { SourceControlSettingsMain } from "./SourceControlSettingsPage.tsx";
 import { ChannelsSettingsMain } from "./ChannelsSettingsPage.tsx";
@@ -19,6 +19,7 @@ import { GeneralSettingsMain } from "./GeneralSettingsPage.tsx";
 import { AccountSettingsMain, SETTINGS_ACCOUNT_PATH } from "./AccountSettingsPage.tsx";
 import { AppearanceSettingsMain, SETTINGS_APPEARANCE_PATH } from "./AppearanceSettingsPage.tsx";
 import { ComputerUseSettingsMain, SETTINGS_COMPUTER_USE_PATH } from "./ComputerUseSettingsPage.tsx";
+import { DevicesSettingsMain } from "./DevicesSettingsPage.tsx";
 import { DeveloperSettingsMain, SETTINGS_DEVELOPER_PATH } from "./DeveloperSettingsPage.tsx";
 import { NotificationsSettingsMain, SETTINGS_NOTIFICATIONS_PATH } from "./NotificationsPage.tsx";
 import { SETTINGS_VOICE_PATH, VoiceSettingsMain } from "./VoiceSettingsPage.tsx";
@@ -119,6 +120,8 @@ export function SettingsRouteContent({ ui, setUi, rail, renderTopBar, responsive
               const botId = bot?.botId ?? (card?.kind === "bot" ? card.botId : null);
               setUi(botId ? { mode: "bots", botId, panelThreadId: null } : { mode: "threads", threadId });
             }} />} />
+        : ui.settingsPath === SETTINGS_DEVICES_PATH
+          ? <SettingsPage main={<DevicesSettingsMain />} />
         : ui.settingsPath === SETTINGS_INTEGRATIONS_PATH
         ? <SettingsPage main={
             <V1Boundary data-settings-page="integrations" style={{ backgroundColor: "var(--background)", display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, overflow: "auto", paddingBlock: 28 }}>

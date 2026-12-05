@@ -25,6 +25,7 @@ import {
 import { planAutoSettleSettingsSync, type AutoSettleSettings } from "./autoSettleSettingsSync";
 import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
 import { useSettingsWriter } from "./useSettingsWriter";
+import { PLAN_MODE_ENABLED } from "../../state/legacy-plan-mode";
 import {
   planMobileScopedSettingsClear,
   planMobileScopedSettingsPatch,
@@ -52,7 +53,7 @@ export function SettingsThreadsRouteScreen() {
           <AutoSettleSettingsRows />
           <BetaSettingsSection />
           <ToolCallVisibilitySection />
-          <LegacySettingsSection />
+          {PLAN_MODE_ENABLED ? <LegacySettingsSection /> : null}
         </ScrollView>
       </SettingsScreen>
     </>

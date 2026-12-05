@@ -67,6 +67,9 @@ import type { RunId } from "./RunId.ts";
 import type { ScheduledTaskRunResult } from "./ScheduledTaskRunResult.ts";
 import type { ScheduledTaskView } from "./ScheduledTaskView.ts";
 import type { SlackChannelResult } from "./SlackChannelResult.ts";
+import type { SshConnectResult } from "./SshConnectResult.ts";
+import type { SshForgetResult } from "./SshForgetResult.ts";
+import type { SshHostList } from "./SshHostList.ts";
 import type { SshHostPrepareResult } from "./SshHostPrepareResult.ts";
 import type { StopAgentResult } from "./StopAgentResult.ts";
 import type { StorageCleanupReport } from "./StorageCleanupReport.ts";
@@ -383,6 +386,18 @@ slackChannel?: SlackChannelResult,
  * Result of `ssh_host_prepare`.
  */
 sshHostPrepare?: SshHostPrepareResult,
+/**
+ * Result of `ssh_hosts_list`.
+ */
+sshHosts?: SshHostList,
+/**
+ * Result of `ssh_connect`.
+ */
+sshConnect?: SshConnectResult,
+/**
+ * Result of `ssh_forget`.
+ */
+sshForget?: SshForgetResult,
 /**
  * Result of `fleet_update_check`.
  */

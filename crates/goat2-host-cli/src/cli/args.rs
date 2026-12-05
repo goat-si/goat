@@ -77,6 +77,9 @@ Commands:
   schedule delete <id>
   ssh list
   ssh status [host]
+  ssh hosts
+  ssh add <alias|user@host[:port]> [--user <user>] [--port <port>]
+  ssh forget <alias>
   channel list
   channel status
   slot run [--slot <name>] [--dir <path>] [--max-slots <n>] [--timeout-secs <n>] [--wait-secs <n>] [--env KEY=VAL]... -- <command> [args...]";
@@ -211,7 +214,22 @@ pub enum ScheduleCommand {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SshCommand {
     List,
-    Status { host: Option<String> },
+    Status {
+        host: Option<String>,
+    },
+    /// `goat2 ssh hosts`: the SSH targets Add a machine takes, with where each came from.
+    Hosts,
+    /// `goat2 ssh add <target> [--user U] [--port N] [--trust <token>]`.
+    Add {
+        target: String,
+        user: Option<String>,
+        port: Option<u16>,
+        trust: Option<String>,
+    },
+    /// `goat2 ssh forget <alias>`.
+    Forget {
+        alias: String,
+    },
 }
 
 /// Subcommands for `goat2 channel`.
@@ -2520,7 +2538,7 @@ fn parse_ssh(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
     let Some((sub, rest)) = args.split_first() else {
         return Err(ParseError::new(
             "invalid_arguments",
-            "ssh requires a subcommand: list | status",
+            "ssh requires a subcommand: list | status | hosts | add | forget",
             json,
         ));
     };
@@ -2548,12 +2566,127 @@ fn parse_ssh(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
                 json,
             )),
         },
+        "hosts" => {
+            if !rest.is_empty() {
+                return Err(ParseError::new(
+                    "invalid_arguments",
+                    "usage: goat2 ssh hosts",
+                    json,
+                ));
+            }
+            Ok(CliCommand::Ssh(SshCommand::Hosts))
+        }
+        "add" => parse_ssh_add(rest, json),
+        "forget" => parse_single_name_arg(rest, "usage: goat2 ssh forget <alias>", "alias", json)
+            .and_then(|alias| ssh_text(alias, "alias", 256, json))
+            .map(|alias| CliCommand::Ssh(SshCommand::Forget { alias })),
         other => Err(ParseError::new(
             "invalid_arguments",
-            format!("unknown ssh subcommand '{other}'; expected list or status"),
+            format!(
+                "unknown ssh subcommand '{other}'; expected list, status, hosts, add or forget"
+            ),
             json,
         )),
     }
+}
+
+const SSH_ADD_USAGE: &str =
+    "usage: goat2 ssh add <alias|user@host[:port]> [--user <user>] [--port <port>]";
+
+/// A target, user or alias as `ssh_connect` takes it: 1..=max characters, no control character.
+fn ssh_text(value: String, label: &str, max: usize, json: bool) -> Result<String, ParseError> {
+    if value.trim().is_empty() || value.chars().count() > max || value.chars().any(char::is_control)
+    {
+        return Err(ParseError::new(
+            "invalid_arguments",
+            format!("{label} must be 1 to {max} characters without control characters"),
+            json,
+        ));
+    }
+    Ok(value)
+}
+
+fn parse_ssh_add(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
+    let usage = || ParseError::new("invalid_arguments", SSH_ADD_USAGE, json);
+    let (mut target, mut user, mut port, mut trust) = (None, None, None, None);
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let (flag, inline) = match arg.split_once('=') {
+            Some((flag, value)) if flag.starts_with("--") => (flag, Some(value.to_owned())),
+            _ => (arg.as_str(), None),
+        };
+        let slot = match flag {
+            "--user" => &mut user,
+            "--port" => &mut port,
+            "--trust" => &mut trust,
+            _ if arg.starts_with('-') => {
+                return Err(ParseError::new(
+                    "invalid_arguments",
+                    format!(
+                        "unexpected option: {}; {SSH_ADD_USAGE}",
+                        flag_name_only(arg)
+                    ),
+                    json,
+                ));
+            }
+            _ => {
+                if target.is_some() {
+                    return Err(usage());
+                }
+                target = Some(ssh_text(arg.clone(), "target", 256, json)?);
+                continue;
+            }
+        };
+        let value = match inline {
+            Some(value) => value,
+            None => iter
+                .next()
+                .filter(|v| !v.starts_with('-'))
+                .cloned()
+                .ok_or_else(usage)?,
+        };
+        if slot.replace(value).is_some() {
+            return Err(ParseError::new(
+                "invalid_arguments",
+                format!("{flag} given more than once"),
+                json,
+            ));
+        }
+    }
+    let target = target.ok_or_else(usage)?;
+    let user = user.map(|u| ssh_text(u, "--user", 64, json)).transpose()?;
+    let port = port
+        .map(|p| match p.parse::<u16>() {
+            Ok(n) if n > 0 => Ok(n),
+            _ => Err(ParseError::new(
+                "invalid_arguments",
+                "--port must be 1 to 65535",
+                json,
+            )),
+        })
+        .transpose()?;
+    let trust = trust
+        .map(|t| {
+            let ok = (16..=128).contains(&t.len())
+                && t.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+            if ok {
+                Ok(t)
+            } else {
+                Err(ParseError::new(
+                    "invalid_arguments",
+                    "--trust takes the trustToken a needs_trust result printed",
+                    json,
+                ))
+            }
+        })
+        .transpose()?;
+    Ok(CliCommand::Ssh(SshCommand::Add {
+        target,
+        user,
+        port,
+        trust,
+    }))
 }
 
 fn parse_channel(args: &[String], json: bool) -> Result<CliCommand, ParseError> {

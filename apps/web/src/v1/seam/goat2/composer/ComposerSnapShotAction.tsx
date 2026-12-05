@@ -35,9 +35,13 @@ export function ComposerSnapShotButton(props: {
 }) {
   const ui = useSnapShotUiState();
   const platform = getDesktopSnapShotPlatformInfo();
+  // Off until Settings > SnapShots > Enable SnapShots is on (desktop SnapShot settings, default enabled: false in
+  // apps/desktop/src/snapShot/shortcut.ts). Owner 2026-12-05: no Take snapshot button by default; in a browser
+  // (no desktop state) it never shows. GOAT 1 has no composer snapshot button at all.
+  if (ui.state?.settings.enabled !== true) return null;
   const capturing = ui.status === "capturing" || ui.state?.capturing === true;
   const shortcutHint =
-    platform.supported && ui.state?.settings.enabled && ui.state.settings.shortcut
+    platform.supported && ui.state.settings.shortcut
       ? formatSnapShotShortcutLabel(ui.state.settings.shortcut, platform.isMac)
       : "";
 

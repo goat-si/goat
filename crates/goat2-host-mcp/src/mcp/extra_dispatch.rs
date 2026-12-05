@@ -51,6 +51,8 @@ pub fn validate(path: &str, args: &Value) -> Option<Result<(), serde_json::Error
         "ssh.host_list" => Some(check_decode::<SshHostListArgs>(args)),
         "ssh.host_status" => Some(check_decode::<SshHostStatusArgs>(args)),
         "ssh.host_prepare" => Some(check_decode::<SshHostPrepareArgs>(args)),
+        "ssh.host_add" => Some(check_decode::<SshHostAddArgs>(args)),
+        "ssh.host_forget" => Some(check_decode::<SshHostForgetArgs>(args)),
         // Docs and environment inspection
         "docs.search" => Some(check_decode::<super::docs::DocsSearchArgs>(args)),
         "docs.read" => Some(check_decode::<super::docs::DocsReadArgs>(args)),
@@ -135,6 +137,8 @@ pub async fn dispatch(
         | "ssh.host_list"
         | "ssh.host_status"
         | "ssh.host_prepare"
+        | "ssh.host_add"
+        | "ssh.host_forget"
         | "docs.search"
         | "docs.read"
         | "environment.read"

@@ -1064,6 +1064,10 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::DeleteBot { .. }
         // - SSH host bootstrap, fleet updates, project clones, OpenCodex sync, manual PR links
         | ClientFrame::SshHostPrepare { .. }
+        // Add a machine over SSH reads ~/.ssh, pins host keys and mints a Pen invite: this computer only.
+        | ClientFrame::SshHostsList { .. }
+        | ClientFrame::SshConnect { .. }
+        | ClientFrame::SshForget { .. }
         | ClientFrame::FleetUpdateCheck { .. }
         | ClientFrame::FleetUpdateApply { .. }
         | ClientFrame::SubscribeProjectClones { .. }
