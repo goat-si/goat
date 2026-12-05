@@ -31,6 +31,31 @@ fn link(target: &Path, path: &Path) {
     std::os::unix::fs::symlink(target, path).unwrap();
 }
 
+/// The shell tools the probe script and the fake CLIs use, linked into `<root>/tools`. A fixture's
+/// login PATH ends there instead of /usr/bin:/bin, so a machine's own runtimes (a global
+/// /usr/bin/codex, npm, claude) never join a fixture (goat2_fleet_health's lidge run, 2026-12-05).
+#[cfg(unix)]
+pub(crate) fn fixture_tools(root: &Path) -> PathBuf {
+    let dir = root.join("tools");
+    if dir.is_dir() {
+        return dir;
+    }
+    std::fs::create_dir_all(&dir).unwrap();
+    for tool in [
+        "sh", "head", "awk", "sed", "grep", "tr", "realpath", "readlink", "cat", "cut", "uname",
+        "sleep",
+    ] {
+        if let Some(found) = ["/bin", "/usr/bin"]
+            .iter()
+            .map(|d| Path::new(d).join(tool))
+            .find(|p| p.exists())
+        {
+            std::os::unix::fs::symlink(found, dir.join(tool)).unwrap();
+        }
+    }
+    dir
+}
+
 struct Machine {
     _dir: tempfile::TempDir,
     root: PathBuf,
@@ -71,7 +96,7 @@ impl Machine {
     /// Records a login PATH of `dirs` (then the system dirs) and provider binaries.
     fn record(&self, dirs: &[&Path], bins: &[(&str, &Path)]) {
         let mut path: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
-        path.push("/usr/bin:/bin".into());
+        path.push(fixture_tools(&self.root).display().to_string());
         write_record(
             &self.data,
             &RuntimeLocations {
