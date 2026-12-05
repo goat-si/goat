@@ -366,6 +366,15 @@ fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "expectedRunId",
             "skipSetup",
         ],
+        Some("update_limit_recovery") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "expectedRunId",
+            "resetAt",
+            "action",
+        ],
         Some("stop_agents") => &["type", "reqId", "clientRequestId", "threadId", "targets"],
         Some("rename_thread") => &["type", "reqId", "clientRequestId", "threadId", "title"],
         Some("regenerate_thread_title") => &["type", "reqId", "clientRequestId", "threadId"],
@@ -846,6 +855,7 @@ mod tests {
             // ui_thread_control.more_commands/1.
             json!({"type":"reorder_pinned_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t", "orderKey":"a0"}),
             json!({"type":"stop_held_turn", "reqId":"r", "clientRequestId":"c", "threadId":"t", "nativeTurnId":"turn-1"}),
+            json!({"type":"update_limit_recovery", "reqId":"r", "clientRequestId":"c", "threadId":"t", "expectedRunId":"run", "resetAt":null, "action":"resume_now"}),
         ] {
             let valid = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame": frame}});
             assert!(

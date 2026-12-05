@@ -26,6 +26,8 @@ pub enum ThreadCommandKind {
     SideChatFork,
     /// reorder_pinned_thread, stop_held_turn: `ui_thread_control.more_commands/1`.
     MoreCommand,
+    /// Usage-limit recovery requires its own negotiated version.
+    LimitRecovery,
 }
 
 macro_rules! forwarded {
@@ -37,6 +39,9 @@ macro_rules! forwarded {
                 $body(ThreadCommandKind::Control)
             }
             ClientFrame::MarkRead { machine: $bind, .. } => $body(ThreadCommandKind::MarkRead),
+            ClientFrame::UpdateLimitRecovery { machine: $bind, .. } => {
+                $body(ThreadCommandKind::LimitRecovery)
+            }
             ClientFrame::ChangeThread { machine: $bind, .. }
             | ClientFrame::EditQueued { machine: $bind, .. }
             | ClientFrame::CancelQueued { machine: $bind, .. }
@@ -107,6 +112,10 @@ mod tests {
     fn names_and_clears_the_machine_of_forwarded_thread_commands() {
         let machine = serde_json::json!({"nodeId": "mbp-hub", "name": "jun's MacBook Pro"});
         for (json, kind) in [
+            (
+                serde_json::json!({"type":"update_limit_recovery", "reqId":"r", "clientRequestId":"c", "threadId":"t", "expectedRunId":"run", "resetAt":null, "action":"resume_now", "machine": machine}),
+                ThreadCommandKind::LimitRecovery,
+            ),
             (
                 serde_json::json!({"type": "change_thread", "reqId": "r", "clientRequestId": "c", "threadId": "t", "machine": machine, "runtimeMode": "full-access"}),
                 ThreadCommandKind::Command,
