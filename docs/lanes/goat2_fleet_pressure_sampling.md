@@ -11,7 +11,7 @@ not authorize enabling the switch by default.
 |---|---|---|
 | Adaptive resource timer and Linux PSI/cgroup wakeups | `goat2_fleet_pressure_sampling@e462702d4`, `goat2_fleet_pressure_linux_events@95eadff98` | Landed together at `6ddd159fdaee5e04db09ca69bac5b49d4c1bcee4` in train 37. Coordinator accepted the 293-unit sharded macOS gate. |
 | macOS/Windows events, independent disk reads, volume identity, pre-start checks | `goat2_fleet_pressure_disk@279880bca5a57b9a16050cff39b6628c608da803` | Landed as one squash at `6c85f16cc2a52022357c223d2b522532c135843c` in train 44, integration tip `5005151a1e2`. Includes native watcher top `fe5864a62`, the separately approved two-file domain split `9eb5fbe89` and the disk admission remainder `b514111f3`. |
-| First critical observation holds new runs; release after 90 s of observed health, per source and volume | `goat2_fleet_pressure_critical@53716b72f38ae173c3eaf48288b9d75d135139b6` | READY, default **OFF**. Refreshed from approved head `12e727443` onto train 44 (`5005151a1`) as `6b7d9377c2f` for train 45; its React effect-budget bounce was corrected for train 46. Independent merge verification confirmed that the only conflict resolution removed markers around the Darwin thermal reader. Do not use withdrawn `30b5c6371`. |
+| First critical observation holds new runs; release after 90 s of observed health, per source and volume | `goat2_fleet_pressure_critical@53716b72f38ae173c3eaf48288b9d75d135139b6` | Landed at `aea1e52d19252b7ded0a4de36943bb35e194b179` in Desk B train 45 (tip `8a6bb36a739`). Default **OFF**. |
 | Level/bucket-only publication and native event availability fallback | `goat2_fleet_pressure_publication@043b2fd35262b37a8ed10484761be152cf05d67e` | **Open, unlanded.** Pushed for review and measurement before wind-down. No READY or landing requested. |
 | Q16 owner-editable per-OS thresholds and Settings UI | Research only | **Open.** No host settings or UI for editing these thresholds shipped in this lane. |
 
@@ -51,11 +51,11 @@ can omit the field. A missing or stale reading cannot prove recovery.
   OFF/ON passed 2/2 and generated contracts passed 6/6. Linux passed formatting,
   generated contracts (6), host-status contracts (10), queued-thread UI tests (10) and
   web typecheck. These are the checks for the train 45 handoff.
-- Train 45 stopped in the cheap gate before Rust ran. On train 46 base `ad15081e6da`,
+- Train 45 stopped in the cheap gate before Rust ran. On the retry base `ad15081e6da`,
   the banner subscription reproduced 195 effects against the 194 ceiling. At `53716b72f`
   it uses React’s external-store subscription, and the unchanged ratchet passes at 194/194.
   All 11 focused queued-thread and banner tests and the web typecheck passed. Independent
-  light review approved this two-file correction. Desk B received the refreshed READY.
+  light review approved this two-file correction. Desk B landed it with the macOS host-core library and admission gates green.
 - On the **unlanded** publication head `043b2fd35`, Linux passed 929 host-core tests
   (two unrelated ignored), 90 host-kit, 24 admission and 5 Rust seam tests, plus
   formatting, scoped Clippy and ratchets. Tests check that in-bucket raw data stays
@@ -118,5 +118,4 @@ or zero host activity. The Air and mini figures must not be combined into a befo
    lock, preserve other OS fields, enforce owner-only updates and make old-host support
    explicit in the per-machine Settings UI. Verify save, reload, validation and live
    application through the actual client. Do the Rust contract/host and TS UI slices separately.
-4. Remain reachable for Desk B's critical landing or any requested corrections. Keep the active
-   checkout until that handoff is complete; sweep it and lane scratch when the lane closes.
+4. The critical landing handoff is complete. The separately pushed publication branch and this report preserve the wind-down state for the next lane.
