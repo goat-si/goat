@@ -805,7 +805,7 @@ export function getGoat2TurnDiff(
 
 export function createGoat2VcsRef(
   wire: Wire,
-  input: VcsCreateRefInput & { readonly threadId?: string },
+  input: VcsCreateRefInput,
 ): Effect.Effect<VcsCreateRefResult, GitCommandError> {
   return wire
     .command({
@@ -839,7 +839,7 @@ export function createGoat2VcsRef(
 
 export function switchGoat2VcsRef(
   wire: Wire,
-  input: VcsSwitchRefInput & { readonly threadId?: string },
+  input: VcsSwitchRefInput,
 ): Effect.Effect<VcsSwitchRefResult, GitCommandError> {
   return wire
     .command({

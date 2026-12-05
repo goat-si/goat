@@ -242,6 +242,26 @@ async fn inside_known_roots(
     }
 }
 
+/// Whether `path` lies inside a known workspace root on this host (live thread folders and live
+/// registered project roots; v1 `KnownWorkspaces.contains`). Every disk touch is bounded and off
+/// the runtime workers (fs_gate): a folder that does not answer gives `workspace_not_responding`.
+/// A path that does not resolve on disk is not inside any root.
+#[allow(clippy::result_large_err)]
+pub async fn inside_known_workspace(host: &dyn WsHost, path: &Path) -> Result<bool, CommandError> {
+    let probe_path = path.to_path_buf();
+    let Ok(real) = fs_gate::probe(path.to_path_buf(), move || {
+        std::fs::canonicalize(&probe_path)
+    })
+    .await
+    .map_err(fs_gate_error)?
+    else {
+        return Ok(false);
+    };
+    inside_known_roots(path, &real, known_roots(host))
+        .await
+        .map_err(fs_gate_error)
+}
+
 /// Whether `cwd` is exactly a registered root (a live project root, or a live thread's folder
 /// that still resolves to it).
 async fn registered_root(host: &dyn WsHost, cwd: &Path) -> Result<bool, FsGateError> {
