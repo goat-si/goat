@@ -1,4 +1,5 @@
 import { HostCapabilityFeed } from "./computerUsePermissions.ts";
+import { publishCardRevision } from "./cardRevisions.ts";
 import { RemoteSettingsFeedRegistry, remoteSettingsOutdatedError, type RemoteSettingsFeedState } from "./remoteSettingsFeeds.ts";
 import { HostStatusFeed, type HostStatus } from "./hostStatus.ts";
 import { findThreadCard, threadKey, threadKeyParts } from "./threadIdentity.ts";
@@ -737,7 +738,7 @@ export class HostClient {
   // instead of 10,000, and a card that did not change keeps its object, so its row does not re-render. The resume cursor
   // still moves only at cards_caught_up: the host can send live cards out of cardSeq order (each thread publishes under
   // its own lock), so following the newest card could skip an older one for good across a reconnect.
-  private cardDraft: { cards: Record<string, ThreadCard>; ids: Set<string>; clearEnded: Map<string, ThreadCard> } | null = null;
+  private cardDraft: { cards: Record<string, ThreadCard>; ids: Set<string>; clearEnded: Map<string, ThreadCard>; orderChanged: boolean } | null = null;
   private cardPublishTimer: ReturnType<typeof setTimeout> | null = null;
   private cardPublishFrame: number | null = null;
   // Copy on write (owner 2026-11-30, P5-N's hidden-window find): the published card map is copied only if it left the
@@ -756,7 +757,9 @@ export class HostClient {
       cards: this.cardsShared ? { ...this.snapshot.state.cards } : this.snapshot.state.cards,
       ids: new Set(),
       clearEnded: new Map(),
+      orderChanged: false,
     });
+    if (prev === undefined || card === null) d.orderChanged = true;
     if (card) d.cards[id] = card;
     else delete d.cards[id];
     d.ids.add(id);
@@ -793,6 +796,7 @@ export class HostClient {
     if (!d) return;
     this.cardDraft = null;
     const s = this.snapshot.state;
+    publishCardRevision(s.cards, d.cards, d.orderChanged ? null : d.ids);
     this.cardChangeIds = d.ids;
     // The new map has not left the client yet (set it before setState: a listener may read it at once).
     this.cardsShared = false;

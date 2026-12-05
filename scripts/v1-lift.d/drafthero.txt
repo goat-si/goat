@@ -1,8 +1,8 @@
 # owner new-thread brief part 1 (2026-11-29): v1 draft hero
-apps/web/src/components/chat/DraftHeroHeadline.tsx
+adapted:apps/web/src/components/chat/DraftHeroHeadline.tsx bdb39b1ce53731efe74986f22db702b64427c86bd3584e10bb86d54b02da8359  # GOAT 2: subscribe to activity sorting only while the draft project picker is open
 apps/web/src/components/chat/DraftHeroProjectHeading.tsx
 apps/web/src/components/chat/DraftProjectName.tsx
 apps/web/src/hooks/useOrderWhileOpen.ts
 apps/web/src/components/ProjectPinButton.tsx
 apps/web/src/lib/chatThreadActions.ts
-apps/web/src/components/CommandPaletteLookups.ts
+adapted:apps/web/src/components/CommandPaletteLookups.ts f84e5811ab055c8429d6b94c2b5a47b6a923bbbef0466d8e82a191dd5f83b814  # GOAT 2: callers can disable thread-shell activity sorting while closed
