@@ -78,6 +78,7 @@ async fn keybindings_are_read_saved_to_the_data_dir_file_and_pushed_to_every_win
     .await;
     let status = until(&mut a, |f| f["type"] == "host_status").await;
     assert_eq!(status["keybindings"], true, "{status}");
+    assert_eq!(status["routineMissed"], true, "{status}");
 
     // Nothing saved yet: no rules, and the path Settings > Shortcuts shows.
     send(

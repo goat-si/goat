@@ -123,14 +123,25 @@ fn notify_missed(host: &Host, store: &mut ScheduleStore) {
             }),
         });
         #[cfg(test)]
-        {
+        let fail_append = {
             let mut fail = FAIL_MISSED_APPEND.lock().unwrap();
             if fail.as_ref() == Some(&item.task_id) {
                 *fail = None;
-                continue;
+                true
+            } else {
+                false
             }
-        }
-        if let Err(err) = host.append(&thread, vec![event]) {
+        };
+        #[cfg(not(test))]
+        let fail_append = false;
+        let result = if fail_append {
+            Err("injected missed notice append failure".to_owned())
+        } else {
+            host.append(&thread, vec![event])
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        };
+        if let Err(err) = result {
             tracing::warn!(%err, task_id = %item.task_id, "failed to append missed routine notice");
             continue;
         }

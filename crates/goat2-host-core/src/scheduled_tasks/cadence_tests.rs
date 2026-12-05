@@ -233,7 +233,16 @@ async fn missed_notice_retries_after_append_failure_and_restart() {
     drop(host);
     let host = reopen_host(dir.path()).await;
     let svc = ScheduledTaskService::open(&path, Some(clock)).unwrap();
-    assert_eq!(svc.fire_due_for_test(&host, due + DAY).await, 0);
+    let (mut live, _) = host.watch(&bot.session_thread_id);
+    svc.start_background(&host);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let crate::api::ThreadLive::Line(line) = live.recv().await.unwrap()
+                && matches!(&line.event, LogEvent::UserNotified(n) if n.routine_missed.as_ref().is_some_and(|m| m.scheduled_task_id == task.scheduled_task_id)) {
+                break;
+            }
+        }
+    }).await.expect("restart should deliver the pending notice");
     assert_eq!(notified_texts(&host, &bot.session_thread_id).len(), 1);
     assert_eq!(svc.fire_due_for_test(&host, due + DAY).await, 0);
     assert_eq!(notified_texts(&host, &bot.session_thread_id).len(), 1);
@@ -386,6 +395,10 @@ async fn missed_bot_routine_records_one_notice_and_serves_its_view() {
         })
         .collect();
     assert_eq!(records.len(), 1);
+    assert!(
+        !crate::bot::brief::tail(&host, &bot.session_thread_id, &[])
+            .contains(&crate::bot::brief::Said::Bot(records[0].text.clone()))
+    );
     assert!(!crate::core::inbox_feed::touches_inbox(
         &LogEvent::UserNotified(records[0].clone())
     ));
