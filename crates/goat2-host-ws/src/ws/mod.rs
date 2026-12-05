@@ -1410,7 +1410,8 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 | ClientFrame::TerminalInput { .. }
                                 | ClientFrame::TerminalResize { .. }
                                 | ClientFrame::SubscribeWorkspace { .. }
-                                | ClientFrame::VcsDiff { .. }
+                                | ClientFrame::VcsCommits { .. }
+        | ClientFrame::VcsDiff { .. }
                                 | ClientFrame::VcsPatch { .. }
                                 | ClientFrame::VcsDiffFileContents { .. }
                                 | ClientFrame::GitStatus { .. }
@@ -1483,7 +1484,8 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             }
                             if matches!(
                                 frame,
-                                ClientFrame::VcsDiff { .. }
+                                ClientFrame::VcsCommits { .. }
+                                    | ClientFrame::VcsDiff { .. }
                                     | ClientFrame::VcsPatch { .. }
                                     | ClientFrame::VcsDiffFileContents { .. }
                             ) {
@@ -1712,13 +1714,28 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             }
                             ClientFrame::Pong { .. } => {}
                             // Changes tab lists and patches (lane P3-D): read-only, outside the command lock.
-                            ClientFrame::VcsDiff { req_id, thread_id, scope, run_id, ignore_whitespace, base_ref, .. } => {
+                            ClientFrame::VcsCommits { req_id, thread_id, run_id, .. } => {
                                 let Some(svc)=app.host.checkpoints() else { error(&tx,None,Some(req_id),"not_available","this host serves no diffs"); continue; };
                                 let Ok(slot)=vcs_slots.clone().try_acquire_owned() else { error(&tx,None,Some(req_id),"busy","too many diff reads in flight on this connection"); continue; };
                                 let store=app.host.store(); let tx=tx.clone(); tokio::spawn(async move {
-                                    let answer = crate::checkpoint::serve_diff(store.as_ref(),&svc,&thread_id,&scope,run_id.as_ref(),ignore_whitespace.unwrap_or(true),base_ref.as_ref().map(|b| b.as_str())).await;
+                                    let answer=crate::checkpoint::serve_commits(store.as_ref(),&svc,&thread_id,run_id.as_ref()).await;
                                     tx.wait_drained().await;
-                                    match answer { Some(diff) => send(&tx,HostFrame::VcsDiff { machine: None,req_id,thread_id,diff}), None => error(&tx,None,Some(req_id),"thread_not_found","no such thread") }
+                                    match answer { Ok(list) => send(&tx,HostFrame::VcsCommits { machine: None,req_id,thread_id,list }), Err((code,message)) => error(&tx,None,Some(req_id),code,message) }
+                                    drop(slot);
+                                });
+                            }
+                            ClientFrame::VcsDiff { req_id, thread_id, scope, run_id, ignore_whitespace, base_ref, commit_sha, .. } => {
+                                if let Err((code,message)) = crate::checkpoint::validate_commit_selector(&scope, commit_sha.as_deref()) { error(&tx,None,Some(req_id),code,message); continue; }
+                                let Some(svc)=app.host.checkpoints() else { error(&tx,None,Some(req_id),"not_available","this host serves no diffs"); continue; };
+                                let Ok(slot)=vcs_slots.clone().try_acquire_owned() else { error(&tx,None,Some(req_id),"busy","too many diff reads in flight on this connection"); continue; };
+                                let store=app.host.store(); let tx=tx.clone(); tokio::spawn(async move {
+                                    let answer = if let Some(sha) = commit_sha.as_deref() {
+                                        crate::checkpoint::serve_commit_diff(store.as_ref(),&svc,&thread_id,run_id.as_ref(),sha,ignore_whitespace.unwrap_or(true)).await
+                                    } else {
+                                        crate::checkpoint::serve_diff(store.as_ref(),&svc,&thread_id,&scope,run_id.as_ref(),ignore_whitespace.unwrap_or(true),base_ref.as_ref().map(|b| b.as_str())).await.ok_or(("thread_not_found", "no such thread".to_owned()))
+                                    };
+                                    tx.wait_drained().await;
+                                    match answer { Ok(diff) => send(&tx,HostFrame::VcsDiff { machine: None,req_id,thread_id,diff}), Err((code,message)) => error(&tx,None,Some(req_id),code,message) }
                                     drop(slot);
                                 });
                             }

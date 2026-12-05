@@ -4074,6 +4074,7 @@
             "staged",
             "unstaged",
             "branch",
+            "commit",
             "tool-call",
             "pr"
           ],
@@ -7897,6 +7898,55 @@
         "chore"
       ],
       "type": "string"
+    },
+    "LocalGitCommit": {
+      "description": "A local commit issued for a thread or turn.",
+      "properties": {
+        "author": {
+          "type": "string"
+        },
+        "committedAt": {
+          "type": "string"
+        },
+        "parents": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sha": {
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sha",
+        "subject",
+        "author",
+        "committedAt",
+        "parents"
+      ],
+      "type": "object"
+    },
+    "LocalGitCommitList": {
+      "properties": {
+        "commits": {
+          "items": {
+            "$ref": "#/$defs/LocalGitCommit"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "commits",
+        "truncated"
+      ],
+      "type": "object"
     },
     "LogLine": {
       "description": "One event line.",
@@ -26030,6 +26080,34 @@
         "threadId",
         "lines",
         "hasMore"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Answer to [ClientFrame::VcsCommits].",
+      "properties": {
+        "list": {
+          "$ref": "#/$defs/LocalGitCommitList"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "vcs_commits",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId",
+        "list"
       ],
       "type": "object"
     },

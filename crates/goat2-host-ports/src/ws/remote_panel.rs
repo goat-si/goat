@@ -26,6 +26,7 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::SubscribeTerminal { machine, .. }
         | ClientFrame::TerminalInput { machine, .. }
         | ClientFrame::TerminalResize { machine, .. }
+        | ClientFrame::VcsCommits { machine, .. }
         | ClientFrame::VcsDiff { machine, .. }
         | ClientFrame::VcsPatch { machine, .. }
         | ClientFrame::VcsDiffFileContents { machine, .. }

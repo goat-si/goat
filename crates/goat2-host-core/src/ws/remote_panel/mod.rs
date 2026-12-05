@@ -105,7 +105,8 @@ pub(crate) async fn execute_peer_panel_frame(
         | ClientFrame::TerminalResize { .. } => {
             Box::pin(execute_terminal_panel(host, &thread_id, frame, allow)).await
         }
-        ClientFrame::VcsDiff { .. }
+        ClientFrame::VcsCommits { .. }
+        | ClientFrame::VcsDiff { .. }
         | ClientFrame::VcsPatch { .. }
         | ClientFrame::VcsDiffFileContents { .. }
         | ClientFrame::ListRefs { .. } => {
@@ -621,14 +622,43 @@ async fn execute_vcs_panel(
     frame: Box<ClientFrame>,
 ) -> Result<Value, CommandError> {
     match *frame {
+        ClientFrame::VcsCommits {
+            thread_id, run_id, ..
+        } => {
+            let ws =
+                validate_peer_thread_cwd(host, &thread_id, None, WorkspaceAccess::ReadWorkspace)
+                    .await?
+                    .ok_or_else(|| {
+                        command_error(Reason::NotAvailable, "Thread has no workspace folder.")
+                    })?;
+            validate_peer_git_repo_boundary(&ws).await?;
+            let _permit = PEER_VCS_READS.try_acquire().map_err(|_| CommandError {
+                code: goat2_contracts::AgentSurfaceErrorCode::Unavailable,
+                reason: "busy".into(),
+                message: "too many diff reads in flight".into(),
+                retryable: true,
+                details: None,
+            })?;
+            let svc = host
+                .checkpoints()
+                .ok_or_else(|| command_error(Reason::NotAvailable, "this host serves no diffs"))?;
+            let list = svc
+                .local_commits(&thread_id, &ws.canonical_cwd, run_id.as_ref())
+                .await
+                .map_err(|e| command_error(Reason::NotAvailable, e.to_string()))?;
+            serde_json::to_value(list).map_err(|e| command_error(Reason::Internal, e.to_string()))
+        }
         ClientFrame::VcsDiff {
             thread_id,
             scope,
             run_id,
             ignore_whitespace,
             base_ref,
+            commit_sha,
             ..
         } => {
+            crate::checkpoint::validate_commit_selector(&scope, commit_sha.as_deref())
+                .map_err(|(_, message)| command_error(Reason::InvalidRequest, message))?;
             let ws =
                 validate_peer_thread_cwd(host, &thread_id, None, WorkspaceAccess::ReadWorkspace)
                     .await?
@@ -647,17 +677,29 @@ async fn execute_vcs_panel(
                 .checkpoints()
                 .ok_or_else(|| command_error(Reason::NotAvailable, "this host serves no diffs"))?;
             let store = host.store();
-            let diff = Box::pin(crate::checkpoint::serve_diff_in_cwd(
-                store.as_ref(),
-                &svc,
-                &thread_id,
-                &ws.canonical_cwd,
-                &scope,
-                run_id.as_ref(),
-                ignore_whitespace.unwrap_or(true),
-                base_ref.as_ref().map(|b| b.as_str()),
-            ))
-            .await;
+            let diff = if let Some(sha) = commit_sha.as_deref() {
+                svc.commit_diff(
+                    &thread_id,
+                    &ws.canonical_cwd,
+                    run_id.as_ref(),
+                    sha,
+                    ignore_whitespace.unwrap_or(true),
+                )
+                .await
+                .map_err(|e| command_error(Reason::NotAvailable, e.to_string()))?
+            } else {
+                Box::pin(crate::checkpoint::serve_diff_in_cwd(
+                    store.as_ref(),
+                    &svc,
+                    &thread_id,
+                    &ws.canonical_cwd,
+                    &scope,
+                    run_id.as_ref(),
+                    ignore_whitespace.unwrap_or(true),
+                    base_ref.as_ref().map(|b| b.as_str()),
+                ))
+                .await
+            };
             serde_json::to_value(diff).map_err(|e| command_error(Reason::Internal, e.to_string()))
         }
         ClientFrame::VcsPatch {

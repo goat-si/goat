@@ -348,6 +348,8 @@ export type * from "./LaunchReportBinding.ts";
 export type * from "./LaunchReportResult.ts";
 export type * from "./LaunchRunStatus.ts";
 export type * from "./LaunchWorkKind.ts";
+export type * from "./LocalGitCommit.ts";
+export type * from "./LocalGitCommitList.ts";
 export type * from "./LogEvent.ts";
 export type * from "./LogHeader.ts";
 export type * from "./LogLine.ts";

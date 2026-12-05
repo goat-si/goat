@@ -9,6 +9,56 @@ use goat2_contracts::{
     DiffScope, RunId, ThreadId,
 };
 
+/// Reject mismatched commit selectors before resolving or reading a workspace.
+pub fn validate_commit_selector(
+    scope: &DiffScope,
+    sha: Option<&str>,
+) -> Result<(), (&'static str, String)> {
+    if (scope.as_str() == "commit") != sha.is_some() {
+        return Err((
+            "bad_frame",
+            "commit scope requires commitSha, which is only valid for commit scope".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub async fn serve_commits(
+    store: &dyn crate::store::ThreadStore,
+    svc: &CheckpointService,
+    thread: &ThreadId,
+    run: Option<&RunId>,
+) -> Result<goat2_contracts::LocalGitCommitList, (&'static str, String)> {
+    let card = store
+        .card(thread)
+        .ok_or(("thread_not_found", "no such thread".into()))?;
+    let cwd = crate::worktree::wiring::resolve_thread_cwd(&card)
+        .await
+        .map_err(cwd_error_code)?;
+    svc.local_commits(thread, &cwd, run)
+        .await
+        .map_err(|e| ("git_error", e.to_string()))
+}
+
+pub async fn serve_commit_diff(
+    store: &dyn crate::store::ThreadStore,
+    svc: &CheckpointService,
+    thread: &ThreadId,
+    run: Option<&RunId>,
+    sha: &str,
+    ignore_whitespace: bool,
+) -> Result<DiffList, (&'static str, String)> {
+    let card = store
+        .card(thread)
+        .ok_or(("thread_not_found", "no such thread".into()))?;
+    let cwd = crate::worktree::wiring::resolve_thread_cwd(&card)
+        .await
+        .map_err(cwd_error_code)?;
+    svc.commit_diff(thread, &cwd, run, sha, ignore_whitespace)
+        .await
+        .map_err(|e| ("git_error", e.to_string()))
+}
+
 /// `vcs_diff` for the WebSocket: the thread's folder and running run from the store. `None`: no
 /// such thread.
 pub async fn serve_diff(
@@ -147,4 +197,17 @@ pub async fn serve_diff_file_contents(
         change_type,
     )
     .await
+}
+
+#[cfg(test)]
+mod commit_selector_tests {
+    use super::*;
+
+    #[test]
+    fn commit_sha_is_required_only_for_commit_scope() {
+        assert!(validate_commit_selector(&DiffScope::Commit, Some("abc")).is_ok());
+        assert!(validate_commit_selector(&DiffScope::Commit, None).is_err());
+        assert!(validate_commit_selector(&DiffScope::Branch, Some("abc")).is_err());
+        assert!(validate_commit_selector(&DiffScope::Branch, None).is_ok());
+    }
 }

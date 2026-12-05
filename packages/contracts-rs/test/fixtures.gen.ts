@@ -3043,11 +3043,26 @@ export const client_frame__upsert_mcp_server = {
   "type": "upsert_mcp_server"
 } satisfies ClientFrame;
 
+export const client_frame__vcs_commits = {
+  "reqId": "example",
+  "runId": "example",
+  "threadId": "example",
+  "type": "vcs_commits"
+} satisfies ClientFrame;
+
 export const client_frame__vcs_diff = {
   "ignoreWhitespace": true,
   "reqId": "example",
   "runId": "example",
   "scope": "turn",
+  "threadId": "example",
+  "type": "vcs_diff"
+} satisfies ClientFrame;
+
+export const client_frame__vcs_diff_commit = {
+  "commitSha": "0123456789012345678901234567890123456789",
+  "reqId": "example",
+  "scope": "commit",
   "threadId": "example",
   "type": "vcs_diff"
 } satisfies ClientFrame;
@@ -7307,6 +7322,24 @@ export const host_frame__vcs_branch_changed = {
   "refName": "feat/live-refresh",
   "subId": "s1",
   "type": "vcs_branch_changed"
+} satisfies HostFrame;
+
+export const host_frame__vcs_commits = {
+  "list": {
+    "commits": [
+      {
+        "author": "Example",
+        "committedAt": "2026-01-01T00:00:00Z",
+        "parents": [],
+        "sha": "0123456789012345678901234567890123456789",
+        "subject": "Example change"
+      }
+    ],
+    "truncated": false
+  },
+  "reqId": "example",
+  "threadId": "example",
+  "type": "vcs_commits"
 } satisfies HostFrame;
 
 export const host_frame__vcs_diff = {

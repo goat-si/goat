@@ -19,6 +19,7 @@ const ALLOWED_PANEL_TYPES: &[&str] = &[
     "terminal_restart",
     "terminal_input",
     "terminal_resize",
+    "vcs_commits",
     "vcs_diff",
     "vcs_patch",
     "vcs_diff_file_contents",
@@ -144,6 +145,7 @@ pub fn panel_thread_id(frame: &ClientFrame) -> Option<&ThreadId> {
         | ClientFrame::TerminalOpen { thread_id, .. }
         | ClientFrame::TerminalOpenTui { thread_id, .. }
         | ClientFrame::TerminalList { thread_id, .. }
+        | ClientFrame::VcsCommits { thread_id, .. }
         | ClientFrame::VcsDiff { thread_id, .. }
         | ClientFrame::VcsPatch { thread_id, .. }
         | ClientFrame::VcsDiffFileContents { thread_id, .. }
@@ -176,6 +178,7 @@ pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::SubscribeTerminal { machine, .. }
         | ClientFrame::TerminalInput { machine, .. }
         | ClientFrame::TerminalResize { machine, .. }
+        | ClientFrame::VcsCommits { machine, .. }
         | ClientFrame::VcsDiff { machine, .. }
         | ClientFrame::VcsPatch { machine, .. }
         | ClientFrame::VcsDiffFileContents { machine, .. }

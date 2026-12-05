@@ -2364,6 +2364,27 @@ pub enum ClientFrame {
         sub_id: String,
         item_id: ItemId,
     },
+    /// List local commits issued for a thread, optionally scoped to a turn.
+    #[serde(deserialize_with = "closed_vcs_commits")]
+    #[schemars(extend("additionalProperties" = false))]
+    VcsCommits {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        thread_id: ThreadId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "RunId")]
+        run_id: Option<RunId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
     /// A thread's changed files for one Changes tab scope, without patches (lane P3-D). Answer:
     /// `vcs_diff` with the same `reqId`, or `error` naming it. `runId` picks a turn for the `turn`
     /// scope (the latest when absent). `ignoreWhitespace` defaults to true (v1 `getTurnDiff`).
@@ -2373,6 +2394,18 @@ pub enum ClientFrame {
         req_id: String,
         thread_id: ThreadId,
         scope: crate::vcs::DiffScope,
+        /// Full raw object ID for the commit scope; the host also checks issued membership.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "optional_commit_sha"
+        )]
+        #[ts(optional)]
+        #[schemars(
+            with = "String",
+            regex(pattern = "^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
+        )]
+        commit_sha: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         run_id: Option<RunId>,
@@ -9141,6 +9174,20 @@ pub enum HostFrame {
         #[schemars(with = "InheritedHistory")]
         inherited_history: Option<InheritedHistory>,
     },
+    /// Answer to [ClientFrame::VcsCommits].
+    VcsCommits {
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
+        req_id: String,
+        thread_id: ThreadId,
+        list: crate::vcs::LocalGitCommitList,
+    },
     /// Answer to [ClientFrame::VcsDiff] (lane P3-D).
     VcsDiff {
         /// Forwarded origin; absent for this host.
@@ -10479,6 +10526,36 @@ fn valid_pr_ref(pr: &crate::PullRequestRef) -> bool {
 }
 
 #[allow(clippy::type_complexity)]
+type VcsCommitsFields = (String, ThreadId, Option<RunId>, Option<crate::MachineRef>);
+
+fn closed_vcs_commits<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<VcsCommitsFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        thread_id: ThreadId,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        run_id: Option<RunId>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
+    }
+    let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    Ok((r.req_id, r.thread_id, r.run_id, r.machine))
+}
+
+fn optional_commit_sha<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let value = crate::serde_util::present_nonnull::<D, String>(d)?;
+    if value.as_ref().is_some_and(|s| {
+        (s.len() != 40 && s.len() != 64) || !s.bytes().all(|b| b.is_ascii_hexdigit())
+    }) {
+        return Err(serde::de::Error::custom("invalid commit SHA"));
+    }
+    Ok(value)
+}
+
 type VcsDiffFileContentsFields = (
     String,
     ThreadId,

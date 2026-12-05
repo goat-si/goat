@@ -61,7 +61,7 @@ export const REMOTE_THREAD_OPS = {
   terminal_open: OWNER, terminal_open_tui: OWNER, terminal_list: OWNER, terminal_close: OWNER, terminal_clear: OWNER,
   terminal_restart: OWNER, terminal_input: OWNER, terminal_resize: OWNER, subscribe_terminal: OWNER,
   // panels: git, VCS, pull requests
-  vcs_diff: OWNER, vcs_patch: OWNER, vcs_diff_file_contents: OWNER, list_refs: OWNER, git_status: OWNER, git_run_action: OWNER, git_prepare_pull_request_thread: OWNER, git_pull: OWNER, git_create_branch: OWNER,
+  vcs_commits: OWNER, vcs_diff: OWNER, vcs_patch: OWNER, vcs_diff_file_contents: OWNER, list_refs: OWNER, git_status: OWNER, git_run_action: OWNER, git_prepare_pull_request_thread: OWNER, git_pull: OWNER, git_create_branch: OWNER,
   git_checkout_branch: OWNER, git_delete_branch: OWNER, git_init: OWNER, publish_repository: OWNER, forge_providers: OWNER, pull_request_list: OWNER, pull_request_get: OWNER,
   pull_request_run_action: OWNER,
   pull_request_update: OWNER,

@@ -15,7 +15,7 @@ import type { ClientFrame, HostFrame, LogLine } from "@goat2/contracts-rs";
 export type FrameOf<U, T extends string> = Extract<U, { type: T }>;
 export type CommandFrame = Exclude<
   ClientFrame,
-  { type: "subscribe_cards" | "subscribe_thread" | "subscribe_terminal" | "subscribe_projects" | "subscribe_project_clones" | "subscribe_host_status" | "subscribe_workspace" | "subscribe_fleet" | "subscribe_phones" | "subscribe_pull_request" | "subscribe_pull_request_refreshes" | "subscribe_memory" | "subscribe_usage" | "subscribe_preview_frames" | "query_usage" | "terminal_input" | "terminal_resize" | "unsubscribe" | "read_page" | "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" | "resync_item" | "pong" }
+  { type: "subscribe_cards" | "subscribe_thread" | "subscribe_terminal" | "subscribe_projects" | "subscribe_project_clones" | "subscribe_host_status" | "subscribe_workspace" | "subscribe_fleet" | "subscribe_phones" | "subscribe_pull_request" | "subscribe_pull_request_refreshes" | "subscribe_memory" | "subscribe_usage" | "subscribe_preview_frames" | "query_usage" | "terminal_input" | "terminal_resize" | "unsubscribe" | "read_page" | "vcs_commits" | "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" | "resync_item" | "pong" }
 >;
 export type CommandType = CommandFrame["type"];
 /** A command without the correlation ids; the client adds reqId and clientRequestId. */

@@ -1,0 +1,7 @@
+{
+  "commitSha": "0123456789012345678901234567890123456789",
+  "reqId": "example",
+  "scope": "commit",
+  "threadId": "example",
+  "type": "vcs_diff"
+}

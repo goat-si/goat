@@ -851,6 +851,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ListComputerUseApps { .. }
         | ClientFrame::ListDesktopApps { .. }
         | ClientFrame::GetTurnItem { .. }
+        | ClientFrame::VcsCommits { .. }
         | ClientFrame::VcsDiff { .. }
         | ClientFrame::VcsPatch { .. }
         | ClientFrame::VcsDiffFileContents { .. }

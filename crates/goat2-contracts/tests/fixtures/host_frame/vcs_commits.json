@@ -1,0 +1,15 @@
+{
+  "list": {
+    "commits": [{
+      "author": "Example",
+      "committedAt": "2026-01-01T00:00:00Z",
+      "parents": [],
+      "sha": "0123456789012345678901234567890123456789",
+      "subject": "Example change"
+    }],
+    "truncated": false
+  },
+  "reqId": "example",
+  "threadId": "example",
+  "type": "vcs_commits"
+}

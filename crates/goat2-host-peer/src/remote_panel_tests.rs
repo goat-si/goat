@@ -11,6 +11,21 @@ struct PanelEnvelope {
 }
 
 #[test]
+fn commits_are_thread_scoped_peer_reads() {
+    let frame = json!({"type":"vcs_commits","reqId":"r","threadId":"thr-1"});
+    let parsed: PanelEnvelope = serde_json::from_value(json!({"frame": frame})).unwrap();
+    assert_eq!(
+        panel_thread_id(&parsed.frame).map(ThreadId::as_str),
+        Some("thr-1")
+    );
+    assert!(panel_machine(&parsed.frame).is_none());
+    let third_host = json!({"type":"vcs_commits","reqId":"r","threadId":"thr-1", "machine": {"nodeId": "other", "name": "other"}});
+    assert!(serde_json::from_value::<PanelEnvelope>(json!({"frame": third_host})).is_err());
+    let no_thread = json!({"type":"vcs_commits","reqId":"r"});
+    assert!(serde_json::from_value::<PanelEnvelope>(json!({"frame": no_thread})).is_err());
+}
+
+#[test]
 fn deserialize_ui_thread_panel_accepts_valid_thread_scoped_frames() {
     let valid_frames = [
         json!({

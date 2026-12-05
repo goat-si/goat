@@ -1661,6 +1661,8 @@ pub(crate) async fn rpc_round_trip(
     body: PeerRpcBody,
     deadline: tokio::time::Instant,
 ) -> Result<PeerRpcResponse, SurfaceResult> {
+    // This RPC owns its socket exclusively for the duration of this mutable borrow.
+    let commits_read = matches!(&body, PeerRpcBody::UiThreadPanel { frame } if matches!(frame.as_ref(), goat2_contracts::ClientFrame::VcsCommits { .. }));
     let req_id = new_id("rpc");
     let frame = PeerRpcRequest {
         req_id: req_id.clone(),
@@ -1737,6 +1739,15 @@ pub(crate) async fn rpc_round_trip(
                 if parsed.req_id == req_id {
                     break parsed;
                 }
+                if old_peer_rejected_commits(commits_read, &parsed) {
+                    break PeerRpcResponse::err(
+                        req_id,
+                        ErrorCode::FailedPrecondition,
+                        "unsupported",
+                        "The remote host does not support commit lists; update it to use this feature",
+                        false,
+                    );
+                }
             }
             Some(Ok(Message::Ping(payload))) => {
                 let _ =
@@ -1764,6 +1775,16 @@ pub(crate) async fn rpc_round_trip(
         }
     };
     Ok(response)
+}
+
+fn old_peer_rejected_commits(commits_read: bool, response: &PeerRpcResponse) -> bool {
+    commits_read
+        && response.req_id.is_empty()
+        && !response.ok
+        && response
+            .error
+            .as_ref()
+            .is_some_and(|e| e.code == ErrorCode::InvalidRequest && e.reason == "bad_frame")
 }
 
 /// Phase 2 (send + wait): send one `PeerRpcBody` on an already-handshaked `PeerRpcClient` under its
@@ -9932,6 +9953,30 @@ mod unit_tests {
         assert_eq!(kept[0].1.attempts, 1);
         reopened.cancel_done("corr-1");
         assert!(reopened.pending_cancels().is_empty());
+    }
+
+    #[test]
+    fn old_peer_commit_refusal_is_scoped_to_empty_id_bad_frame() {
+        let refusal = PeerRpcResponse::err(
+            String::new(),
+            ErrorCode::InvalidRequest,
+            "bad_frame",
+            "Invalid peer RPC request",
+            false,
+        );
+        assert!(old_peer_rejected_commits(true, &refusal));
+        assert!(!old_peer_rejected_commits(false, &refusal));
+        let other_id = PeerRpcResponse::err(
+            "other".into(),
+            ErrorCode::InvalidRequest,
+            "bad_frame",
+            "Invalid peer RPC request",
+            false,
+        );
+        assert!(!old_peer_rejected_commits(true, &other_id));
+        let other_error =
+            PeerRpcResponse::err(String::new(), ErrorCode::Unavailable, "busy", "busy", true);
+        assert!(!old_peer_rejected_commits(true, &other_error));
     }
 
     #[test]

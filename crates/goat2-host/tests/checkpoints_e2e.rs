@@ -414,6 +414,26 @@ fn git(cwd: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+fn fake_config(data: &Path) -> HostConfig {
+    HostConfig {
+        data_dir: data.to_path_buf(),
+        port: 0,
+        ui_token: Some("ui-secret".into()),
+        engine: EngineChoice::Fake,
+        codex_bin: None,
+        claude_bin: None,
+        grok_bin: None,
+        fx_bin: None,
+        antigravity_bin: None,
+        exit_on_stdin_close: false,
+        owner: Default::default(),
+        owner_id: None,
+    }
+}
+
+#[path = "checkpoint_commits/reads.rs"]
+mod commit_reads;
+
 #[tokio::test]
 async fn a_turn_is_checkpointed_and_its_changes_are_served() {
     let dir = tempfile::tempdir().unwrap();
@@ -430,20 +450,7 @@ async fn a_turn_is_checkpointed_and_its_changes_are_served() {
         auto_finish: false,
         ..FakeScript::default()
     });
-    let cfg = HostConfig {
-        data_dir: dir.path().join("data"),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
-    };
+    let cfg = fake_config(&dir.path().join("data"));
     let running = goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake.clone())))
         .await
         .unwrap();
@@ -696,28 +703,15 @@ async fn a_run_cut_off_by_a_host_restart_never_reads_as_the_previous_turn() {
     std::fs::write(repo.join("a.txt"), "a\n").unwrap();
     git(&repo, &["add", "-A"]);
     git(&repo, &["commit", "-q", "-m", "base"]);
-    let cfg = |data: &Path| HostConfig {
-        data_dir: data.to_path_buf(),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
-    };
     let data = dir.path().join("data");
     let fake = FakeEngine::new(FakeScript {
         auto_finish: false,
         ..FakeScript::default()
     });
-    let running = goat2_host::server::start_with_engine(cfg(&data), Some(Arc::new(fake.clone())))
-        .await
-        .unwrap();
+    let running =
+        goat2_host::server::start_with_engine(fake_config(&data), Some(Arc::new(fake.clone())))
+            .await
+            .unwrap();
     let (mut ws, _) =
         tokio_tungstenite::connect_async(format!("{}?token=ui-secret", running.ready.ws_url))
             .await
@@ -788,9 +782,10 @@ async fn a_run_cut_off_by_a_host_restart_never_reads_as_the_previous_turn() {
         auto_finish: false,
         ..FakeScript::default()
     });
-    let running = goat2_host::server::start_with_engine(cfg(&data), Some(Arc::new(fake.clone())))
-        .await
-        .unwrap();
+    let running =
+        goat2_host::server::start_with_engine(fake_config(&data), Some(Arc::new(fake.clone())))
+            .await
+            .unwrap();
     let (mut ws, _) =
         tokio_tungstenite::connect_async(format!("{}?token=ui-secret", running.ready.ws_url))
             .await

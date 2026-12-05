@@ -727,6 +727,7 @@
             "staged",
             "unstaged",
             "branch",
+            "commit",
             "tool-call",
             "pr"
           ],
@@ -6940,11 +6941,46 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
+      "description": "List local commits issued for a thread, optionally scoped to a turn.",
+      "properties": {
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "vcs_commits",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    {
       "description": "A thread's changed files for one Changes tab scope, without patches (lane P3-D). Answer:\n`vcs_diff` with the same `reqId`, or `error` naming it. `runId` picks a turn for the `turn`\nscope (the latest when absent). `ignoreWhitespace` defaults to true (v1 `getTurnDiff`).",
       "properties": {
         "baseRef": {
           "$ref": "#/$defs/GitRefName",
           "description": "`branch` scope: the base to compare with (a branch name such as `main` or\n`origin/main`, or a full `refs/heads/` / `refs/remotes/` ref; v1 `baseRef`). Absent:\nthe host picks it as v1 does (configured base, upstream, remote default, main/master)."
+        },
+        "commitSha": {
+          "description": "Full raw object ID for the commit scope; the host also checks issued membership.",
+          "pattern": "^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$",
+          "type": "string"
         },
         "ignoreWhitespace": {
           "type": [
