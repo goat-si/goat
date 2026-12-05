@@ -21,6 +21,10 @@ vi.mock("@v1/surfaces", async () => {
   const React = await import("react");
   return {
     V1ProviderSubagentRow: () => createElement("div", { "data-testid": "mock-provider-row" }),
+    // The detail header's status (AgentRowStatus) and provider face (AgentAvatar).
+    V1AgentTimeLabel: () => null,
+    V1AgentProviderIcon: () => null,
+    V1BotFaceAt: () => null,
     V1Boundary: ({ children }: { children?: unknown }) => createElement("div", null, children as never),
     V1ThreadComposer: ({ input, picker, send, statusStrip }: {
       input?: unknown;

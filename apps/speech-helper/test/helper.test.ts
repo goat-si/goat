@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { decodePcm16, parseRequest, SpeechHelper, type ModelLike, type SpeechModule } from "../src/helper.ts";
+import { decodePcm16, parseRequest, serializeReply, SpeechHelper, type ModelLike, type SpeechModule } from "../src/helper.ts";
 
 const pcm16 = (samples: readonly number[]) => {
   const bytes = Buffer.alloc(samples.length * 2);
@@ -89,4 +89,26 @@ test("rejects malformed request lines with the id when it has one", () => {
   assert.deepEqual(parseRequest("not json"), { id: null, invalid: true });
   assert.deepEqual(parseRequest(JSON.stringify({ id: 7, kind: "explode" })), { id: 7, invalid: true });
   assert.deepEqual(parseRequest(JSON.stringify({ id: 8, kind: "finish" })), { id: 8, kind: "finish" });
+});
+
+test("refuses oversized audio before decoding it (GOAT 1 native.ts:280-283,323-325)", async () => {
+  let decoded = false;
+  const helper = new SpeechHelper(async () => fakeModule({
+    createSession: () => ({ stream: async () => ({ feed: async () => { decoded = true; return { committedChanged: false, tentativeChanged: false, revision: 1 }; }, finalize: async () => {}, text: { full: "", committed: "", tentative: "" }, reset: () => {} }), dispose: () => {} }),
+    transcribe: async () => { decoded = true; return { text: "" }; },
+  }));
+  await helper.handle({ id: 1, kind: "load", path: "/m.gguf", acceleration: "auto" });
+  await helper.handle({ id: 2, kind: "begin" });
+  // 11 s of 24 kHz audio in one live chunk, 301 s in one transcription.
+  const feed = await helper.handle({ id: 3, kind: "feed", sampleRateHz: 24_000, pcm16: "A".repeat(Math.ceil((24_000 * 2 * 11) / 3) * 4) });
+  assert.deepEqual(feed, { id: 3, ok: false, error: "Invalid speech chunk length." });
+  const oneShot = await helper.handle({ id: 4, kind: "transcribe", sampleRateHz: 8_000, pcm16: "A".repeat(Math.ceil((8_000 * 2 * 301) / 3) * 4) });
+  assert.deepEqual(oneShot, { id: 4, ok: false, error: "Invalid speech audio length." });
+  assert.equal(decoded, false);
+});
+
+test("a reply over 1,000,000 serialized characters becomes an error reply (GOAT 1 native.ts:10-12)", () => {
+  assert.equal(serializeReply({ id: 1, ok: true, text: "short" }), '{"id":1,"ok":true,"text":"short"}');
+  const quoted = '"'.repeat(600_000);
+  assert.equal(serializeReply({ id: 2, ok: true, preview: { committed: quoted, tentative: "" } }), '{"id":2,"ok":false,"error":"Speech response is too large."}');
 });

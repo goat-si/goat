@@ -90,12 +90,24 @@ vi.mock("../../components/ui/Chip", () => ({
   ),
 }));
 
+vi.mock("react-native-svg", () => ({
+  default: (props: { testID?: string; width?: number; height?: number; viewBox?: string; children?: ReactNode }) => (
+    <svg data-testid={props.testID} width={props.width} height={props.height} viewBox={props.viewBox}>
+      {props.children}
+    </svg>
+  ),
+  Path: (props: { d?: string }) => <path d={props.d} />,
+}));
+vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   Modal: (props: { visible?: boolean; children?: ReactNode }) =>
     props.visible ? <div data-testid="fleet-modal">{props.children}</div> : null,
   View: (props: { children?: ReactNode; testID?: string }) => (
     <div data-testid={props.testID}>{props.children}</div>
+  ),
+  Text: (props: { children?: ReactNode; testID?: string }) => (
+    <span data-testid={props.testID}>{props.children}</span>
   ),
   ScrollView: (props: { children?: ReactNode; testID?: string }) => (
     <div data-testid={props.testID}>{props.children}</div>
@@ -104,12 +116,14 @@ vi.mock("react-native", () => ({
     children?: ReactNode;
     testID?: string;
     accessibilityLabel?: string;
+    disabled?: boolean;
     onPress?: () => void;
   }) => (
     <button
       type="button"
       data-testid={props.testID}
       aria-label={props.accessibilityLabel}
+      disabled={props.disabled}
       onClick={props.onPress}
     >
       {props.children}
@@ -707,5 +721,133 @@ describe("BotsTabScreen live production data", () => {
       ),
     ).not.toBeNull();
     unmount();
+  });
+
+  it("supports explicit Pin/Unpin up to the bounded 6-bot 2-row grid, Show more on unpinned bots, and status pills (A3 + D3)", () => {
+    mocks.workspace.environments = [
+      { environmentId: "env-uuid-mac", environmentLabel: "Mac Studio", connectionState: "connected" },
+    ];
+    mocks.roster.bots = [
+      { kind: "main", profile: { name: "GOAT", environmentId: "env-uuid-mac", sessionThreadId: "t-goat" } },
+      ...Array.from({ length: 10 }, (_, index) => ({
+        kind: "member" as const,
+        profile: {
+          botId: "bot-" + (index + 1),
+          name: `Member ${index + 1}`,
+          purpose: `Role ${index + 1}`,
+          environmentId: "env-uuid-mac",
+          sessionThreadId: "t-bot-" + (index + 1),
+        },
+      })),
+    ];
+    mocks.threads = [
+      makeShell({
+        id: "t-bot-3",
+        environmentId: "env-uuid-mac",
+        title: "Member 3",
+        status: "waiting",
+        hasPendingUserInput: true,
+      }),
+      makeShell({
+        id: "t-bot-4",
+        environmentId: "env-uuid-mac",
+        title: "Member 4",
+        status: "running",
+        activityStartedAt: "2026-12-01T14:54:00.000Z",
+      }),
+    ];
+
+    const { host, unmount } = renderBots();
+
+    // Default pinned grid has 3 bots (main + first 2 members); remaining 8 unpinned bots collapse to 6 + Show more.
+    const pinnedGrid = () => host.querySelector('[data-testid="bots-pinned-grid"]');
+    const pinnedOpenCount = () =>
+      pinnedGrid()?.querySelectorAll('button[aria-label^="Open "]').length ?? 0;
+    expect(pinnedOpenCount()).toBe(3);
+    expect(host.querySelector('[data-testid="bot-row-status-needs-you"]')?.textContent).toContain(
+      "Needs you · Mac Studio",
+    );
+    expect(host.querySelector('[data-testid="bot-row-status-working"]')?.textContent).toContain(
+      "Working 6m · Mac Studio",
+    );
+    expect(host.querySelector('[data-testid="bots-show-more"]')?.textContent).toContain(
+      "Show more (2)",
+    );
+
+    // Pin 3 more member bots to hit the bounded 6-bot (2x3) cap.
+    for (const name of ["Member 3", "Member 4", "Member 5"]) {
+      const pinBtn = host.querySelector(`button[aria-label="Pin ${name}"]`) as HTMLButtonElement | null;
+      expect(pinBtn).not.toBeNull();
+      act(() => pinBtn?.click());
+    }
+    expect(pinnedOpenCount()).toBe(6);
+    // Further Pin buttons are disabled at the 6-bot cap.
+    const cappedPin = host.querySelector('button[aria-label="Pin Member 6"]') as HTMLButtonElement | null;
+    expect(cappedPin?.disabled).toBe(true);
+
+    // Unpinning a pinned member frees a slot and returns it to the Bots list.
+    const unpinBtn = host.querySelector('button[aria-label="Unpin Member 3"]') as HTMLButtonElement | null;
+    expect(unpinBtn).not.toBeNull();
+    act(() => unpinBtn?.click());
+    expect(pinnedOpenCount()).toBe(5);
+    expect(host.querySelector('button[aria-label="Pin Member 3"]')).not.toBeNull();
+
+    // MachinePill carries the monochrome SVG glyph alongside its status dot.
+    expect(host.querySelector('[data-testid="machine-pill-icon"]')).not.toBeNull();
+
+    unmount();
+  });
+
+  it("prunes stale pinned bot IDs when roster changes so pinning another bot still succeeds", () => {
+    mocks.workspace.environments = [
+      { environmentId: "env-uuid-mac", environmentLabel: "Mac Studio", connectionState: "connected" },
+    ];
+    const makeMembers = (ids: number[]) =>
+      ids.map((n) => ({
+        kind: "member" as const,
+        profile: {
+          botId: "bot-" + n,
+          name: `Member ${n}`,
+          purpose: `Role ${n}`,
+          environmentId: "env-uuid-mac",
+          sessionThreadId: "t-bot-" + n,
+        },
+      }));
+    mocks.roster.bots = [
+      { kind: "main", profile: { name: "GOAT", environmentId: "env-uuid-mac", sessionThreadId: "t-goat" } },
+      ...makeMembers([1, 2, 3, 4, 5, 6]),
+    ];
+
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const draw = () =>
+      act(() => {
+        root.render(<BotsTabScreen onOpenAccountMenu={() => {}} onNewTask={() => {}} />);
+      });
+    draw();
+
+    // Fill the 6-bot pinned cap (main + Member 1..5).
+    for (const name of ["Member 3", "Member 4", "Member 5"]) {
+      const btn = host.querySelector(`button[aria-label="Pin ${name}"]`) as HTMLButtonElement | null;
+      act(() => btn?.click());
+    }
+    const pinnedCount = () =>
+      host.querySelector('[data-testid="bots-pinned-grid"]')?.querySelectorAll('button[aria-label^="Open "]')
+        .length ?? 0;
+    expect(pinnedCount()).toBe(6);
+
+    // Remove Member 5 from roster (leaving 5 pinned) and pin Member 6: stale bot-5 must be pruned.
+    mocks.roster.bots = [
+      { kind: "main", profile: { name: "GOAT", environmentId: "env-uuid-mac", sessionThreadId: "t-goat" } },
+      ...makeMembers([1, 2, 3, 4, 6]),
+    ];
+    draw();
+    expect(pinnedCount()).toBe(5);
+    const pin6 = host.querySelector('button[aria-label="Pin Member 6"]') as HTMLButtonElement | null;
+    expect(pin6?.disabled).toBe(false);
+    act(() => pin6?.click());
+    expect(pinnedCount()).toBe(6);
+
+    act(() => root.unmount());
   });
 });

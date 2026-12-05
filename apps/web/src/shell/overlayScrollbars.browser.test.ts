@@ -1,66 +1,82 @@
 import { afterEach, expect, it } from "vitest";
 import { userEvent } from "vitest/browser";
 import "../app.css";
-import { installOverlayScrollbars, SCROLL_AREA_ATTRIBUTE, SCROLLBAR_HIDE_DELAY_MS, SCROLLING_ATTRIBUTE } from "./overlayScrollbars.ts";
+import "../v1/index.css";
+import { installOverlayScrollbars, SCROLL_HOVER_ATTRIBUTE, SCROLLBAR_HIDE_DELAY_MS, SCROLLING_ATTRIBUTE } from "./overlayScrollbars.ts";
 
-// The state that drives the overlay scrollbars (app.css + overlayScrollbars.ts). Chromium exposes the painted thumb
-// colour as the scroller's computed scrollbar-color; e2e/overlay-scrollbars.spec.ts checks the painted pixels.
+// The marks and computed styles that hide and show scrollbars (app.css + overlayScrollbars.ts).
+// e2e/overlay-scrollbars.spec.ts checks the painted pixels of the platform bar and of GOAT 1's 6px bar.
 const cleanup: Array<() => void> = [];
 afterEach(() => { for (const fn of cleanup.splice(0)) fn(); });
 
 const HIDDEN = "rgba(0, 0, 0, 0) rgba(0, 0, 0, 0)";
-const SHOWN = "rgb(217, 217, 217) rgba(0, 0, 0, 0)";
 
-function scroller(style: Partial<CSSStyleDeclaration> = {}): HTMLElement {
+function scroller(style: Partial<CSSStyleDeclaration> = {}, parent: HTMLElement = document.body): HTMLElement {
   const el = document.createElement("div");
   el.tabIndex = 0;
   Object.assign(el.style, { height: "120px", width: "200px", overflowY: "auto" }, style);
   const content = document.createElement("div");
   content.style.height = "2000px";
   el.append(content);
-  const away = document.createElement("button");
-  away.textContent = "away";
-  document.body.append(el, away);
-  cleanup.push(() => { el.remove(); away.remove(); });
+  parent.append(el);
+  cleanup.push(() => el.remove());
   return el;
 }
 
-function install(): void {
-  cleanup.push(installOverlayScrollbars());
+function awayButton(): HTMLButtonElement {
+  const away = document.createElement("button");
+  away.textContent = "away";
+  document.body.append(away);
+  cleanup.push(() => away.remove());
+  return away;
 }
 
-const thumb = (el: Element) => getComputedStyle(el).scrollbarColor;
+const install = () => cleanup.push(installOverlayScrollbars());
+const color = (el: Element) => getComputedStyle(el).scrollbarColor;
 
-it("shows the thumb only while the pointer is over the scroll container", async () => {
+it("hides a platform scrollbar at rest and brings the same bar back while the pointer is inside", async () => {
   install();
   const el = scroller();
-  expect(thumb(el)).toBe(HIDDEN);
-  await userEvent.hover(el);
-  await expect.poll(() => thumb(el)).toBe(SHOWN);
-  expect(el.hasAttribute(SCROLL_AREA_ATTRIBUTE)).toBe(true);
-  expect(getComputedStyle(el).transitionProperty).toBe("--goat2-scrollbar-thumb");
+  const away = awayButton();
+  expect(color(el)).toBe(HIDDEN);
   const width = el.clientWidth;
-  await userEvent.hover(document.querySelector("button")!);
-  await expect.poll(() => thumb(el)).toBe(HIDDEN);
+  await userEvent.hover(el);
+  expect(el.hasAttribute(SCROLL_HOVER_ATTRIBUTE)).toBe(true);
+  expect(color(el)).toBe("auto");
+  expect(getComputedStyle(el).scrollbarWidth, "width untouched").toBe("auto");
   expect(el.clientWidth, "the gutter keeps its width").toBe(width);
+  await userEvent.hover(away);
+  expect(el.hasAttribute(SCROLL_HOVER_ATTRIBUTE)).toBe(false);
+  expect(color(el)).toBe(HIDDEN);
 });
 
-it("shows the thumb while the container scrolls from the keyboard and hides it after the delay", async () => {
+it("marks only scroll containers, and every one that holds the pointer", async () => {
+  install();
+  const outer = scroller({ height: "300px" });
+  const inner = scroller({}, outer.firstElementChild as HTMLElement);
+  await userEvent.hover(inner);
+  expect(inner.hasAttribute(SCROLL_HOVER_ATTRIBUTE)).toBe(true);
+  expect(outer.hasAttribute(SCROLL_HOVER_ATTRIBUTE)).toBe(true);
+  expect(document.querySelectorAll(`[${SCROLL_HOVER_ATTRIBUTE}]`).length).toBe(2);
+});
+
+it("shows the bar while the container scrolls from the keyboard and hides it after the delay", async () => {
   install();
   const el = scroller();
-  await userEvent.hover(document.querySelector("button")!);
+  await userEvent.hover(awayButton());
   el.focus();
   const start = performance.now();
   await userEvent.keyboard("{PageDown}");
   await expect.poll(() => el.scrollTop).toBeGreaterThan(0);
-  expect(el.hasAttribute(SCROLLING_ATTRIBUTE)).toBe(true);
-  await expect.poll(() => thumb(el)).toBe(SHOWN);
+  // Chromium dispatches the scroll event on the next frame after scrollTop moved.
+  await expect.poll(() => el.hasAttribute(SCROLLING_ATTRIBUTE)).toBe(true);
+  expect(color(el)).toBe("auto");
   await expect.poll(() => el.hasAttribute(SCROLLING_ATTRIBUTE), { timeout: 3000 }).toBe(false);
   expect(performance.now() - start).toBeGreaterThanOrEqual(SCROLLBAR_HIDE_DELAY_MS - 50);
-  await expect.poll(() => thumb(el)).toBe(HIDDEN);
+  expect(color(el)).toBe(HIDDEN);
 });
 
-it("keeps the thumb while scroll events keep coming", async () => {
+it("keeps the bar while scroll events keep coming", async () => {
   install();
   const el = scroller();
   const started = performance.now();
@@ -72,55 +88,86 @@ it("keeps the thumb while scroll events keep coming", async () => {
   await expect.poll(() => el.hasAttribute(SCROLLING_ATTRIBUTE), { timeout: 3000 }).toBe(false);
 });
 
-it("leaves explicit choices and shadow-DOM views alone", () => {
+it("leaves GOAT 1 subtrees, shadow-DOM views and hidden scrollbars as they were", () => {
   install();
-  expect(getComputedStyle(scroller({ scrollbarWidth: "none" })).scrollbarWidth).toBe("none");
+  const boundary = document.createElement("div");
+  boundary.setAttribute("data-v1", "");
+  document.body.append(boundary);
+  cleanup.push(() => boundary.remove());
+  // Inside a GOAT 1 boundary scrollbar-color stays auto, so GOAT 1's ::-webkit-scrollbar rules keep drawing the bar.
+  expect(color(scroller({}, boundary))).toBe("auto");
   const diffs = document.createElement("diffs-container");
   document.body.append(diffs);
   cleanup.push(() => diffs.remove());
-  expect(getComputedStyle(diffs).scrollbarColor).toBe("auto");
-  expect(getComputedStyle(scroller()).scrollbarWidth).toBe("thin");
-});
-
-it("removes its listeners and marks when uninstalled", async () => {
-  const uninstall = installOverlayScrollbars();
-  const el = scroller();
-  el.scrollTop = 50;
-  await expect.poll(() => el.hasAttribute(SCROLLING_ATTRIBUTE)).toBe(true);
-  uninstall();
-  expect(el.hasAttribute(SCROLLING_ATTRIBUTE)).toBe(false);
-  expect(el.hasAttribute(SCROLL_AREA_ATTRIBUTE)).toBe(false);
-  el.scrollTop = 100;
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  expect(el.hasAttribute(SCROLLING_ATTRIBUTE)).toBe(false);
-});
-
-it("uses a thumb that shows in dark mode and in both high-contrast modes", async () => {
-  install();
-  const el = scroller();
-  const root = document.documentElement;
-  const before = { dark: root.classList.contains("dark"), hc: root.getAttribute("data-high-contrast") };
-  cleanup.push(() => {
-    root.classList.toggle("dark", before.dark);
-    if (before.hc === null) root.removeAttribute("data-high-contrast"); else root.setAttribute("data-high-contrast", before.hc);
-  });
-  await userEvent.hover(el);
-  await expect.poll(() => thumb(el)).toBe(SHOWN);
-  root.classList.add("dark");
-  await expect.poll(() => thumb(el)).toBe("rgba(255, 255, 255, 0.36) rgba(0, 0, 0, 0)");
-  root.setAttribute("data-high-contrast", "true");
-  await expect.poll(() => thumb(el)).toBe("rgba(255, 255, 255, 0.6) rgba(0, 0, 0, 0)");
-  root.classList.remove("dark");
-  await expect.poll(() => thumb(el)).toBe("rgb(143, 143, 143) rgba(0, 0, 0, 0)");
+  expect(color(diffs)).toBe("auto");
+  expect(getComputedStyle(scroller({ scrollbarWidth: "none" })).scrollbarWidth).toBe("none");
+  const rail = scroller();
+  rail.setAttribute("data-rail-nav-scroll", "");
+  expect(getComputedStyle(rail).scrollbarWidth).toBe("none");
 });
 
 it("finds a container that becomes scrollable after the pointer first entered it", async () => {
   install();
   const el = scroller({ overflowY: "hidden", overflowX: "hidden" });
+  const away = awayButton();
   await userEvent.hover(el);
-  expect(el.hasAttribute(SCROLL_AREA_ATTRIBUTE)).toBe(false);
-  await userEvent.hover(document.querySelector("button")!);
+  expect(el.hasAttribute(SCROLL_HOVER_ATTRIBUTE)).toBe(false);
+  await userEvent.hover(away);
   el.style.overflowY = "auto";
   await userEvent.hover(el);
-  expect(el.hasAttribute(SCROLL_AREA_ATTRIBUTE)).toBe(true);
+  expect(el.hasAttribute(SCROLL_HOVER_ATTRIBUTE)).toBe(true);
+});
+
+it("removes its listeners and marks when uninstalled", async () => {
+  const uninstall = installOverlayScrollbars();
+  const el = scroller();
+  await userEvent.hover(el);
+  el.scrollTop = 50;
+  await expect.poll(() => el.hasAttribute(SCROLLING_ATTRIBUTE)).toBe(true);
+  uninstall();
+  expect(el.hasAttribute(SCROLLING_ATTRIBUTE)).toBe(false);
+  expect(el.hasAttribute(SCROLL_HOVER_ATTRIBUTE)).toBe(false);
+  el.scrollTop = 100;
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(el.hasAttribute(SCROLLING_ATTRIBUTE)).toBe(false);
+});
+
+it("shows the terminal's scrollbar while its scrollback keys scroll it", async () => {
+  install();
+  const boundary = document.createElement("div");
+  boundary.setAttribute("data-v1", "");
+  const mount = document.createElement("div");
+  const input = document.createElement("textarea");
+  input.className = "goat-ghostty-input";
+  const bar = document.createElement("div");
+  bar.setAttribute("role", "scrollbar");
+  mount.append(document.createElement("canvas"), input, bar);
+  boundary.append(mount);
+  document.body.append(boundary);
+  cleanup.push(() => boundary.remove());
+  await userEvent.hover(awayButton());
+  expect(getComputedStyle(bar).opacity).toBe("0");
+  input.focus();
+  await userEvent.keyboard("{Shift>}{PageUp}{/Shift}");
+  expect(mount.hasAttribute(SCROLLING_ATTRIBUTE)).toBe(true);
+  expect(getComputedStyle(bar).opacity).toBe("1");
+  await expect.poll(() => getComputedStyle(bar).opacity, { timeout: 3000 }).toBe("0");
+  await userEvent.keyboard("{PageUp}");
+  expect(mount.hasAttribute(SCROLLING_ATTRIBUTE), "plain PageUp goes to the program").toBe(false);
+});
+
+it("shows a GOAT 1 scrollbar-on-hover list's bar while it scrolls with the pointer elsewhere", async () => {
+  install();
+  const boundary = document.createElement("div");
+  boundary.setAttribute("data-v1", "");
+  document.body.append(boundary);
+  cleanup.push(() => boundary.remove());
+  const list = scroller({}, boundary);
+  list.classList.add("scrollbar-on-hover");
+  await userEvent.hover(awayButton());
+  expect(color(list)).toBe(HIDDEN);
+  list.scrollTop = 80;
+  await expect.poll(() => list.hasAttribute(SCROLLING_ATTRIBUTE)).toBe(true);
+  expect(color(list)).toBe("rgb(217, 217, 217) rgba(0, 0, 0, 0)");
+  await expect.poll(() => color(list), { timeout: 3000 }).toBe(HIDDEN);
 });

@@ -23,7 +23,6 @@ import {
   Modal,
   Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -44,7 +43,7 @@ import { useMobileGoatBotHomeMode } from "./useMobileGoatBotHomeMode";
 import { useMobileHomeTaskReads } from "./useMobileAcknowledgeTaskRead";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { type MobileBotHomeItem, mobileBotTaskListItems, carded } from "./MobileBotTaskList";
-import { message } from "./mobileBotHomeItems";
+import { message, MobileBotWorkIdentity, MobileBotWorkTabs } from "./mobileBotHomeItems";
 import { MobileBotPeek } from "./MobileBotPeek";
 import { mobileBotWorkDetails } from "./mobileBotWorkDetails";
 import { useMobileHomeCurrentWork } from "./useMobileHomeCurrentWork";
@@ -59,6 +58,7 @@ import type { MobileTaskApprovalObservation } from "./useMobileBotTaskLookup";
 import { MobileTaskHeader } from "./MobileTaskHeader";
 import { GOAT_BOT_NEW_ROUTINE_DRAFT } from "./goatBotDraftRequests";
 import { MobileBotRoutines } from "./MobileBotRoutines";
+import { MobileBotActionChip } from "./MobileBotSvgChips";
 import type { MobileBotHomeFocus } from "./useGoatBotEventTargets";
 import { NO_TASK_CHIPS, type MobileTaskChips } from "./mobileBotTaskStatus";
 
@@ -466,53 +466,25 @@ export function MobileBotWork(props: {
     {
       key: "identity",
       render: () => (
-        <View>
-          <View className="items-center gap-2 pt-2 pb-4">
-            {props.heroFace ?? (
+        <MobileBotWorkIdentity
+          botName={botName}
+          heroFace={
+            props.heroFace ?? (
               <GoatBotFaceAvatar
                 state="idle"
                 size={96}
                 emoji={props.botAvatar}
                 accent={props.botAccent}
               />
-            )}
-            <Text accessibilityRole="header" className="text-xl font-semibold text-foreground">
-              {botName}
-            </Text>
-          </View>
-        </View>
+            )
+          }
+        />
       ),
     },
     {
       key: "tabs",
       // One row that scrolls sideways, so large text does not stack the tabs; it sticks to the top.
-      render: () => (
-        <View className="bg-screen py-2">
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerClassName="grow justify-center gap-1"
-          >
-            {tabs.map((name) => (
-              <Pressable
-                key={name}
-                accessibilityRole="button"
-                accessibilityState={{ selected: tab === name }}
-                onPress={() => setTab(name)}
-                className={
-                  tab === name
-                    ? "min-h-[44px] justify-center rounded-full bg-goat-bot-message px-4"
-                    : "min-h-[44px] justify-center px-4"
-                }
-              >
-                <Text className={tab === name ? "text-foreground" : "text-foreground-muted"}>
-                  {name}
-                </Text>
-              </Pressable>
-            ))}
-          </ScrollView>
-        </View>
-      ),
+      render: () => <MobileBotWorkTabs tabs={tabs} active={tab} onSelect={setTab} />,
     },
   ];
   if (tab === "Home") {
@@ -766,15 +738,7 @@ export function MobileBotWork(props: {
         "routines-label",
         "Routines",
         false,
-        newRoutine ? (
-          <Pressable
-            accessibilityRole="button"
-            onPress={newRoutine}
-            className="min-h-[44px] justify-center"
-          >
-            <Text className="text-foreground underline">New routine</Text>
-          </Pressable>
-        ) : null,
+        newRoutine ? <MobileBotActionChip icon="repeat" label="New routine" onPress={newRoutine} /> : null,
       ),
       ...carded([routinesItem]),
     );

@@ -180,7 +180,10 @@ async fn a_user_thread_session_gets_the_goat_rules() {
     );
     // Screen-code is active on Codex with GOAT MCP, and materialized to disk.
     assert!(text.contains("<screen_code>"), "{text}");
-    assert!(text.contains("screen-code/SKILL.md (when needed)"), "{text}");
+    assert!(
+        text.contains("screen-code/SKILL.md (when needed)"),
+        "{text}"
+    );
     // No rule or capability points at an unserved/unattached tool; served ones get their rule
     // (`thread.launch` is registered since remote dispatch).
     assert!(!text.contains("memory.recall"), "{text}");
