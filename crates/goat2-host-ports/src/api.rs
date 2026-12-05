@@ -28,6 +28,41 @@ pub trait RemoteThreadView: Send + Sync {
 /// What the WebSocket module needs from the host.
 #[async_trait]
 pub trait WsHost: Send + Sync + 'static {
+    /// True only when the entire person-approved cleanup workflow is available.
+    fn serves_storage_cleanup_approval(&self) -> bool {
+        false
+    }
+    async fn storage_cleanup_candidates(
+        &self,
+        _client_request_id: String,
+    ) -> Result<goat2_contracts::StorageCleanupCandidates, Box<goat2_contracts::CommandError>> {
+        Err(Box::new(command_error(
+            Reason::NotAvailable,
+            "Storage cleanup is unavailable.",
+        )))
+    }
+    async fn storage_cleanup_request(
+        &self,
+        _client_request_id: String,
+        _item_ids: Vec<String>,
+        _thread_id: Option<ThreadId>,
+    ) -> Result<goat2_contracts::StorageCleanupApproval, Box<goat2_contracts::CommandError>> {
+        Err(Box::new(command_error(
+            Reason::NotAvailable,
+            "Storage cleanup is unavailable.",
+        )))
+    }
+    async fn storage_cleanup_execute(
+        &self,
+        _client_request_id: String,
+        _approval_token: String,
+        _thread_id: Option<ThreadId>,
+    ) -> Result<goat2_contracts::StorageCleanupExecution, Box<goat2_contracts::CommandError>> {
+        Err(Box::new(command_error(
+            Reason::NotAvailable,
+            "Storage cleanup is unavailable.",
+        )))
+    }
     /// Host-owned root for local storage measurement.
     fn storage_measure_dir(&self) -> Option<std::path::PathBuf> {
         None

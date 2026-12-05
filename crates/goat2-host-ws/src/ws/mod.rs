@@ -1554,7 +1554,14 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             Ok(taken) => { let (tx, host) = (tx.clone(), app.host.clone()); tokio::spawn(async move { send(&tx, crate::forge::ws::serve_read(&*host, taken).await) }); continue; }
                             Err(frame) => frame,
                         };
-                        if is_command(&frame) && !matches!(frame, ClientFrame::CloneProject { .. } | ClientFrame::CancelProjectClone { .. }) {
+                        if matches!(&frame, ClientFrame::StorageCleanupCandidates { .. } | ClientFrame::StorageCleanupRequest { .. } | ClientFrame::StorageCleanupExecute { .. })
+                            && (!cfg!(any(target_os = "linux", target_os = "macos")) || !app.host.serves_storage_cleanup_approval()) {
+                            if let Some(req_id) = req_id {
+                                send(&tx, HostFrame::command_err(req_id, crate::api::command_error(crate::api::Reason::NotAvailable, "Storage cleanup is unavailable.")));
+                            }
+                            continue;
+                        }
+                        if is_command(&frame) && !matches!(frame, ClientFrame::CloneProject { .. } | ClientFrame::CancelProjectClone { .. } | ClientFrame::StorageCleanupCandidates { .. } | ClientFrame::StorageCleanupRequest { .. } | ClientFrame::StorageCleanupExecute { .. }) {
                             // A machine the UI shows keeps a warm thread stream (warm_thread.rs); the command itself
                             // still sets the Pen link interest below.
                             if let ClientFrame::SetMachineInterest { machine, level, .. } = &frame
@@ -1865,6 +1872,33 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                             );
                                         }
                                     }
+                                });
+                            }
+                            ClientFrame::StorageCleanupCandidates { req_id, client_request_id } => {
+                                let host = app.host.clone(); let tx = tx.clone();
+                                tokio::spawn(async move {
+                                    let reply = match host.storage_cleanup_candidates(client_request_id).await {
+                                        Ok(value) => HostFrame::command_ok(req_id, goat2_contracts::CommandValue { storage_cleanup_candidates: Some(value), ..Default::default() }),
+                                        Err(error) => HostFrame::command_err(req_id, *error),
+                                    }; send(&tx, reply);
+                                });
+                            }
+                            ClientFrame::StorageCleanupRequest { req_id, client_request_id, item_ids, thread_id } => {
+                                let host = app.host.clone(); let tx = tx.clone();
+                                tokio::spawn(async move {
+                                    let reply = match host.storage_cleanup_request(client_request_id, item_ids, thread_id).await {
+                                        Ok(value) => HostFrame::command_ok(req_id, goat2_contracts::CommandValue { storage_cleanup_approval: Some(value), ..Default::default() }),
+                                        Err(error) => HostFrame::command_err(req_id, *error),
+                                    }; send(&tx, reply);
+                                });
+                            }
+                            ClientFrame::StorageCleanupExecute { req_id, client_request_id, approval_token, thread_id } => {
+                                let host = app.host.clone(); let tx = tx.clone();
+                                tokio::spawn(async move {
+                                    let reply = match host.storage_cleanup_execute(client_request_id, approval_token, thread_id).await {
+                                        Ok(value) => HostFrame::command_ok(req_id, goat2_contracts::CommandValue { storage_cleanup_execution: Some(value), ..Default::default() }),
+                                        Err(error) => HostFrame::command_err(req_id, *error),
+                                    }; send(&tx, reply);
                                 });
                             }
                             ClientFrame::MeasureStorage { req_id, .. } => {
@@ -2985,6 +3019,9 @@ async fn host_status(
                         remote_settings: true,
                         // P6-K: keybindings_get / keybindings_save / keybindings_updated (Settings > Shortcuts).
                         keybindings: host.watch_keybindings().is_some(),
+                        storage_cleanup_approval: local
+                            && cfg!(any(target_os = "linux", target_os = "macos"))
+                            && host.serves_storage_cleanup_approval(),
                         storage_measure: local
                             && cfg!(any(target_os = "linux", target_os = "macos"))
                             && host.storage_measure_dir().is_some(),
@@ -6863,6 +6900,26 @@ mod tests {
             }
         }
     }
+    #[tokio::test]
+    async fn storage_cleanup_unavailable_and_unauthenticated() {
+        let (_dir, _host, url) = setup().await;
+        assert!(
+            matches!(tokio_tungstenite::connect_async(format!("{url}?token=bad")).await,
+            Err(tokio_tungstenite::tungstenite::Error::Http(ref r)) if r.status() == 401)
+        );
+        let mut ws = connect(&url).await;
+        for frame in [
+            json!({"type":"storage_cleanup_candidates","reqId":"1","clientRequestId":"a"}),
+            json!({"type":"storage_cleanup_request","reqId":"2","clientRequestId":"b","itemIds":["item"]}),
+            json!({"type":"storage_cleanup_execute","reqId":"3","clientRequestId":"c","approvalToken":"token"}),
+        ] {
+            write(&mut ws, frame).await;
+            let reply = read(&mut ws).await;
+            assert_eq!(reply["ok"], false);
+            assert_eq!(reply["error"]["reason"], "not_available");
+        }
+    }
+
     #[tokio::test]
     async fn auth_commands_bad_frame_and_page() {
         let (_dir, _host, url) = setup().await;

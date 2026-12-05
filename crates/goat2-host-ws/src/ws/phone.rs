@@ -1062,6 +1062,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // - This machine's keyboard shortcuts (desktop Settings > Shortcuts; phones have none, PRD part9)
         | ClientFrame::KeybindingsGet { .. }
         | ClientFrame::MeasureStorage { .. }
+        | ClientFrame::StorageCleanupCandidates { .. }
+        | ClientFrame::StorageCleanupRequest { .. }
+        | ClientFrame::StorageCleanupExecute { .. }
         | ClientFrame::KeybindingsSave { .. }
         | ClientFrame::UpsertMcpServer { .. }
         | ClientFrame::RemoveMcpServer { .. }
@@ -1211,6 +1214,17 @@ pub(super) fn deny_frame(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn storage_cleanup_is_never_allowed_on_phone() {
+        for frame in [
+            serde_json::json!({"type":"storage_cleanup_candidates","reqId":"1","clientRequestId":"a"}),
+            serde_json::json!({"type":"storage_cleanup_request","reqId":"2","clientRequestId":"b","itemIds":["item"]}),
+            serde_json::json!({"type":"storage_cleanup_execute","reqId":"3","clientRequestId":"c","approvalToken":"token"}),
+        ] {
+            let frame: goat2_contracts::ClientFrame = serde_json::from_value(frame).unwrap();
+            assert!(!super::phone_frame_allowed(&frame));
+        }
+    }
     use super::*;
     use serde_json::json;
 
