@@ -231,9 +231,9 @@ impl AutoUpdateHost for FakeHost {
     fn replaces_own_server(&self) -> bool {
         self.replaces_server
     }
-    fn start_server_replacement(&self, version: &str) -> Result<(), String> {
+    fn start_server_replacement(&self, version: &str) -> Result<Option<UpdaterDone>, String> {
         self.replacements.lock().unwrap().push(version.to_owned());
-        Ok(())
+        Ok(None)
     }
     fn now_ms(&self) -> u64 {
         self.now.load(Ordering::SeqCst)

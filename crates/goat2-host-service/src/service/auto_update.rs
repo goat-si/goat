@@ -40,8 +40,10 @@ pub trait AutoUpdateHost: Send + Sync + 'static {
     /// Whether this host may replace its own server: it runs as the background service. A
     /// desktop app's host is updated by the app.
     fn replaces_own_server(&self) -> bool;
-    /// Starts replacing this machine's server with `version`, detached from this process.
-    fn start_server_replacement(&self, version: &str) -> Result<(), String>;
+    /// Starts replacing this machine's server with `version`, detached from this process. The
+    /// receiver, when there is one, resolves once that updater process has ended (it may never,
+    /// when the replacement restarts this host first).
+    fn start_server_replacement(&self, version: &str) -> Result<Option<UpdaterDone>, String>;
     fn now_ms(&self) -> u64;
     /// Closes admission of new runs, then answers the hold only when no thread works under it
     /// (GOAT 1 closes admission and rechecks idle before a replacement,
@@ -52,9 +54,14 @@ pub trait AutoUpdateHost: Send + Sync + 'static {
     async fn machine_busy(&self, target_id: &str) -> Option<u32>;
 }
 
-/// How long a server replacement keeps admission closed while this host is still alive (it
-/// normally ends with the restart; this bounds a replacement that failed before restarting).
-pub const SERVER_HOLD: Duration = Duration::from_secs(10 * 60);
+/// Resolves when a detached server updater has ended.
+pub type UpdaterDone = tokio::sync::oneshot::Receiver<()>;
+
+/// The longest a server replacement keeps admission closed while this host is still alive. It
+/// normally ends with the restart; a detached updater this host can watch releases it when it
+/// ends, so the hold never lapses while that updater may still stop this server. GOAT 1 bounds its
+/// detached replacement script the same way (sshRuntimeAutoUpdate.ts:51-53, 30 min).
+pub const SERVER_HOLD: Duration = Duration::from_secs(30 * 60);
 /// How long a round waits for this machine's own check to finish (FleetUpdater answers after a
 /// 15 s soft budget with `checkingMore`; the probe goes on and a later call joins it).
 pub const LOCAL_CHECK_PATIENCE: Duration = Duration::from_secs(60);
@@ -511,27 +518,41 @@ impl AutoUpdateRunner {
                 self.save(&snapshot);
             }
             outcomes.clear();
-            if let Err(error) = self.host.start_server_replacement(&server.to_version) {
-                let mut record = self.lock();
-                record.pending_server = None;
-                drop(record);
-                failed.push(format!("{SERVER_LABEL}: {error}"));
-                outcomes.push((server, false));
-            } else {
-                tokio::spawn(async move {
-                    tokio::time::sleep(SERVER_HOLD).await;
-                    drop(hold);
-                });
-                return self.state().unwrap_or_else(|| {
-                    state(
-                        switches,
-                        follows_home,
-                        FleetAutoUpdateOutcome::Updating,
-                        None,
-                        now,
-                        None,
-                    )
-                });
+            match self.host.start_server_replacement(&server.to_version) {
+                Err(error) => {
+                    let mut record = self.lock();
+                    record.pending_server = None;
+                    drop(record);
+                    failed.push(format!("{SERVER_LABEL}: {error}"));
+                    outcomes.push((server, false));
+                }
+                Ok(done) => {
+                    tokio::spawn(async move {
+                        let ended = async {
+                            match done {
+                                Some(done) => {
+                                    let _ = done.await;
+                                }
+                                None => std::future::pending::<()>().await,
+                            }
+                        };
+                        tokio::select! {
+                            () = ended => {}
+                            () = tokio::time::sleep(SERVER_HOLD) => {}
+                        }
+                        drop(hold);
+                    });
+                    return self.state().unwrap_or_else(|| {
+                        state(
+                            switches,
+                            follows_home,
+                            FleetAutoUpdateOutcome::Updating,
+                            None,
+                            now,
+                            None,
+                        )
+                    });
+                }
             }
         }
 
@@ -936,7 +957,7 @@ pub fn start_detached_server_update(
     data_dir: &std::path::Path,
     version: &str,
     log: &std::path::Path,
-) -> Result<(), String> {
+) -> Result<Option<UpdaterDone>, String> {
     use std::process::{Command, Stdio};
     let argv = server_update_argv(exe, data_dir, version);
     let out = std::fs::OpenOptions::new()
@@ -948,7 +969,8 @@ pub fn start_detached_server_update(
     // `systemd-run --user` needs a running user manager: its session bus under XDG_RUNTIME_DIR.
     let user_manager = std::env::var_os("XDG_RUNTIME_DIR")
         .is_some_and(|dir| std::path::Path::new(&dir).join("bus").exists());
-    let mut cmd = if cfg!(target_os = "linux") && user_manager && which("systemd-run").is_some() {
+    let in_unit = cfg!(target_os = "linux") && user_manager && which("systemd-run").is_some();
+    let mut cmd = if in_unit {
         let mut c = Command::new("systemd-run");
         c.args(["--user", "--collect", "--quiet", "--unit"])
             .arg(format!("goat2-auto-update-{}", std::process::id()))
@@ -978,12 +1000,16 @@ pub fn start_detached_server_update(
     // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
     let child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
         .map_err(|e| format!("could not start the server update: {e}"))?;
-    // Reap it if this host is still alive when it ends; never wait on it here.
+    // Reap it if this host is still alive when it ends; never wait on it here. The receiver
+    // reports the updater's end, except under systemd-run, whose client returns at once while the
+    // update runs on in its own unit (then only [SERVER_HOLD] bounds the hold).
+    let (ended, done) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
         let mut child = child;
         let _ = child.wait();
+        let _ = ended.send(());
     });
-    Ok(())
+    Ok((!in_unit).then_some(done))
 }
 
 fn which(program: &str) -> Option<std::path::PathBuf> {

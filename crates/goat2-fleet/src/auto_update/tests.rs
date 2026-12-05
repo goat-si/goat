@@ -320,4 +320,11 @@ fn a_backing_off_target_never_holds_back_the_others() {
     assert_eq!(both.wait, None);
     assert_eq!(ids(&both), ["local:server"]);
     assert!(matches!(both.held[0].1, Held::BackingOff { .. }));
+
+    // The server succeeds while Codex still backs off: Codex keeps its backoff.
+    let until = memory.not_before_ms;
+    let server = candidate("local:server", ItemKind::Server, "0.4.0", "0.5.0");
+    record_round(&mut memory, &[(server, true)], 2);
+    assert_eq!(memory.not_before_ms, until);
+    assert_eq!(memory.failures.len(), 1);
 }

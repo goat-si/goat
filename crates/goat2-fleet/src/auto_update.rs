@@ -270,7 +270,9 @@ pub fn backoff_ms(attempts: u32) -> u64 {
 }
 
 /// Records the outcome of one round's updates: a success clears its target's failures, a failure
-/// counts against its target and backs the whole machine off.
+/// counts against its target and sets when failed targets may run again. A round without a new
+/// failure keeps that time while other targets still have failures (a server success never cuts a
+/// failing runtime's backoff short).
 pub fn record_round(memory: &mut Memory, outcomes: &[(Candidate, bool)], now_ms: u64) {
     let mut worst = 0;
     for (candidate, ok) in outcomes {
@@ -289,10 +291,12 @@ pub fn record_round(memory: &mut Memory, outcomes: &[(Candidate, bool)], now_ms:
         let id = key.rsplit_once('@').map_or(key.as_str(), |(id, _)| id);
         !live.contains(&id.to_owned()) || outcomes.iter().any(|(c, _)| &target_key(c) == key)
     });
-    memory.not_before_ms = if worst == 0 {
+    memory.not_before_ms = if worst > 0 {
+        now_ms.saturating_add(backoff_ms(worst))
+    } else if memory.failures.is_empty() {
         0
     } else {
-        now_ms.saturating_add(backoff_ms(worst))
+        memory.not_before_ms
     };
 }
 

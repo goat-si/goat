@@ -1642,6 +1642,9 @@ mod unmanaged_tests {
         running: RefCell<Option<String>>,
         events: RefCell<Vec<String>>,
         stop_fails: bool,
+        busy: u64,
+        /// Binaries whose start fails outright (spawn error).
+        start_fails: Vec<&'static str>,
         /// What a start of this binary brings up (None: it never answers).
         starts: Vec<(&'static str, Option<&'static str>)>,
         /// A keepalive loop brings this version up as soon as the old server stops.
@@ -1654,6 +1657,8 @@ mod unmanaged_tests {
                 running: RefCell::new(Some("goat2-v0.4.0".into())),
                 events: RefCell::new(Vec::new()),
                 stop_fails: false,
+                busy: 0,
+                start_fails: Vec::new(),
                 starts,
                 keepalive: None,
             }
@@ -1661,6 +1666,9 @@ mod unmanaged_tests {
     }
 
     impl UnmanagedHost for Fake {
+        fn busy_threads(&self) -> Result<u64, String> {
+            Ok(self.busy)
+        }
         fn stop(&self, pid: u32) -> Result<(), String> {
             self.events.borrow_mut().push(format!("stop {pid}"));
             if self.stop_fails {
@@ -1672,6 +1680,9 @@ mod unmanaged_tests {
         fn start(&self, exe: &Path) -> Result<(), String> {
             let exe = exe.to_string_lossy().into_owned();
             self.events.borrow_mut().push(format!("start {exe}"));
+            if self.start_fails.contains(&exe.as_str()) {
+                return Err("No such file or directory (os error 2)".into());
+            }
             if let Some((_, version)) = self.starts.iter().find(|(path, _)| *path == exe)
                 && self.running.borrow().is_none()
             {
@@ -1748,6 +1759,47 @@ mod unmanaged_tests {
     }
 
     #[test]
+    fn a_new_binary_that_cannot_start_gets_the_previous_binary_started_again() {
+        let mut fake = Fake::new(vec![("/v/0.4.0/goat2-host", Some("goat2-v0.4.0"))]);
+        fake.start_fails = vec!["/v/0.5.0/goat2-host"];
+        let failed = restart_unmanaged(
+            &fake,
+            7,
+            Path::new("/v/0.5.0/goat2-host"),
+            Some(Path::new("/v/0.4.0/goat2-host")),
+            "goat2-v0.5.0",
+            WAIT,
+        )
+        .unwrap_err();
+        assert!(failed.contains("could not start goat2-v0.5.0"), "{failed}");
+        assert!(
+            failed.contains("previous binary was started again."),
+            "{failed}"
+        );
+        assert_eq!(fake.running_version().as_deref(), Some("goat2-v0.4.0"));
+    }
+
+    #[test]
+    fn a_server_with_working_threads_is_never_stopped() {
+        let mut fake = Fake::new(vec![("/v/0.5.0/goat2-host", Some("goat2-v0.5.0"))]);
+        fake.busy = 2;
+        let failed = restart_unmanaged(
+            &fake,
+            7,
+            Path::new("/v/0.5.0/goat2-host"),
+            None,
+            "goat2-v0.5.0",
+            WAIT,
+        )
+        .unwrap_err();
+        assert!(failed.contains("2 threads are working"), "{failed}");
+        assert!(
+            fake.events.borrow().is_empty(),
+            "nothing stopped or started"
+        );
+    }
+
+    #[test]
     fn a_server_that_cannot_be_stopped_is_left_running() {
         let mut fake = Fake::new(vec![("/v/0.5.0/goat2-host", Some("goat2-v0.5.0"))]);
         fake.stop_fails = true;
@@ -1782,6 +1834,8 @@ mod unmanaged_tests {
 
 /// What restarting a service-owned server that no service manager runs needs; tests fake it.
 pub trait UnmanagedHost {
+    /// Threads with work on the running server, from its own authenticated lifecycle answer.
+    fn busy_threads(&self) -> Result<u64, String>;
     /// Stops the server this data dir records as `pid`, through its authenticated stop path.
     fn stop(&self, pid: u32) -> Result<(), String>;
     /// Starts `exe serve` for this data dir, detached from this process.
@@ -1792,9 +1846,12 @@ pub trait UnmanagedHost {
 }
 
 /// Stops the running server and starts `exe` (already published at `version`) in its place, then
-/// waits until a server answers on `version`. A keepalive loop that starts the switched launcher
-/// first is fine: one server holds a data dir, and the other start exits. A new version that never
-/// answers gets the previous binary started again, so the machine is not left without a server.
+/// waits until a server answers on `version`. The server is stopped only while it reports no
+/// working thread (the automatic round also holds admission until this updater ends; GOAT 1
+/// rechecks idle under its drain, sshRuntimeAutoUpdate.ts:667-700). A keepalive loop that starts
+/// the switched launcher first is fine: one server holds a data dir, and the other start exits. A
+/// new version that cannot start or never answers gets the previous binary started again, so the
+/// machine is not left without a server.
 pub fn restart_unmanaged(
     host: &dyn UnmanagedHost,
     pid: u32,
@@ -1820,26 +1877,53 @@ pub fn restart_unmanaged(
             waited += step;
         }
     };
+    match host.busy_threads() {
+        Ok(0) => {}
+        Ok(n) => {
+            return Err(format!(
+                "Not restarting the running server: {n} thread{} working.",
+                if n == 1 { " is" } else { "s are" }
+            ));
+        }
+        Err(e) => return Err(format!("Not restarting the running server: {e}.")),
+    }
     host.stop(pid)
         .map_err(|e| format!("Could not stop the running server: {e}"))?;
-    if !on(host, version) {
+    let started = if on(host, version) {
+        Ok(())
+    } else {
         host.start(exe)
-            .map_err(|e| format!("Stopped the old server but could not start {version}: {e}"))?;
-    }
-    if wait_for(host, version, wait) {
+    };
+    if started.is_ok() && wait_for(host, version, wait) {
         return Ok(());
     }
+    let why = match started {
+        Err(e) => format!("could not start {version}: {e}"),
+        Ok(()) => format!(
+            "the server did not answer on {version} within {} s",
+            wait.as_secs()
+        ),
+    };
     let fallback = match previous {
         Some(previous) if host.running_version().is_none() => match host.start(previous) {
-            Ok(()) => " The previous binary was started again.",
+            Ok(()) => {
+                let step = std::time::Duration::from_millis(500);
+                let mut waited = std::time::Duration::ZERO;
+                while host.running_version().is_none() && waited < wait {
+                    host.pause(step);
+                    waited += step;
+                }
+                if host.running_version().is_some() {
+                    " The previous binary was started again."
+                } else {
+                    " The previous binary was started again but does not answer either."
+                }
+            }
             Err(_) => " Starting the previous binary failed too.",
         },
         _ => "",
     };
-    Err(format!(
-        "The server did not answer on {version} within {} s.{fallback}",
-        wait.as_secs()
-    ))
+    Err(format!("Stopped the old server but {why}.{fallback}"))
 }
 
 struct LiveUnmanaged {
@@ -1848,6 +1932,10 @@ struct LiveUnmanaged {
 }
 
 impl UnmanagedHost for LiveUnmanaged {
+    fn busy_threads(&self) -> Result<u64, String> {
+        crate::host_process::service_busy_threads(&self.data_dir)
+    }
+
     fn stop(&self, pid: u32) -> Result<(), String> {
         crate::host_process::request_stop_expecting(
             &self.data_dir,
