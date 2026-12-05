@@ -223,7 +223,7 @@ mod tests {
 mod manager {
     use super::{Job, parse_job, verify_loaded};
     use crate::service::{
-        self, Spec,
+        self, Spec, stable_install,
         systemd::{self, ManagerRunner, ProcessRunner, RunError, ServiceCommand},
     };
     use serde_json::{Value, json};
@@ -723,7 +723,14 @@ mod manager {
         uid: u32,
     ) -> Result<Value, String> {
         let new_exe = managed_exe(prefix, exe, Some(version))?;
+        let new_dir = new_exe
+            .parent()
+            .ok_or("managed executable has no version folder")?
+            .to_path_buf();
         let label = service::label(dir);
+        // The service runs from <prefix>/current/<label>/goat2-host so macOS TCC grants survive
+        // updates (stable_install.rs).
+        let layout = stable_install::Layout::new(prefix, &label)?;
         let ctx = Context {
             runner,
             dir,
@@ -739,7 +746,17 @@ mod manager {
         let old = ctx
             .snapshot()?
             .ok_or("service is not installed; update will not install it")?;
-        let old_exe = managed_exe(prefix, &old.spec.exe, None)?;
+        let old_stable = old.spec.exe == layout.exe();
+        let old_exe = if old_stable {
+            let canonical = std::fs::canonicalize(&old.spec.exe)
+                .map_err(|e| format!("canonicalize installed executable: {e}"))?;
+            if !std::fs::metadata(&canonical).is_ok_and(|m| m.is_file()) {
+                return Err("installed stable executable is not a file".into());
+            }
+            canonical
+        } else {
+            managed_exe(prefix, &old.spec.exe, None)?
+        };
         if old_exe != old.spec.exe {
             return Err("installed executable path is not canonical; refusing update".into());
         }
@@ -775,6 +792,12 @@ mod manager {
                     .ok_or("running service has no version; refusing update")?
                     .to_owned(),
             )
+        } else if old_stable {
+            Some(
+                layout
+                    .version()?
+                    .ok_or("installed stable copy has no version; refusing update")?,
+            )
         } else {
             Some(
                 old_exe
@@ -786,12 +809,15 @@ mod manager {
             )
         };
         let spec = Spec {
-            exe: new_exe,
+            exe: layout.exe(),
             data_dir: old.spec.data_dir.clone(),
             port: old.spec.port,
             path_env: old.spec.path_env.clone(),
         };
         let body = service::render_plist(&spec)?;
+        // Copy the new version beside the stable folder while the old one still runs.
+        let mut staged = Some(layout.prepare(&new_dir, version)?);
+        let mut activation: Option<stable_install::Activation> = None;
         if !ctx.unchanged(&old) || ctx.loaded(Some(&old))? != job {
             return Err("service changed before update; refusing stop".into());
         }
@@ -819,6 +845,12 @@ mod manager {
                 return Err("a host is running after service stop; refusing replacement".into());
             }
             runner.ensure_host_absent(dir)?;
+            activation = Some(
+                staged
+                    .take()
+                    .ok_or("stable copy was already used")?
+                    .activate()?,
+            );
             let tmp = ctx.temp(body.as_bytes())?;
             ctx.replace(&tmp, Some(&old))?;
             runner.ensure_host_absent(dir)?;
@@ -833,7 +865,15 @@ mod manager {
             Ok(report)
         })();
         let Err(update_error) = update_result else {
-            return update_result;
+            let mut report = update_result?;
+            if let Some(activation) = activation.take()
+                && let Err(error) = activation.commit()
+            {
+                report["warnings"] = json!([format!(
+                    "updated, but the replaced copy was not kept for rollback: {error}"
+                )]);
+            }
+            return Ok(report);
         };
         let old_version = old_version.expect("old version was established before stopping");
         // Recovery gets its own deadline, but retains the same unit lock.
@@ -869,6 +909,10 @@ mod manager {
                 ));
             }
         }
+        let mut restore_files = || match activation.take() {
+            Some(activation) => activation.revert(),
+            None => Ok(()),
+        };
         let recovery_result = if stop_failed {
             (|| {
                 if !recovery.unchanged(&old) {
@@ -894,11 +938,32 @@ mod manager {
                     return Err("host state is uncertain after stop".into());
                 }
                 recovery.runner.ensure_host_absent(dir)?;
-                rollback(&recovery, &old, body.as_bytes(), pid, &old_version)
+                rollback(
+                    &recovery,
+                    &old,
+                    body.as_bytes(),
+                    pid,
+                    &old_version,
+                    &mut restore_files,
+                )
             })()
         } else {
-            rollback(&recovery, &old, body.as_bytes(), pid, &old_version)
+            rollback(
+                &recovery,
+                &old,
+                body.as_bytes(),
+                pid,
+                &old_version,
+                &mut restore_files,
+            )
         };
+        drop(restore_files);
+        let kept = activation.as_ref().map_or_else(String::new, |a| {
+            format!(
+                "; the replaced version's files are kept at {}",
+                a.aside().display()
+            )
+        });
         match recovery_result {
             Ok(()) => Err(format!(
                 "update failed: {update_error}; rolled back to {old_version}"
@@ -938,7 +1003,7 @@ mod manager {
                     ),
                 };
                 Err(format!(
-                    "update failed: {update_error}; rollback failed: {rollback_error}; {recovery_instructions}"
+                    "update failed: {update_error}; rollback failed: {rollback_error}; {recovery_instructions}{kept}"
                 ))
             }
         }
@@ -954,6 +1019,7 @@ mod manager {
         new_bytes: &[u8],
         previous_pid: Option<u32>,
         old_version: &str,
+        restore_files: &mut dyn FnMut() -> Result<(), String>,
     ) -> Result<(), String> {
         let current = ctx.snapshot()?.ok_or("plist disappeared during update")?;
         if current.bytes != old.bytes && current.bytes != new_bytes {
@@ -1003,6 +1069,8 @@ mod manager {
             return Err("host is running after rollback stop".into());
         }
         ctx.runner.ensure_host_absent(ctx.dir)?;
+        // Put the old version's files back at the stable path before its definition returns.
+        restore_files()?;
         if current.bytes != old.bytes {
             let tmp = ctx.temp(&old.bytes)?;
             ctx.replace(&tmp, Some(&current))?;
@@ -1055,8 +1123,25 @@ mod manager {
                 if exe.file_name().and_then(|n| n.to_str()) != Some("goat2-host") {
                     return Err("executable must be named goat2-host".into());
                 }
+                // A managed install registers its stable copy (stable_install.rs), so TCC grants
+                // given to the service keep applying after updates. Any other binary (a dev build,
+                // an app bundle's) is registered where it is.
+                let (registered, mut staged) = match stable_install::managed_source(exe) {
+                    Some(source) => {
+                        let layout = stable_install::Layout::new(&source.prefix, &ctx.label)?;
+                        let staged = if source.dir == layout.dir()
+                            || layout.version()?.as_deref() == Some(source.version.as_str())
+                        {
+                            None
+                        } else {
+                            Some(layout.prepare(&source.dir, &source.version)?)
+                        };
+                        (layout.exe(), staged)
+                    }
+                    None => (exe.to_path_buf(), None),
+                };
                 let spec = Spec {
-                    exe: exe.into(),
+                    exe: registered,
                     data_dir: dir.into(),
                     port: 0,
                     path_env: path.into(),
@@ -1066,7 +1151,8 @@ mod manager {
                 let job = ctx.loaded(old.as_ref())?;
                 if no_start
                     && job.is_some()
-                    && old.as_ref().is_some_and(|s| s.bytes != body.as_bytes())
+                    && (staged.is_some()
+                        || old.as_ref().is_some_and(|s| s.bytes != body.as_bytes()))
                 {
                     return Err(
                         "loaded service would change; refusing --no-start replacement".into(),
@@ -1078,6 +1164,9 @@ mod manager {
                 }
                 if old.as_ref().is_some_and(|s| !ctx.unchanged(s)) {
                     return Err("plist changed before replacement".into());
+                }
+                if let Some(staged) = staged.take() {
+                    staged.activate()?.commit()?;
                 }
                 let tmp = ctx.temp(body.as_bytes())?;
                 ctx.replace(&tmp, old.as_ref())?;
