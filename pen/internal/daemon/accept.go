@@ -83,7 +83,13 @@ func (d *Daemon) handleOpen(ctx context.Context, c relay.Conn) {
 	var slot *acctSlot
 	var client *clientAdmission
 	var addrs *addrsAdmission
+	var codeJoin *codeJoinRequest
 	admit := func(kind byte, remote []byte, p session.Payload) ([]byte, error) {
+		if kind == session.KindSession && p.Stream == "join-code" {
+			var err error
+			codeJoin, err = d.reserveCodeJoin(remote, p.Name, c)
+			return nil, err
+		}
 		if kind == session.KindJoin && p.Stream == "service-pair" {
 			a, psk, err := d.admitPairing(remote, p, c)
 			if err == nil {
@@ -120,6 +126,13 @@ func (d *Daemon) handleOpen(ctx context.Context, c relay.Conn) {
 		hctx = d.opt.HandshakeContext(ctx)
 	}
 	sec, err := session.Respond(hctx, c, d.id, d.nodeID, admit)
+	if codeJoin != nil {
+		defer d.removeCodeJoin(codeJoin)
+		if err == nil {
+			d.serveCodeJoin(ctx, sec, codeJoin)
+		}
+		return
+	}
 	if addrs != nil {
 		// Taken before message 2 and held until the answer is sent (or the handshake failed).
 		defer d.svc.releasePhone(addrs.slot)

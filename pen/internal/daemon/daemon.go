@@ -27,8 +27,10 @@ import (
 
 // Options configure a daemon. Zero values pick the production defaults.
 type Options struct {
-	Store *state.Store
-	Logf  func(format string, args ...any)
+	// CodeJoinTTL bounds a pending code join; zero uses ten minutes.
+	CodeJoinTTL time.Duration
+	Store       *state.Store
+	Logf        func(format string, args ...any)
 	// HostKeyGlob finds the local sshd public keys; "none" disables host key records.
 	HostKeyGlob string
 	// KnownHosts is the known_hosts file written from the view; "none" disables it.
@@ -175,7 +177,8 @@ type Daemon struct {
 	logoutMu sync.Mutex
 	cfg      state.Config
 
-	direct directState
+	direct    directState
+	codeJoins codeJoinBook
 
 	mdnsMu sync.Mutex
 	mdns   *mdnsState
