@@ -5,7 +5,8 @@ direct pairing / Tailscale, so the phone can reach a machine without Pen. GOAT 1
 (`~/Developer/goat`), GOAT 2 refs at `origin/goat2` `cefef98d8`. Class C4 (mesh/Pen, phone auth): full review, max two rounds.
 
 **Status: proposal A built (coordinator chose A on 2026-12-04; B stays documented, not built).** Slices and proof are in
-"Progress" at the end. Rows 5, 6, 7, 10, 12 and 15 close once `GOAT2_PHONE_QR_DIRECT` is turned on.
+"Progress" at the end. Proposal A landed in train 25 (`f425d22b0`). Rows 5, 6, 7, 10, 12 and 15 close with the default
+flip (2026-12-05): `GOAT2_PHONE_QR_DIRECT` is on unless set to `0`, `false` or `off`.
 
 ## What GOAT 2 already does
 
@@ -110,8 +111,11 @@ beyond v1's and only private or Tailscale addresses.
 | A3b phone | `605407075` | `direct` rides beside `relays` through the pairing record, machine record, `Goat2PenConnectionTarget`, PenSocket, HTTP tunnel and native options; iOS/Android add it to LAN hints | mobile 711 files / 7085 tests, client-runtime connection 604, typecheck | pending |
 | A4 copy | this commit | relay-less pairing that reached nobody says which network to check (GOAT 1 diagnostics copy); the Tailscale guide links Tailscale's install page | `penPairing.test.ts` 21 | pending |
 
-**Turning it on.** `GOAT2_PHONE_QR_DIRECT` stays off until a phone build containing A3b is on TestFlight: an older phone
-refuses a v2 QR as an unknown version. With the switch on, a machine with no address still writes v1.
+**Turning it on.** Done 2026-12-05: TestFlight 29938981 (1.0.0, built from goat2 `8112ebb6711c`, which contains A3b) is
+ready, so `GOAT2_PHONE_QR_DIRECT` defaults to on (coordinator). Remaining risk: a phone that has not updated to build
+29938981 or later refuses a v2 QR as an unknown version and cannot pair with a machine that has an address to give;
+set `GOAT2_PHONE_QR_DIRECT=0` (or `false`, `off`) on that machine's host to show the v1 QR again. A machine with no
+address still writes v1. Test: `the_default_pairing_invite_carries_the_nodes_direct_addresses` (host-mesh `phones`).
 
 **Follow-ups (P2/P3, fix forward).** GOAT 1 drops virtual and cloud-provider LAN interfaces before advertising
 (`apps/server/src/environment/DirectEndpoints.ts:45-97`, `apps/desktop/src/backend/DesktopServerExposure.ts:81-112`); the

@@ -365,6 +365,9 @@ async fn an_invite_names_allowed_relays_and_an_accepted_pairing_is_listed_once()
     use base64::Engine as _;
     let dir = tempfile::tempdir().unwrap();
     let phones = Arc::new(Phones::load(dir.path()));
+    // The relay-only QR (GOAT2_PHONE_QR_DIRECT off); with it on, a machine without a usable relay or address is
+    // a_machine_without_a_relay_pairs_over_its_addresses_or_makes_no_qr.
+    phones.set_qr_direct(false);
     assert!(matches!(
         phones.create_invite().await,
         Err(InviteError::NotAvailable)
@@ -974,16 +977,13 @@ const CANDIDATES: &[&str] = &[
     "[fd7a:115c:a1e0::9]:47021",
 ];
 
-/// GOAT2_PHONE_QR_DIRECT off (the default until a phone build that dials QR addresses ships): the QR stays version 1,
+/// GOAT2_PHONE_QR_DIRECT turned off (the opt-out for phones older than TestFlight 29938981): the QR stays version 1,
 /// exactly what every phone reads, even when the node names direct candidates; a machine with no relay makes none.
 #[tokio::test]
 async fn with_the_switch_off_the_qr_stays_version_1() {
     let dir = tempfile::tempdir().unwrap();
     let phones = Arc::new(Phones::load(dir.path()));
-    assert!(
-        !phones.qr_direct(),
-        "off unless GOAT2_PHONE_QR_DIRECT turns it on"
-    );
+    phones.set_qr_direct(false);
     let (reg, mut lines) = node_with_direct(CANDIDATES).await;
     phones.attach(reg).await;
     lines.recv().await.unwrap();
@@ -1225,4 +1225,46 @@ async fn an_invite_op_without_an_answer_ends_the_live_invite_and_registers_again
 
 fn second_is_none(case: &str) -> bool {
     case.starts_with("no answer")
+}
+
+/// The default since TestFlight 29938981 (a phone that dials QR addresses) shipped: with GOAT2_PHONE_QR_DIRECT unset,
+/// the pairing invite's QR is version 2 and carries the node's Tailscale and private addresses, Tailscale first.
+#[tokio::test]
+async fn the_default_pairing_invite_carries_the_nodes_direct_addresses() {
+    assert!(
+        std::env::var_os("GOAT2_PHONE_QR_DIRECT").is_none(),
+        "default options: GOAT2_PHONE_QR_DIRECT must be unset in the test environment"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let phones = Arc::new(Phones::load(dir.path()));
+    assert!(phones.qr_direct(), "on by default");
+    let (reg, mut lines) = node_with_direct(CANDIDATES).await;
+    phones.attach(reg).await;
+    lines.recv().await.unwrap();
+    phones.set_node(Some(node_info(&[RELAY])));
+    let invite = phones.create_invite().await.unwrap();
+    let payload = qr_payload(&invite);
+    assert_eq!(payload[0], 2, "QR version 2");
+    assert_eq!(payload[85], 1, "the relay stays in the race");
+    assert_eq!(
+        qr_direct_tail(&payload),
+        [
+            "100.101.1.2:47021",
+            "[fd7a:115c:a1e0::9]:47021",
+            "10.1.2.3:47021"
+        ]
+    );
+}
+
+/// GOAT2_PHONE_QR_DIRECT is on unless it reads 0, false or off (any case, trimmed, as GOAT2_SOFT_DELETE_RECEIPTS reads
+/// its opt-out): the opt-out for phones older than TestFlight 29938981.
+#[test]
+fn the_qr_direct_switch_is_on_unless_turned_off() {
+    assert!(qr_direct_setting(None));
+    for on in ["1", "true", "on", ""] {
+        assert!(qr_direct_setting(Some(on)), "{on:?}");
+    }
+    for off in ["0", "false", "FALSE", " off ", "Off"] {
+        assert!(!qr_direct_setting(Some(off)), "{off:?}");
+    }
 }
