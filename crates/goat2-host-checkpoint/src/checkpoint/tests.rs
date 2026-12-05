@@ -3354,6 +3354,38 @@ mod deleted_thread {
             assert!(!self.thread_dir().exists());
         }
 
+        /// A host delete: the checkpoint lifecycle guard is held around the store delete. Run
+        /// unconstrained so an uncontended guard never yields to a queued seal.
+        async fn guarded_delete(&self) {
+            tokio::task::unconstrained(async {
+                let guard = self.svc.begin_thread_delete(&self.thread).await;
+                self.delete_thread();
+                drop(guard);
+            })
+            .await;
+        }
+
+        /// A copy of the thread folder staged as a delete receipt's restore would stage it.
+        fn stage_receipt(&self) -> PathBuf {
+            let staged = self
+                .data
+                .join("threads")
+                .join(format!(".restore-staging-{}", self.thread.as_str()));
+            copy_dir(&self.thread_dir(), &staged);
+            staged
+        }
+
+        fn file(&self, name: &str) -> Option<Vec<u8>> {
+            std::fs::read(self.thread_dir().join("checkpoints").join(name)).ok()
+        }
+
+        async fn has_ref(&self, turn: u32) -> bool {
+            capture::resolve_commit(&self.repo, &checkpoint_ref(self.thread.as_str(), turn))
+                .await
+                .unwrap()
+                .is_some()
+        }
+
         async fn run_turn(&self, run: &str) {
             self.svc
                 .before_run_with(
@@ -3367,6 +3399,33 @@ mod deleted_thread {
             self.svc
                 .after_run(&self.thread, self.cwd(), &RunId::new(run));
             self.svc.settled(&self.thread).await;
+        }
+    }
+
+    /// The same id again: a new thread, or the receipt's staged folder put back.
+    fn recreate(store: &Store, thread: &ThreadId, staged: Option<&Path>, cwd: &str) {
+        match staged {
+            None => {
+                store
+                    .create_thread(Some(thread.clone()), created(cwd))
+                    .unwrap();
+            }
+            Some(staged) => {
+                store.restore_thread_dir(thread, staged).unwrap();
+            }
+        }
+    }
+
+    fn copy_dir(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_dir(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), &target).unwrap();
+            }
         }
     }
 
@@ -3444,30 +3503,209 @@ mod deleted_thread {
         );
     }
 
+    /// R1 P1-1: a restore that passed its thread check holds the lifecycle guard; a delete
+    /// waits for the whole restore and never lands between the check and the rewrite.
     #[tokio::test]
-    async fn a_delete_while_a_restore_waits_for_its_locks_refuses_the_restore() {
+    async fn a_delete_waits_for_a_restore_that_passed_its_thread_check() {
         let fx = StoreFixture::new();
         fx.run_turn("run-1").await;
         write(&fx.repo, "a.txt", "after\n");
-        // The restore stops after its locks and idle check; the delete lands there.
+        // The restore stops after its locks, its thread check and its idle check.
         let (entered, release) = fx.svc.arm_restore_pause();
         let restore = {
             let (svc, thread, cwd) = (fx.svc.clone(), fx.thread.clone(), fx.cwd().to_owned());
             tokio::spawn(async move { svc.restore_checkpoint(&thread, &cwd, 0).await })
         };
         entered.await.unwrap();
-        fx.delete_thread();
+        let delete = {
+            let (svc, store, thread) = (fx.svc.clone(), fx.store.clone(), fx.thread.clone());
+            tokio::spawn(async move {
+                let guard = svc.begin_thread_delete(&thread).await;
+                store.delete_thread(&thread).unwrap();
+                drop(guard);
+            })
+        };
+        // The current-thread runtime polls the delete task on each yield; it can only be waiting.
+        for _ in 0..64 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            !delete.is_finished(),
+            "the delete crossed a restore under way"
+        );
+        assert!(fx.thread_dir().join("goat.jsonl").is_file());
         release.send(()).unwrap();
         let restored = restore.await.unwrap();
-        assert!(
-            matches!(restored, Err(RestoreCheckpointError::ThreadGone)),
-            "{restored:?}"
-        );
-        assert!(!fx.thread_dir().exists());
+        assert!(restored.is_ok(), "{restored:?}");
         assert_eq!(
             std::fs::read_to_string(fx.repo.join("a.txt")).unwrap(),
-            "after\n"
+            "one\n"
         );
+        delete.await.unwrap();
+        assert!(!fx.thread_dir().exists());
+    }
+
+    /// A whole delete between the restore's start and its locks: the restore is refused.
+    #[tokio::test]
+    async fn a_delete_before_the_restore_takes_its_locks_refuses_the_restore() {
+        for receipt in [false, true] {
+            let fx = StoreFixture::new();
+            fx.run_turn("run-1").await;
+            write(&fx.repo, "a.txt", "after\n");
+            let staged = receipt.then(|| fx.stage_receipt());
+            let (entered, release) = fx.svc.arm_restore_pause_before_locks();
+            let restore = {
+                let (svc, thread, cwd) = (fx.svc.clone(), fx.thread.clone(), fx.cwd().to_owned());
+                tokio::spawn(async move { svc.restore_checkpoint(&thread, &cwd, 0).await })
+            };
+            entered.await.unwrap();
+            fx.guarded_delete().await;
+            // With a receipt the same id is back before the restore goes on: still refused.
+            recreate_if(&fx, staged.as_deref());
+            release.send(()).unwrap();
+            let restored = restore.await.unwrap();
+            assert!(
+                matches!(restored, Err(RestoreCheckpointError::ThreadGone)),
+                "receipt={receipt}: {restored:?}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(fx.repo.join("a.txt")).unwrap(),
+                "after\n"
+            );
+        }
+    }
+
+    fn recreate_if(fx: &StoreFixture, staged: Option<&Path>) {
+        if let Some(staged) = staged {
+            recreate(&fx.store, &fx.thread, Some(staged), fx.cwd());
+        }
+    }
+
+    /// R1 P1-2: a seal queued before a delete publishes no ref and writes no index for the
+    /// same id created again (a new thread or a delete receipt's restore).
+    #[tokio::test]
+    async fn a_seal_queued_before_a_delete_leaves_the_recreated_thread_alone() {
+        for receipt in [false, true] {
+            let fx = StoreFixture::new();
+            fx.svc
+                .before_run_with(
+                    &fx.thread,
+                    fx.cwd(),
+                    &RunId::new("run-1"),
+                    PreviousRun::None,
+                )
+                .await;
+            write(&fx.repo, "a.txt", "edited\n");
+            let staged = receipt.then(|| fx.stage_receipt());
+            // The run ends: its reservation is written and its seal queued (not yet run).
+            fx.svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-1"));
+            fx.guarded_delete().await;
+            recreate(&fx.store, &fx.thread, staged.as_deref(), fx.cwd());
+            let before = fx.file("index.json");
+            fx.svc.settled(&fx.thread).await;
+            assert!(
+                !fx.has_ref(1).await,
+                "receipt={receipt}: the old run's ref was published"
+            );
+            assert_eq!(
+                fx.file("index.json"),
+                before,
+                "receipt={receipt}: index written"
+            );
+        }
+    }
+
+    /// R1 P1-2: an index write whose operation began before a delete and a same-id create
+    /// writes nothing into the new thread.
+    #[tokio::test]
+    async fn an_index_write_begun_before_a_delete_leaves_the_recreated_thread_alone() {
+        for receipt in [false, true] {
+            let fx = StoreFixture::new();
+            fx.svc
+                .before_run_with(
+                    &fx.thread,
+                    fx.cwd(),
+                    &RunId::new("run-1"),
+                    PreviousRun::None,
+                )
+                .await;
+            let staged = receipt.then(|| fx.stage_receipt());
+            let expected = staged
+                .as_ref()
+                .and_then(|s| std::fs::read(s.join("checkpoints").join("index.json")).ok());
+            // The delete and the create land inside after_run's reservation write.
+            arm_delete_and_recreate(&fx, staged);
+            fx.svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-1"));
+            fx.svc.settled(&fx.thread).await;
+            assert!(fx.svc.write_hook.lock().unwrap().is_none(), "hook ran");
+            assert!(fx.thread_dir().join("goat.jsonl").is_file());
+            assert_eq!(
+                fx.file("index.json"),
+                expected,
+                "receipt={receipt}: index written"
+            );
+            assert!(
+                !fx.has_ref(1).await,
+                "receipt={receipt}: the old run's ref was published"
+            );
+        }
+    }
+
+    /// R1 P1-2: the revert markers of a run start begun before a delete and a same-id create
+    /// are not written into the new thread.
+    #[tokio::test]
+    async fn a_revert_marker_write_begun_before_a_delete_leaves_the_recreated_thread_alone() {
+        for receipt in [false, true] {
+            let fx = StoreFixture::new();
+            fx.run_turn("run-1").await;
+            // Revert, then Undo: the next run start takes the Undo's re-apply away (a marker write).
+            fx.svc
+                .restore_checkpoint(&fx.thread, fx.cwd(), 0)
+                .await
+                .unwrap();
+            fx.svc.undo_restore(&fx.thread, fx.cwd()).await.unwrap();
+            let staged = receipt.then(|| fx.stage_receipt());
+            let expected = staged
+                .as_ref()
+                .and_then(|s| std::fs::read(s.join("checkpoints").join(reverts::FILE)).ok());
+            assert_eq!(expected.is_some(), receipt);
+            arm_delete_and_recreate(&fx, staged);
+            fx.svc
+                .before_run_with(
+                    &fx.thread,
+                    fx.cwd(),
+                    &RunId::new("run-2"),
+                    PreviousRun::None,
+                )
+                .await;
+            assert!(fx.svc.write_hook.lock().unwrap().is_none(), "hook ran");
+            assert!(fx.thread_dir().join("goat.jsonl").is_file());
+            assert_eq!(
+                fx.file(reverts::FILE),
+                expected,
+                "receipt={receipt}: markers written"
+            );
+        }
+    }
+
+    /// The next checkpoint write meets a host delete (guard held) and the same id created again.
+    fn arm_delete_and_recreate(fx: &StoreFixture, staged: Option<PathBuf>) {
+        let (svc, store, thread, cwd) = (
+            fx.svc.clone(),
+            fx.store.clone(),
+            fx.thread.clone(),
+            fx.cwd().to_owned(),
+        );
+        let hook_svc = Arc::downgrade(&svc);
+        *svc.write_hook.lock().unwrap() = Some(Box::new(move || {
+            let svc = hook_svc.upgrade().unwrap();
+            let guard = svc
+                .try_begin_thread_delete(&thread)
+                .expect("no checkpoint operation holds the thread");
+            store.delete_thread(&thread).unwrap();
+            drop(guard);
+            recreate(&store, &thread, staged.as_deref(), &cwd);
+        }));
     }
 
     #[tokio::test]

@@ -5283,10 +5283,9 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 warm_thread_folders(host).await;
             }
             let check_idle = || -> Result<(), RestoreCheckpointError> {
+                // A card gone since the first read: the thread was deleted (thread_not_found).
                 let Some(fresh) = host.inner.store.card(&thread_id) else {
-                    return Err(RestoreCheckpointError::Busy(
-                        "Thread is no longer available.".into(),
-                    ));
+                    return Err(RestoreCheckpointError::ThreadGone);
                 };
                 if restore_files {
                     // Resolved again where it decides (bounded): a link retargeted since is caught.
@@ -5349,14 +5348,20 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 }
                 Ok(())
             };
-            if let Err(RestoreCheckpointError::Busy(message)) = check_idle() {
-                return Err(Refused::passing_error(CommandError {
-                    code: Code::Conflict,
-                    reason: "busy".to_string(),
-                    message,
-                    retryable: false,
-                    details: None,
-                }));
+            match check_idle() {
+                Err(RestoreCheckpointError::Busy(message)) => {
+                    return Err(Refused::passing_error(CommandError {
+                        code: Code::Conflict,
+                        reason: "busy".to_string(),
+                        message,
+                        retryable: false,
+                        details: None,
+                    }));
+                }
+                Err(RestoreCheckpointError::ThreadGone) => {
+                    return Err(command_error(Reason::ThreadNotFound, "thread not found").into());
+                }
+                _ => {}
             }
 
             if !restore_files {

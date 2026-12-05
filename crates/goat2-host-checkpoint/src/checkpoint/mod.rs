@@ -157,6 +157,46 @@ fn valid_relative_git_path(path: &str) -> bool {
             .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
 }
 
+/// The checkpoint lifecycle guard of a thread delete (hard or with a receipt), held for the
+/// delete's whole duration ([`CheckpointService::begin_thread_delete`]).
+///
+/// It holds the thread lock, so a restore, a seal, a baseline or a file list under way finishes
+/// first and none starts until the delete is over. While it is held, every index or revert-marker
+/// write is refused; when it is dropped the thread's life (incarnation) moves on, so an operation
+/// that began before the delete never writes into, or publishes a ref for, a thread created again
+/// under the same id (a new thread or a receipt's restore).
+///
+/// Lock order: this guard (the thread lock), then the folder lock, then the index lock, then the
+/// life table. A delete takes the store's thread slot lock (`delete_published`) only while holding
+/// this guard and no index lock; a store write gate around checkpoint writes would sit inside the
+/// index lock. Nothing takes this guard or the index lock while holding the slot lock.
+pub struct ThreadDeleteGuard {
+    svc: Arc<CheckpointService>,
+    thread: ThreadId,
+    _thread_lock: tokio::sync::OwnedMutexGuard<()>,
+}
+
+impl Drop for ThreadDeleteGuard {
+    fn drop(&mut self) {
+        // Moved on also after a delete that failed: an operation from before it then drops its
+        // writes (logged), which never harms the thread; one after it reads the new life.
+        let mut lives = self.svc.lives.lock().unwrap_or_else(|e| e.into_inner());
+        let life = lives.entry(self.thread.clone()).or_default();
+        life.deleting = false;
+        life.generation += 1;
+    }
+}
+
+/// One thread id's life in this host: bumped by each delete.
+#[derive(Debug, Default, Clone, Copy)]
+struct ThreadLife {
+    generation: u64,
+    deleting: bool,
+}
+
+/// The life of the thread an operation started on (`None`: its folder was gone or being deleted).
+type Life = Option<u64>;
+
 /// Why a file in a thread's `checkpoints` folder (index, revert markers) was not written.
 #[derive(Debug, thiserror::Error)]
 pub enum CheckpointWriteError {
@@ -216,6 +256,8 @@ pub struct CheckpointService {
     pending: Mutex<HashMap<ThreadId, Pending>>,
     /// One writer at a time per thread index file (read, change, save).
     index_locks: Mutex<HashMap<ThreadId, Arc<Mutex<()>>>>,
+    /// Each thread id's life ([`ThreadDeleteGuard`]).
+    lives: Mutex<HashMap<ThreadId, ThreadLife>>,
     /// Folders seen not to be git work trees: their runs reserve no turn (no index file appears in
     /// the threads of a bot folder).
     not_repositories: Mutex<std::collections::HashSet<PathBuf>>,
@@ -256,6 +298,15 @@ pub struct CheckpointService {
     /// before `restore_worktree_to_commit`, to prove run starts block until restore completes.
     #[cfg(any(test, feature = "test-support"))]
     test_restore_pause: Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
+    >,
+    /// Test-only barrier inside `restore_ref` before it takes the thread lock (after the
+    /// caller's first idle check), so a whole delete can run before the restore's locks.
+    #[cfg(any(test, feature = "test-support"))]
+    test_restore_pause_before_locks: Mutex<
         Option<(
             tokio::sync::oneshot::Sender<()>,
             tokio::sync::oneshot::Receiver<()>,
@@ -417,6 +468,7 @@ impl CheckpointService {
             pending: Mutex::new(HashMap::new()),
             seal_seq: std::sync::atomic::AtomicU64::new(0),
             index_locks: Mutex::new(HashMap::new()),
+            lives: Mutex::new(HashMap::new()),
             not_repositories: Mutex::new(std::collections::HashSet::new()),
             issued: Mutex::new(HashMap::new()),
             patch_permits: tokio::sync::Semaphore::new(4),
@@ -431,6 +483,8 @@ impl CheckpointService {
             folder_claim: std::sync::OnceLock::new(),
             #[cfg(any(test, feature = "test-support"))]
             test_restore_pause: Mutex::new(None),
+            #[cfg(any(test, feature = "test-support"))]
+            test_restore_pause_before_locks: Mutex::new(None),
             #[cfg(test)]
             live_capture_count: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -464,6 +518,79 @@ impl CheckpointService {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some((entered_tx, release_rx));
         (entered_rx, release_tx)
+    }
+
+    /// Like [`Self::arm_restore_pause`], but the restore stops before it takes any lock.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn arm_restore_pause_before_locks(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        *self
+            .test_restore_pause_before_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some((entered_tx, release_rx));
+        (entered_rx, release_tx)
+    }
+
+    /// Taken by a thread delete (hard or with a receipt) for its whole duration, before anything
+    /// of the thread is copied or removed; waits for a checkpoint operation that holds the thread.
+    pub async fn begin_thread_delete(self: &Arc<Self>, thread: &ThreadId) -> ThreadDeleteGuard {
+        let lock = self.thread_lock(thread).lock_owned().await;
+        self.delete_guard(thread, lock)
+    }
+
+    #[cfg(test)]
+    fn try_begin_thread_delete(self: &Arc<Self>, thread: &ThreadId) -> Option<ThreadDeleteGuard> {
+        let lock = self.thread_lock(thread).try_lock_owned().ok()?;
+        Some(self.delete_guard(thread, lock))
+    }
+
+    fn delete_guard(
+        self: &Arc<Self>,
+        thread: &ThreadId,
+        lock: tokio::sync::OwnedMutexGuard<()>,
+    ) -> ThreadDeleteGuard {
+        // Under the index lock: no index or marker write is between its life check and its file.
+        let index_lock = self.index_lock(thread);
+        let _index = index_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.lives
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(thread.clone())
+            .or_default()
+            .deleting = true;
+        ThreadDeleteGuard {
+            svc: self.clone(),
+            thread: thread.clone(),
+            _thread_lock: lock,
+        }
+    }
+
+    /// The thread's life now, taken when an operation starts.
+    fn life(&self, thread: &ThreadId) -> Life {
+        let lives = self.lives.lock().unwrap_or_else(|e| e.into_inner());
+        let life = lives.get(thread).copied().unwrap_or_default();
+        (!life.deleting && self.thread_dir(thread).is_dir()).then_some(life.generation)
+    }
+
+    /// Whether the thread is still in the life an operation started on and no delete holds it.
+    fn is_current(&self, thread: &ThreadId, life: Life) -> bool {
+        let Some(generation) = life else {
+            return false;
+        };
+        let lives = self.lives.lock().unwrap_or_else(|e| e.into_inner());
+        let now = lives.get(thread).copied().unwrap_or_default();
+        !now.deleting && now.generation == generation
+    }
+
+    fn index_lock(&self, thread: &ThreadId) -> Arc<Mutex<()>> {
+        let mut locks = self.index_locks.lock().unwrap_or_else(|e| e.into_inner());
+        locks.entry(thread.clone()).or_default().clone()
     }
 
     /// Waits with no timeout budget while a `revert_checkpoint` restore is mutating `cwd`, so
@@ -622,8 +749,6 @@ impl CheckpointService {
         tmp_stem: &str,
         bytes: &[u8],
     ) -> Result<(), CheckpointWriteError> {
-        #[cfg(test)]
-        self.run_write_hook();
         let dir = self.checkpoints_dir(thread)?;
         let tmp = dir.join(format!(".{tmp_stem}-{}.json", uuid::Uuid::new_v4()));
         let written =
@@ -713,20 +838,28 @@ impl CheckpointService {
     fn update_reverts(
         &self,
         thread: &ThreadId,
+        life: Life,
         change: impl FnOnce(&mut reverts::Reverts) -> bool,
     ) {
-        let lock = {
-            let mut locks = self.index_locks.lock().unwrap_or_else(|e| e.into_inner());
-            locks.entry(thread.clone()).or_default().clone()
-        };
+        #[cfg(test)]
+        self.run_write_hook();
+        let lock = self.index_lock(thread);
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut markers = self.read_reverts(thread);
         if !change(&mut markers) {
             return;
         }
-        let written = serde_json::to_vec(&markers)
-            .map_err(|e| std::io::Error::other(e).into())
-            .and_then(|bytes| self.write_checkpoint_file(thread, reverts::FILE, "reverts", &bytes));
+        // Checked under the index lock, which a delete takes to mark itself: no delete lands
+        // between this check and the file.
+        let written = if self.is_current(thread, life) {
+            serde_json::to_vec(&markers)
+                .map_err(|e| std::io::Error::other(e).into())
+                .and_then(|bytes| {
+                    self.write_checkpoint_file(thread, reverts::FILE, "reverts", &bytes)
+                })
+        } else {
+            Err(CheckpointWriteError::ThreadGone)
+        };
         Self::note_write(thread, reverts::FILE, written);
     }
 
@@ -739,20 +872,30 @@ impl CheckpointService {
     /// Read, change and save the thread's index file under its file lock (synchronous, no git), so
     /// writers never lose each other's entries. The file is written atomically (temp file and
     /// rename); nothing is written once the thread folder is gone. Returns what `change` returned.
-    fn update_index<R>(&self, thread: &ThreadId, change: impl FnOnce(&mut ThreadIndex) -> R) -> R {
-        let lock = {
-            let mut locks = self.index_locks.lock().unwrap_or_else(|e| e.into_inner());
-            locks.entry(thread.clone()).or_default().clone()
-        };
+    /// `life`: the thread's life when the operation that writes began; a write for another life
+    /// (the thread was deleted, perhaps created again) or during a delete is refused.
+    fn update_index<R>(
+        &self,
+        thread: &ThreadId,
+        life: Life,
+        change: impl FnOnce(&mut ThreadIndex) -> R,
+    ) -> R {
+        #[cfg(test)]
+        self.run_write_hook();
+        let lock = self.index_lock(thread);
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut index = self.read_index_file(thread).unwrap_or(ThreadIndex {
             v: INDEX_VERSION,
             turns: Vec::new(),
         });
         let result = change(&mut index);
-        let written = serde_json::to_vec(&index)
-            .map_err(|e| std::io::Error::other(e).into())
-            .and_then(|bytes| self.write_checkpoint_file(thread, "index.json", "index", &bytes));
+        let written = if self.is_current(thread, life) {
+            serde_json::to_vec(&index)
+                .map_err(|e| std::io::Error::other(e).into())
+                .and_then(|bytes| self.write_checkpoint_file(thread, "index.json", "index", &bytes))
+        } else {
+            Err(CheckpointWriteError::ThreadGone)
+        };
         Self::note_write(thread, "index.json", written);
         result
     }
@@ -819,8 +962,8 @@ impl CheckpointService {
     /// Writes a reconciled index (from `index`) into the thread's file; the caller holds the
     /// thread lock. An entry written to the file since the merge (a run's reservation takes no
     /// thread lock) is kept when the merge has no entry of its run (or, for a baseline, its turn).
-    fn persist_merged(&self, thread: &ThreadId, merged: &ThreadIndex) {
-        self.update_index(thread, |index| {
+    fn persist_merged(&self, thread: &ThreadId, life: Life, merged: &ThreadIndex) {
+        self.update_index(thread, life, |index| {
             let mut turns = merged.turns.clone();
             for entry in &index.turns {
                 let known = turns.iter().any(|t| match &entry.run_id {
@@ -873,12 +1016,14 @@ impl CheckpointService {
         run_id: &RunId,
         previous: PreviousRun,
     ) {
+        // The thread's life as this start begins: no write of it lands in a later life.
+        let life = self.life(thread);
         // Never allow a turn to start concurrently with an in-flight checkpoint restore on the
         // same folder, one inside it or one around it, even if the restore runs longer than the 5 s
         // baseline budget (R2 P1-1); a restore that begins meanwhile waits for this start (#3703).
         let _starting = self.enter_start(cwd).await;
         // A new run start: an Undo can no longer re-apply a revert it took back (its undo ref goes).
-        self.update_reverts(thread, reverts::Reverts::run_started);
+        self.update_reverts(thread, life, reverts::Reverts::run_started);
         // Preserve any prior rollback undo snapshot into a 30-day rescue ref before deleting the
         // active undo ref so active Undo expires on new turns while the pre-revert tree is never
         // orphaned for git GC.
@@ -891,7 +1036,7 @@ impl CheckpointService {
             restore::archive_and_delete_undo_ref(path, &undo_ref(thread.as_str())).await;
             restore::delete_undo_ref(path, &restored_ref(thread.as_str())).await;
         }
-        let start = self.settle_and_baseline(thread, cwd, &previous).await;
+        let start = self.settle_and_baseline(thread, life, cwd, &previous).await;
         // The run's turn is reserved as it starts (a file write, no git): a run that never reaches
         // its end capture (a host restart settles it, the engine refuses its start) still owns its
         // turn and reads unavailable, never an earlier run's (final review r1).
@@ -903,7 +1048,7 @@ impl CheckpointService {
         {
             return;
         }
-        self.update_index(thread, |index| {
+        self.update_index(thread, life, |index| {
             if index
                 .turns
                 .iter()
@@ -924,6 +1069,7 @@ impl CheckpointService {
     async fn settle_and_baseline(
         &self,
         thread: &ThreadId,
+        life: Life,
         cwd: &str,
         previous: &PreviousRun,
     ) -> Option<u32> {
@@ -946,7 +1092,7 @@ impl CheckpointService {
         {
             tracing::warn!(thread = %thread.as_str(), "checkpoint capture still running at the next run's start; cancelled");
             abort.abort();
-            self.update_index(thread, |index| {
+            self.update_index(thread, life, |index| {
                 for entry in &mut index.turns {
                     if entry.run_id.as_ref() == Some(&run_id) && entry.status == "pending" {
                         entry.status = "cancelled".into();
@@ -969,7 +1115,7 @@ impl CheckpointService {
         let fresh = timeouts < BASELINE_TIMEOUTS_BEFORE_SKIP;
         let (captured, start) = match tokio::time::timeout_at(
             deadline,
-            self.baseline(thread, &cwd, previous, fresh),
+            self.baseline(thread, life, &cwd, previous, fresh),
         )
         .await
         {
@@ -1015,6 +1161,7 @@ impl CheckpointService {
     async fn baseline(
         &self,
         thread: &ThreadId,
+        life: Life,
         cwd: &Path,
         previous: &PreviousRun,
         fresh: bool,
@@ -1024,6 +1171,10 @@ impl CheckpointService {
         }
         let thread_lock = self.thread_lock(thread);
         let _thread_guard = thread_lock.lock().await;
+        // A delete ran while this start waited: no ref or index of the old life is touched.
+        if !self.is_current(thread, life) {
+            return (None, None);
+        }
         let lock = self.lock_for(cwd).await;
         let _guard = lock.lock().await;
         // Starting a new run invalidates any prior rollback undo snapshot so clicking Undo later
@@ -1042,7 +1193,7 @@ impl CheckpointService {
         // reservation this run takes next comes after every turn another run holds: a stale index
         // never gives a new run a number an older run's ref already has (final review r3).
         let index = self.index(thread, cwd).await;
-        self.persist_merged(thread, &index);
+        self.persist_merged(thread, life, &index);
         let reusable = match previous {
             // The previous run's own checkpoint (found by its run trailer, so also after the index
             // was lost) is the folder it left; a run without one (cancelled, failed, stopped, never
@@ -1103,7 +1254,7 @@ impl CheckpointService {
             }
         };
         let start = commit.is_some().then_some(target);
-        self.update_index(thread, |file| {
+        self.update_index(thread, life, |file| {
             // Never over a run's reservation: the baseline only fills a number no run holds.
             if file
                 .turns
@@ -1135,6 +1286,8 @@ impl CheckpointService {
     /// actor, the run permit and a child's report never wait for git or a folder lock; review r1).
     /// The seal (private index, tree, commit, create-only ref) is followed by the file lists.
     pub fn after_run(self: &Arc<Self>, thread: &ThreadId, cwd: &str, run_id: &RunId) {
+        // The seal and file lists of this run belong to the thread's life as the run ends.
+        let life = self.life(thread);
         self.last_restored
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1148,7 +1301,7 @@ impl CheckpointService {
             return;
         }
         // A run without a reservation (none was written at its start) has no known start.
-        let (turn, start) = self.update_index(thread, |index| {
+        let (turn, start) = self.update_index(thread, life, |index| {
             if let Some(entry) = index
                 .turns
                 .iter_mut()
@@ -1175,9 +1328,14 @@ impl CheckpointService {
                 let _ = registered.await;
                 let thread_lock = this.thread_lock(&thread);
                 let _thread_guard = thread_lock.lock().await;
+                // A delete ran first (perhaps the same id was created again): no ref is published
+                // and no index written for this run.
+                if !this.is_current(&thread, life) {
+                    return None;
+                }
                 let lock = this.lock_for(&cwd).await;
                 let _guard = lock.lock().await;
-                this.seal_turn_end(&thread, &cwd, &run_id, turn, start)
+                this.seal_turn_end(&thread, life, &cwd, &run_id, turn, start)
                     .await
             })
         };
@@ -1202,13 +1360,16 @@ impl CheckpointService {
                 return;
             }
             if sealed.is_err() {
-                this.mark_reservation(&thread, &run_id, "error");
+                this.mark_reservation(&thread, life, &run_id, "error");
             }
             this.finish_seal(&thread, &run_id);
             if let Ok(Some(sealed)) = sealed {
                 let thread_lock = this.thread_lock(&thread);
                 let _thread_guard = thread_lock.lock().await;
-                this.list_turn_files(&thread, &cwd, &run_id, sealed).await;
+                if this.is_current(&thread, life) {
+                    this.list_turn_files(&thread, life, &cwd, &run_id, sealed)
+                        .await;
+                }
             }
         });
     }
@@ -1235,8 +1396,8 @@ impl CheckpointService {
         Some(repo)
     }
 
-    fn mark_reservation(&self, thread: &ThreadId, run_id: &RunId, status: &str) {
-        self.update_index(thread, |index| {
+    fn mark_reservation(&self, thread: &ThreadId, life: Life, run_id: &RunId, status: &str) {
+        self.update_index(thread, life, |index| {
             for entry in &mut index.turns {
                 if entry.run_id.as_ref() == Some(run_id) && entry.status == "pending" {
                     entry.status = status.into();
@@ -1250,6 +1411,7 @@ impl CheckpointService {
     async fn seal_turn_end(
         &self,
         thread: &ThreadId,
+        life: Life,
         cwd: &Path,
         run_id: &RunId,
         reserved: u32,
@@ -1259,7 +1421,7 @@ impl CheckpointService {
             Some(true) => {}
             // Git's own answer: the folder is no repository, so the run has no turn.
             Some(false) => {
-                self.update_index(thread, |index| {
+                self.update_index(thread, life, |index| {
                     index
                         .turns
                         .retain(|t| !(t.run_id.as_ref() == Some(run_id) && t.status == "pending"))
@@ -1268,7 +1430,7 @@ impl CheckpointService {
             }
             // Git did not answer: the run keeps its turn, which reads unavailable (review r6).
             None => {
-                self.mark_reservation(thread, run_id, "error");
+                self.mark_reservation(thread, life, run_id, "error");
                 return None;
             }
         }
@@ -1284,7 +1446,7 @@ impl CheckpointService {
             .max()
             .unwrap_or(0);
         let mut turn = reserved.max(highest_other + 1);
-        self.update_index(thread, |index| {
+        self.update_index(thread, life, |index| {
             let reserved_at = index
                 .turns
                 .iter()
@@ -1342,7 +1504,7 @@ impl CheckpointService {
                     .max()
                     .map_or(1, |t| t + 1)
                     .max(turn + 1);
-                self.update_index(thread, |index| {
+                self.update_index(thread, life, |index| {
                     let reserved_at = index
                         .turns
                         .iter()
@@ -1388,7 +1550,7 @@ impl CheckpointService {
             restore::delete_undo_ref(cwd, &restored_ref(thread.as_str())).await;
         }
         let commit = sealed.as_ref().map(|s| s.commit.clone());
-        self.update_index(thread, |index| {
+        self.update_index(thread, life, |index| {
             let reserved_at = index
                 .turns
                 .iter()
@@ -1406,7 +1568,14 @@ impl CheckpointService {
     }
 
     /// The sealed turn's file lists (both whitespace settings) into the index.
-    async fn list_turn_files(&self, thread: &ThreadId, cwd: &Path, run_id: &RunId, sealed: Sealed) {
+    async fn list_turn_files(
+        &self,
+        thread: &ThreadId,
+        life: Life,
+        cwd: &Path,
+        run_id: &RunId,
+        sealed: Sealed,
+    ) {
         let mut files = None;
         let mut files_ws = None;
         let mut totals_all = None;
@@ -1437,7 +1606,7 @@ impl CheckpointService {
                 }
             }
         }
-        self.update_index(thread, |index| {
+        self.update_index(thread, life, |index| {
             if let Some(entry) = index.turns.iter_mut().find(|t| {
                 t.run_id.as_ref() == Some(run_id) && t.commit.as_deref() == Some(&sealed.commit)
             }) {
@@ -1551,6 +1720,8 @@ impl CheckpointService {
         runs: (Option<&RunId>, Option<&RunId>),
         base_ref: Option<&str>,
     ) -> DiffList {
+        // A list cache written back after git belongs to the life this read started in.
+        let life = self.life(thread);
         let cwd = PathBuf::from(cwd);
         let mut list = DiffList {
             scope: scope.clone(),
@@ -1599,6 +1770,7 @@ impl CheckpointService {
             DiffScope::Turn => {
                 self.turn_list(
                     thread,
+                    life,
                     &cwd,
                     &index,
                     run_id,
@@ -1662,6 +1834,7 @@ impl CheckpointService {
     async fn turn_list(
         &self,
         thread: &ThreadId,
+        life: Life,
         cwd: &Path,
         index: &ThreadIndex,
         run_id: Option<&RunId>,
@@ -1795,7 +1968,7 @@ impl CheckpointService {
             _ => {
                 let files = turn_files(cwd, &from, &to, ignore_whitespace).await?;
                 if files.len() <= INDEX_FILES_MAX {
-                    self.update_index(thread, |index| {
+                    self.update_index(thread, life, |index| {
                         // `index()` reconstructs missing entries from refs without writing them.
                         // Preserve concurrent reservations instead of overwriting a different turn.
                         if !index.turns.iter().any(|current| {
@@ -2335,16 +2508,37 @@ impl CheckpointService {
         check_idle: impl Fn() -> Result<(), RestoreCheckpointError>,
         change: reverts::Change,
     ) -> Result<RestoredCheckpoint, RestoreCheckpointError> {
+        // The thread's life as the restore begins (`None`: deleted already).
+        let life = self.life(thread);
         let cwd = PathBuf::from(cwd);
         let expected_root = PathBuf::from(expected_dir);
         // Fail closed before acquiring locks or writing refs if `cwd` is outside `expected_root`
         // or the thread's workspace directory is missing. `restore_worktree_to_commit` enforces
         // the exact same check again right before `git restore` and `git clean -fd`.
         restore::validate_restore_directory_bounded(&cwd, &expected_root).await?;
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let pause = self
+                .test_restore_pause_before_locks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            if let Some((entered_tx, release_rx)) = pause {
+                let _ = entered_tx.send(());
+                let _ = release_rx.await;
+            }
+        }
         // Wait for any pending end-of-turn seal before taking locks (lock order: thread, folder).
         self.wait_for_pending_seal(thread).await;
         let thread_lock = self.thread_lock(thread);
         let _thread_guard = thread_lock.lock().await;
+        // The thread lock is the lifecycle guard a delete takes for its whole duration: past this
+        // check no delete can run until the restore is over (it waits), and a delete that ran
+        // before it (perhaps with the same id created again since) refuses the restore before the
+        // work tree is touched.
+        if !self.is_current(thread, life) {
+            return Err(RestoreCheckpointError::ThreadGone);
+        }
 
         // Publish the folder-level restoring mark BEFORE `check_idle()` so mutual exclusion with
         // actor run starts (`RunStarted` -> `wait_while_restoring`) has zero race window (R2 P1-1).
@@ -2402,13 +2596,6 @@ impl CheckpointService {
                 let _ = entered_tx.send(());
                 let _ = release_rx.await;
             }
-        }
-
-        // A thread the store deleted (its folder renamed to trash) restores nothing: the work
-        // tree is left as it is. A delete after this point still never brings the folder back
-        // (the revert markers below are written without creating it).
-        if !self.thread_dir(thread).is_dir() {
-            return Err(RestoreCheckpointError::ThreadGone);
         }
 
         if !capture::is_work_tree(&cwd).await {
@@ -2495,7 +2682,7 @@ impl CheckpointService {
                 .unwrap_or(0),
             reverts::Change::Undo => 0,
         };
-        self.update_reverts(thread, |markers| {
+        self.update_reverts(thread, life, |markers| {
             markers.apply(change, last_turn, restore::now_unix_ms());
             true
         });

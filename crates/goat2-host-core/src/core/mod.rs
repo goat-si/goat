@@ -5352,6 +5352,8 @@ mod command_tail_tests {
 #[cfg(test)]
 mod phone_invite_tests;
 #[cfg(test)]
+mod checkpoint_delete_tests;
+#[cfg(test)]
 mod thread_start_replay_tests;
 
 #[cfg(test)]

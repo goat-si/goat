@@ -1757,6 +1757,11 @@ impl Host {
                 "the thread's actor stopped",
             ))
         })?;
+        // Checkpoint lifecycle guard (lock order: this guard, then the store's thread slot): a
+        // checkpoint restore or seal under way finishes first, and none starts or writes into the
+        // thread's folder until the delete is over; operations begun before it never write into a
+        // thread recreated under the same id.
+        let lifecycle = self.inner.checkpoints.begin_thread_delete(id).await;
         let had_worktree = self
             .inner
             .store
@@ -1778,6 +1783,7 @@ impl Host {
         } else {
             self.inner.cell_journals.purge_fenced_thread(id.as_str())
         };
+        drop(lifecycle);
         if seq.is_some() || result.is_ok() {
             self.inner.project_scripts.stop_all_for_thread(id).await;
             self.forget_thread(id);
@@ -1856,6 +1862,9 @@ impl Host {
                 "the thread's actor stopped",
             ))
         })?;
+        // Checkpoint lifecycle guard, as in the hard delete: held from before the snapshot copy
+        // until the store delete is over, so the snapshot never catches a checkpoint write midway.
+        let lifecycle = self.inner.checkpoints.begin_thread_delete(id).await;
 
         let card = self.inner.store.card(id).ok_or_else(not_found)?;
         let had_worktree = card
@@ -2034,6 +2043,7 @@ impl Host {
         } else {
             self.inner.cell_journals.purge_fenced_thread(id.as_str())
         };
+        drop(lifecycle);
         // The host's other state for the thread goes only once its card is gone; after a failed
         // delete the thread is still there, and a fresh actor may already be using it.
         if seq.is_some() || result.is_ok() {
