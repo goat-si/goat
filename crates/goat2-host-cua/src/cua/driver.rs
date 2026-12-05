@@ -3296,6 +3296,8 @@ impl CuaDriver {
             session_id: None,
             observation_origin: Some(DaemonObservationOrigin::Direct),
         };
+        // Only Unix can see the socket file appear; the Windows named pipe has no file to probe.
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut endpoint_ready = false;
         let metadata = loop {
             #[cfg(unix)]
