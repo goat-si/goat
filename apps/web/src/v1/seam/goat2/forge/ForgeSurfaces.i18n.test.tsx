@@ -49,5 +49,6 @@ describe("forge surfaces in Korean", () => {
   it("translates Git actions", async () => {
     await mount(<V1GitActionsControl threadId="t1" gitCwd="/repo" displayMode="panel" />);
     expect(view.querySelector("[data-git-actions-control]")?.getAttribute("aria-label")).toBe(catalog["forge.actions"]);
+    expect(view.querySelector("[data-git-actions-control]")?.textContent).toContain(catalog["forge.commitPushKind"].replace("{kind}", "PR"));
   });
 });

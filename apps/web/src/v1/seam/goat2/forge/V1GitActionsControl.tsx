@@ -71,8 +71,6 @@ import {
 import {
   buildGitActionMenuItems,
   changeRequestShortLabel,
-  COMMIT_DIALOG_DESCRIPTION,
-  COMMIT_DIALOG_TITLE,
   type DefaultBranchConfirmableAction,
   getGitMenuActionDisabledReason,
   type GitActionMenuItem,
@@ -775,14 +773,14 @@ function LocalGitActionsControl({
                 ? t("forge.pushCommits")
                 : visibleDialog === "create_pr"
                   ? t("forge.createKind", { kind: shortLabel })
-                  : COMMIT_DIALOG_TITLE}
+                  : t("forge.commitChanges")}
             </DialogTitle>
             <DialogDescription>
               {visibleDialog === "push"
                 ? t((gitStatus?.aheadCount ?? 0) === 1 ? "forge.pushDescriptionOne" : "forge.pushDescriptionOther", { count: gitStatus?.aheadCount ?? 0, branch: gitStatus?.refName ?? t("forge.currentBranch") })
                 : visibleDialog === "create_pr"
                   ? t("forge.createDescription", { kind: shortLabel, branch: gitStatus?.refName ?? t("forge.currentBranch") })
-                  : COMMIT_DIALOG_DESCRIPTION}
+                  : t("forge.commitHelp")}
             </DialogDescription>
           </DialogHeader>
           <DialogPanel>
