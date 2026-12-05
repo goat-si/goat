@@ -4509,5 +4509,19 @@
   "pullRequest.passingOne": "{count} bestanden",
   "pullRequest.passingOther": "{count} bestanden",
   "pullRequest.checksOne": "{count} Prüfung",
-  "pullRequest.checksOther": "{count} Prüfungen"
+  "pullRequest.checksOther": "{count} Prüfungen",
+  "forge.changesUncommitted": "Änderungen (nicht committet)",
+  "forge.changesVs": "Änderungen (gegenüber {ref})",
+  "forge.openChanges": "Änderungen öffnen ({added} {deleted})",
+  "forge.behindUpstream": "Hinter dem Upstream. Zuerst pullen oder rebasen.",
+  "forge.editorUnavailable": "Editor kann nicht geöffnet werden.",
+  "forge.openFileFailed": "Datei kann nicht geöffnet werden",
+  "forge.openInEditor": "{path} im Editor öffnen",
+  "forge.loadingPullRequest": "Pull Request wird geladen...",
+  "forge.openPullRequest": "Pull Request #{number} öffnen",
+  "forge.defaultBranchPrompt": "Aktion auf dem Standardbranch ausführen?",
+  "forge.abort": "Abbrechen",
+  "forge.checkoutContinue": "Feature-Branch auschecken und fortfahren",
+  "forge.initFailed": "Git-Initialisierung fehlgeschlagen",
+  "forge.initializing": "Initialisierung..."
 }

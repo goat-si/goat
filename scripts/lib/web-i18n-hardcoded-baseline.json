@@ -614,23 +614,6 @@
   "apps/web/src/v1/seam/goat2/fleet/FleetGraphCard.tsx": [
     "Esc"
   ],
-  "apps/web/src/v1/seam/goat2/forge/V1GitActionControlsParts.tsx": [
-    "Changes",
-    "(Uncommitted)",
-    "(vs {})",
-    "Open changes ({} {})",
-    "Changes (Uncommitted)",
-    "Behind upstream. Pull/rebase first.",
-    "Editor opening is unavailable.",
-    "Open {} in editor",
-    "Loading pull request...",
-    "Open pull request #{}",
-    "Run action on default branch?",
-    "Abort",
-    "Continue",
-    "Check out feature branch &amp; continue",
-    "Initializing..."
-  ],
   "apps/web/src/v1/seam/goat2/forge/V1GitActionsControl.tsx": [
     "Version control unavailable",
     "Workspace folder is unavailable. Restore it at its original location to use this thread. You can also change the project folder or remove the project in settings; existing threads keep their original folder.",

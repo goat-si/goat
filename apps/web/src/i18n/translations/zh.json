@@ -4509,5 +4509,19 @@
   "pullRequest.passingOne": "{count} 项通过",
   "pullRequest.passingOther": "{count} 项通过",
   "pullRequest.checksOne": "{count} 项检查",
-  "pullRequest.checksOther": "{count} 项检查"
+  "pullRequest.checksOther": "{count} 项检查",
+  "forge.changesUncommitted": "更改（未提交）",
+  "forge.changesVs": "更改（相对于 {ref}）",
+  "forge.openChanges": "打开更改（{added} {deleted}）",
+  "forge.behindUpstream": "落后于上游。请先拉取或变基。",
+  "forge.editorUnavailable": "无法打开编辑器。",
+  "forge.openFileFailed": "无法打开文件",
+  "forge.openInEditor": "在编辑器中打开 {path}",
+  "forge.loadingPullRequest": "正在加载拉取请求...",
+  "forge.openPullRequest": "打开拉取请求 #{number}",
+  "forge.defaultBranchPrompt": "在默认分支上运行操作？",
+  "forge.abort": "中止",
+  "forge.checkoutContinue": "检出功能分支并继续",
+  "forge.initFailed": "Git 初始化失败",
+  "forge.initializing": "正在初始化..."
 }

@@ -4509,5 +4509,19 @@
   "pullRequest.passingOne": "Пройдена: {count}",
   "pullRequest.passingOther": "Пройдено: {count}",
   "pullRequest.checksOne": "{count} проверка",
-  "pullRequest.checksOther": "{count} проверок"
+  "pullRequest.checksOther": "{count} проверок",
+  "forge.changesUncommitted": "Изменения (не закоммичены)",
+  "forge.changesVs": "Изменения (относительно {ref})",
+  "forge.openChanges": "Открыть изменения ({added} {deleted})",
+  "forge.behindUpstream": "Ветка отстаёт. Сначала выполните pull или rebase.",
+  "forge.editorUnavailable": "Не удалось открыть редактор.",
+  "forge.openFileFailed": "Не удалось открыть файл",
+  "forge.openInEditor": "Открыть {path} в редакторе",
+  "forge.loadingPullRequest": "Загрузка pull request...",
+  "forge.openPullRequest": "Открыть pull request #{number}",
+  "forge.defaultBranchPrompt": "Выполнить действие в основной ветке?",
+  "forge.abort": "Отменить",
+  "forge.checkoutContinue": "Переключиться на ветку функции и продолжить",
+  "forge.initFailed": "Ошибка инициализации Git",
+  "forge.initializing": "Инициализация..."
 }

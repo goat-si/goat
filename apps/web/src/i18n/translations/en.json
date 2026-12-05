@@ -4509,5 +4509,19 @@
   "pullRequest.passingOne": "{count} passing",
   "pullRequest.passingOther": "{count} passing",
   "pullRequest.checksOne": "{count} check",
-  "pullRequest.checksOther": "{count} checks"
+  "pullRequest.checksOther": "{count} checks",
+  "forge.changesUncommitted": "Changes (Uncommitted)",
+  "forge.changesVs": "Changes (vs {ref})",
+  "forge.openChanges": "Open changes ({added} {deleted})",
+  "forge.behindUpstream": "Behind upstream. Pull/rebase first.",
+  "forge.editorUnavailable": "Editor opening is unavailable.",
+  "forge.openFileFailed": "Unable to open file",
+  "forge.openInEditor": "Open {path} in editor",
+  "forge.loadingPullRequest": "Loading pull request...",
+  "forge.openPullRequest": "Open pull request #{number}",
+  "forge.defaultBranchPrompt": "Run action on default branch?",
+  "forge.abort": "Abort",
+  "forge.checkoutContinue": "Check out feature branch & continue",
+  "forge.initFailed": "Git initialization failed",
+  "forge.initializing": "Initializing..."
 }

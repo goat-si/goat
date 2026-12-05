@@ -4509,5 +4509,19 @@
   "pullRequest.passingOne": "{count} réussie",
   "pullRequest.passingOther": "{count} réussies",
   "pullRequest.checksOne": "{count} vérification",
-  "pullRequest.checksOther": "{count} vérifications"
+  "pullRequest.checksOther": "{count} vérifications",
+  "forge.changesUncommitted": "Modifications (non commitées)",
+  "forge.changesVs": "Modifications (par rapport à {ref})",
+  "forge.openChanges": "Ouvrir les modifications ({added} {deleted})",
+  "forge.behindUpstream": "Branche en retard. Effectuez d’abord un pull ou rebase.",
+  "forge.editorUnavailable": "Impossible d’ouvrir l’éditeur.",
+  "forge.openFileFailed": "Impossible d’ouvrir le fichier",
+  "forge.openInEditor": "Ouvrir {path} dans l’éditeur",
+  "forge.loadingPullRequest": "Chargement de la pull request...",
+  "forge.openPullRequest": "Ouvrir la pull request #{number}",
+  "forge.defaultBranchPrompt": "Exécuter l’action sur la branche par défaut ?",
+  "forge.abort": "Abandonner",
+  "forge.checkoutContinue": "Extraire la branche de fonctionnalité et continuer",
+  "forge.initFailed": "Échec de l’initialisation Git",
+  "forge.initializing": "Initialisation..."
 }

@@ -4509,5 +4509,19 @@
   "pullRequest.passingOne": "통과 {count}개",
   "pullRequest.passingOther": "통과 {count}개",
   "pullRequest.checksOne": "검사 {count}개",
-  "pullRequest.checksOther": "검사 {count}개"
+  "pullRequest.checksOther": "검사 {count}개",
+  "forge.changesUncommitted": "변경 사항 (커밋 전)",
+  "forge.changesVs": "변경 사항 ({ref} 대비)",
+  "forge.openChanges": "변경 사항 열기 ({added} {deleted})",
+  "forge.behindUpstream": "업스트림보다 뒤처져 있어요. 먼저 pull 또는 rebase해 주세요.",
+  "forge.editorUnavailable": "편집기를 열 수 없어요.",
+  "forge.openFileFailed": "파일을 열지 못했어요",
+  "forge.openInEditor": "편집기에서 {path} 열기",
+  "forge.loadingPullRequest": "풀 리퀘스트를 불러오는 중...",
+  "forge.openPullRequest": "풀 리퀘스트 #{number} 열기",
+  "forge.defaultBranchPrompt": "기본 브랜치에서 작업을 실행할까요?",
+  "forge.abort": "중단",
+  "forge.checkoutContinue": "기능 브랜치를 체크아웃하고 계속",
+  "forge.initFailed": "Git을 초기화하지 못했어요",
+  "forge.initializing": "초기화하는 중..."
 }

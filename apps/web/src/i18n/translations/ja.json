@@ -4509,5 +4509,19 @@
   "pullRequest.passingOne": "{count} 件成功",
   "pullRequest.passingOther": "{count} 件成功",
   "pullRequest.checksOne": "{count} 件のチェック",
-  "pullRequest.checksOther": "{count} 件のチェック"
+  "pullRequest.checksOther": "{count} 件のチェック",
+  "forge.changesUncommitted": "変更（コミット前）",
+  "forge.changesVs": "変更（{ref} との比較）",
+  "forge.openChanges": "変更を開く（{added} {deleted}）",
+  "forge.behindUpstream": "上流より遅れています。先に pull または rebase してください。",
+  "forge.editorUnavailable": "エディターを開けません。",
+  "forge.openFileFailed": "ファイルを開けません",
+  "forge.openInEditor": "{path} をエディターで開く",
+  "forge.loadingPullRequest": "プルリクエストを読み込み中...",
+  "forge.openPullRequest": "プルリクエスト #{number} を開く",
+  "forge.defaultBranchPrompt": "デフォルトブランチで操作を実行しますか？",
+  "forge.abort": "中止",
+  "forge.checkoutContinue": "機能ブランチをチェックアウトして続行",
+  "forge.initFailed": "Git の初期化に失敗しました",
+  "forge.initializing": "初期化中..."
 }
