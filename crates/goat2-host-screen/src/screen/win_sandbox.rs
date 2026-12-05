@@ -1503,6 +1503,34 @@ mod tests {
         child.kill().await;
     }
 
+    /// The sandboxed child must reach its `hello` frame; when it dies first the test names its exit
+    /// code (stderr goes to NUL inside the sandbox, so the code is the only evidence).
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn sandboxed_child_says_hello_on_windows() {
+        use tokio::io::AsyncBufReadExt;
+        let helper = crate::screen::test_support::ensure_helper();
+        let child = platform::spawn_sandboxed(&helper).expect("sandboxed spawn");
+        let mut out = tokio::io::BufReader::new(child.stdout);
+        let mut line = String::new();
+        let read =
+            tokio::time::timeout(std::time::Duration::from_secs(20), out.read_line(&mut line))
+                .await;
+        if !line.contains("hello") {
+            let process = child.process.raw();
+            // SAFETY: valid owned process handle.
+            unsafe {
+                windows_sys::Win32::System::Threading::WaitForSingleObject(process, 5_000);
+            }
+            let mut code = 0u32;
+            // SAFETY: valid process handle and out pointer.
+            unsafe {
+                windows_sys::Win32::System::Threading::GetExitCodeProcess(process, &mut code);
+            }
+            panic!("no hello frame (read: {read:?}, line: {line:?}); child exit code 0x{code:08x}");
+        }
+    }
+
     /// Each spawn registers its own profile and deletes it with the child's job.
     #[cfg(windows)]
     #[test]
