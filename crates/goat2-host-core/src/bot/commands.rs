@@ -322,6 +322,12 @@ pub(crate) async fn update_bot_with_memory_isolation(
         return Err(command_error(Reason::InvalidRequest, "a bot needs a name"));
     }
     if let Some(tools) = &change.tools {
+        if !host.options().bot_tools_enabled {
+            return Err(command_error(
+                Reason::NotAllowed,
+                "bot tool limits are not turned on on this host",
+            ));
+        }
         super::tools::check(tools).map_err(|e| command_error(Reason::InvalidRequest, e))?;
     }
     let bot = host

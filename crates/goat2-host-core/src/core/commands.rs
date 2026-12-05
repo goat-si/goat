@@ -8968,7 +8968,7 @@ impl WsHost for Host {
         true
     }
     fn serves_bot_tools(&self) -> bool {
-        true
+        self.inner.opts.bot_tools_enabled
     }
     fn memory(&self) -> Option<Arc<crate::memory::MemoryService>> {
         Some(self.inner.memory.clone())

@@ -4531,7 +4531,7 @@ async fn set_tools(t: &T, b: &goat2_contracts::BotProfile, key: &str, mcp: serde
 /// its next message starts a fresh session.
 #[tokio::test]
 async fn narrowing_a_bots_tools_stops_its_work_refuses_new_runs_and_replaces_its_session() {
-    let t = setup_quiet().await;
+    let t = setup_opts(tools_on).await;
     let (b, id) = bot(&t);
     say(&t, &id, "tc-1", "fix the tests in this repo").await;
     eventually("running", || running(&t, &id)).await;
@@ -4642,7 +4642,7 @@ async fn narrowing_a_bots_tools_stops_its_work_refuses_new_runs_and_replaces_its
 
 #[tokio::test]
 async fn update_bot_refuses_tool_names_v1_would_not_store() {
-    let t = setup_quiet().await;
+    let t = setup_opts(tools_on).await;
     assert!(WsHost::serves_bot_tools(&t.host), "host_status.botTools");
     let (b, _) = bot(&t);
     for bad in [serde_json::json!([" github"]), serde_json::json!([""])] {
@@ -4672,7 +4672,7 @@ async fn update_bot_refuses_tool_names_v1_would_not_store() {
 /// channelBotToolRevocation.ts:20).
 #[tokio::test]
 async fn a_start_in_progress_when_the_tools_narrow_never_runs_its_turn() {
-    let t = setup_quiet().await;
+    let t = setup_opts(tools_on).await;
     let (b, id) = bot(&t);
     t.fake.hold_starts(true);
     say(&t, &id, "tr-1", "hello").await;
@@ -4691,4 +4691,35 @@ async fn a_start_in_progress_when_the_tools_narrow_never_runs_its_turn() {
         t.fake.turn_texts(&id)
     );
     assert!(!running(&t, &id));
+}
+
+/// Coordinator 2026-12-05: bot tool limits ship behind GOAT2_BOT_TOOLS until S1b fences a
+/// narrowed bot's remote work. Off: host_status.botTools is false and update_bot.tools is refused
+/// (the bot is unchanged); the rest of update_bot works as before.
+#[tokio::test]
+async fn with_the_switch_off_bot_tools_are_not_offered_or_kept() {
+    let t = setup_quiet().await;
+    assert!(!WsHost::serves_bot_tools(&t.host), "host_status.botTools");
+    let (b, _) = bot(&t);
+    let refused = command(
+        &t,
+        serde_json::json!({
+            "type": "update_bot", "reqId": "r", "clientRequestId": "off-1", "botId": b.bot_id,
+            "tools": { "mcpServers": ["github"], "skills": "all" },
+        }),
+    )
+    .await;
+    assert!(refused.is_err(), "{refused:?}");
+    let kept = t
+        .host
+        .bots()
+        .into_iter()
+        .find(|x| x.bot_id == b.bot_id)
+        .unwrap();
+    assert!(kept.tools.is_none());
+}
+
+fn tools_on(o: &mut HostOptions) {
+    quiet(o);
+    o.bot_tools_enabled = true;
 }

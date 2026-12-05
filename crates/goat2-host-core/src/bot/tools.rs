@@ -24,6 +24,8 @@ use crate::core::actor::Msg;
 /// v1 `BotToolNameList` (`botProfile.ts:27-29`): at most 256 names, each at most 256 characters.
 pub const MAX_NAMES: usize = 256;
 pub const MAX_NAME_CHARS: usize = 256;
+/// The switch that turns bot tool limits on ([crate::core::HostOptions::bot_tools_enabled]).
+pub const SWITCH_ENV: &str = "GOAT2_BOT_TOOLS";
 
 /// v1 `task.cancelled` reason (`channelBotToolRevocation.ts:31`).
 pub fn stopped_reason(bot: &BotProfile) -> String {
