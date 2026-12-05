@@ -35,10 +35,25 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::GitCreateBranch { machine, .. }
         | ClientFrame::GitCheckoutBranch { machine, .. }
         | ClientFrame::GitPreparePullRequestThread { machine, .. }
+        | ClientFrame::GitInit { machine, .. }
+        | ClientFrame::PublishRepository { machine, .. }
         | ClientFrame::GitDeleteBranch { machine, .. }
         | ClientFrame::ForgeProviders { machine, .. }
         | ClientFrame::PullRequestList { machine, .. }
         | ClientFrame::PullRequestGet { machine, .. }
+        | ClientFrame::PullRequestRunAction { machine, .. }
+        | ClientFrame::PullRequestUpdate { machine, .. }
+        | ClientFrame::PullRequestComment { machine, .. }
+        | ClientFrame::PullRequestUpdateComment { machine, .. }
+        | ClientFrame::PullRequestSubmitReview { machine, .. }
+        | ClientFrame::PullRequestReplyThread { machine, .. }
+        | ClientFrame::PullRequestSetThreadResolution { machine, .. }
+        | ClientFrame::PullRequestSetReaction { machine, .. }
+        | ClientFrame::PullRequestRequestReviewers { machine, .. }
+        | ClientFrame::PullRequestSetLabels { machine, .. }
+        | ClientFrame::PullRequestCapabilities { machine, .. }
+        | ClientFrame::PullRequestReviewerCandidates { machine, .. }
+        | ClientFrame::PullRequestLabelCandidates { machine, .. }
         | ClientFrame::PullRequestTimeline { machine, .. }
         | ClientFrame::PullRequestDiff { machine, .. }
         | ClientFrame::PullRequestDiffFileContents { machine, .. }
@@ -46,7 +61,8 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::ThreadPullRequest { machine, .. }
         | ClientFrame::LinkThreadPullRequest { machine, .. }
         | ClientFrame::UnlinkThreadPullRequest { machine, .. }
-        | ClientFrame::SubscribePullRequest { machine, .. } => {
+        | ClientFrame::SubscribePullRequest { machine, .. }
+        | ClientFrame::RescanGlobalSkills { machine, .. } => {
             *machine = None;
             true
         }
@@ -63,12 +79,43 @@ pub fn is_mutating_panel_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::TerminalRestart { .. }
             | ClientFrame::TerminalInput { .. }
             | ClientFrame::TerminalResize { .. }
+            | ClientFrame::PullRequestRunAction { .. }
+            | ClientFrame::PullRequestUpdate { .. }
+            | ClientFrame::PullRequestComment { .. }
+            | ClientFrame::PullRequestUpdateComment { .. }
+            | ClientFrame::PullRequestSubmitReview { .. }
+            | ClientFrame::PullRequestReplyThread { .. }
+            | ClientFrame::PullRequestSetThreadResolution { .. }
+            | ClientFrame::PullRequestSetReaction { .. }
+            | ClientFrame::PullRequestRequestReviewers { .. }
+            | ClientFrame::PullRequestSetLabels { .. }
             | ClientFrame::GitRunAction { .. }
             | ClientFrame::GitCreateBranch { .. }
             | ClientFrame::GitCheckoutBranch { .. }
             | ClientFrame::GitPreparePullRequestThread { .. }
+            | ClientFrame::GitInit { .. }
+            | ClientFrame::PublishRepository { .. }
             | ClientFrame::GitDeleteBranch { .. }
             | ClientFrame::LinkThreadPullRequest { .. }
             | ClientFrame::UnlinkThreadPullRequest { .. }
+    )
+}
+
+/// Forge mutations must never be automatically retried after an ambiguous peer reply.
+pub fn is_forge_write_panel_frame(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::GitRunAction { .. }
+            | ClientFrame::PublishRepository { .. }
+            | ClientFrame::PullRequestRunAction { .. }
+            | ClientFrame::PullRequestUpdate { .. }
+            | ClientFrame::PullRequestComment { .. }
+            | ClientFrame::PullRequestUpdateComment { .. }
+            | ClientFrame::PullRequestSubmitReview { .. }
+            | ClientFrame::PullRequestReplyThread { .. }
+            | ClientFrame::PullRequestSetThreadResolution { .. }
+            | ClientFrame::PullRequestSetReaction { .. }
+            | ClientFrame::PullRequestRequestReviewers { .. }
+            | ClientFrame::PullRequestSetLabels { .. }
     )
 }

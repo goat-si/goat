@@ -1566,6 +1566,58 @@ describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
     expect(deriveGoat2PendingQueueIds(cpAfter)).toEqual(["in-int"]);
   });
 
+  it("never marks an admitted start as a Stop-held queue, live or replayed from a checkpoint (backlog P1 composer banners)", () => {
+    // log.rs input.accepted.startsRun: the host admits a start only with no Stop hold. Between the interrupted run's
+    // run.finished and the new run.started the start still waits (pending queued_turn), but it is not held: the phone
+    // must not offer Resume (use-thread-composer-state.ts queueHeld) for a thread that is about to start.
+    const queuedRun = (projection: ReturnType<typeof projectGoat2Thread>, id: string) =>
+      projection.runs.find((r) => r.id === id && r.status === "queued");
+    let state = applyThreadEvents(emptyThreadState("t-hold"), "t-hold", [
+      makeLine(1, { type: "input.accepted", inputId: "in-a", from: { kind: "user" }, mode: "followup", text: "long task", clientRequestId: "cr-a", startsRun: true, v: 1, seq: 1, at: AT }),
+      makeLine(2, { type: "run.started", runId: "run-a", generation: 1, engineRef: null, inputIds: ["in-a"], v: 1, seq: 2, at: AT }),
+      makeLine(3, { type: "input.accepted", inputId: "in-int", from: { kind: "user" }, mode: "interrupt", text: "stop and do this instead", clientRequestId: "cr-int", startsRun: true, v: 1, seq: 3, at: AT2 }),
+      makeLine(4, { type: "run.finished", runId: "run-a", outcome: "interrupted", v: 1, seq: 4, at: AT2 }),
+    ]);
+    const live = queuedRun(projectGoat2Thread(state), "in-int");
+    expect(live).toBeDefined();
+    expect(live?.queueHeld).toBeUndefined();
+
+    const replayed = applyThreadEvents(emptyThreadState("t-hold-cp"), "t-hold-cp", [
+      makeLine(10, {
+        type: "checkpoint",
+        card: makeCard({ appliedSeq: 10 }),
+        fold: {
+          activeRunId: null,
+          activeRunInputIds: [],
+          activeRunReachedEngine: false,
+          queuedInputs: [
+            { inputId: "in-int", text: "stop and do this instead", mode: "interrupt", source: { kind: "user" } },
+            { inputId: "in-later", text: "after that", mode: "followup", source: { kind: "user" } },
+          ],
+          startingInputIds: ["in-int"],
+          heldInputs: [],
+          openRequests: [],
+          runningChildIds: [],
+          lastRunOutcome: "interrupted",
+          counters: { runs: 1, items: 0, inputs: 3 },
+        },
+        v: 1,
+        seq: 10,
+        at: AT2,
+      }),
+    ]);
+    const fromCheckpoint = projectGoat2Thread(replayed);
+    expect(queuedRun(fromCheckpoint, "in-int")?.queueHeld).toBeUndefined();
+    // An ordinary queued input with no run and no admitted start keeps the held marker it has today.
+    expect(queuedRun(fromCheckpoint, "in-later")?.queueHeld).toBe(true);
+
+    // Once the host withdraws the admission (input.changed startsRun false) it is an ordinary queued input again.
+    state = applyThreadEvents(state, "t-hold", [
+      makeLine(5, { type: "input.changed", inputId: "in-int", startsRun: false, v: 1, seq: 5, at: AT2 }),
+    ]);
+    expect(queuedRun(projectGoat2Thread(state), "in-int")?.queueHeld).toBe(true);
+  });
+
 
   it("deriveGoat2PendingQueueIds tracks reorder positions, checkpoints, activeRunInputIds, and startingInputIds", () => {
     let state = applyThreadEvents(emptyThreadState("t-qids"), "t-qids", [

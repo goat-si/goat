@@ -10,12 +10,12 @@ import * as P from "./paper/parts.tsx";
 import { useClient, useHostContext, useHostSelector, useThread, useThreadView } from "./host/HostProvider.tsx";
 import { useHostProjects } from "./host/useHostProjects.ts";
 import { useComposerDock } from "./requests/useDock.tsx";
-import { botRows, workerThreads, type BotRowData } from "./host/store.ts";
+import { botRows, cardsSettled, workerThreads, type BotRowData } from "./host/store.ts";
 import { buildPendingTimelineMessages, hasActiveOutboxEntries } from "./host/pendingTimeline.ts";
 import { NO_QUEUED, NO_STEERING, useSteerHandoff } from "./host/steerHandoff.ts";
 import { remoteThreadContextUnsupportedError, useRemoteThreadContextSupported } from "./host/remoteThreadContextCapability.ts";
 import { threadKey } from "./host/threadIdentity.ts";
-import type { ThreadCard, TurnItem } from "./host/wire.ts";
+import type { TurnItem } from "./host/wire.ts";
 import { hiddenProps, plannedProps } from "./planned/Planned.tsx";
 import { addToRail, moveRailItem, removeFromRail, resetRailPrefs, setRailItemShown, useUi, type UiStore } from "./ui-state/uiState.ts";
 import { useResponsiveSidebar } from "./ui-state/useNarrowViewport.ts";
@@ -26,11 +26,11 @@ import { resolveV1Navigation } from "./ui-state/v1Navigation.ts";
 import { useReadBaselines } from "./threads/useReadBaselines.ts";
 import { clock, duration, shortTime } from "./lib/format.ts";
 import { botChatRows } from "./bot-home/botChatRows.ts";
+import { BotChatTranscriptLayer, BotReplyChip, useBotChatPolish } from "./bot-home/BotChatPolish.tsx";
 import { addComposerFolders, notifyFileAttachmentsUnavailable, useThreadRightPanel, V1ThreadRightPanel } from "@v1/surfaces";
 import { Face } from "./bot-home/Face.tsx";
 import { BotOverviewTasks } from "./bot-home/BotOverviewTasks.tsx";
-import { NowStrip } from "./bot-home/NowStrip.tsx";
-import { nowItems } from "./bot-home/nowItems.ts";
+import { taskListState } from "./bot-home/taskListState.ts";
 import { cardNeedsYouCount, needsYouCount } from "./requests/needsYouCount.ts";
 import { RAIL_WIDTH, TITLEBAR_INSET_LEFT, TopBar, TopBarTitle } from "./shell/TopBar.tsx";
 import { RailThreadsButton } from "./shell/RailThreadsButton.tsx";
@@ -65,6 +65,7 @@ import { followUpModeOf, followUpSendButtonLabels } from "./host/followUpMode.ts
 import { useDesktopBridges } from "./desktop/useDesktopBridges.ts";
 import { appendSnapShotContextToMessage } from "./desktop/snapShot.ts";
 import { startTrayMenuFeed } from "./desktop/trayMenuFeed.ts";
+import { ConfirmUpdateWorkspace } from "./desktop/ConfirmUpdateWorkspace.tsx";
 import { t as webTForLocale, useWebLocale, useWebT } from "./i18n/index.ts";
 
 import { SETTINGS_COMPUTER_USE_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROVIDERS_PATH } from "./settings/SettingsMode.tsx";
@@ -901,8 +902,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       }}
     >
       {ui.mode === "settings"
-        ? <RootErrorBoundary key="settings" route={recoveryRoute}>{screen}</RootErrorBoundary>
-        : <LazyRouteBoundary route={recoveryRoute}>{screen}<LazyRouteLoaded route={recoveryRoute} /></LazyRouteBoundary>}
+        ? <RootErrorBoundary key="settings" route={recoveryRoute}>{screen}<ConfirmUpdateWorkspace /></RootErrorBoundary>
+        : <LazyRouteBoundary route={recoveryRoute}>{screen}<LazyRouteLoaded route={recoveryRoute} /><ConfirmUpdateWorkspace /></LazyRouteBoundary>}
       {!scene ? <DevImportOfferBanner /> : null}
       {commandPalette}
       <V1Boundary style={{ display: "contents", ["--workspace-topbar-height" as string]: "28px" }}>
@@ -934,14 +935,12 @@ function BotSidebar({ rows, ui, setUi, onNewBot, onOpenPalette, onSelectBot }: {
   const [dragging, setDragging] = useState<string | null>(null);
   const { now } = useHostContext();
   const select = (id: string) => { setUi({ mode: "bots", botId: id, panelThreadId: null }); onSelectBot?.(); };
-  // The 'Now' strip (owner 2026-11-30): what needs the person, then what runs, across every machine.
-  const cards = useHostSelector((s) => s.state.cards, Object.is);
-  const providerEntries = useProviderEntries();
-  const now3 = useMemo(() => nowItems(cards), [cards]);
-  const openNow = (card: ThreadCard) => {
-    if (card.kind === "bot" && card.botId) select(card.botId);
-    else setUi({ mode: "threads", threadId: threadKey(card.id, card.machine) });
-  };
+  // The Bots rail lists bots only (owner D3/D4 2026-12-04): threads that need the person or run live in Inbox and Threads.
+  // A row says its state in words (accessible name, and "Running" in place of the time), never by the dot or the face's
+  // motion alone: reduced motion stills the face (useBotFace), color alone fails WCAG 1.4.1.
+  const stateLabel = (r: BotRowData): string | null =>
+    r.state === "needs-you" ? webT("botHome.tasks.statusNeedsYou") : r.state === "working" ? webT("botHome.tasks.statusRunning") : null;
+  const rowLabel = (r: BotRowData): string => { const label = stateLabel(r); return label ? r.name + ", " + label : r.name; };
   const drag = (id: string): P.El => ({
     draggable: true,
     onDragStart: (e) => { e.dataTransfer.setData("text/x-goat2-bot", id); e.dataTransfer.effectAllowed = "move"; setDragging(id); },
@@ -963,25 +962,25 @@ function BotSidebar({ rows, ui, setUi, onNewBot, onOpenPalette, onSelectBot }: {
   };
   const row = (r: BotRowData) => {
     const selected = ui.mode === "bots" && ui.botId === r.botId;
-    const root = { ...btn(r.name, () => select(r.botId), { "data-selected": selected, "data-bot-row": r.botId }), ...drag(r.botId) };
+    const root = { ...btn(rowLabel(r), () => select(r.botId), { "data-selected": selected, "data-bot-row": r.botId, "data-bot-state": r.state }), ...drag(r.botId) };
     const face = <Face bot={r} size={32} />;
     if (r.state === "needs-you") {
       return selected
         ? <P.BotRowNeedsSelected key={r.botId} face={face} dot={<P.RowDotSelected />} name={r.name} line={r.line} root={root} />
         : <P.BotRowNeeds key={r.botId} face={face} dot={<P.RowDot />} name={r.name} line={r.line} root={root} />;
     }
-    return <P.BotRow key={r.botId} face={face} name={r.name} line={r.line} time={shortTime(r.updatedAt, now())} root={root} />;
+    const time = r.state === "working" ? <span data-bot-status="">{stateLabel(r)}</span> : shortTime(r.updatedAt, now());
+    return <P.BotRow key={r.botId} face={face} name={r.name} line={r.line} time={time} root={root} />;
   };
   const showTiles = pinned.length > 0 || dragging !== null;
   return (
     <P.Sidebar>
       <P.SidebarSearch search={btn(webT("nav.searchCommands"), onOpenPalette, { title: webT("nav.searchCommands"), "data-command-palette-trigger": "" })} compose={btn(webT("nav.newBot"), onNewBot, { title: webT("nav.newBot") })} />
-      <NowStrip items={now3} providers={providerEntries} onOpen={openNow} />
       {showTiles && (pinned.length > 0 ? (
         <P.PinnedGrid root={{ ...dropOnTiles(), "data-pinned-grid": "" }}>
           {pinned.map((r, i) => (
             <P.PinnedTile key={r.botId} face={<Face bot={r} size={32} />} dot={r.state === "needs-you" ? <P.TileDot /> : null} name={r.name}
-              root={{ ...btn(r.name, () => select(r.botId), { "data-selected": ui.mode === "bots" && ui.botId === r.botId, "data-tile": r.botId,
+              root={{ ...btn(rowLabel(r), () => select(r.botId), { "data-selected": ui.mode === "bots" && ui.botId === r.botId, "data-tile": r.botId, "data-bot-state": r.state,
                 onContextMenu: (e) => { e.preventDefault(); setUi((s) => ({ pinned: s.pinned.filter((x) => x !== r.botId) })); } }), ...drag(r.botId), ...dropOnTiles(i) }} />
           ))}
         </P.PinnedGrid>
@@ -1061,6 +1060,8 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
   const thread = useThread(bot.threadId);
   const view = useThreadView(bot.threadId);
   const inputRef = useRef<V1ComposerEditorHandle | null>(null);
+  // W3-Chat S2g: message Reply/Copy with a quote chip, table copy, the unread jump pill and the document viewer.
+  const polish = useBotChatPolish({ threadId: bot.threadId, lines: view?.lines, caughtUp: view?.caughtUp === true, focusComposer: () => inputRef.current?.focusAtEnd() });
   const [editing, setEditing] = useState<string | null>(null);
   const [editingDraft, setEditingDraft] = useState("");
   const [queueOpen, setQueueOpen] = useState(true);
@@ -1294,9 +1295,12 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
     if (!(await dock.beforeSend(outgoingText))) return;
     if (modelChangePending(bot.threadId)) return;
     setError(null);
+    // The reply chosen when Enter was pressed (this render's), even if the person picks another during the await.
+    const quotedReply = polish.reply;
+    const sendText = polish.quoteOutgoing(outgoingText, expanded);
     client.sendMessage(
       bot.threadId ? { threadId: bot.threadId, botId: bot.botId } : { botId: bot.botId },
-      outgoingText,
+      sendText,
       followUpModeOf(bot.card, {
         followUpBehavior,
         running,
@@ -1305,6 +1309,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
       sentAttachments.length > 0 ? sentAttachments : undefined,
       snapshot.contextRecords.length > 0 ? snapshot.contextRecords : undefined,
     );
+    polish.afterSend(sendText !== outgoingText ? quotedReply : null);
     // Text typed while the approval was being declined stays.
     if (expanded) composer.recordSent(expanded);
     composer.clearAfterSend(snapshot.text, snapshot.largePastes);
@@ -1318,10 +1323,8 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
       if (e.kind === "user" && e.source === "system") items.push(<P.RoutineLine key={e.key} text={`${e.text} · ${clock(e.at)}`} />);
       else if (e.kind === "user") items.push(<UserBubble key={e.key} text={e.text} />);
       else if (e.kind === "bot") items.push(<P.BotMessage key={e.key} text={<V1BotMarkdown text={e.text} streaming={e.streaming} streamingId={e.key.replace(/^stream-/, "")} />} />);
-      else if (e.kind === "child") {
-        const worked = e.reported ? ` · worked for ${duration(e.at, e.reported.at)}` : " · working";
-        items.push(<P.ChildRow key={e.key} text={`${e.task}${worked}`} root={btn(e.task, () => onOpenTask(e.childThreadId), { "data-child-row": e.childThreadId })} />);
-      } else if (e.kind === "ask") {
+      // Worker threads (child entries) are tasks: the right panel lists them, the chat never shows task cards (D3/D4).
+      else if (e.kind === "ask") {
         items.push(<P.AskedLine key={e.key} text={"Asked: " + e.summary} state={"· " + (e.answer ?? "waiting")} />);
       }
     }
@@ -1355,6 +1358,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
   const transcript =
     botThreadId && view ? (
       // Scoped strictly to the transcript lane: Paper bot-home shell (header, sidebar, composer) stays outside [data-v1].
+      <BotChatTranscriptLayer polish={polish}>
       <V1Boundary
         data-bot-timeline={botThreadId}
         data-transcript=""
@@ -1382,21 +1386,33 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
           rowsFilter={botChatRows}
         />
       </V1Boundary>
+      </BotChatTranscriptLayer>
     ) : (
       fallbackTranscript()
     );
 
-  const queueBanner = queued.length > 0 && bot.threadId ? (
-    <div style={{ boxSizing: "border-box", maxWidth: 700, paddingInline: 24, width: "100%" }}>
-      <P.QueueBanner
-        count={queued.length}
-        header={btn(queueOpen ? "Collapse queued messages" : "Expand queued messages", () => setQueueOpen((v) => !v), { "aria-expanded": queueOpen })}
-        rows={queueOpen ? <QueuedMessages key={bot.threadId} queued={queued} threadId={bot.threadId} running={running} run={runCommand}
-          displayText={collapseV1CapabilityContextForDraft}
-          edit={(q) => { setEditing(q.inputId); setEditingDraft(collapseV1CapabilityContextForDraft(q.text)); }} /> : null}
+  const queueBanner =
+    queued.length > 0 && bot.threadId ? (
+      <QueuedMessages
+        key={bot.threadId}
+        queued={queued}
+        threadId={bot.threadId}
+        running={running}
+        run={runCommand}
+        editingInputId={editing}
+        onCancelEdit={() => {
+          setEditing(null);
+          setEditingDraft("");
+        }}
+        expanded={queueOpen}
+        onExpandedChange={setQueueOpen}
+        displayText={collapseV1CapabilityContextForDraft}
+        edit={(q) => {
+          setEditing(q.inputId);
+          setEditingDraft(collapseV1CapabilityContextForDraft(q.text));
+        }}
       />
-    </div>
-  ) : null;
+    ) : null;
 
   const activeDraft = editing !== null ? editingDraft : draft;
   const canSend = (editing !== null ? editingDraft.trim() !== "" : (composer.hasContent || uploads.attachments.length > 0) && !uploads.pending && !uploads.hasFailed) && !fenced;
@@ -1484,7 +1500,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
             {error ?? <>Editing a queued message · <span {...(btn("Cancel editing", () => { setEditing(null); setEditingDraft(""); }) as object)} style={{ textDecoration: "underline" }}>Cancel</span></>}
           </div>
         )}
-        {queueBanner}
+        {editing === null ? <BotReplyChip polish={polish} /> : null}
         <V1ThreadComposer
           variant="bot"
           bannerDock={
@@ -1512,8 +1528,9 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
                 onStopBackgroundWork={handleStopBackgroundWork}
                 onSendGoalCommand={handleSendGoalCommand}
                 onRestoreBranch={BOT_NOOP_RESTORE}
+                attachedAbove={queueBanner}
               />
-            ) : null
+            ) : queueBanner
           }
           drawer={dock.drawer}
           triggerMenu={<V1ComposerTriggerMenu open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} errorText={triggers.errorText} onRetrySearch={triggers.onRetrySearch} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} />}
@@ -1564,6 +1581,10 @@ function UserBubble({ text }: { text: string }) {
 
 function Overview({ bot, scene, onOpenTask, onOpenMemory, onEdit }: { bot: BotRowData; scene: string | null; onOpenTask: (id: string) => void; onOpenMemory: () => void; onEdit: () => void }) {
   const hostState = useHostSelector((s) => s.state, (a, b) => a.cards === b.cards);
+  const listState = useHostSelector(
+    (s) => taskListState({ connection: s.connection, everConnected: s.everConnected === true, fromCache: s.fromCache, settled: cardsSettled(s.state) }),
+    Object.is,
+  );
   const { now } = useHostContext();
   const parent = useThread(bot.threadId);
   const workers = bot.card
@@ -1578,7 +1599,7 @@ function Overview({ bot, scene, onOpenTask, onOpenMemory, onEdit }: { bot: BotRo
       <P.PanelHeader face={<Face bot={bot} size={44} live />} name={bot.name} purpose={bot.purpose} edit={btn(`${bot.name} settings`, onEdit, { title: `${bot.name} settings` })} editIcon={<P.PanelEditIcon />} />
       <P.PanelTabs home={{ "aria-selected": true, role: "tab" }} library={btn(webTForLocale("nav.memory"), onOpenMemory)} />
       {scene === "U8-1" && <P.AsleepCard wake={plannedProps("machines")} other={plannedProps("machines")} />}
-      <BotOverviewTasks key={bot.botId} tasks={workers} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} />
+      <BotOverviewTasks key={bot.botId} tasks={workers} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} listState={listState} />
     </P.Panel>
   );
 }

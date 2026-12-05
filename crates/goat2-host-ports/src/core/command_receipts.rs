@@ -32,7 +32,84 @@ pub fn is_durable_receipt_command(command: &Command) -> bool {
             | Command::CreateProject { .. }
             | Command::StopThread { .. }
             | Command::PromoteToSteer { .. }
+            | Command::PullRequestRunAction { .. }
+            | Command::PullRequestUpdate { .. }
+            | Command::PullRequestComment { .. }
+            | Command::PullRequestUpdateComment { .. }
+            | Command::PullRequestSubmitReview { .. }
+            | Command::PullRequestReplyThread { .. }
+            | Command::PullRequestSetThreadResolution { .. }
+            | Command::PullRequestSetReaction { .. }
+            | Command::PullRequestRequestReviewers { .. }
+            | Command::PullRequestSetLabels { .. }
     )
+}
+
+/// Forge writes reserve their key before dispatch and keep it across restarts.
+pub fn is_pr_write(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::PullRequestRunAction { .. }
+            | Command::PullRequestUpdate { .. }
+            | Command::PullRequestComment { .. }
+            | Command::PullRequestUpdateComment { .. }
+            | Command::PullRequestSubmitReview { .. }
+            | Command::PullRequestReplyThread { .. }
+            | Command::PullRequestSetThreadResolution { .. }
+            | Command::PullRequestSetReaction { .. }
+            | Command::PullRequestRequestReviewers { .. }
+            | Command::PullRequestSetLabels { .. }
+    )
+}
+
+#[allow(clippy::result_large_err)]
+fn unknown_pr_reply() -> CommandReply {
+    Err(crate::api::command_error(
+        crate::api::Reason::UnknownOutcome,
+        "The change may have been applied. Check the pull request before trying again.",
+    ))
+}
+
+/// Atomically reserve a forge write or return its existing receipt. A successful insertion
+/// stores unknown outcome before any transport dispatch; it must not expire into a second write.
+pub async fn reserve_pr_write(
+    keys: &KeysHandle,
+    key: &str,
+    args: &Value,
+) -> Result<Option<Found>, ()> {
+    let Some(store) = store(keys)? else {
+        return Err(());
+    };
+    let key = request_hash(key);
+    let digest = store.digest(args);
+    let unknown = serde_json::to_string(&unknown_pr_reply()).map_err(|_| ())?;
+    tokio::task::spawn_blocking(move || store.with_db(|db| {
+        let inserted = db.execute("INSERT INTO command_receipts (request_hash,args_digest,reply,expires_at) VALUES (?1,?2,?3,?4) ON CONFLICT(request_hash) DO UPDATE SET args_digest=excluded.args_digest,reply=excluded.reply,expires_at=excluded.expires_at WHERE command_receipts.expires_at <= ?5", params![key,digest,unknown,i64::MAX,now_ms()])?;
+        if inserted == 1 { return Ok(None); }
+        let (saved, reply): (String,String) = db.query_row("SELECT args_digest,reply FROM command_receipts WHERE request_hash=?1", params![key], |row| Ok((row.get(0)?,row.get(1)?)))?;
+        if saved != digest { return Ok(Some(Found::Conflict)); }
+        serde_json::from_str(&reply).map(|reply| Some(Found::Replay(Box::new(reply)))).map_err(|e| rusqlite::Error::FromSqlConversionFailure(1,rusqlite::types::Type::Text,Box::new(e)))
+    })).await.map_err(|_| ())?.map_err(|_| ())
+}
+
+/// Replace only this key's still-unknown reservation, leaving a completed receipt immutable.
+pub async fn finish_pr_write(
+    keys: &KeysHandle,
+    key: &str,
+    args: &Value,
+    reply: Result<&crate::api::CommandValue, &crate::api::CommandError>,
+) -> Result<(), ()> {
+    let Some(store) = store(keys)? else {
+        return Err(());
+    };
+    let key = request_hash(key);
+    let digest = store.digest(args);
+    let unknown = serde_json::to_string(&unknown_pr_reply()).map_err(|_| ())?;
+    let reply = serde_json::to_string(&reply).map_err(|_| ())?;
+    tokio::task::spawn_blocking(move || store.with_db(|db| {
+        let updated=db.execute("UPDATE command_receipts SET reply=?1 WHERE request_hash=?2 AND args_digest=?3 AND reply=?4",params![reply,key,digest,unknown])?;
+        if updated == 1 { Ok(()) } else { Err(rusqlite::Error::QueryReturnedNoRows) }
+    })).await.map_err(|_| ())?.map_err(|_| ())
 }
 
 #[derive(Debug)]

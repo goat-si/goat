@@ -757,6 +757,9 @@ const trustedDesktopApi = Object.freeze({
     ipcRenderer.invoke("goat2:update-download"),
   installUpdate: (): Promise<UpdateActionResult> =>
     ipcRenderer.invoke("goat2:update-install"),
+  // GOAT 1 #3992: the workspace window mounted after an update applied; clears the awaiting-workspace install record.
+  confirmUpdateWorkspace: (): Promise<boolean> =>
+    ipcRenderer.invoke("goat2:update-confirm-workspace"),
   captureMacSnapShot: (options: MacSnapShotOptions): Promise<MacSnapShotIpcResult> =>
     ipcRenderer.invoke("goat2:mac-snapshot-capture", options),
   getSnapShotState: (): Promise<DesktopSnapShotState> =>

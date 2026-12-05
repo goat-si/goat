@@ -34,7 +34,9 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import {
   AVAILABLE_CONNECTION_STATE,
+  Goat2PenConnectionTarget,
   PrimaryConnectionTarget,
+  type ConnectionTarget,
   type PreparedConnection,
 } from "../connection/model.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
@@ -72,13 +74,22 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
   readonly projectionRequests?: ThreadId[];
   readonly advertiseServerResolvedCommandContext?: boolean;
   readonly advertiseThreadStop?: boolean;
+  readonly target?: ConnectionTarget;
+  readonly onDispatchCommand?: (
+    command: OrchestrationV2Command,
+  ) => Effect.Effect<{ readonly sequence: number }, Refused>;
 }) {
   const client = {
-    [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
-      Effect.sync(() => {
+    [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) => {
+      if (input.onDispatchCommand) {
+        input.commands.push(command);
+        return input.onDispatchCommand(command);
+      }
+      return Effect.sync(() => {
         input.commands.push(command);
         return { sequence: input.commands.length };
-      }),
+      });
+    },
     [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: (requestInput: {
       readonly threadId: ThreadId;
     }) =>
@@ -133,7 +144,7 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
     closed: Effect.never,
   };
   return EnvironmentSupervisor.EnvironmentSupervisor.of({
-    target: TARGET,
+    target: input.target ?? TARGET,
     state: yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE),
     session: yield* SubscriptionRef.make(Option.some(session)),
     prepared: yield* SubscriptionRef.make(Option.none<PreparedConnection>()),
@@ -935,5 +946,70 @@ describe("V2 environment commands", () => {
         },
       ]);
     }).pipe(Effect.provide(layerTestRandom)),
+  );
+
+  it.effect(
+    "propagates app_owned subagent.stop failure on Goat2PenConnectionTarget without falling through to unfenced thread.stop",
+    () =>
+      Effect.gen(function* () {
+        const commands: OrchestrationV2Command[] = [];
+        const projectionRequests: ThreadId[] = [];
+        const childThreadId = ThreadId.make("child-app-owned-1");
+        const supervisor = yield* makeSupervisor({
+          commands,
+          projects: [],
+          projectionRequests,
+          target: new Goat2PenConnectionTarget({
+            environmentId: EnvironmentId.make("environment-1"),
+            label: "GOAT 2 Pen",
+            connectionId: "pen-1",
+            nodeId: NodeId.make("node-1"),
+            noisePub: "pub",
+            relays: [],
+            phoneKeyRef: "ref",
+          }),
+          projection: {
+            ...v2Projection,
+            subagents: [
+              {
+                id: NodeId.make("subagent-app"),
+                threadId: v2ThreadId,
+                runId: RunId.make("run-parent-1"),
+                parentNodeId: NodeId.make("node-parent-1"),
+                origin: "app_owned",
+                createdBy: "agent",
+                driver: ProviderDriverKind.make("codex"),
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                providerThreadId: null,
+                childThreadId,
+                nativeTaskRef: null,
+                prompt: "Run worker",
+                title: "Worker",
+                model: "gpt-5.4",
+                status: "running",
+                result: null,
+                startedAt: v2Now,
+                completedAt: null,
+                updatedAt: v2Now,
+              },
+            ],
+          },
+          onDispatchCommand: (command) =>
+            command.type === "subagent.stop"
+              ? Effect.fail(new Refused())
+              : Effect.succeed({ sequence: commands.length }),
+        });
+
+        const error = yield* Effect.flip(
+          interruptThreadTurn({
+            threadId: v2ThreadId,
+            subagentId: NodeId.make("subagent-app"),
+          }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor)),
+        );
+
+        expect(error).toBeInstanceOf(Refused);
+        expect(projectionRequests).toEqual([v2ThreadId]);
+        expect(commands.map((command) => command.type)).toEqual(["subagent.stop"]);
+      }).pipe(Effect.provide(layerTestRandom)),
   );
 });

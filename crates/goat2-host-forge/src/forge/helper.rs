@@ -559,6 +559,101 @@ impl ScopedForgeBackend for HelperBackend {
         Err(Box::new(ForgeError::Unavailable))
     }
 
+    fn dispatch_pr_write(
+        &self,
+        request: &PullRequestRef,
+        method: &str,
+        input: &Value,
+        identity: &CredentialIdentity,
+        value: Option<&SecretValue>,
+        fence: DispatchFence,
+    ) -> Result<BoxFuture<'static, Result<Value, ForgeBackendError>>, ForgeBackendError> {
+        if !matches!(
+            method,
+            "pr.capabilities"
+                | "pr.routing_identity"
+                | "pr.merge_hold"
+                | "pr.run_action"
+                | "pr.update"
+                | "pr.comment"
+                | "pr.update_comment"
+                | "pr.submit_review"
+                | "pr.reply_thread"
+                | "pr.set_thread_resolution"
+                | "pr.set_reaction"
+                | "pr.reviewer_candidates"
+                | "pr.request_reviewers"
+                | "pr.label_candidates"
+                | "pr.set_labels"
+        ) {
+            return Err(Box::new(ForgeError::BadRequest));
+        }
+        let cwd = request
+            .cwd
+            .to_str()
+            .filter(|s| !s.is_empty())
+            .ok_or(ForgeError::Transport)?;
+        let mut credential = json!({"provider": identity.provider(), "origin": identity.origin(), "account": identity.account(), "sourceFingerprint": identity.source_fingerprint()});
+        if identity.is_gitlab_cli() {
+            if value.is_some() {
+                return Err(Box::new(ForgeError::Unavailable));
+            }
+            credential["source"] = json!("glab-cli");
+        } else {
+            credential["value"] = json!(value.ok_or(ForgeError::Unavailable)?.expose());
+        }
+        if let Some(kind) = identity.secret_kind() {
+            credential["secretKind"] =
+                serde_json::to_value(kind).map_err(|_| ForgeError::Transport)?;
+        }
+        if let Some((id, generation)) = identity.configured() {
+            if generation > MAX_ID {
+                return Err(Box::new(ForgeError::Unavailable));
+            }
+            credential["credentialId"] = json!(id.as_str());
+            credential["generation"] = json!(generation);
+        }
+        let mut params = input.as_object().cloned().ok_or(ForgeError::BadRequest)?;
+        for key in [
+            "cwd",
+            "host",
+            "repository",
+            "number",
+            "credential",
+            "pauses",
+        ] {
+            if params.contains_key(key) {
+                return Err(Box::new(ForgeError::BadRequest));
+            }
+        }
+        params.insert("cwd".into(), json!(cwd));
+        params.insert("host".into(), json!(request.host));
+        params.insert("repository".into(), json!(request.repository));
+        params.insert("number".into(), json!(request.number.get()));
+        params.insert("credential".into(), credential);
+        let id = next_id()?;
+        let bytes = encode(id, method, Value::Object(params))?;
+        let frame = PreparedFrame {
+            id,
+            bytes,
+            fence: Some(fence),
+            identity: Some(identity.clone()),
+        };
+        let inner = self.inner.clone();
+        let deadline = tokio::time::Instant::now() + inner.config.timeout;
+        Ok(async move {
+            let result = tokio::time::timeout_at(deadline, async {
+                let generation = inner.ready(deadline).await?;
+                let frame = inner.restore_frame(frame)?;
+                generation.call_prepared(frame, false, deadline).await
+            })
+            .await
+            .unwrap_or(Err(ForgeError::Timeout));
+            result.map_err(|error| Box::new(error) as ForgeBackendError)
+        }
+        .boxed())
+    }
+
     fn dispatch_operation(
         &self,
         request: &PullRequestRef,
@@ -705,6 +800,27 @@ fn wire_identity(identity: &CredentialIdentity) -> Value {
     }
     value
 }
+const ALLOWED_ENV_VARS: &[&str] = &[
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "LANG",
+    "LC_ALL",
+    "SYSTEMROOT",
+    "WINDIR",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "PROGRAMDATA",
+    "SYSTEMDRIVE",
+    "COMSPEC",
+    "PATHEXT",
+];
+
 impl Inner {
     fn restore_frame(&self, mut frame: PreparedFrame) -> Result<PreparedFrame, ForgeError> {
         let Some(identity) = &frame.identity else {
@@ -801,17 +917,7 @@ impl Inner {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        for key in [
-            "PATH",
-            "HOME",
-            "TMPDIR",
-            "TEMP",
-            "TMP",
-            "LANG",
-            "LC_ALL",
-            "SYSTEMROOT",
-            "WINDIR",
-        ] {
+        for key in ALLOWED_ENV_VARS {
             if let Some(value) = std::env::var_os(key) {
                 command.env(key, value);
             }
@@ -1454,10 +1560,11 @@ fn receive_frame(generation: &Generation, bytes: &[u8]) -> bool {
             Some("rate_limited") => Err(ForgeError::RateLimited { retry_at }),
             Some("unauthenticated") => Err(ForgeError::Unauthenticated),
             Some("forbidden") => Err(ForgeError::Forbidden),
+            Some("write_precondition") => Err(ForgeError::WritePrecondition),
             Some("payload_too_large") => Err(ForgeError::PayloadTooLarge),
             Some("origin_viewer_unavailable") => Err(ForgeError::OriginViewerUnavailable),
             Some("checkout_unsupported") => Err(ForgeError::CheckoutUnsupported),
-            Some("transport" | "bad_request") => Err(ForgeError::Transport),
+            Some("transport" | "bad_request" | "result_unknown") => Err(ForgeError::Transport),
             _ => return false,
         }
     } else {
@@ -3332,5 +3439,27 @@ mod credential_writer_tests {
         .expect("helper exit deadline");
         assert!(lower_helper_priority(pid).is_ok());
         assert!(child.wait().await.unwrap().success());
+    }
+
+    #[test]
+    fn allowed_env_vars_include_required_windows_keys() {
+        for key in [
+            "SYSTEMROOT",
+            "WINDIR",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "HOMEDRIVE",
+            "HOMEPATH",
+            "PROGRAMDATA",
+            "SYSTEMDRIVE",
+            "COMSPEC",
+            "PATHEXT",
+        ] {
+            assert!(
+                ALLOWED_ENV_VARS.contains(&key),
+                "missing Windows env key {key} in ALLOWED_ENV_VARS"
+            );
+        }
     }
 }

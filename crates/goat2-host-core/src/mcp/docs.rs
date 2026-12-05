@@ -139,7 +139,7 @@ GOAT connects bound peer machines across a private overlay mesh or direct HTTPS/
 
 ## Remote Execution
 
-- Pass `host` to supported dispatch paths such as `thread.launch`, `thread.read`, or `thread.status`, or invoke `ssh.thread_launch` to launch work on a peer host.
+- Pass `host` to supported dispatch paths such as `thread.launch`, `thread.read`, `thread.status`, or `thread.send`, or invoke `ssh.thread_launch` to launch work on a peer host.
 - Identity changes and untrusted peer endpoints are refused until explicitly approved through `machine.trust`.
 "#,
     },
@@ -247,6 +247,12 @@ GOAT supports both top-level threads and delegated child tasks with structured l
 - `task.read` / `task.cancel`: Inspect status or cancel an active delegated child task.
 - `thread.wait` / `thread.unwatch`: Wait for completion or stop completion notifications.
 - `thread.report_result` / `origin.report`: Report structured completion or progress back to the caller.
+
+## Reading and Messaging Other Threads
+
+- `thread.read`, `thread.status`, and `thread.send` reach any thread, not only your children or launches: on this machine, or on another machine with `host`.
+- A send is refused when the target's runtime mode is above yours, and a thread in Plan mode cannot send. On another machine, a worker member of the mesh reaches only the threads it launched there.
+- `thread.interrupt` and `thread.stop` stay with the thread's parent or launcher.
 
 ## Thread Queues and Decisions
 

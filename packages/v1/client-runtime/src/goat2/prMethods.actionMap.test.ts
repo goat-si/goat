@@ -22,6 +22,18 @@ const SERVED = {
   "pullRequests.activity": "pull_request_timeline",
   "pullRequests.diffFileContents": "pull_request_diff_file_contents",
   "pullRequests.linkedThreads": "pull_request_linked_threads",
+  "pullRequests.runAction": "pull_request_run_action",
+  "pullRequests.update": "pull_request_update",
+  "pullRequests.comment": "pull_request_comment",
+  "pullRequests.updateComment": "pull_request_update_comment",
+  "pullRequests.submitReview": "pull_request_submit_review",
+  "pullRequests.replyToThread": "pull_request_reply_thread",
+  "pullRequests.setThreadResolution": "pull_request_set_thread_resolution",
+  "pullRequests.setReaction": "pull_request_set_reaction",
+  "pullRequests.requestReviewers": "pull_request_request_reviewers",
+  "pullRequests.setLabels": "pull_request_set_labels",
+  "pullRequests.reviewerCandidates": "pull_request_reviewer_candidates",
+  "pullRequests.labelCandidates": "pull_request_label_candidates",
 } as const;
 
 const prMethods = Object.values(WS_METHODS).filter((method) => method.startsWith("pullRequests."));
@@ -150,7 +162,26 @@ describe("phone pull request actions on a GOAT 2 host", () => {
     expect(isUnknownRequestTagError(result.on, "pullRequests.activity")).toBe(false);
     expect(isUnknownRequestTagError(result.removed, "pullRequests.activity")).toBe(true);
   });
-  it("serves exactly the reads the host offers phones", () => {
+  it("enables PR comments only while the host advertises the write", async () => {
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const host = makeHostDouble();
+      const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, { recordIdentity: false, subscribeProvidersOnConnect: false });
+      yield* session.ready;
+      const client = session.client as unknown as Record<string, (input: unknown) => Effect.Effect<unknown, unknown>>;
+      const input = { projectId: ProjectId.make("missing"), host: "github.com", repository: "a/b", number: 7, body: "hello" };
+      host.push({type: "host_status", subId: "status"});
+      const off = yield* Effect.flip(client["pullRequests.comment"]!(input));
+      host.push({type: "host_status", subId: "status", pullRequestMethods: ["pull_request_comment"]});
+      const on = yield* Effect.flip(client["pullRequests.comment"]!(input));
+      host.push({type: "host_status", subId: "status"});
+      const removed = yield* Effect.flip(client["pullRequests.comment"]!(input));
+      return {off, on, removed};
+    })));
+    expect(isUnknownRequestTagError(result.off, "pullRequests.comment")).toBe(true);
+    expect(isUnknownRequestTagError(result.on, "pullRequests.comment")).toBe(false);
+    expect(isUnknownRequestTagError(result.removed, "pullRequests.comment")).toBe(true);
+  });
+  it("registers the PR methods the host can offer phones", () => {
     const registered = prMethods.filter((method) => method in goat2Methods).toSorted();
     expect(registered).toEqual(Object.keys(SERVED).toSorted());
     expect(unsupported.length).toBeGreaterThan(0);

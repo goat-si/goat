@@ -59,6 +59,7 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
     match frame {
         crate::api::Command::GetMachineNewThreadOptions { .. } => "GetMachineNewThreadOptions",
         crate::api::Command::OpenMachine { .. } => "OpenMachine",
+        crate::api::Command::LocateThread { .. } => "LocateThread",
         crate::api::Command::SetMachineInterest { .. } => "SetMachineInterest",
         crate::api::Command::SubscribeFleet { .. } => "SubscribeFleet",
         crate::api::Command::SubscribeFleetSummary { .. } => "SubscribeFleetSummary",
@@ -142,10 +143,29 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::GitCreateBranch { .. } => "GitCreateBranch",
         crate::api::Command::GitCheckoutBranch { .. } => "GitCheckoutBranch",
         crate::api::Command::GitPreparePullRequestThread { .. } => "GitPreparePullRequestThread",
+        crate::api::Command::GitInit { .. } => "GitInit",
+        crate::api::Command::PublishRepository { .. } => "PublishRepository",
         crate::api::Command::GitDeleteBranch { .. } => "GitDeleteBranch",
         crate::api::Command::ForgeProviders { .. } => "ForgeProviders",
         crate::api::Command::PullRequestList { .. } => "PullRequestList",
         crate::api::Command::PullRequestGet { .. } => "PullRequestGet",
+        crate::api::Command::PullRequestRunAction { .. } => "PullRequestRunAction",
+        crate::api::Command::PullRequestUpdate { .. } => "PullRequestUpdate",
+        crate::api::Command::PullRequestComment { .. } => "PullRequestComment",
+        crate::api::Command::PullRequestUpdateComment { .. } => "PullRequestUpdateComment",
+        crate::api::Command::PullRequestSubmitReview { .. } => "PullRequestSubmitReview",
+        crate::api::Command::PullRequestReplyThread { .. } => "PullRequestReplyThread",
+        crate::api::Command::PullRequestSetThreadResolution { .. } => {
+            "PullRequestSetThreadResolution"
+        }
+        crate::api::Command::PullRequestSetReaction { .. } => "PullRequestSetReaction",
+        crate::api::Command::PullRequestRequestReviewers { .. } => "PullRequestRequestReviewers",
+        crate::api::Command::PullRequestSetLabels { .. } => "PullRequestSetLabels",
+        crate::api::Command::PullRequestReviewerCandidates { .. } => {
+            "PullRequestReviewerCandidates"
+        }
+        crate::api::Command::PullRequestLabelCandidates { .. } => "PullRequestLabelCandidates",
+        crate::api::Command::PullRequestCapabilities { .. } => "PullRequestCapabilities",
         crate::api::Command::PullRequestTimeline { .. } => "PullRequestTimeline",
         crate::api::Command::PullRequestDiff { .. } => "PullRequestDiff",
         crate::api::Command::PullRequestDiffFileContents { .. } => "PullRequestDiffFileContents",

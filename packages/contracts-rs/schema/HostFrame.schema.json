@@ -1600,8 +1600,12 @@
           "$ref": "#/$defs/GitDeleteBranchResult",
           "description": "Result of `git_delete_branch`. Absent-only; null is invalid."
         },
+        "gitInit": {
+          "$ref": "#/$defs/GitInitResult"
+        },
         "gitPreparePullRequestThread": {
-          "$ref": "#/$defs/GitPreparePullRequestThreadResult"
+          "$ref": "#/$defs/GitPreparePullRequestThreadResult",
+          "description": "Result of `git_init`. Absent-only; null is invalid."
         },
         "gitStatus": {
           "$ref": "#/$defs/GitStatusResult",
@@ -1945,9 +1949,19 @@
           "$ref": "#/$defs/ProjectOpened",
           "description": "`open_project_folder`: the folder's project and whether this command created it."
         },
+        "publishRepository": {
+          "$ref": "#/$defs/PublishRepositoryResult",
+          "description": "Result of `publish_repository`. Absent-only; null is invalid."
+        },
         "pullRequest": {
           "$ref": "#/$defs/PullRequestSummary",
           "description": "Result of `pull_request_get` (P3-G). Absent-only; null is invalid."
+        },
+        "pullRequestAction": {
+          "$ref": "#/$defs/PullRequestActionResult"
+        },
+        "pullRequestCapabilities": {
+          "$ref": "#/$defs/PullRequestPermissionsResult"
         },
         "pullRequestDetail": {
           "$ref": "#/$defs/PullRequestDetail",
@@ -1959,11 +1973,17 @@
         "pullRequestDiffFileContents": {
           "$ref": "#/$defs/PullRequestDiffFileContentsResult"
         },
+        "pullRequestLabelCandidates": {
+          "$ref": "#/$defs/PullRequestLabelCandidateList"
+        },
         "pullRequestLinkedThreads": {
           "$ref": "#/$defs/PullRequestLinkedThreads"
         },
         "pullRequestList": {
           "$ref": "#/$defs/PullRequestListResult"
+        },
+        "pullRequestReviewerCandidates": {
+          "$ref": "#/$defs/PullRequestReviewerCandidateList"
         },
         "pullRequestTimeline": {
           "$ref": "#/$defs/PullRequestActivity"
@@ -2112,6 +2132,9 @@
               "type": "null"
             }
           ]
+        },
+        "threadLocation": {
+          "$ref": "#/$defs/ThreadLocation"
         },
         "threadPullRequest": {
           "$ref": "#/$defs/ThreadPullRequestStatus",
@@ -4222,6 +4245,88 @@
       ],
       "type": "string"
     },
+    "FleetAutoUpdateOutcome": {
+      "description": "What a machine's automatic updates did last (GOAT 1 kept a last-replacement record per\nruntime, apps/server/src/cli/sshHelper.ts `SSH_REPLACEMENT_RECORD_FILE` @ origin/dev).",
+      "oneOf": [
+        {
+          "enum": [
+            "updated",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "Both switches are off.",
+          "type": "string"
+        },
+        {
+          "const": "up_to_date",
+          "description": "Nothing to update.",
+          "type": "string"
+        },
+        {
+          "const": "waiting",
+          "description": "An update is due but waits (running threads, backoff, or its Home).",
+          "type": "string"
+        },
+        {
+          "const": "updating",
+          "description": "This machine's GOAT 2 server replacement was started and is not confirmed yet.",
+          "type": "string"
+        }
+      ]
+    },
+    "FleetAutoUpdateState": {
+      "description": "One machine's automatic updates: its switches and its last result.",
+      "properties": {
+        "at": {
+          "description": "When the outcome was recorded (RFC 3339).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "detail": {
+          "description": "What happened, in words people read (`Codex 0.172.0 → 0.174.0`, `2 threads running`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "followsHome": {
+          "description": "The OpenCodex Home whose switches this Child follows.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nextAttemptAt": {
+          "description": "When the next attempt may run (RFC 3339), while waiting or backing off.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcome": {
+          "$ref": "#/$defs/FleetAutoUpdateOutcome"
+        },
+        "runtimes": {
+          "description": "Provider CLIs and OpenCodex update on their own.",
+          "type": "boolean"
+        },
+        "servers": {
+          "description": "The GOAT 2 server updates on its own, on this build's release channel.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "runtimes",
+        "servers",
+        "outcome"
+      ],
+      "type": "object"
+    },
     "FleetHostError": {
       "description": "Per-host error observed while probing the fleet.",
       "properties": {
@@ -4266,6 +4371,22 @@
       },
       "required": [
         "status"
+      ],
+      "type": "object"
+    },
+    "FleetMachineAutoUpdate": {
+      "description": "[FleetAutoUpdateState] of one fleet machine, keyed like the check's rows (`host`).",
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/FleetAutoUpdateState"
+        }
+      },
+      "required": [
+        "host",
+        "state"
       ],
       "type": "object"
     },
@@ -4581,6 +4702,13 @@
           },
           "type": "array"
         },
+        "autoUpdate": {
+          "description": "Each machine's automatic updates as its host last published them (this machine as\n`local`); omitted by hosts before automatic updates.",
+          "items": {
+            "$ref": "#/$defs/FleetMachineAutoUpdate"
+          },
+          "type": "array"
+        },
         "checkedAt": {
           "type": "string"
         },
@@ -4872,6 +5000,9 @@
         "label": {
           "type": "string"
         },
+        "publishAuth": {
+          "$ref": "#/$defs/ProviderAuth"
+        },
         "status": {
           "$ref": "#/$defs/ForgeDiscoveryStatus"
         },
@@ -5073,6 +5204,18 @@
         "branch",
         "forced",
         "deletedSha"
+      ],
+      "type": "object"
+    },
+    "GitInitResult": {
+      "description": "Answer to `git_init`.",
+      "properties": {
+        "cwd": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cwd"
       ],
       "type": "object"
     },
@@ -5309,6 +5452,9 @@
               "type": "null"
             }
           ]
+        },
+        "publishPending": {
+          "$ref": "#/$defs/PendingRepositoryPublish"
         },
         "refName": {
           "type": [
@@ -5900,6 +6046,16 @@
         "autoResumeLimitedThreads": {
           "default": false,
           "description": "Resume a thread that hit a provider usage limit once the limit resets (C5-32; v1\n`autoResumeLimitedThreads`, settings.ts:1266). Default false.",
+          "type": "boolean"
+        },
+        "automaticRuntimeUpdates": {
+          "default": true,
+          "description": "Provider CLIs and OpenCodex update on their own while this machine is idle (S2; GOAT 1\nupdated runtimes for a person through `automaticServerUpdates`, settings.ts:1219, default\non). An OpenCodex Child follows its Home's switch. Default true, so a settings.json written\nbefore reads true; an older build that rewrites the file drops it and it reads back true.",
+          "type": "boolean"
+        },
+        "automaticServerUpdates": {
+          "default": true,
+          "description": "This machine's GOAT 2 server updates on its own, on this build's channel, while idle (S3;\nv1 `automaticServerUpdates`, settings.ts:1219, default true). The desktop app updates\nitself. An OpenCodex Child follows its Home's switch.",
           "type": "boolean"
         },
         "computerUseEnabled": {
@@ -9482,6 +9638,47 @@
       ],
       "type": "object"
     },
+    "PendingPublishStage": {
+      "enum": [
+        "prepared",
+        "creating",
+        "created",
+        "remote_added"
+      ],
+      "type": "string"
+    },
+    "PendingRepositoryPublish": {
+      "description": "A publish that may be resumed without creating another remote repository.",
+      "properties": {
+        "expectedAccount": {
+          "type": "string"
+        },
+        "protocol": {
+          "$ref": "#/$defs/PublishProtocol"
+        },
+        "remoteName": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "stage": {
+          "$ref": "#/$defs/PendingPublishStage"
+        },
+        "visibility": {
+          "$ref": "#/$defs/PublishVisibility"
+        }
+      },
+      "required": [
+        "repository",
+        "expectedAccount",
+        "visibility",
+        "remoteName",
+        "protocol",
+        "stage"
+      ],
+      "type": "object"
+    },
     "PermissionGuideBundlePath": {
       "description": "Absolute path to the computer-use helper application bundle.",
       "maxLength": 4096,
@@ -11374,6 +11571,24 @@
       ],
       "description": "v1 `ProviderOptionSelectionValue`: a trimmed string or a boolean."
     },
+    "ProviderPlanMode": {
+      "description": "One row of the `providers` frame: the v1 `ServerProvider` fields the UI needs, with the probe result\nand any running sign-in or install flow.",
+      "properties": {
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "supported": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "supported"
+      ],
+      "type": "object"
+    },
     "ProviderProbeResult": {
       "description": "What `EngineFactory::probe()` returns: the v1 `ServerProvider` fields a probe can know\n(install, version, auth, models). The host adds instance identity and settings.",
       "properties": {
@@ -11761,6 +11976,92 @@
       ],
       "type": "object"
     },
+    "PublishProtocol": {
+      "enum": [
+        "auto",
+        "ssh",
+        "https"
+      ],
+      "type": "string"
+    },
+    "PublishRepositoryResult": {
+      "description": "Answer to `publish_repository`.",
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "remoteName": {
+          "type": "string"
+        },
+        "remoteUrl": {
+          "type": "string"
+        },
+        "repository": {
+          "$ref": "#/$defs/PublishedRepository"
+        },
+        "status": {
+          "$ref": "#/$defs/PublishStatus"
+        },
+        "upstreamBranch": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "repository",
+        "remoteName",
+        "remoteUrl",
+        "branch",
+        "status"
+      ],
+      "type": "object"
+    },
+    "PublishStatus": {
+      "enum": [
+        "pushed",
+        "remote_added"
+      ],
+      "type": "string"
+    },
+    "PublishVisibility": {
+      "description": "Repository created by a publish operation.",
+      "enum": [
+        "private",
+        "public"
+      ],
+      "type": "string"
+    },
+    "PublishedRepository": {
+      "properties": {
+        "nameWithOwner": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "sshUrl": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "nameWithOwner",
+        "url",
+        "sshUrl"
+      ],
+      "type": "object"
+    },
+    "PullRequestActionResult": {
+      "additionalProperties": false,
+      "properties": {
+        "summary": {
+          "$ref": "#/$defs/PullRequestSummary"
+        }
+      },
+      "type": "object"
+    },
     "PullRequestActivity": {
       "additionalProperties": false,
       "properties": {
@@ -11890,6 +12191,95 @@
       },
       "required": [
         "login"
+      ],
+      "type": "object"
+    },
+    "PullRequestCapabilities": {
+      "properties": {
+        "actions": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "checksAlwaysReport": {
+          "type": "boolean"
+        },
+        "comment": {
+          "type": "boolean"
+        },
+        "deleteBranch": {
+          "type": "boolean"
+        },
+        "diff": {
+          "type": "boolean"
+        },
+        "edit": {
+          "$ref": "#/$defs/PullRequestEditCapabilities"
+        },
+        "expectedHeadMergeMethods": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "labels": {
+          "type": "boolean"
+        },
+        "mentions": {
+          "type": "boolean"
+        },
+        "mergeMethods": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "reactions": {
+          "type": "boolean"
+        },
+        "referenceSigils": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "review": {
+          "$ref": "#/$defs/PullRequestReviewCapabilities"
+        },
+        "reviewers": {
+          "$ref": "#/$defs/PullRequestReviewerCapabilities"
+        },
+        "search": {
+          "type": "boolean"
+        },
+        "stackActions": {
+          "type": "boolean"
+        },
+        "stacks": {
+          "type": "boolean"
+        },
+        "updateMethods": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "viewedFiles": {
+          "type": "string"
+        },
+        "withheldFileDiff": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "diff",
+        "comment",
+        "actions",
+        "mergeMethods",
+        "search",
+        "review",
+        "reviewers"
       ],
       "type": "object"
     },
@@ -12190,6 +12580,71 @@
       ],
       "type": "string"
     },
+    "PullRequestEditCapabilities": {
+      "properties": {
+        "changeRequest": {
+          "type": "boolean"
+        },
+        "comment": {
+          "type": "boolean"
+        },
+        "maintainerEdits": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "changeRequest",
+        "comment"
+      ],
+      "type": "object"
+    },
+    "PullRequestLabelCandidate": {
+      "properties": {
+        "color": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "isApplied": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "color",
+        "description",
+        "isApplied"
+      ],
+      "type": "object"
+    },
+    "PullRequestLabelCandidateList": {
+      "properties": {
+        "candidates": {
+          "items": {
+            "$ref": "#/$defs/PullRequestLabelCandidate"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "candidates",
+        "truncated"
+      ],
+      "type": "object"
+    },
     "PullRequestLinkedThread": {
       "additionalProperties": false,
       "properties": {
@@ -12409,6 +12864,22 @@
       ],
       "type": "object"
     },
+    "PullRequestPermissionsResult": {
+      "description": "Capability data is fetched separately until host frame wiring lands.",
+      "properties": {
+        "capabilities": {
+          "$ref": "#/$defs/PullRequestCapabilities"
+        },
+        "viewerPermissions": {
+          "$ref": "#/$defs/PullRequestViewerPermissions"
+        }
+      },
+      "required": [
+        "capabilities",
+        "viewerPermissions"
+      ],
+      "type": "object"
+    },
     "PullRequestReaction": {
       "additionalProperties": false,
       "properties": {
@@ -12451,6 +12922,35 @@
         "eyes"
       ],
       "type": "string"
+    },
+    "PullRequestReviewCapabilities": {
+      "properties": {
+        "inlineComment": {
+          "type": "boolean"
+        },
+        "rangeComment": {
+          "type": "boolean"
+        },
+        "reply": {
+          "type": "boolean"
+        },
+        "resolve": {
+          "type": "boolean"
+        },
+        "verdicts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "inlineComment",
+        "reply",
+        "resolve",
+        "verdicts"
+      ],
+      "type": "object"
     },
     "PullRequestReviewDecision": {
       "anyOf": [
@@ -12526,6 +13026,89 @@
         "comments"
       ],
       "type": "object"
+    },
+    "PullRequestReviewerCandidate": {
+      "properties": {
+        "avatarUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "isBot": {
+          "type": "boolean"
+        },
+        "isRequested": {
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/PullRequestReviewerKind"
+        },
+        "login": {
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "isRequested",
+        "login",
+        "name",
+        "avatarUrl"
+      ],
+      "type": "object"
+    },
+    "PullRequestReviewerCandidateList": {
+      "properties": {
+        "candidates": {
+          "items": {
+            "$ref": "#/$defs/PullRequestReviewerCandidate"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "candidates",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "PullRequestReviewerCapabilities": {
+      "properties": {
+        "listCandidates": {
+          "type": "boolean"
+        },
+        "request": {
+          "type": "boolean"
+        },
+        "searchCandidates": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "request",
+        "listCandidates"
+      ],
+      "type": "object"
+    },
+    "PullRequestReviewerKind": {
+      "enum": [
+        "user",
+        "team"
+      ],
+      "type": "string"
     },
     "PullRequestState": {
       "anyOf": [
@@ -12731,6 +13314,57 @@
         "body",
         "createdAt",
         "url"
+      ],
+      "type": "object"
+    },
+    "PullRequestViewerPermissions": {
+      "properties": {
+        "actions": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "comment": {
+          "type": "boolean"
+        },
+        "editChangeRequest": {
+          "type": "boolean"
+        },
+        "labels": {
+          "type": "boolean"
+        },
+        "maintainerEdits": {
+          "type": "boolean"
+        },
+        "requestReviewers": {
+          "type": "boolean"
+        },
+        "resolve": {
+          "type": "boolean"
+        },
+        "stackRebase": {
+          "type": "boolean"
+        },
+        "updateMethods": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "verdicts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "actions",
+        "comment",
+        "resolve",
+        "verdicts",
+        "requestReviewers"
       ],
       "type": "object"
     },
@@ -15655,7 +16289,6 @@
       "type": "string"
     },
     "ServerProviderEntry": {
-      "description": "One row of the `providers` frame: the v1 `ServerProvider` fields the UI needs, with the probe result\nand any running sign-in or install flow.",
       "properties": {
         "acpAgentId": {
           "type": [
@@ -15747,6 +16380,9 @@
         "instanceId": {
           "$ref": "#/$defs/ProviderInstanceId"
         },
+        "planMode": {
+          "$ref": "#/$defs/ProviderPlanMode"
+        },
         "probe": {
           "$ref": "#/$defs/ProviderProbeResult"
         },
@@ -15761,6 +16397,7 @@
           ]
         },
         "showInteractionModeToggle": {
+          "default": false,
           "type": "boolean"
         },
         "usage": {
@@ -17260,6 +17897,13 @@
           "description": "RFC 3339 UTC timestamp.",
           "type": "string"
         },
+        "wokeAt": {
+          "description": "Host-derived active timer snooze wake timestamp (RFC 3339 UTC). Set when the host's\nsnooze timer retires an expired snooze; cleared when `mark_read` advances `lastReadSeq`\npast the wake seq, when a person replies, or when the thread is snoozed, settled,\narchived, or pinned at/after the wake. Manual unsnooze never sets `woke_at`. Derived by\nthe host from `~/.goat2/ui-state.json` on serve, never written to `card.json` or\n`goat.jsonl`. Omitted when None.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "workspace": {
           "anyOf": [
             {
@@ -17677,6 +18321,55 @@
             "bot",
             "worker",
             "user"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadLocation": {
+      "description": "Location of a thread, including peers that could not answer.",
+      "properties": {
+        "machine": {
+          "$ref": "#/$defs/MachineRef"
+        },
+        "outcome": {
+          "$ref": "#/$defs/ThreadLocationOutcome"
+        },
+        "owners": {
+          "items": {
+            "$ref": "#/$defs/MachineRef"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "unreachable": {
+          "items": {
+            "$ref": "#/$defs/MachineRef"
+          },
+          "maxItems": 16,
+          "type": "array"
+        }
+      },
+      "required": [
+        "threadId",
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "ThreadLocationOutcome": {
+      "anyOf": [
+        {
+          "enum": [
+            "local",
+            "remote",
+            "not_found",
+            "ambiguous"
           ],
           "type": "string"
         },
@@ -21616,6 +22309,10 @@
           },
           "type": "array"
         },
+        "remoteAssets": {
+          "description": "This host serves images, files and pages of a thread on another machine\n(`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and\nthis host streams its bytes over the direct peer link. Clients send `machine` on them only\nwhen this is true. Omitted when false.",
+          "type": "boolean"
+        },
         "remoteDeleteArchive": {
           "description": "This host forwards `delete_thread` and `archive_thread` naming another machine to that\nmachine (a host before this field refuses the `machine` field). Omitted when false.",
           "type": "boolean"
@@ -21630,6 +22327,10 @@
         },
         "remoteSecretAnswers": {
           "description": "This host sends a person's answer to a secret request of a thread on another machine\n(`answer_secret_request` with `machine`) to that machine, over the direct peer link and\nnever into a cache or log. Clients send `machine` on it only when this is true. Omitted\nwhen false.",
+          "type": "boolean"
+        },
+        "remoteSkills": {
+          "description": "This host reads the skills of a thread on another machine from that machine\n(`rescan_global_skills` with `threadId` and `machine`) for the composer's `$` menu.\nClients send `machine` on it only when this is true. Omitted when false.",
           "type": "boolean"
         },
         "remoteThreadCommands": {

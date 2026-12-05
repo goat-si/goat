@@ -39,6 +39,8 @@ type UiSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 struct BoundHost {
     host: Host,
     binding: Mutex<Option<String>>,
+    cards: Arc<goat2_mesh::remote::RemoteCards>,
+    fleet_machines: Arc<Mutex<Vec<MachineRef>>>,
 }
 
 #[async_trait]
@@ -73,6 +75,32 @@ impl WsHost for BoundHost {
     fn this_machine(&self) -> Option<MachineRef> {
         self.host.this_machine()
     }
+    fn remote_cards(&self) -> Option<Arc<goat2_mesh::remote::RemoteCards>> {
+        Some(self.cards.clone())
+    }
+    fn peer_dialer(&self) -> Option<Arc<dyn PeerDialer>> {
+        self.host.peer_dialer()
+    }
+    fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
+        let machines: Vec<_> = self
+            .fleet_machines
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|machine| json!({"status":{"machine":machine,"state":"online"}}))
+            .collect();
+        Some(Ok(
+            serde_json::from_value(json!({"machines":machines})).unwrap()
+        ))
+    }
+    async fn reserve_read(
+        &self,
+        key: &str,
+        args: Value,
+    ) -> Result<(), goat2_contracts::CommandError> {
+        self.host.reserve_read(key, args).await
+    }
+
     fn peer_device_id(&self, node: &str) -> Option<String> {
         if node == "node-a" {
             self.binding.lock().unwrap().clone()
@@ -98,13 +126,70 @@ struct LoopbackDialer {
     streams: mpsc::Sender<(PeerIo, Peer)>,
     expected_device: Mutex<Option<String>>,
     online: std::sync::atomic::AtomicBool,
+    /// Peer streams opened. In production each one is a goat2-pen pipe, a relay session and a Noise handshake
+    /// (about 0.8 s, then 0.25 s for the WebSocket upgrade; scripts/remote-open-probe.py, 2026-12-04).
+    dials: std::sync::atomic::AtomicUsize,
+    /// The Pen node the dialer reports device-b bound to (production PenPeerDialer reports it; warm streams need it).
+    binding: Mutex<Option<String>>,
+    /// The next dial reaches a decoy owner instead: a correct hello, then it records the first frame and closes
+    /// without answering (a warm stream that died before the click).
+    decoy_next: std::sync::atomic::AtomicBool,
+    decoy_got_frame: Arc<std::sync::atomic::AtomicBool>,
+}
+
+fn decoy_owner(got_frame: Arc<std::sync::atomic::AtomicBool>) -> PeerIo {
+    use goat2_contracts::{HostFrame, MeshHello};
+    use goat2_host::ws::peer::{MESH_CAP_UI_THREAD_VIEW, MESH_MIN_PROTOCOL, MESH_PROTOCOL};
+    let (client, server) = tokio::io::duplex(1 << 16);
+    tokio::spawn(async move {
+        let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+        let hello = HostFrame::MeshHello {
+            hello: MeshHello {
+                protocol_version: MESH_PROTOCOL,
+                min_protocol_version: MESH_MIN_PROTOCOL,
+                capabilities: vec![MESH_CAP_UI_THREAD_VIEW.into()],
+                host_version: "decoy".into(),
+            },
+            machine: serde_json::from_value(json!({"nodeId":"device-b","name":"device-b"}))
+                .unwrap(),
+        };
+        ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+            .await
+            .unwrap();
+        while let Some(Ok(message)) = ws.next().await {
+            if matches!(message, Message::Text(_)) {
+                got_frame.store(true, std::sync::atomic::Ordering::SeqCst);
+                return;
+            }
+        }
+    });
+    peer_io(Vec::new(), client)
 }
 
 #[async_trait]
 impl PeerDialer for LoopbackDialer {
+    fn resolve_ui_device(&self, device_id: &str) -> Option<String> {
+        if device_id == "device-b" {
+            self.binding.lock().unwrap().clone()
+        } else {
+            None
+        }
+    }
     async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
         if host != "device-b" || !self.online.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(RemoteDialError::UnknownPeer(host.to_owned()));
+        }
+        self.dials.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self
+            .decoy_next
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Ok(OpenedPeerStream {
+                stream: decoy_owner(self.decoy_got_frame.clone()),
+                peer_node_id: "node-b".into(),
+                peer_name: "B".into(),
+                expect_device: self.expected_device.lock().unwrap().clone(),
+            });
         }
         let (client, server) = tokio::io::duplex(1 << 16);
         self.streams
@@ -164,6 +249,8 @@ struct Mesh {
     b: TestHost,
     bound: Arc<BoundHost>,
     access: Arc<PeerAccess>,
+    cards: Arc<goat2_mesh::remote::RemoteCards>,
+    fleet_machines: Arc<Mutex<Vec<MachineRef>>>,
     dialer: Arc<LoopbackDialer>,
     peer_server: tokio::task::JoinHandle<()>,
     ui_server: tokio::task::JoinHandle<()>,
@@ -172,9 +259,20 @@ struct Mesh {
 
 impl Mesh {
     async fn new() -> Self {
+        Self::new_with_fleet(false).await
+    }
+
+    async fn new_with_fleet(locate: bool) -> Self {
         let a = host("device-a").await;
         let b = host("device-b").await;
+        let cards = goat2_mesh::remote::RemoteCards::with_default_cap();
+        let fleet_machines = Arc::new(Mutex::new(vec![MachineRef {
+            node_id: "device-b".into(),
+            name: "stale name".into(),
+        }]));
         let bound = Arc::new(BoundHost {
+            fleet_machines: fleet_machines.clone(),
+            cards: cards.clone(),
             host: b.host.clone(),
             binding: Mutex::new(Some("device-a".into())),
         });
@@ -193,17 +291,33 @@ impl Mesh {
             streams,
             expected_device: Mutex::new(Some("device-b".into())),
             online: std::sync::atomic::AtomicBool::new(true),
+            dials: std::sync::atomic::AtomicUsize::new(0),
+            binding: Mutex::new(None),
+            decoy_next: std::sync::atomic::AtomicBool::new(false),
+            decoy_got_frame: Arc::default(),
         });
         a.host.set_peer_dialer(dialer.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/ws", listener.local_addr().unwrap());
-        let app = router(Arc::new(a.host.clone()));
+        let ui_host: Arc<dyn WsHost> = if locate {
+            Arc::new(BoundHost {
+                fleet_machines: fleet_machines.clone(),
+                cards: cards.clone(),
+                host: a.host.clone(),
+                binding: Mutex::new(None),
+            })
+        } else {
+            Arc::new(a.host.clone())
+        };
+        let app = router(ui_host);
         let ui_server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         Self {
             a,
             b,
             bound,
             access,
+            cards,
+            fleet_machines,
             dialer,
             peer_server,
             ui_server,
@@ -378,6 +492,201 @@ async fn remote_replay_live_page_and_unsubscribe() {
     mesh.close().await;
 }
 
+/// Opening a thread on another machine dials its owner once: the thread stream's own mesh_hello says whether the
+/// owner serves remote thread views. A second dial only to read the capability list cost about 1 s per open over
+/// the relay (owner P0, 2026-12-04: cc-06 first frame 2.33 s, of which 1.07 s was a /mesh/cards dial).
+#[tokio::test]
+async fn opening_a_remote_thread_dials_its_owner_once() {
+    use std::sync::atomic::Ordering;
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"subscribe_thread","subId":"s","threadId":id,"machine":remote(),"after":null})).await;
+    loop {
+        let frame = receive(&mut ws).await;
+        assert_ne!(frame["type"], "error", "{frame}");
+        if frame["type"] == "thread_caught_up" {
+            break;
+        }
+    }
+    assert_eq!(
+        mesh.dialer.dials.load(Ordering::SeqCst),
+        1,
+        "one peer stream per thread open"
+    );
+    send(&mut ws, json!({"type":"read_page","reqId":"page","threadId":id,"machine":remote(),"before":2,"limit":1})).await;
+    let page = receive(&mut ws).await;
+    assert_eq!(page["type"], "page", "{page}");
+    assert_eq!(
+        mesh.dialer.dials.load(Ordering::SeqCst),
+        2,
+        "one peer stream per page read"
+    );
+    drop(ws);
+    mesh.close().await;
+}
+
+/// A machine the UI shows (focus or visible interest) keeps one warm thread stream, as GOAT 1 kept one connected
+/// lease per environment (v1 packages/client-runtime/src/connection/connectedLease.ts:17-32): opening one of its
+/// threads costs one round trip to the owner instead of a new Pen stream (about 1 s over the relay).
+#[tokio::test]
+async fn a_machine_the_ui_shows_opens_its_threads_on_a_warm_stream() {
+    use std::sync::atomic::Ordering;
+    let mesh = Mesh::new().await;
+    *mesh.dialer.binding.lock().unwrap() = Some("node-b".into());
+    let id = start_thread(&mesh.b.host).await;
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"set_machine_interest","reqId":"interest","clientRequestId":"interest","machine":remote(),"level":"visible"})).await;
+    // The spare is dialed in the background as soon as the machine is shown.
+    let until = tokio::time::Instant::now() + Duration::from_secs(10);
+    while mesh.dialer.dials.load(Ordering::SeqCst) == 0 {
+        assert!(
+            tokio::time::Instant::now() < until,
+            "no warm stream was dialed"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // From here the owner cannot be dialed: only the stream opened before the click can serve the open.
+    mesh.dialer.online.store(false, Ordering::SeqCst);
+    send(&mut ws, json!({"type":"subscribe_thread","subId":"s","threadId":id,"machine":remote(),"after":null})).await;
+    loop {
+        let frame = receive(&mut ws).await;
+        if frame["reqId"] == "interest" {
+            continue;
+        }
+        assert_ne!(frame["type"], "error", "{frame}");
+        if frame["type"] == "thread_caught_up" {
+            assert_eq!(frame["machine"]["nodeId"], "device-b");
+            break;
+        }
+    }
+    assert_eq!(
+        mesh.dialer.dials.load(Ordering::SeqCst),
+        1,
+        "the open used the warm stream"
+    );
+    drop(ws);
+    mesh.close().await;
+}
+
+async fn caught_up(ws: &mut UiSocket, sub: &str) -> Value {
+    loop {
+        let frame = receive(ws).await;
+        if frame["subId"] != sub {
+            continue;
+        }
+        assert_ne!(frame["type"], "error", "{frame}");
+        if frame["type"] == "thread_caught_up" {
+            return frame;
+        }
+    }
+}
+
+async fn first_dial(mesh: &Mesh) {
+    let until = tokio::time::Instant::now() + Duration::from_secs(10);
+    while mesh.dialer.dials.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+        assert!(
+            tokio::time::Instant::now() < until,
+            "no warm stream was dialed"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A warm stream that dies after the click, before its owner answered, is never what a person waits on: the open
+/// falls back to a fresh stream (review of 429c7a85762: prove the taken spare's retry, without fixed sleeps).
+#[tokio::test]
+async fn a_warm_stream_that_died_falls_back_to_a_fresh_one() {
+    use std::sync::atomic::Ordering;
+    let mesh = Mesh::new().await;
+    *mesh.dialer.binding.lock().unwrap() = Some("node-b".into());
+    mesh.dialer.decoy_next.store(true, Ordering::SeqCst);
+    let id = start_thread(&mesh.b.host).await;
+    let mut ws = mesh.connect().await;
+    // The interest dials the spare (the decoy); the open, handled after it on the same socket, takes it.
+    send(&mut ws, json!({"type":"set_machine_interest","reqId":"interest","clientRequestId":"interest","machine":remote(),"level":"focus"})).await;
+    send(&mut ws, json!({"type":"subscribe_thread","subId":"s","threadId":id,"machine":remote(),"after":null})).await;
+    let caught = caught_up(&mut ws, "s").await;
+    assert_eq!(caught["machine"]["nodeId"], "device-b");
+    assert!(
+        mesh.dialer.decoy_got_frame.load(Ordering::SeqCst),
+        "the open was sent on the spare first"
+    );
+    drop(ws);
+    mesh.close().await;
+}
+
+/// A warm stream is handed out only while the device is still bound to the Pen node it was dialed on.
+#[tokio::test]
+async fn a_warm_stream_is_not_used_after_the_device_binding_changed() {
+    use std::sync::atomic::Ordering;
+    let mesh = Mesh::new().await;
+    *mesh.dialer.binding.lock().unwrap() = Some("node-b".into());
+    mesh.dialer.decoy_next.store(true, Ordering::SeqCst);
+    let id = start_thread(&mesh.b.host).await;
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"set_machine_interest","reqId":"interest","clientRequestId":"interest","machine":remote(),"level":"visible"})).await;
+    first_dial(&mesh).await;
+    // device-b now belongs to another Pen node: the spare dialed to node-b must not serve it.
+    *mesh.dialer.binding.lock().unwrap() = Some("node-c".into());
+    send(&mut ws, json!({"type":"subscribe_thread","subId":"s","threadId":id,"machine":remote(),"after":null})).await;
+    caught_up(&mut ws, "s").await;
+    assert!(
+        !mesh.dialer.decoy_got_frame.load(Ordering::SeqCst),
+        "the spare dialed to node-b was not used"
+    );
+    drop(ws);
+    mesh.close().await;
+}
+/// A peer bound to device-b whose hello names another machine is refused (review of 87518a15454, P2).
+#[tokio::test]
+async fn a_bound_peer_whose_hello_names_another_machine_is_refused() {
+    use goat2_contracts::{HostFrame, MeshHello};
+    use goat2_host::ws::peer::MESH_CAP_UI_THREAD_VIEW;
+    struct Impostor;
+    #[async_trait]
+    impl PeerDialer for Impostor {
+        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+            let (client, server) = tokio::io::duplex(1 << 16);
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+                let hello = HostFrame::MeshHello {
+                    hello: MeshHello {
+                        protocol_version: goat2_host::ws::peer::MESH_PROTOCOL,
+                        min_protocol_version: goat2_host::ws::peer::MESH_MIN_PROTOCOL,
+                        capabilities: vec![MESH_CAP_UI_THREAD_VIEW.into()],
+                        host_version: "test".into(),
+                    },
+                    machine: serde_json::from_value(json!({"nodeId":"device-x","name":"X"}))
+                        .unwrap(),
+                };
+                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                    .await
+                    .unwrap();
+                while let Some(Ok(_)) = ws.next().await {}
+            });
+            Ok(OpenedPeerStream {
+                stream: peer_io(Vec::new(), client),
+                peer_node_id: "node-b".into(),
+                peer_name: "B".into(),
+                expect_device: Some("device-b".into()),
+            })
+        }
+    }
+    let mesh = Mesh::new().await;
+    mesh.a.host.set_peer_dialer(Arc::new(Impostor));
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"subscribe_thread","subId":"s","threadId":"t-remote","machine":remote(),"after":null})).await;
+    let refused = receive(&mut ws).await;
+    assert_eq!(
+        (refused["subId"].as_str(), refused["code"].as_str()),
+        (Some("s"), Some("remote_unreachable")),
+        "{refused}"
+    );
+    drop(ws);
+    mesh.close().await;
+}
+
 #[tokio::test]
 async fn remote_requires_binding_membership_and_matching_identity_and_reports_offline() {
     let mesh = Mesh::new().await;
@@ -450,6 +759,10 @@ async fn remote_requires_binding_membership_and_matching_identity_and_reports_of
         streams: old_streams,
         expected_device: Mutex::new(Some("device-b".into())),
         online: std::sync::atomic::AtomicBool::new(true),
+        dials: std::sync::atomic::AtomicUsize::new(0),
+        binding: Mutex::new(None),
+        decoy_next: std::sync::atomic::AtomicBool::new(false),
+        decoy_got_frame: Arc::default(),
     }));
     send(
         &mut ws,
@@ -743,6 +1056,284 @@ async fn a_remote_thread_s_run_gets_the_secret_answered_from_another_machine() {
     let _ = std::fs::remove_file(&delivered);
 }
 
+fn b_queue(mesh: &Mesh, id: &ThreadId) -> Vec<(String, String)> {
+    let fold = mesh.b.host.store().fold(id).unwrap();
+    fold.queued_inputs
+        .iter()
+        .map(|q| (q.input_id.to_string(), q.text.clone()))
+        .collect()
+}
+
+fn b_steers(mesh: &Mesh, id: &ThreadId) -> Vec<String> {
+    mesh.b
+        .fake
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            FakeCall::Steer {
+                thread_id, texts, ..
+            } if &thread_id == id => Some(texts.join("\n")),
+            _ => None,
+        })
+        .collect()
+}
+
+async fn until<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(value) = probe() {
+            return value;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "timed out: {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// What a person does with a busy thread that lives on another machine, from their own host:
+/// steer the running turn, queue a follow-up, edit it, promote it to a steer, queue and delete
+/// another. Every step lands on the owner's running thread.
+#[tokio::test]
+async fn steer_and_queue_reach_a_running_thread_on_another_machine() {
+    let mesh = Mesh::new().await;
+    let (id, _caller) = running_thread_with_caller(&mesh.b).await;
+    let mut ws = mesh.connect().await;
+
+    send(&mut ws, json!({"type":"send_input","reqId":"steer","clientRequestId":"steer-key","threadId":id,"machine":remote(),"text":"steer from A","mode":"steer"})).await;
+    let steered = command_result(&mut ws, "steer").await;
+    assert_eq!(steered["ok"], true, "{steered}");
+    until("the steer reached B's running turn", || {
+        b_steers(&mesh, &id)
+            .iter()
+            .any(|t| t.contains("steer from A"))
+            .then_some(())
+    })
+    .await;
+
+    send(&mut ws, json!({"type":"send_input","reqId":"q1","clientRequestId":"q1-key","threadId":id,"machine":remote(),"text":"queued from A","mode":"followup"})).await;
+    let queued = command_result(&mut ws, "q1").await;
+    assert_eq!(queued["ok"], true, "{queued}");
+    let input = until("the follow-up queued on B", || {
+        b_queue(&mesh, &id)
+            .into_iter()
+            .find(|(_, t)| t == "queued from A")
+            .map(|(i, _)| i)
+    })
+    .await;
+
+    send(&mut ws, json!({"type":"edit_queued","reqId":"edit","clientRequestId":"edit-key","threadId":id,"machine":remote(),"inputId":input,"text":"edited on A"})).await;
+    let edited = command_result(&mut ws, "edit").await;
+    assert_eq!(edited["ok"], true, "{edited}");
+    assert_eq!(
+        b_queue(&mesh, &id),
+        vec![(input.clone(), "edited on A".to_owned())]
+    );
+
+    send(&mut ws, json!({"type":"promote_to_steer","reqId":"promote","clientRequestId":"promote-key","threadId":id,"machine":remote(),"inputId":input})).await;
+    let promoted = command_result(&mut ws, "promote").await;
+    assert_eq!(promoted["ok"], true, "{promoted}");
+    until("the promoted input steered B's turn", || {
+        b_steers(&mesh, &id)
+            .iter()
+            .any(|t| t.contains("edited on A"))
+            .then_some(())
+    })
+    .await;
+    assert!(b_queue(&mesh, &id).is_empty(), "{:?}", b_queue(&mesh, &id));
+
+    send(&mut ws, json!({"type":"send_input","reqId":"q2","clientRequestId":"q2-key","threadId":id,"machine":remote(),"text":"to delete","mode":"followup"})).await;
+    assert_eq!(command_result(&mut ws, "q2").await["ok"], true);
+    let doomed = until("the second follow-up queued on B", || {
+        b_queue(&mesh, &id)
+            .into_iter()
+            .find(|(_, t)| t == "to delete")
+            .map(|(i, _)| i)
+    })
+    .await;
+    send(&mut ws, json!({"type":"cancel_queued","reqId":"cancel","clientRequestId":"cancel-key","threadId":id,"machine":remote(),"inputId":doomed})).await;
+    let cancelled = command_result(&mut ws, "cancel").await;
+    assert_eq!(cancelled["ok"], true, "{cancelled}");
+    assert!(b_queue(&mesh, &id).is_empty(), "{:?}", b_queue(&mesh, &id));
+
+    // Nothing of it ran on A.
+    assert!(mesh.a.host.store().card(&id).is_none());
+    assert!(mesh.a.fake.calls().is_empty());
+    drop(ws);
+    mesh.close().await;
+}
+
+/// Serves `host`'s own asset URLs (`/api/assets/...`) on a local port; returns its address.
+async fn serve_assets(host: &Host) -> std::net::SocketAddr {
+    let assets = host.assets().expect("asset service");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, goat2_host::assets::router(assets))
+            .await
+            .unwrap()
+    });
+    addr
+}
+
+/// H3 (ui_assets/1): an image a thread on B keeps opens from A. B mints the URL, A answers a URL of
+/// its own and serves B's bytes in chunks (whole and by range, across a chunk boundary); the URL A
+/// gives carries no token of B's, and a member B does not let read its threads gets nothing.
+#[tokio::test]
+async fn a_remote_thread_s_image_opens_through_the_person_s_host() {
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    let mut image = b"\x89PNG\r\n\x1a\n".to_vec();
+    image.extend((0..1_500_000u32).map(|i| (i % 251) as u8));
+    mesh.b
+        .host
+        .assets()
+        .unwrap()
+        .put_thread_blob(&id, "shot_1", "image/png", &image)
+        .unwrap();
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"create_asset_url","reqId":"url","clientRequestId":"url-key","threadId":id,"machine":remote(),"attachmentId":"shot_1"})).await;
+    let minted = command_result(&mut ws, "url").await;
+    assert_eq!(minted["ok"], true, "{minted}");
+    let url = minted["value"]["assetUrl"]["relativeUrl"]
+        .as_str()
+        .expect("relative url")
+        .to_owned();
+    assert!(url.starts_with("/api/assets/"), "{url}");
+
+    let a_http = serve_assets(&mesh.a.host).await;
+    let b_http = serve_assets(&mesh.b.host).await;
+    let whole = reqwest::get(format!("http://{a_http}{url}")).await.unwrap();
+    assert_eq!(whole.status(), 200);
+    assert_eq!(whole.headers()["content-type"], "image/png");
+    assert_eq!(whole.bytes().await.unwrap().as_ref(), image.as_slice());
+    let start = 1_048_570u64;
+    let end = 1_048_600u64;
+    let part = reqwest::Client::new()
+        .get(format!("http://{a_http}{url}"))
+        .header("range", format!("bytes={start}-{end}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(part.status(), 206);
+    assert_eq!(
+        part.headers()["content-range"],
+        format!("bytes {start}-{end}/{}", image.len()).as_str()
+    );
+    assert_eq!(
+        part.bytes().await.unwrap().as_ref(),
+        &image[start as usize..=end as usize]
+    );
+    // A's token means nothing to B: the URL carries none of B's.
+    assert_eq!(
+        reqwest::get(format!("http://{b_http}{url}"))
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+
+    // A member B lets only work cannot open B's thread files.
+    mesh.access.set_member_role("node-a", PeerRole::Worker);
+    send(&mut ws, json!({"type":"create_asset_url","reqId":"w-url","clientRequestId":"w-url-key","threadId":id,"machine":remote(),"attachmentId":"shot_1"})).await;
+    let refused = command_result(&mut ws, "w-url").await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    drop(ws);
+    mesh.close().await;
+}
+
+/// A workspace file past the whole-file cap (a long video) of a thread on B still plays from A by
+/// range, as it does locally; a whole read of it is refused; the response is cached no longer than
+/// A's URL lives.
+#[tokio::test]
+async fn a_large_remote_workspace_file_is_read_by_range() {
+    use std::io::{Seek, SeekFrom, Write};
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    let dir = tempfile::Builder::new()
+        .prefix("goat2-h3-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let total: u64 = 65 * 1024 * 1024;
+    let tail = b"end-of-a-long-video";
+    {
+        let mut file = std::fs::File::create(dir.path().join("long.mp4")).unwrap();
+        file.set_len(total).unwrap();
+        file.seek(SeekFrom::Start(total - tail.len() as u64))
+            .unwrap();
+        file.write_all(tail).unwrap();
+    }
+    let relative = format!(
+        "{}/long.mp4",
+        dir.path().file_name().unwrap().to_str().unwrap()
+    );
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"workspace_asset_url","reqId":"big","clientRequestId":"big-key","cwd":"/tmp","relativePath":relative,"threadId":id,"machine":remote()})).await;
+    let minted = command_result(&mut ws, "big").await;
+    assert_eq!(minted["ok"], true, "{minted}");
+    let url = minted["value"]["assetUrl"]["relativeUrl"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let a_http = serve_assets(&mesh.a.host).await;
+    let client = reqwest::Client::new();
+    let start = total - tail.len() as u64;
+    let part = client
+        .get(format!("http://{a_http}{url}"))
+        .header("range", format!("bytes={start}-{}", total - 1))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(part.status(), 206);
+    let cache = part.headers()["cache-control"].to_str().unwrap().to_owned();
+    assert!(cache.contains("must-revalidate"), "{cache}");
+    assert_eq!(part.bytes().await.unwrap().as_ref(), tail);
+    let whole = client
+        .get(format!("http://{a_http}{url}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(whole.status(), 413);
+    drop(ws);
+    mesh.close().await;
+}
+
+fn write_global_skill(data_dir: &std::path::Path, name: &str) {
+    let dir = data_dir.join("skills").join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        format!("---\nname: {name}\ndescription: test skill {name}\n---\n# {name}\n"),
+    )
+    .unwrap();
+}
+
+/// H4 (ui_remote_panels.skills/1): the composer's `$` menu of a thread on B lists B's skills, read
+/// on B for that thread, never A's; a member B lets only work gets nothing.
+#[tokio::test]
+async fn a_remote_thread_s_skills_come_from_its_machine() {
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    write_global_skill(mesh.b._dir.path(), "only-on-b");
+    write_global_skill(mesh.a._dir.path(), "only-on-a");
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"rescan_global_skills","reqId":"skills","clientRequestId":"skills-key","threadId":id,"machine":remote(),"includeBuiltIn":true})).await;
+    let answer = command_result(&mut ws, "skills").await;
+    assert_eq!(answer["ok"], true, "{answer}");
+    let text = answer["value"].to_string();
+    assert!(text.contains("only-on-b"), "{answer}");
+    assert!(!text.contains("only-on-a"), "{answer}");
+
+    mesh.access.set_member_role("node-a", PeerRole::Worker);
+    send(&mut ws, json!({"type":"rescan_global_skills","reqId":"w-skills","clientRequestId":"w-skills-key","threadId":id,"machine":remote(),"includeBuiltIn":true})).await;
+    let refused = command_result(&mut ws, "w-skills").await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(!refused.to_string().contains("only-on-b"), "{refused}");
+    drop(ws);
+    mesh.close().await;
+}
+
 /// The owner decides: a member it does not let control its threads (a worker) gets a refusal and
 /// the thread stays as it was.
 #[tokio::test]
@@ -817,6 +1408,12 @@ async fn an_older_owner_gets_the_update_reason_and_no_thread_command() {
     assert_eq!(refused["error"]["reason"], "remote_outdated", "{refused}");
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(frames.load(Ordering::SeqCst), 0, "nothing was sent");
+    // Nor skills of its threads.
+    send(&mut ws, json!({"type":"rescan_global_skills","reqId":"skills","clientRequestId":"skills-key","threadId":"t-remote","machine":remote(),"includeBuiltIn":true})).await;
+    let refused = command_result(&mut ws, "skills").await;
+    assert_eq!(refused["error"]["reason"], "remote_outdated", "{refused}");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(frames.load(Ordering::SeqCst), 0, "nothing was sent");
     // Nor a secret answer (ui_thread_control.secret_answers/1 is missing too).
     send(
         &mut ws,
@@ -828,5 +1425,385 @@ async fn an_older_owner_gets_the_update_reason_and_no_thread_command() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(frames.load(Ordering::SeqCst), 0, "nothing was sent");
     drop(ws);
+    mesh.close().await;
+}
+
+async fn start_remote_child(host: &Host, parent: &ThreadId) -> ThreadId {
+    host.command(ClientFrame::StartThread {
+        attachments: None,
+        context_records: None,
+        interaction_mode: None,
+        machine: None,
+        req_id: "child-start".into(),
+        client_request_id: "child-start".into(),
+        kind: ThreadKind::Worker,
+        title: Some("Child".into()),
+        bot_id: None,
+        parent: Some(parent.clone()),
+        side_chat_of: None,
+        model_selection: Some(ModelSelection {
+            instance_id: "codex".into(),
+            model: "test-model".into(),
+            options: None,
+        }),
+        runtime_mode: None,
+        cwd: Some("/tmp".into()),
+        text: Some("do the child task".into()),
+        mode: None,
+        workspace_strategy: None,
+        project_id: None,
+    })
+    .await
+    .unwrap()
+    .thread_id
+    .unwrap()
+}
+
+async fn locate(ws: &mut UiSocket, req: &str, key: &str, id: &ThreadId) -> Value {
+    send(
+        ws,
+        json!({"type":"locate_thread","reqId":req,"clientRequestId":key,"threadId":id}),
+    )
+    .await;
+    command_result(ws, req).await
+}
+
+#[tokio::test]
+async fn locate_remote_thread_without_a_card() {
+    use std::sync::atomic::Ordering;
+    let mesh = Mesh::new_with_fleet(true).await;
+    let lane = start_thread(&mesh.b.host).await;
+    let child = start_remote_child(&mesh.b.host, &lane).await;
+    assert_eq!(
+        mesh.b
+            .host
+            .store()
+            .card(&child)
+            .unwrap()
+            .parent
+            .unwrap()
+            .thread_id,
+        lane
+    );
+    assert!(mesh.a.host.store().card(&child).is_none());
+    let mut ws = mesh.connect().await;
+    let result = locate(&mut ws, "locate", "locate-key", &child).await;
+    assert_eq!(
+        result["value"]["threadLocation"]["outcome"], "remote",
+        "{result}"
+    );
+    let machine = result["value"]["threadLocation"]["machine"].clone();
+    assert_eq!(machine["nodeId"], "device-b");
+    assert_eq!(machine["name"], "device-b");
+    let dials = mesh.dialer.dials.load(Ordering::SeqCst);
+    let cached = locate(&mut ws, "repeat", "locate-key", &child).await;
+    assert_eq!(
+        cached["value"]["threadLocation"],
+        result["value"]["threadLocation"]
+    );
+    assert_eq!(mesh.dialer.dials.load(Ordering::SeqCst), dials);
+    let conflict = locate(&mut ws, "conflict", "locate-key", &lane).await;
+    assert_eq!(
+        conflict["error"]["reason"], "idempotency_conflict",
+        "{conflict}"
+    );
+    send(
+        &mut ws,
+        json!({"type":"subscribe_thread","subId":"child","threadId":child,"machine":machine}),
+    )
+    .await;
+    caught_up(&mut ws, "child").await;
+    send(&mut ws, json!({"type":"unsubscribe","subId":"child"})).await;
+
+    let missing: ThreadId = serde_json::from_value(json!("not-held")).unwrap();
+    let result = locate(&mut ws, "missing", "missing-key", &missing).await;
+    assert_eq!(
+        result["value"]["threadLocation"]["outcome"], "not_found",
+        "{result}"
+    );
+    assert!(
+        result["value"]["threadLocation"]
+            .get("unreachable")
+            .is_none()
+    );
+
+    let local = start_thread(&mesh.a.host).await;
+    let before = mesh.dialer.dials.load(Ordering::SeqCst);
+    let result = locate(&mut ws, "local", "local-key", &local).await;
+    assert_eq!(
+        result["value"]["threadLocation"]["outcome"], "local",
+        "{result}"
+    );
+    assert_eq!(mesh.dialer.dials.load(Ordering::SeqCst), before);
+
+    mesh.access.set_member_role("node-a", PeerRole::Voter);
+    let result = locate(&mut ws, "denied", "denied-key", &lane).await;
+    assert_eq!(
+        result["value"]["threadLocation"]["outcome"], "not_found",
+        "{result}"
+    );
+    assert_eq!(
+        result["value"]["threadLocation"]["unreachable"][0]["nodeId"],
+        "device-b"
+    );
+    mesh.access.set_member_role("node-a", PeerRole::Peer);
+    mesh.dialer.online.store(false, Ordering::SeqCst);
+    let offline: ThreadId = serde_json::from_value(json!("offline-missing")).unwrap();
+    let result = locate(&mut ws, "offline", "offline-key", &offline).await;
+    assert_eq!(
+        result["value"]["threadLocation"]["outcome"], "not_found",
+        "{result}"
+    );
+    assert_eq!(
+        result["value"]["threadLocation"]["unreachable"][0]["nodeId"],
+        "device-b"
+    );
+    drop(ws);
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn relayed_cards_take_precedence_over_cache_and_fail_closed_on_duplicates() {
+    use std::sync::atomic::Ordering;
+    let mesh = Mesh::new_with_fleet(true).await;
+    let id = start_thread(&mesh.b.host).await;
+    let mut ws = mesh.connect().await;
+    let result = locate(&mut ws, "first", "first-key", &id).await;
+    assert_eq!(
+        result["value"]["threadLocation"]["outcome"], "remote",
+        "{result}"
+    );
+    let count = mesh.dialer.dials.load(Ordering::SeqCst);
+    let card = mesh.b.host.store().card(&id).unwrap();
+    let mut b = mesh
+        .cards
+        .attach(MachineRef {
+            node_id: "device-b".into(),
+            name: "B".into(),
+        })
+        .unwrap();
+    let mut c = mesh
+        .cards
+        .attach(MachineRef {
+            node_id: "device-c".into(),
+            name: "C".into(),
+        })
+        .unwrap();
+    b.apply(|cards| (cards.changed(card.clone()), ()));
+    c.apply(|cards| (cards.changed(card), ()));
+    let result = locate(&mut ws, "second", "second-key", &id).await;
+    let location = &result["value"]["threadLocation"];
+    assert_eq!(location["outcome"], "ambiguous", "{result}");
+    assert!(location.get("machine").is_none());
+    assert_eq!(location["owners"].as_array().unwrap().len(), 2);
+    assert_eq!(mesh.dialer.dials.load(Ordering::SeqCst), count);
+    drop(c);
+    let result = locate(&mut ws, "third", "third-key", &id).await;
+    assert_eq!(
+        result["value"]["threadLocation"]["machine"]["nodeId"],
+        "device-b"
+    );
+    assert_eq!(mesh.dialer.dials.load(Ordering::SeqCst), count);
+    drop(b);
+    drop(ws);
+    mesh.close().await;
+}
+
+struct ExtraDialer {
+    held: bool,
+    calls: Arc<Mutex<Vec<String>>>,
+}
+#[async_trait]
+impl PeerDialer for ExtraDialer {
+    async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        self.calls.lock().unwrap().push(host.to_owned());
+        if !self.held {
+            return Err(RemoteDialError::UnknownPeer(host.to_owned()));
+        }
+        let name = host.to_owned();
+        let (client, server) = tokio::io::duplex(1 << 16);
+        let device = name.clone();
+        tokio::spawn(async move {
+            let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+            let hello = json!({"type":"mesh_hello","machine":{"nodeId":device,"name":"Owner C"},"hello":{"protocolVersion":1,"minProtocolVersion":1,"capabilities":[goat2_host::ws::peer::MESH_CAP_UI_THREAD_VIEW],"hostVersion":"test"}});
+            ws.send(Message::Text(hello.to_string().into()))
+                .await
+                .unwrap();
+            if let Some(Ok(Message::Text(_))) = ws.next().await {
+                ws.send(Message::Text(
+                    json!({"type":"thread_caught_up","subId":"locate"})
+                        .to_string()
+                        .into(),
+                ))
+                .await
+                .unwrap();
+            }
+            while ws.next().await.is_some() {}
+        });
+        Ok(OpenedPeerStream {
+            stream: peer_io(Vec::new(), client),
+            peer_node_id: name.clone(),
+            peer_name: name.clone(),
+            expect_device: Some(name),
+        })
+    }
+}
+
+#[tokio::test]
+async fn locate_relayed_owner_still_probes_other_candidates_and_does_not_cache_incomplete() {
+    let mesh = Mesh::new_with_fleet(true).await;
+    let id = start_thread(&mesh.b.host).await;
+    let card = mesh.b.host.store().card(&id).unwrap();
+    let mut feed = mesh
+        .cards
+        .attach(MachineRef {
+            node_id: "device-b".into(),
+            name: "B".into(),
+        })
+        .unwrap();
+    feed.apply(|cards| (cards.changed(card), ()));
+    mesh.fleet_machines.lock().unwrap().push(MachineRef {
+        node_id: "device-c".into(),
+        name: "C".into(),
+    });
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    mesh.a.host.set_peer_dialer(Arc::new(ExtraDialer {
+        held: true,
+        calls: calls.clone(),
+    }));
+    let mut ws = mesh.connect().await;
+    let result = locate(&mut ws, "amb", "amb-key", &id).await;
+    assert_eq!(
+        result["value"]["threadLocation"]["outcome"], "ambiguous",
+        "{result}"
+    );
+    assert_eq!(
+        result["value"]["threadLocation"]["owners"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(&*calls.lock().unwrap(), &["device-c"]);
+    mesh.a.host.set_peer_dialer(Arc::new(ExtraDialer {
+        held: false,
+        calls: calls.clone(),
+    }));
+    let result = locate(&mut ws, "partial", "partial-key", &id).await;
+    assert_eq!(
+        result["value"]["threadLocation"]["outcome"], "remote",
+        "{result}"
+    );
+    assert_eq!(
+        result["value"]["threadLocation"]["unreachable"][0]["nodeId"],
+        "device-c"
+    );
+    let result = locate(&mut ws, "again", "partial-key", &id).await;
+    assert_eq!(
+        result["value"]["threadLocation"]["unreachable"][0]["nodeId"],
+        "device-c"
+    );
+    assert_eq!(calls.lock().unwrap().len(), 3);
+    drop(feed);
+    drop(ws);
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn locate_reports_candidates_beyond_the_probe_limit() {
+    let mesh = Mesh::new_with_fleet(true).await;
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    mesh.a.host.set_peer_dialer(Arc::new(ExtraDialer {
+        held: false,
+        calls: calls.clone(),
+    }));
+    *mesh.fleet_machines.lock().unwrap() = (0..17)
+        .map(|i| MachineRef {
+            node_id: format!("node-{i:02}"),
+            name: format!("Node {i}"),
+        })
+        .collect();
+    let mut ws = mesh.connect().await;
+    let missing: ThreadId = serde_json::from_value(json!("over-limit")).unwrap();
+    let result = locate(&mut ws, "over", "over-key", &missing).await;
+    assert_eq!(calls.lock().unwrap().len(), 16);
+    let unreachable = result["value"]["threadLocation"]["unreachable"]
+        .as_array()
+        .unwrap();
+    assert!(
+        unreachable.iter().any(|m| m["nodeId"] == "node-16"),
+        "{result}"
+    );
+    *mesh.fleet_machines.lock().unwrap() = (0..33)
+        .map(|i| MachineRef {
+            node_id: format!("many-{i:02}"),
+            name: format!("Node {i}"),
+        })
+        .collect();
+    let too_many: ThreadId = serde_json::from_value(json!("too-many")).unwrap();
+    let refused = locate(&mut ws, "too-many", "too-many-key", &too_many).await;
+    assert_eq!(refused["error"]["reason"], "too_many_machines", "{refused}");
+    assert_eq!(calls.lock().unwrap().len(), 16);
+    drop(ws);
+    mesh.close().await;
+}
+
+struct PendingDialer {
+    started: Arc<std::sync::atomic::AtomicUsize>,
+    active: Arc<std::sync::atomic::AtomicUsize>,
+}
+struct PendingGuard(Arc<std::sync::atomic::AtomicUsize>);
+impl Drop for PendingGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+#[async_trait]
+impl PeerDialer for PendingDialer {
+    async fn open_rpc_stream(&self, _host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        use std::sync::atomic::Ordering;
+        self.active.fetch_add(1, Ordering::SeqCst);
+        let _guard = PendingGuard(self.active.clone());
+        self.started.fetch_add(1, Ordering::SeqCst);
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn locate_limits_inflight_requests_and_aborts_them_on_disconnect() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let mesh = Mesh::new_with_fleet(true).await;
+    let started = Arc::new(AtomicUsize::new(0));
+    let active = Arc::new(AtomicUsize::new(0));
+    mesh.a.host.set_peer_dialer(Arc::new(PendingDialer {
+        started: started.clone(),
+        active: active.clone(),
+    }));
+    let mut ws = mesh.connect().await;
+    for n in 0..8 {
+        send(&mut ws, json!({"type":"locate_thread","reqId":format!("r{n}"),"clientRequestId":format!("k{n}"),"threadId":format!("t{n}")})).await;
+    }
+    until("eight probes started", || {
+        (started.load(Ordering::SeqCst) == 8).then_some(())
+    })
+    .await;
+    let mut second = mesh.connect().await;
+    send(&mut second, json!({"type":"locate_thread","reqId":"busy","clientRequestId":"busy-key","threadId":"busy-thread"})).await;
+    let result = tokio::time::timeout(Duration::from_secs(2), command_result(&mut second, "busy"))
+        .await
+        .expect("busy refusal must arrive before peer timeouts");
+    assert_eq!(active.load(Ordering::SeqCst), 8);
+    assert_eq!(result["error"]["reason"], "busy", "{result}");
+    assert_eq!(result["error"]["retryable"], true);
+    drop(ws);
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        until("probes cancelled after disconnect", || {
+            (active.load(Ordering::SeqCst) == 0).then_some(())
+        }),
+    )
+    .await
+    .expect("disconnect must cancel before the three-second peer timeout");
+    drop(second);
     mesh.close().await;
 }

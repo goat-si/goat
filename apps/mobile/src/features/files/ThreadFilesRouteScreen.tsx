@@ -362,6 +362,7 @@ export function ThreadFilesTreeScreen(props: ThreadFilesRouteScreenProps) {
     environmentId,
     cwd: !canReadFiles || hasFileInspector ? null : cwd,
     searchQuery,
+    threadId,
   });
   const handleReturnToThread = () => {
     if (navigation.canGoBack()) {
@@ -403,6 +404,7 @@ export function ThreadFilesTreeScreen(props: ThreadFilesRouteScreenProps) {
     environmentId !== null && cwd !== null ? (
       <ThreadFileNavigatorPane
         cwd={cwd}
+        threadId={threadId}
         environmentId={environmentId}
         headerInset={headerInset}
         projectName={projectName}
@@ -417,6 +419,7 @@ export function ThreadFilesTreeScreen(props: ThreadFilesRouteScreenProps) {
     preloadWorkspaceFileContents({
       cwd,
       environmentId,
+      threadId,
       relativePath,
       theme: highlightTheme,
     });
@@ -522,17 +525,18 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
   const targetPath =
     cwd !== null && relativePath !== null ? resolveWorkspaceFilePath(cwd, relativePath) : null;
   const metadata = useEnvironmentQuery(
-    canReadFiles && environmentId !== null && targetPath !== null
+    canReadFiles && !threadId?.startsWith("goat2-remote:") && environmentId !== null && targetPath !== null
       ? projectEnvironment.fileMetadata({ environmentId, input: { path: targetPath } })
       : null,
   );
-  const metadataPending = !metadata.isSuccess && metadata.error === null;
+  const metadataPending = !threadId?.startsWith("goat2-remote:") && !metadata.isSuccess && metadata.error === null;
   const directoryPath = metadata.data?.kind === "directory" ? targetPath : null;
   const [searchQuery, setSearchQuery] = useState("");
   const entriesQuery = useFileTreeEntries({
     environmentId,
     cwd: canReadFiles ? directoryPath : null,
     searchQuery,
+    threadId,
   });
   const [modeOverride, setModeOverride] = useState<{
     readonly path: string;
@@ -633,7 +637,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
       needsFileContents
       ? projectEnvironment.readFile({
           environmentId,
-          input: { cwd, relativePath },
+          input: { cwd, relativePath, ...(threadId?.startsWith("goat2-remote:") ? { threadId } : {}) },
         })
       : null,
   );
@@ -674,6 +678,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
     fileInspector.supported && environmentId !== null && cwd !== null ? (
       <ThreadFileNavigatorPane
         cwd={directoryPath ?? cwd}
+        threadId={threadId}
         environmentId={environmentId}
         headerInset={headerInset}
         projectName={directoryPath ?? projectName}

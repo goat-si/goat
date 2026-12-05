@@ -528,3 +528,125 @@ async fn a_lowered_card_does_not_open_a_turn_that_started_with_broader_mode() {
         "{next_turn:?}"
     );
 }
+
+/// GOAT 1 checks the target's runtime mode on every send, a parent's to its own child included
+/// (OrchestratorMcpService.ts:3457 @9a305e95e5b, resolveRuntimeMode :410-421): a person who raises a
+/// child above its parent's mode takes the child out of the parent's reach, and the refused send
+/// registers no new child round.
+#[tokio::test]
+async fn a_parent_cannot_message_its_own_child_after_a_person_raised_the_child_above_it() {
+    let t = setup(manual()).await;
+    let parent = start_with_mode(
+        &t,
+        "xs-own-parent",
+        goat2_contracts::RuntimeMode::ApprovalRequired,
+    )
+    .await;
+    eventually("parent running", || running(&t, &parent)).await;
+    let me = caller(&t, &parent).await;
+    let kid = start_child(&t, &me, "help").await;
+    eventually("kid running", || running(&t, &kid)).await;
+    t.fake.finish_turn(&kid, "done");
+    eventually("kid idle", || count(&t, &kid, "run.finished") == 1).await;
+    let change = |key: &str, mode: goat2_contracts::RuntimeMode| ClientFrame::ChangeThread {
+        machine: None,
+        interaction_mode: None,
+        req_id: format!("r-{key}"),
+        client_request_id: key.into(),
+        thread_id: kid.clone(),
+        model_selection: None,
+        runtime_mode: Some(mode),
+        follow_up_mode: None,
+    };
+    t.host
+        .command(change("xs-raise", goat2_contracts::RuntimeMode::FullAccess))
+        .await
+        .unwrap();
+    eventually("kid raised", || {
+        t.host
+            .store()
+            .card(&kid)
+            .is_some_and(|c| c.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess)
+    })
+    .await;
+    let rounds = count(&t, &parent, "child.started");
+    let refused = t
+        .host
+        .thread_send(&me, send_args(&kid, "more work", None))
+        .await;
+    assert_eq!(
+        reason(&refused),
+        Some("runtime_mode_escalation_denied"),
+        "{refused:?}"
+    );
+    assert!(accepted_from(&t, &kid, "more work").is_none());
+    assert_eq!(
+        count(&t, &parent, "child.started"),
+        rounds,
+        "a refused send registered a child round"
+    );
+    // Back at the parent's mode, the parent reaches its child again.
+    t.host
+        .command(change(
+            "xs-lower-kid",
+            goat2_contracts::RuntimeMode::ApprovalRequired,
+        ))
+        .await
+        .unwrap();
+    eventually("kid lowered", || {
+        t.host.store().card(&kid).is_some_and(|c| {
+            c.engine.runtime_mode == goat2_contracts::RuntimeMode::ApprovalRequired
+        })
+    })
+    .await;
+    let sent = t
+        .host
+        .thread_send(&me, send_args(&kid, "more work", None))
+        .await;
+    assert!(matches!(sent, SurfaceResult::Ok { .. }), "{sent:?}");
+    assert!(accepted_from(&t, &kid, "more work").is_some());
+}
+
+/// GOAT 1 refuses an agent's send to an archived thread whoever sends it, a parent included
+/// (ThreadManagementService.ts:1326-1327 @9a305e95e5b). The refusal comes before the parent
+/// registers a new child round, so the parent is not left waiting on a round that never started.
+#[tokio::test]
+async fn a_parent_cannot_message_its_archived_child_and_registers_no_round() {
+    let t = setup(manual()).await;
+    let parent = start_user_thread(&t, "xs-arch-parent", Some("go")).await;
+    eventually("parent running", || running(&t, &parent)).await;
+    let me = caller(&t, &parent).await;
+    let kid = start_child(&t, &me, "help").await;
+    eventually("kid running", || running(&t, &kid)).await;
+    t.fake.finish_turn(&kid, "done");
+    eventually("kid idle", || count(&t, &kid, "run.finished") == 1).await;
+    t.host
+        .command(ClientFrame::ArchiveThread {
+            req_id: "r-xs-arch-kid".into(),
+            client_request_id: "xs-arch-kid".into(),
+            thread_id: kid.clone(),
+            archived: true,
+            machine: None,
+        })
+        .await
+        .unwrap();
+    eventually("kid archived", || {
+        t.host
+            .store()
+            .card(&kid)
+            .is_some_and(|c| c.archived_at.is_some())
+    })
+    .await;
+    let rounds = count(&t, &parent, "child.started");
+    let refused = t
+        .host
+        .thread_send(&me, send_args(&kid, "after archive", None))
+        .await;
+    assert_eq!(reason(&refused), Some("thread_not_sendable"), "{refused:?}");
+    assert!(accepted_from(&t, &kid, "after archive").is_none());
+    assert_eq!(
+        count(&t, &parent, "child.started"),
+        rounds,
+        "a refused send registered a child round"
+    );
+}

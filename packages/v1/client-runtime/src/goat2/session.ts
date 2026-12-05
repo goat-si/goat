@@ -1,3 +1,4 @@
+import { clearRemotePanelCapability, setRemotePanelCapability } from "./remotePanelCapability.ts";
 import {
   AuthDiagnosticsReadScope,
   AuthEnvironmentScope,
@@ -62,6 +63,7 @@ import { registerGoat2MemoryMethods } from "./memoryMethods.ts";
 import { registerGoat2PrMethods } from "./prMethods.ts";
 import { registerGoat2PrReadMethods } from "./prMethods.reads.ts";
 import { prepareGoat2PullRequestThread } from "./prCheckout.ts";
+import { registerGoat2PrWriteMethods } from "./prMethods.writes.ts";
 import { registerGoat2ProjectMethods } from "./projectMethods.ts";
 import { registerGoat2ScheduledTaskMethods } from "./scheduledTasksMethods.ts";
 import { registerGoat2Methods } from "./shellMethod.ts";
@@ -689,6 +691,7 @@ export const goat2Methods: Record<
   registerGoat2PrMethods(),
   registerGoat2PrReadMethods(),
   { [WS_METHODS.gitPreparePullRequestThread]: (wire: Wire, input: unknown) => prepareGoat2PullRequestThread(wire, Schema.decodeUnknownSync(GitPreparePullRequestThreadInput)(input)) },
+  registerGoat2PrWriteMethods(),
   registerGoat2ProjectMethods(),
   registerGoat2ScheduledTaskMethods(),
 );
@@ -771,6 +774,16 @@ export const makeGoat2RpcSession = (
           })),
         ),
         Effect.catch((error) => Effect.logWarning("GOAT 2 fleet subscription failed", error)),
+        Effect.forkIn(sessionScope),
+      );
+      yield* getHello.pipe(
+        Effect.flatMap((hello) => wire.subscribe({ type: "subscribe_host_status" }).pipe(
+          Stream.runForEach((frame) => Effect.sync(() => {
+            if (frame.type === "host_status") setRemotePanelCapability(hello.environmentId, wire, frame.remotePanels === true);
+          })),
+          Effect.ensuring(Effect.sync(() => clearRemotePanelCapability(hello.environmentId, wire))),
+        )),
+        Effect.catch(() => Effect.void),
         Effect.forkIn(sessionScope),
       );
     }
@@ -947,6 +960,10 @@ export const makeGoat2RpcSession = (
             goatBotNotes: true,
             goatBotInstructions: true,
             goatBotProfileColor: true,
+            // Isolation is a host memory setting, so only a host that serves memory takes it.
+            ...(hostCapabilities.has(GOAT2_PHONE_CAPABILITY_HOST_MEMORY)
+              ? { goatBotMemoryIsolation: true }
+              : {}),
             hostProviderEnablement: true,
           },
         },
@@ -986,7 +1003,7 @@ export const makeGoat2RpcSession = (
           return (input: unknown) => {
             if (key === WS_METHODS.serverGetConfig) return initialConfig;
             const handler = goat2Methods[key];
-            const readCommand = ({ "pullRequests.activity": "pull_request_timeline", "pullRequests.diff": "pull_request_diff", "pullRequests.diffFileContents": "pull_request_diff_file_contents", "pullRequests.linkedThreads": "pull_request_linked_threads", "git.preparePullRequestThread": "git_prepare_pull_request_thread" } as Record<string, string>)[key];
+            const readCommand = ({ "pullRequests.activity": "pull_request_timeline", "pullRequests.diff": "pull_request_diff", "pullRequests.diffFileContents": "pull_request_diff_file_contents", "pullRequests.linkedThreads": "pull_request_linked_threads", "git.preparePullRequestThread": "git_prepare_pull_request_thread", "pullRequests.runAction": "pull_request_run_action", "pullRequests.update": "pull_request_update", "pullRequests.comment": "pull_request_comment", "pullRequests.updateComment": "pull_request_update_comment", "pullRequests.submitReview": "pull_request_submit_review", "pullRequests.replyToThread": "pull_request_reply_thread", "pullRequests.setThreadResolution": "pull_request_set_thread_resolution", "pullRequests.setReaction": "pull_request_set_reaction", "pullRequests.requestReviewers": "pull_request_request_reviewers", "pullRequests.setLabels": "pull_request_set_labels", "pullRequests.reviewerCandidates": "pull_request_reviewer_candidates", "pullRequests.labelCandidates": "pull_request_label_candidates" } as Record<string, string>)[key];
             if (handler && !readCommand) return handler(wire, input);
             // The unknown-tag cause makes durable subscriptions wait for a new session instead of retrying.
             const reason = new Socket.SocketReadError({ cause: new Error(`Unknown request tag: ${key}`) });

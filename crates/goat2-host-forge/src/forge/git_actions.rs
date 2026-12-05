@@ -26,9 +26,9 @@ pub use pull::pull_current_branch;
 use async_trait::async_trait;
 use goat2_contracts::{
     GitActionResult, GitBranchStep, GitBranchStepStatus, GitCheckoutBranchResult, GitCommitStep,
-    GitCommitStepStatus, GitCreateBranchResult, GitDeleteBranchResult, GitPrStep, GitPrStepStatus,
-    GitPushStep, GitPushStepStatus, GitStackedAction, GitStatusFile, GitStatusResult,
-    GitWorkingTreeStatus, PullRequestSummary,
+    GitCommitStepStatus, GitCreateBranchResult, GitDeleteBranchResult, GitInitResult, GitPrStep,
+    GitPrStepStatus, GitPushStep, GitPushStepStatus, GitStackedAction, GitStatusFile,
+    GitStatusResult, GitWorkingTreeStatus, PullRequestSummary,
 };
 
 use crate::worktree::git::{Git, GitCommandError, GitOptions, NON_INTERACTIVE_ENV, QUICK_TIMEOUT};
@@ -62,12 +62,53 @@ pub struct CreatePrInput {
     pub draft: bool,
 }
 
+/// A provider has either returned an existing repository or authoritatively confirmed absence.
+#[derive(Debug, Clone)]
+pub enum PublishRepositoryLookup {
+    Existing {
+        full_name: Option<String>,
+        owner: Option<String>,
+        visibility: Option<String>,
+        archived: Option<bool>,
+    },
+    ConfirmedAbsent,
+}
+
 /// Abstract PR readiness, lookup, and creation seam for [`run_stacked_action`].
 ///
 /// Production uses the host's forge adapter; tests inject a deterministic in-memory fake with
 /// zero network calls.
 #[async_trait]
 pub trait ForgePrDriver: Send + Sync + 'static {
+    /// Reconcile an unknown create outcome. Errors never authorize a new create.
+    async fn lookup_published_repository(
+        &self,
+        _cwd: &Path,
+        _repository: &str,
+    ) -> Result<PublishRepositoryLookup, GitActionError> {
+        Err(GitActionError::Unavailable(
+            "Repository outcome cannot be reconciled.".into(),
+        ))
+    }
+    async fn publish_account(&self, _cwd: &Path) -> Result<String, GitActionError> {
+        Err(GitActionError::Unavailable(
+            "Publish account unavailable.".into(),
+        ))
+    }
+    async fn check_publish_ready(&self, cwd: &Path) -> Result<(), GitActionError> {
+        self.check_ready(cwd).await
+    }
+    /// Create a remote repository; unavailable drivers must fail before making a request.
+    async fn create_repository(
+        &self,
+        _cwd: &Path,
+        _repository: &str,
+        _visibility: goat2_contracts::PublishVisibility,
+    ) -> Result<goat2_contracts::PublishedRepository, GitActionError> {
+        Err(GitActionError::Unavailable(
+            "Repository publishing is unavailable for this provider.".into(),
+        ))
+    }
     /// Preflight check run BEFORE mutating the repository when an action will create/open a PR.
     async fn check_ready(&self, cwd: &Path) -> Result<(), GitActionError>;
 
@@ -213,6 +254,7 @@ fn non_repo_status() -> GitStatusResult {
     GitStatusResult {
         is_repo: false,
         has_primary_remote: false,
+        publish_pending: None,
         is_default_ref: false,
         ref_name: None,
         upstream_ref: None,
@@ -446,7 +488,7 @@ async fn resolve_default_branch(git: &Git, cwd: &Path) -> Option<String> {
         .flatten()
 }
 
-async fn list_remotes(git: &Git, cwd: &Path) -> Result<Vec<String>, GitActionError> {
+pub(crate) async fn list_remotes(git: &Git, cwd: &Path) -> Result<Vec<String>, GitActionError> {
     let out = git
         .run(
             "git_actions.remotes",
@@ -461,8 +503,10 @@ async fn list_remotes(git: &Git, cwd: &Path) -> Result<Vec<String>, GitActionErr
         )
         .await
         .map_err(map_git_error)?;
-    if !out.success() {
-        return Ok(Vec::new());
+    if !out.success() || out.stdout_truncated || out.stdout_unfinished {
+        return Err(GitActionError::GitFailed(
+            "Could not list Git remotes.".into(),
+        ));
     }
     Ok(out
         .stdout
@@ -777,6 +821,7 @@ pub async fn read_git_status(git: &Git, cwd: &Path) -> Result<GitStatusResult, G
     Ok(GitStatusResult {
         is_repo: true,
         has_primary_remote,
+        publish_pending: None,
         is_default_ref,
         ref_name,
         has_upstream: upstream_ref.is_some(),
@@ -1894,7 +1939,7 @@ pub async fn run_stacked_action_with_text(
 // Git Branch Operations (create / checkout / delete with worktree safety)
 // =========================================================================
 
-async fn ensure_repo_root(git: &Git, cwd: &Path) -> Result<PathBuf, GitActionError> {
+pub(crate) async fn ensure_repo_root(git: &Git, cwd: &Path) -> Result<PathBuf, GitActionError> {
     if !cwd.is_absolute() {
         return Err(GitActionError::InvalidRequest(
             "cwd must be an absolute path.".to_owned(),
@@ -2443,6 +2488,35 @@ pub async fn checkout_branch(
         branch: target_local,
         upstream_ref,
         commit_sha,
+    })
+}
+
+/// Initialize Git in the requested folder, matching v1 `GitVcsDriver.init`.
+/// Runs git init in cwd (GOAT 1 GitVcsDriver.ts:823-827: 10 s, 64 KiB). hold stays alive until
+/// git has exited, also when the caller is cancelled, so the repository locks it carries never let a
+/// second write overlap a dying git init.
+pub async fn init_repository(
+    git: &Git,
+    cwd: &Path,
+    hold: Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>,
+) -> Result<GitInitResult, GitActionError> {
+    git.run(
+        "git_actions.init",
+        cwd,
+        &["init"],
+        GitOptions {
+            env: non_interactive_env(),
+            timeout: Some(Duration::from_secs(10)),
+            max_stdout: Some(64 * 1024),
+            max_stderr: Some(64 * 1024),
+            hold_until_exit: hold,
+            ..Default::default()
+        },
+    )
+    .await
+    .map_err(map_git_error)?;
+    Ok(GitInitResult {
+        cwd: cwd.to_string_lossy().into_owned(),
     })
 }
 

@@ -248,3 +248,13 @@ fn deserialize_ui_thread_panel_rejects_missing_thread_id() {
         );
     }
 }
+
+#[test]
+fn pr_write_is_accepted_as_thread_scoped_peer_frame() {
+    let frame = json!({"type":"pull_request_comment","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"thr-1","pullRequest":{"host":"github.com","repository":"a/b","number":1},"input":{"body":"hello"}});
+    let parsed: PanelEnvelope = serde_json::from_value(json!({"frame":frame})).unwrap();
+    assert_eq!(
+        panel_thread_id(&parsed.frame).map(ThreadId::as_str),
+        Some("thr-1")
+    );
+}

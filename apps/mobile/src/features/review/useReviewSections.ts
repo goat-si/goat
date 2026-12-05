@@ -57,13 +57,13 @@ export function useReviewSections(input: {
     canReadFiles && enabled && environmentId !== undefined && selectedThreadCwd !== null
       ? reviewEnvironment.diffPreview({
           environmentId,
-          input: { cwd: selectedThreadCwd },
+          input: { cwd: selectedThreadCwd, ...(threadId?.startsWith("goat2-remote:") ? { threadId } : {}) },
         })
       : null,
   );
   const lastGitSections = useAtomValue(
     environmentId !== undefined && selectedThreadCwd !== null
-      ? lastReviewGitSectionsAtom(environmentId, selectedThreadCwd)
+      ? lastReviewGitSectionsAtom(environmentId, selectedThreadCwd, threadId?.startsWith("goat2-remote:") ? threadId : undefined)
       : NO_GIT_SECTIONS_ATOM,
   );
 

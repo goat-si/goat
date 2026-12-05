@@ -36,6 +36,19 @@ func TestRefusedOpenCarriesCode(t *testing.T) {
 	}
 }
 
+// A node out of phone slots answers 4429 (contract "Phone slots", v1.6): the bridge passes it through unrefused, so JS
+// sees ERR_PEN_OPEN and keeps the machine (penPairing marks only ERR_PEN_REFUSED as no longer listed).
+func TestABusyOpenIsNotARefusal(t *testing.T) {
+	busy := fmt.Errorf("dial: %w", fakeCloseErr{code: 4429, msg: "the node is busy (4429): every session slot of this phone is in use; try again"})
+	got := classifyOpen(busy)
+	if strings.HasPrefix(got.Error(), RefusedCode) || strings.HasPrefix(got.Error(), OverCapCode) || CloseCodeOf(got) != 4429 {
+		t.Fatalf("classifyOpen(4429) = %q (code=%d), want it unrefused with code 4429", got, CloseCodeOf(got))
+	}
+	if mobile.CloseCodeBusy != 4429 || !strings.HasPrefix(mobile.ErrNodeBusy.Error(), "mobile: node is busy (4429)") {
+		t.Fatalf("pen/mobile busy code %d, sentinel %q", mobile.CloseCodeBusy, mobile.ErrNodeBusy)
+	}
+}
+
 func TestOverCapOpenCarriesCode(t *testing.T) {
 	cases := []struct {
 		name string

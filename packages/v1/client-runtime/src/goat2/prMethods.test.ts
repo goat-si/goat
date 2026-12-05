@@ -38,6 +38,22 @@ const SAMPLE_PR_SUMMARY = {
 } as const;
 
 describe("GOAT 2 pull request lookup error classification", () => {
+  it("routes remote pull request reads using the thread workspace", async () => {
+    const host = makeHostDouble({ command: (frame) => frame.type === "pull_request_list"
+      ? { type: "command_result", ok: true, value: { pullRequestList: { scopeId: "s", host: "github.com", repository: "acme/app", items: [], continues: false, truncated: false } } }
+      : { type: "command_result", ok: true, value: { pullRequest: SAMPLE_PR_SUMMARY } } });
+    const threadId = "goat2-remote:node:thread";
+    await run(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket); yield* wire.hello;
+      host.push({ type: "host_status", remotePanels: true });
+      recordGoat2ProjectRoot(wire, "p", "/paired");
+      recordGoat2ThreadCardMeta(wire, { threadId, cwd: "/owner", projectId: "p", appliedSeq: 0 });
+      yield* getGoat2PullRequestSummary(wire, { projectId: ProjectId.make("p"), repository: "acme/app", number: 42, threadId });
+      yield* listGoat2PullRequests(wire, { state: "all", projectId: ProjectId.make("p"), threadId });
+    })));
+    for (const type of ["pull_request_get", "pull_request_list"]) expect(host.sent.find((frame) => frame.type === type)).toMatchObject({ cwd: "/owner", threadId: "thread", machine: { nodeId: "node", name: "node" } });
+  });
+
   it("skips non-repository projects without reporting lookup errors alongside valid repositories", async () => {
     const refreshes: Array<boolean | undefined> = [];
     const result = await run(
@@ -698,4 +714,22 @@ describe("GOAT 2 review diff file contents", () => {
       "vcs_diff_file_contents",
     ]);
   });
+});
+
+it("loads advertised permissions into the PR detail", async () => {
+  const permissions = { capabilities: { diff: true, comment: true, actions: ["close"], mergeMethods: [], search: false,
+    review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } },
+    viewerPermissions: { actions: ["close"], comment: true, resolve: false, verdicts: [], requestReviewers: false } };
+  const host = makeHostDouble({ command: (frame) => frame.type === "pull_request_get"
+    ? { type: "command_result", ok: true, value: { pullRequest: SAMPLE_PR_SUMMARY } }
+    : frame.type === "pull_request_capabilities" ? { type: "command_result", ok: true, value: { pullRequestCapabilities: permissions } } : undefined });
+  const detail = await run(Effect.scoped(Effect.gen(function* () {
+    const wire = yield* makeGoat2Wire(host.socket);
+    yield* wire.hello;
+    recordGoat2ProjectRoot(wire, "proj-1", "/work/app");
+    host.push({ type: "host_status", subId: "status", pullRequestMethods: ["pull_request_capabilities"] });
+    return yield* getGoat2PullRequestDetail(wire, { projectId: ProjectId.make("proj-1"), repository: "acme/app", number: 42 });
+  })));
+  expect(detail.capabilities.comment).toBe(true);
+  expect(detail.viewerPermissions.actions).toEqual(["close"]);
 });

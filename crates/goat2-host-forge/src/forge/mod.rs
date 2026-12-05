@@ -148,6 +148,19 @@ pub trait ForgeBackend: Send + Sync + 'static {
 /// any bytes leave the process. Rotation after that write is an in-flight request; the service
 /// fences its completion. Never reread ambient credentials or substitute another account.
 pub trait ScopedForgeBackend: Send + Sync + 'static {
+    /// Prepare a single PR operation under the admitted credential; mutations are never retried.
+    fn dispatch_pr_write(
+        &self,
+        _request: &PullRequestRef,
+        _method: &str,
+        _input: &serde_json::Value,
+        _identity: &CredentialIdentity,
+        _value: Option<&SecretValue>,
+        _fence: DispatchFence,
+    ) -> Result<BoxFuture<'static, Result<serde_json::Value, ForgeBackendError>>, ForgeBackendError>
+    {
+        Err(Box::new(ForgeError::Unavailable))
+    }
     fn dispatch_pr_read(
         &self,
         _request: &PullRequestRef,
@@ -273,6 +286,8 @@ pub enum ForgeError {
     Unauthenticated,
     #[error("forge access forbidden")]
     Forbidden,
+    #[error("pull request write precondition failed")]
+    WritePrecondition,
     #[error("invalid forge request")]
     BadRequest,
     #[error("no repository origin found")]

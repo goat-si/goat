@@ -7,6 +7,7 @@ import { ForgeError, type CredentialSnapshot, type PullRequestKey } from "../pro
 import { toDetail, toSummary } from "./mapping.ts";
 import { requestCredential, type ProviderRuntime } from "./runtime.ts";
 import type { ProviderAdapter, ProviderAdapterFactory } from "./types.ts";
+import { runProviderWrite } from "./provider-writes.ts";
 
 const validate = (credential: CredentialSnapshot, host: string): void => {
   if (credential.provider !== "cursor-origin" || !credential.value.trim() || !credential.origin.startsWith("https://") ||
@@ -39,8 +40,8 @@ export const createCursorOriginAdapter: ProviderAdapterFactory = async (runtime:
   const instance = await runtime.build(driver.make);
   const provider = instance.pullRequests;
   if (!provider) throw new ForgeError("unavailable");
-  const invoke = async <A, E>(effect: Effect.Effect<A, E>, credential: CredentialSnapshot, signal: AbortSignal): Promise<A> => {
-    try { return await runtime.run(safe(effect), { credential: requestCredential(credential), signal }); }
+  const invoke = async <A, E>(effect: Effect.Effect<A, E>, credential: CredentialSnapshot, signal: AbortSignal, noWriteReplay = false): Promise<A> => {
+    try { return await runtime.run(safe(effect), { credential: requestCredential(credential), signal, noWriteReplay }); }
     catch (error) { return failed(signal, error); }
   };
   const input = (key: PullRequestKey, credential: CredentialSnapshot) => { validate(credential, key.host); return key; };
@@ -48,7 +49,11 @@ export const createCursorOriginAdapter: ProviderAdapterFactory = async (runtime:
   return {
     kind: "cursor-origin",
     getCheckoutInfo: reads.checkout,
-      getPullRequestTimeline: reads.timeline as NonNullable<import("./types.ts").ProviderAdapter["getPullRequestTimeline"]>,
+    async writePullRequest(method, key, fields, credential, signal) {
+      const ref = input(key, credential);
+      return runProviderWrite(provider, method, ref, fields, (effect) => invoke(effect, credential, signal, true), (value) => verifyUrl(key, value.url));
+    },
+    getPullRequestTimeline: reads.timeline as NonNullable<import("./types.ts").ProviderAdapter["getPullRequestTimeline"]>,
     getPullRequestDiff: reads.diff as NonNullable<import("./types.ts").ProviderAdapter["getPullRequestDiff"]>,
     getPullRequestDiffFileContents: reads.contents as NonNullable<import("./types.ts").ProviderAdapter["getPullRequestDiffFileContents"]>,
     async status(request, signal) {

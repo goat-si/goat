@@ -16,15 +16,15 @@ const lastGitSectionsFamily = Atom.family((key: string) =>
   ),
 );
 
-export function lastReviewGitSectionsAtom(environmentId: EnvironmentId, cwd: string) {
-  return lastGitSectionsFamily(JSON.stringify([environmentId, cwd]));
+export function lastReviewGitSectionsAtom(environmentId: EnvironmentId, cwd: string, threadId?: string) {
+  return lastGitSectionsFamily(JSON.stringify([environmentId, cwd, threadId ?? null]));
 }
 
 export const reviewEnvironment = createReviewEnvironmentAtoms(connectionAtomRuntime, {
   onDiffPreviewAnswer: (target, value, registry) =>
     Effect.sync(() =>
       registry.set(
-        lastReviewGitSectionsAtom(target.environmentId, target.input.cwd),
+        lastReviewGitSectionsAtom(target.environmentId, target.input.cwd, (target.input as { threadId?: string }).threadId),
         value.sources,
       ),
     ),

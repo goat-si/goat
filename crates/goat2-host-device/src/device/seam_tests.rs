@@ -380,6 +380,7 @@ async fn a_session_whose_daemon_is_gone_stays_queued_until_a_later_release_close
     assert!(fake.agent().closed_sessions().is_empty());
 
     // The daemon comes back (a later agent target); the next release closes the queued session.
+    svc.open(open_input("t-2")).await.unwrap();
     svc.agent_target("t-2", LOCAL_DEVICE_HOST_ID, SIM, DevicePlatform::Ios, None)
         .await
         .unwrap();
@@ -546,4 +547,422 @@ async fn a_stop_coalesced_with_a_reenable_still_revokes_earlier_tickets() {
         "the stop was lost behind the re-enable"
     );
     assert_eq!(tickets.stream_holds(&ticket), None);
+}
+
+/// Two projects on one host: thread `t-a` of `proj-a` holds `SIM` open, thread `t-b` of `proj-b` holds `SIM_B`, and
+/// each was given agent access through `device.open`'s `agent_target`.
+struct TwoProjects {
+    fake: std::sync::Arc<FakeDeviceHost>,
+    svc: std::sync::Arc<DeviceService>,
+    _tmp: tempfile::TempDir,
+    http: reqwest::Client,
+    proxy_url: String,
+    tok_a: String,
+    tok_b: String,
+    session_a: String,
+    session_b: String,
+}
+
+const SIM_B: &str = "5B1C9D2E-3F40-4A5B-8C6D-7E8F90A1B2C3";
+
+impl TwoProjects {
+    async fn start() -> Self {
+        use std::collections::BTreeMap;
+
+        use super::agent::agent_device_config_path_for;
+
+        let fake = FakeDeviceHost::new(vec![
+            FakeHubDevice::ios(SIM, "iPhone A").booted(),
+            FakeHubDevice::ios(SIM_B, "iPhone B").booted(),
+        ]);
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui".to_owned(), fake.clone());
+        let overrides = BTreeMap::from([
+            ("proj-a".to_owned(), Some(true)),
+            ("proj-b".to_owned(), Some(true)),
+        ]);
+        svc.configure(DeviceConfigureInput {
+            enabled: Some(true),
+            agent_access_enabled: Some(false),
+            onboarding_completed: Some(true),
+            project_agent_access: Some(overrides),
+        })
+        .await
+        .unwrap();
+        let mut tokens = Vec::new();
+        for (thread, device, project) in [("t-a", SIM, "proj-a"), ("t-b", SIM_B, "proj-b")] {
+            svc.open(DeviceOpenInput {
+                device_id: device.to_owned(),
+                ..open_input(thread)
+            })
+            .await
+            .unwrap();
+            svc.agent_target(
+                thread,
+                LOCAL_DEVICE_HOST_ID,
+                device,
+                DevicePlatform::Ios,
+                Some(project),
+            )
+            .await
+            .unwrap();
+            let path =
+                agent_device_config_path_for(tmp.path(), LOCAL_DEVICE_HOST_ID, Some(project));
+            let cfg: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            tokens.push((
+                cfg["daemonBaseUrl"].as_str().unwrap().to_owned(),
+                cfg["daemonAuthToken"].as_str().unwrap().to_owned(),
+            ));
+        }
+        let [(proxy_url, tok_a), (_, tok_b)] = <[(String, String); 2]>::try_from(tokens).unwrap();
+        Self {
+            fake,
+            svc,
+            _tmp: tmp,
+            http: reqwest::Client::builder().no_proxy().build().unwrap(),
+            proxy_url,
+            tok_a,
+            tok_b,
+            session_a: agent_device_session("t-a", LOCAL_DEVICE_HOST_ID, SIM),
+            session_b: agent_device_session("t-b", LOCAL_DEVICE_HOST_ID, SIM_B),
+        }
+    }
+
+    async fn rpc(&self, token: &str, mut params: serde_json::Value) -> reqwest::Response {
+        self.rpc_with_id(token, serde_json::json!(7), params.take())
+            .await
+    }
+
+    async fn rpc_with_id(
+        &self,
+        token: &str,
+        id: serde_json::Value,
+        mut params: serde_json::Value,
+    ) -> reqwest::Response {
+        params["token"] = serde_json::json!(token);
+        self.http
+            .post(format!("{}/rpc", self.proxy_url))
+            .bearer_auth(token)
+            .json(&serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "agent_device.command", "params": params }))
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn get(&self, token: &str, path: &str) -> reqwest::Response {
+        self.http
+            .get(format!("{}{path}", self.proxy_url))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn close(&self, thread: &str) {
+        self.svc
+            .close(DeviceCloseInput {
+                host_id: None,
+                thread_id: thread.to_owned(),
+                device_id: None,
+                shutdown: Some(false),
+            })
+            .await
+            .unwrap();
+    }
+}
+
+#[track_caller]
+fn refused(status: StatusCode, what: &str) {
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "{what} must be refused at the proxy"
+    );
+}
+
+/// N18 R3-P1-1: the host daemon proxy enforces project ownership for every session operation. A token issued to
+/// project A reaches only sessions `device.open` named for project A's threads, each pinned to that thread's device;
+/// it can neither name project B's session nor point its own session at project B's simulator.
+#[tokio::test]
+async fn a_project_a_session_cannot_drive_project_b_simulator() {
+    use serde_json::json;
+
+    let t = TwoProjects::start().await;
+    let (a, b) = (&t.session_a, &t.session_b);
+
+    // Project A names project B's session (with or without B's device): refused before the daemon.
+    let status = t
+        .rpc(&t.tok_a, json!({ "session": b, "command": "snapshot" }))
+        .await
+        .status();
+    refused(status, "project B's session under project A's token");
+    let status = t
+        .rpc(&t.tok_a, json!({ "session": b, "command": "press", "flags": { "platform": "ios", "udid": SIM_B } }))
+        .await
+        .status();
+    refused(
+        status,
+        "project B's session and simulator under project A's token",
+    );
+    // Project A's own session pointed at project B's simulator, or at a device picked by name.
+    let status = t
+        .rpc(
+            &t.tok_a,
+            json!({ "session": a, "command": "open", "flags": { "udid": SIM_B } }),
+        )
+        .await
+        .status();
+    refused(
+        status,
+        "project A's session pointed at project B's simulator",
+    );
+    let status = t
+        .rpc(
+            &t.tok_a,
+            json!({ "session": a, "command": "open", "flags": { "device": "iPhone B" } }),
+        )
+        .await
+        .status();
+    refused(status, "project A's session selecting a device by name");
+    // No session names the daemon's shared "default" session, which no project owns.
+    let status = t
+        .rpc(&t.tok_a, json!({ "command": "snapshot" }))
+        .await
+        .status();
+    refused(status, "a request without a session");
+    // A tenant would move the session into another namespace the proxy does not check.
+    let status = t
+        .rpc(
+            &t.tok_a,
+            json!({ "session": a, "command": "snapshot", "meta": { "tenantId": "other" } }),
+        )
+        .await
+        .status();
+    refused(status, "a tenant-scoped session");
+    let status = t
+        .get(&t.tok_a, &format!("/sessions/{b}/requests/r-1/diagnostics"))
+        .await
+        .status();
+    refused(status, "project B's diagnostics under project A's token");
+    assert!(
+        t.fake.agent().commands().is_empty(),
+        "a refused request reached the daemon: {:?}",
+        t.fake.agent().commands()
+    );
+
+    // Each project drives its own session, pinned to its own simulator. Project A sends what the pinned
+    // agent-device 0.21.36 CLI sends for `snapshot -i <device.open flags>` (captured from the real CLI).
+    let ok = t
+        .rpc(
+            &t.tok_a,
+            json!({
+                "session": a,
+                "command": "snapshot",
+                "positionals": [],
+                "flags": {
+                    "daemonBaseUrl": t.proxy_url,
+                    "platform": "ios",
+                    "udid": SIM,
+                    "snapshotInteractiveOnly": true,
+                    "verbose": false,
+                    "session": a
+                },
+                "meta": {
+                    "requestId": "ab9abb58e470457f",
+                    "cwd": "/tmp",
+                    "sessionExplicit": true,
+                    "debug": false,
+                    "lockPolicy": "reject",
+                    "lockPlatform": "ios"
+                }
+            }),
+        )
+        .await;
+    assert_eq!(ok.status(), StatusCode::OK);
+    let ok = t
+        .rpc(&t.tok_b, json!({ "session": b, "command": "press", "flags": { "platform": "ios", "udid": SIM_B } }))
+        .await;
+    assert_eq!(ok.status(), StatusCode::OK);
+    let seen = t.fake.agent().commands();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0]["session"], json!(a));
+    assert_eq!(seen[0]["flags"]["udid"], json!(SIM));
+    assert_eq!(seen[0]["flags"]["platform"], json!("ios"));
+    assert_eq!(seen[1]["session"], json!(b));
+    assert_eq!(seen[1]["flags"]["udid"], json!(SIM_B));
+
+    // Closing project A's device ends its session grant; project B keeps its own.
+    t.close("t-a").await;
+    let status = t
+        .rpc(&t.tok_a, json!({ "session": a, "command": "snapshot" }))
+        .await
+        .status();
+    refused(status, "a session whose device the thread closed");
+    let ok = t
+        .rpc(&t.tok_b, json!({ "session": b, "command": "snapshot" }))
+        .await;
+    assert_eq!(ok.status(), StatusCode::OK);
+    t.svc.shutdown_all().await;
+}
+
+/// N18 R4-P1-1: a batch step's own flags or input win over the request's, so each step is checked and pinned too;
+/// replay and test scripts, which the proxy cannot read, are refused.
+#[tokio::test]
+async fn a_batch_step_cannot_drive_project_b_simulator() {
+    use serde_json::json;
+
+    let t = TwoProjects::start().await;
+    let a = &t.session_a;
+
+    for step in [
+        json!({ "command": "press", "positionals": ["@e1"], "flags": { "udid": SIM_B } }),
+        json!({ "command": "open", "input": { "udid": SIM_B } }),
+        json!({ "command": "boot", "flags": { "device": "iPhone B" } }),
+    ] {
+        let status = t
+            .rpc(
+                &t.tok_a,
+                json!({ "session": a, "command": "batch", "flags": { "batchSteps": [step] } }),
+            )
+            .await
+            .status();
+        refused(
+            status,
+            &format!("a batch step selecting project B's simulator: {step}"),
+        );
+    }
+    let status = t
+        .rpc(
+            &t.tok_a,
+            json!({ "session": a, "command": "replay", "positionals": ["/tmp/flow.ad"] }),
+        )
+        .await
+        .status();
+    refused(status, "a replay script the proxy cannot read");
+    assert!(t.fake.agent().commands().is_empty());
+    let ok = t
+        .rpc(
+            &t.tok_a,
+            json!({ "session": a, "command": "batch", "flags": { "batchSteps": [{ "command": "snapshot" }] } }),
+        )
+        .await;
+    assert_eq!(ok.status(), StatusCode::OK);
+    let seen = t.fake.agent().commands();
+    assert_eq!(
+        seen[0]["flags"]["batchSteps"][0]["flags"]["udid"],
+        json!(SIM)
+    );
+    assert_eq!(seen[0]["meta"]["lockPolicy"], json!("reject"));
+    t.svc.shutdown_all().await;
+}
+
+/// N18 R4-P1-2: project B's screenshot artifact downloads only for project B; the inventory lists every project's.
+#[tokio::test]
+async fn project_a_cannot_download_project_b_artifacts() {
+    use serde_json::json;
+
+    let t = TwoProjects::start().await;
+    let b = &t.session_b;
+    let shot = t
+        .rpc(&t.tok_b, json!({ "session": b, "command": "screenshot" }))
+        .await;
+    assert_eq!(shot.status(), StatusCode::OK);
+    let b_artifact = format!("/artifacts/art-{b}");
+    refused(
+        t.get(&t.tok_a, &b_artifact).await.status(),
+        "project B's artifact under project A's token",
+    );
+    refused(
+        t.get(&t.tok_a, "/artifacts").await.status(),
+        "the artifact inventory",
+    );
+    let own = t.get(&t.tok_b, &b_artifact).await;
+    assert_eq!(own.status(), StatusCode::OK);
+    assert_eq!(own.text().await.unwrap(), format!("bytes-of-art-{b}"));
+    t.svc.shutdown_all().await;
+}
+
+/// N18 R4-P1-3: a close that lands between `device.open` and `agent_target` leaves no grant behind.
+#[tokio::test]
+async fn a_close_racing_device_open_leaves_no_session_grant() {
+    use serde_json::json;
+
+    let t = TwoProjects::start().await;
+    let a = &t.session_a;
+    t.close("t-a").await;
+    let err = t
+        .svc
+        .agent_target(
+            "t-a",
+            LOCAL_DEVICE_HOST_ID,
+            SIM,
+            DevicePlatform::Ios,
+            Some("proj-a"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.reason, "device_not_open");
+    let status = t
+        .rpc(&t.tok_a, json!({ "session": a, "command": "snapshot" }))
+        .await
+        .status();
+    refused(status, "a session granted after its device closed");
+    t.svc.shutdown_all().await;
+}
+
+/// N18 R4 round 2 P1: the daemon echoes the JSON-RPC id, so an id shaped like an artifact descriptor must not grant
+/// project A project B's artifact; only the daemon's own `result.data.artifacts` list grants, and an id keeps its owner.
+#[tokio::test]
+async fn an_echoed_request_id_cannot_claim_another_projects_artifact() {
+    use serde_json::json;
+
+    let t = TwoProjects::start().await;
+    let (a, b) = (&t.session_a, &t.session_b);
+    let shot = t
+        .rpc(&t.tok_b, json!({ "session": b, "command": "screenshot" }))
+        .await;
+    assert_eq!(shot.status(), StatusCode::OK);
+    let b_id = format!("art-{b}");
+    let claim = t
+        .rpc_with_id(
+            &t.tok_a,
+            json!({ "artifactId": b_id, "result": { "ok": true, "data": { "artifacts": [{ "artifactId": b_id }] } } }),
+            json!({ "session": a, "command": "snapshot" }),
+        )
+        .await;
+    assert_eq!(claim.status(), StatusCode::OK);
+    let b_artifact = format!("/artifacts/{b_id}");
+    refused(
+        t.get(&t.tok_a, &b_artifact).await.status(),
+        "project B's artifact claimed through an echoed request id",
+    );
+    assert_eq!(t.get(&t.tok_b, &b_artifact).await.status(), StatusCode::OK);
+    t.svc.shutdown_all().await;
+}
+
+/// N18 R4 round 2 P2: with `meta.requestProgress` the daemon answers NDJSON (progress records, then the final
+/// response). The proxy streams it through and still grants the final response's artifacts to the caller.
+#[tokio::test]
+async fn a_progress_streamed_screenshot_downloads_for_its_own_project() {
+    use serde_json::json;
+
+    let t = TwoProjects::start().await;
+    let a = &t.session_a;
+    let shot = t
+        .rpc(&t.tok_a, json!({ "session": a, "command": "screenshot", "meta": { "requestProgress": "command" } }))
+        .await;
+    assert_eq!(shot.status(), StatusCode::OK);
+    let body = shot.text().await.unwrap();
+    let lines: Vec<&str> = body.lines().collect();
+    assert_eq!(lines.len(), 2, "progress record and final response: {body}");
+    assert!(lines[0].contains("progress"));
+    let a_artifact = format!("/artifacts/art-{a}");
+    let own = t.get(&t.tok_a, &a_artifact).await;
+    assert_eq!(own.status(), StatusCode::OK);
+    refused(
+        t.get(&t.tok_b, &a_artifact).await.status(),
+        "project A's streamed artifact under project B's token",
+    );
+    t.svc.shutdown_all().await;
 }

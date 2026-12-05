@@ -156,6 +156,7 @@ import {
 import type { InstallChoice } from "./updates/DesktopUpdates.ts";
 import { createDesktopUpdaterBackend } from "./updates/desktopUpdateBackend.ts";
 import { createHostRunningWorkAdapter } from "./updates/HostRunningWorkPort.ts";
+import { checkForUpdatesFromMenu } from "./updates/menuUpdateCheck.ts";
 import {
   installMacSnapShotIpc,
   normalizeScreenRecordingAccessStatus,
@@ -247,9 +248,10 @@ app.setName(RUNTIME_APP_NAME);
 app.setPath("userData", join(DATA_DIR, "desktop"));
 
 const versionLabel = `${build.branch} ${build.commit}${build.dirty ? "+dirty" : ""}`;
+const hostExeName = process.platform === "win32" ? "goat2-host.exe" : "goat2-host";
 const hostBinary = app.isPackaged
-  ? join(process.resourcesPath, "bin", "goat2-host")
-  : (process.env.GOAT2_HOST_BIN ?? join(REPO_ROOT, "target", "debug", "goat2-host"));
+  ? join(process.resourcesPath, "bin", hostExeName)
+  : (process.env.GOAT2_HOST_BIN ?? join(REPO_ROOT, "target", "debug", hostExeName));
 const webRoot = app.isPackaged
   ? join(app.getAppPath(), "web")
   : (process.env.GOAT2_WEB_DIST ?? join(REPO_ROOT, "apps", "web", "dist"));
@@ -1664,7 +1666,14 @@ if (!app.requestSingleInstanceLock()) {
         ? {
             checkForUpdates: () => {
               activateTrayWindow();
-              void desktopUpdaterBackend.updates.check();
+              void checkForUpdatesFromMenu({
+                displayName: DISPLAY_NAME,
+                updates: desktopUpdaterBackend.updates,
+                showMessageBox: (options) => {
+                  const win = mainWindow();
+                  return win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options);
+                },
+              });
             },
           }
         : {}),

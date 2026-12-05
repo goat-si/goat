@@ -125,7 +125,14 @@ it('opens a native agent in the main column and returns to its parent', async ()
   const world = demoWorld()
   const parent = world.threads['t-reviewer']!
   for (const [id, thread] of Object.entries(world.threads)) if (thread.card.parent?.threadId === parent.card.id) delete world.threads[id]
-  for (let i = 0; i < 40; i++) parent.lines.push(line(parent.lines.length + 1, at, { type: 'input.accepted', inputId: `scroll-${i}`, from: { kind: 'user' }, mode: 'followup', text: `Earlier message ${i}`, clientRequestId: `scroll-${i}` }))
+  // One finished turn with a long answer makes the parent timeline scrollable. Accepted follow-ups that no run takes
+  // stay queued, and queued messages sit in the attached banner above the composer (GOAT 1 QueuedRunsControl /
+  // ComposerBanner), outside this scroller. Keep it to one row: the timeline is a virtualized list whose first
+  // [data-timeline-root] row is recycled when many rows exist, which would break the identity check below.
+  parent.lines.push(line(parent.lines.length + 1, at, { type: 'input.accepted', inputId: 'scroll', from: { kind: 'user' }, mode: 'followup', text: 'Earlier message', clientRequestId: 'scroll' }))
+  parent.lines.push(line(parent.lines.length + 1, at, { type: 'run.started', runId: 'scroll-run', inputIds: ['scroll'], generation: 1, engineRef: null }))
+  parent.lines.push(line(parent.lines.length + 1, at, { type: 'item.completed', runId: 'scroll-run', engineLocator: null, item: item(parent.card.id, 'scroll-run', 'scroll-answer', at, { type: 'assistant_message', messageId: 'scroll-answer', text: Array.from({ length: 40 }, (_, i) => `Earlier answer ${i}`).join('\n\n'), streaming: false }) }))
+  parent.lines.push(line(parent.lines.length + 1, at, { type: 'run.finished', runId: 'scroll-run', outcome: 'completed' }))
   const native = item(parent.card.id, 'run-r1', 'native-item', at, { type: 'subagent', origin: 'provider_native', driver: 'codex', subagentId: 'native', providerInstanceId: 'codex', childThreadId: null, prompt: 'Inspect files', progress: 'Reading files', result: 'Native review complete' } as never)
   parent.lines.push(line(parent.lines.length + 1, at, { type: 'item.completed', runId: 'run-r1', engineLocator: null, item: native }))
   parent.card = { ...parent.card, appliedSeq: parent.lines.length }

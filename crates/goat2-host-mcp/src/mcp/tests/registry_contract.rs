@@ -924,3 +924,62 @@ fn engine_allowlists_match_live_mcp_catalog_parity() {
         );
     }
 }
+
+/// GOAT 1 #3773: Gemini (Antigravity and other ACP agents) rejects the whole request when any
+/// declared tool's parameter schema has an `enum` that is empty or holds a value that is not a
+/// non-empty string (`...properties[includeRefusedReverts].enum[0]: cannot be empty` from a
+/// boolean literal). Every registry entry GOAT declares as an MCP tool (`list_tools`: the core
+/// pair, screen.run, code.run) must pass; the rest reach agents only as goat_describe text.
+#[test]
+fn declared_tool_schemas_have_only_nonempty_string_enums() {
+    fn bad_enums(value: &Value, at: &str, bad: &mut Vec<String>) {
+        match value {
+            Value::Object(map) => {
+                if let Some(values) = map.get("enum") {
+                    let ok = values.as_array().is_some_and(|values| {
+                        !values.is_empty()
+                            && values
+                                .iter()
+                                .all(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+                    });
+                    if !ok {
+                        bad.push(format!("{at}: enum {values}"));
+                    }
+                }
+                for (key, child) in map {
+                    bad_enums(child, &format!("{at}/{key}"), bad);
+                }
+            }
+            Value::Array(items) => {
+                for (i, child) in items.iter().enumerate() {
+                    bad_enums(child, &format!("{at}[{i}]"), bad);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut sample = Vec::new();
+    bad_enums(
+        &json!({"properties": {"a": {"enum": [true]}, "b": {"enum": []}, "c": {"enum": ["x", null]}, "d": {"enum": ["x"]}}}),
+        "sample",
+        &mut sample,
+    );
+    assert_eq!(sample.len(), 3, "{sample:?}");
+
+    let mut declared = Vec::new();
+    let mut bad = Vec::new();
+    for e in registry() {
+        if matches!(e["listing"].as_str(), Some("core" | "screen" | "code_mode")) {
+            let path = e["path"].as_str().unwrap_or("?");
+            declared.push(path);
+            bad_enums(&e["inputSchema"], path, &mut bad);
+        }
+    }
+    for path in ["surface.describe", "surface.call", "screen.run", "code.run"] {
+        assert!(
+            declared.contains(&path),
+            "{path} not declared: {declared:?}"
+        );
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}

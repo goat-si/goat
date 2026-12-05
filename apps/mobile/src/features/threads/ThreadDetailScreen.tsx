@@ -131,7 +131,6 @@ import { ComposerFeedback } from "./ComposerFeedback";
 import { ComposerUsageLimits } from "./ComposerUsageLimits";
 import { PendingUserInputCard } from "./PendingUserInputCard";
 import { ProviderSubagentBar } from "./ProviderSubagentBar";
-import { SideChatParentRow } from "./SideChatParentRow";
 import { ThreadCreationFailedSlot } from "./ThreadCreationFailedSlot";
 import { CompactBeforeSendNotice } from "./CompactBeforeSendNotice";
 import {
@@ -163,6 +162,11 @@ import {
   ThreadComposer,
 } from "./ThreadComposer";
 import { ComposerCards, ComposerSlot, useSettledComposerHeight } from "./ComposerSlot";
+import {
+  ComposerConnectionNotice,
+  ComposerStatusInset,
+  ComposerStatusText,
+} from "./ComposerConnectionNotice";
 import { ComposerPopoverHost } from "./ComposerPopoverHost";
 import { ThreadFeed, type ThreadFeedHandle } from "./ThreadFeed";
 import { WorkspaceMutationIdProvider } from "./WorkspaceMutationIdProvider";
@@ -455,10 +459,12 @@ function ThreadDetailBody(
     props.selectedThreadDetailRef,
     props.environmentId,
   );
+  const backgroundWorkParentBusy =
+    props.activeThreadBusy && props.selectedThread.runtime?.status !== "waiting";
   const effectiveBackgroundTasks = collectPendingBackgroundTasks(
     props.selectedThread.pendingBackgroundTasks,
     props.selectedThread.pullRequests,
-    props.activeThreadBusy,
+    backgroundWorkParentBusy,
   );
   // A background Stop matters only while that work is still pending.
   const serverRunStop =
@@ -638,7 +644,10 @@ function ThreadDetailBody(
             environmentId: props.environmentId,
             parentThreadId: props.selectedThread.id,
             tasks: effectiveBackgroundTasks,
-            activeThreadBusy: props.activeThreadBusy,
+            activeThreadBusy: backgroundWorkParentBusy,
+            delegateChildStopToParent:
+              props.serverConfig?.environment.capabilities.threadStop === true &&
+              !isRemoteMachineThread(props.selectedThread),
             interruptThreadTurn,
             isInterrupted: isAtomCommandInterrupted,
             formatFailure: (entry) => {
@@ -830,7 +839,7 @@ function ThreadDetailBody(
       props.creationState?.kind === "failed",
     pendingBackgroundTasks: props.selectedThread.pendingBackgroundTasks,
     pullRequests: props.selectedThread.pullRequests,
-    activeThreadBusy: props.activeThreadBusy,
+    activeThreadBusy: backgroundWorkParentBusy,
     canOperateThread: props.canOperateThread,
     stopping: statusPending,
     availableWidth:
@@ -1552,7 +1561,6 @@ function ThreadDetailBody(
                     if (Platform.OS === "ios") userInputPanelsTop.set(height);
                   }}
                 >
-                  <SideChatParentRow thread={props.selectedThread} />
                   {!props.draftMode &&
                   props.serverConfig?.environment.capabilities.worktreeRestore === true ? (
                     <LiveThreadWorkspaceBanner
@@ -1749,16 +1757,22 @@ function ThreadDetailBody(
                     </View>
                   ) : (
                     <>
-                      {props.cloudState.launchSourceNotice ? (
-                        <Text accessibilityLiveRegion="polite">
-                          {props.cloudState.launchSourceNotice}
-                        </Text>
+                      {props.cloudState.launchSourceNotice || offlineSnapshotAge !== null ? (
+                        <ComposerStatusInset contentMaxWidth={contentMaxWidth}>
+                          {props.cloudState.launchSourceNotice ? (
+                            <ComposerStatusText>
+                              {props.cloudState.launchSourceNotice}
+                            </ComposerStatusText>
+                          ) : null}
+                          {offlineSnapshotAge === null ? null : (
+                            <ComposerConnectionNotice
+                              machineLabel={props.environmentLabel ?? "This machine"}
+                              phase={props.connectionStateLabel}
+                              snapshotAge={offlineSnapshotAge}
+                            />
+                          )}
+                        </ComposerStatusInset>
                       ) : null}
-                      {offlineSnapshotAge === null ? null : (
-                        <Text accessibilityLiveRegion="polite">
-                          {`${props.environmentLabel ?? "This machine"} is offline · ${offlineSnapshotAge}`}
-                        </Text>
-                      )}
                       {props.cloudRun ? (
                         <CloudTaskStatus
                           card={props.cloudRun}
@@ -1766,11 +1780,11 @@ function ThreadDetailBody(
                         />
                       ) : null}
                       {props.cloudState.composerBlockReason ? (
-                        <View>
-                          <Text accessibilityLiveRegion="polite">
+                        <ComposerStatusInset contentMaxWidth={contentMaxWidth}>
+                          <ComposerStatusText>
                             {props.cloudState.composerBlockReason}
-                          </Text>
-                        </View>
+                          </ComposerStatusText>
+                        </ComposerStatusInset>
                       ) : null}
                       <ThreadComposer
                         isDraft={Boolean(props.draftMode)}

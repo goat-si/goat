@@ -8,6 +8,10 @@
 //   (AboutVersionSection.tsx "Automatic updates are not available in this build.").
 // - Open source licenses: v1 opened its own route (/settings/open-source-licenses); GOAT 2 opens the same panel inside
 //   About, with a way back.
+// - Release notes (P1-04.3 item 2, GOAT 1 #3991): v1 showed an offered update's notes in the sidebar update pill's
+//   popover (SidebarUpdateReleaseNotes.tsx @ 916b5ccc1b2). GOAT 2 has no pill, so the same "What's changed" list sits
+//   under the Updates row. v1's GitHub release links are left out: GOAT 2 has no public release page per version yet,
+//   so cut-off changes and releases are counted instead.
 // - Not carried: the mobile app and nightly beta rows (no GOAT 2 mobile release yet), the privacy policy row (no GOAT 2
 //   policy page yet) and Diagnostics (no GOAT 2 diagnostics page yet).
 import { useRef, useState, type KeyboardEvent } from "react";
@@ -18,9 +22,10 @@ import { SettingsPageContainer, SettingsRow, SettingsSection } from "../../compo
 import { ChevronLeftIcon } from "../../components/solar";
 import { WorkspacePageContainer } from "../../components/WorkspacePageContainer";
 import { Button } from "../../components/ui/button";
+import { Separator } from "../../components/ui/separator";
 import { readGoat2BuildStamp, type Goat2BuildStamp } from "../branding";
 import { ProviderUpdatesAction } from "../components/ProviderUpdatesAction.tsx";
-import type { AboutUpdateInstallPolicy, AboutUpdateStatusProps } from "./surfaces.types.ts";
+import type { AboutUpdateInstallPolicy, AboutUpdateReleaseNote, AboutUpdateStatusProps } from "./surfaces.types.ts";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 
 const INSTALL_POLICY_OPTIONS: ReadonlyArray<{
@@ -44,6 +49,77 @@ export function buildDescription(build: Goat2BuildStamp | null, locale?: WebLoca
 }
 
 export type AboutUpdateStatusView = AboutUpdateStatusProps;
+
+// v1 SidebarUpdateReleaseNotes.tsx keyReleaseNoteItems: repeated notes keep stable keys.
+function keyReleaseNoteItems(items: ReadonlyArray<string>) {
+  const occurrences = new Map<string, number>();
+  return items.map((item) => {
+    const occurrence = occurrences.get(item) ?? 0;
+    occurrences.set(item, occurrence + 1);
+    return { item, key: JSON.stringify([item, occurrence]) };
+  });
+}
+
+function UpdateReleaseNotes({
+  releaseNotes,
+  omittedReleaseCount,
+}: {
+  readonly releaseNotes: ReadonlyArray<AboutUpdateReleaseNote>;
+  readonly omittedReleaseCount: number;
+}) {
+  const t = useWebT();
+  return (
+    <div
+      role="region"
+      aria-label={t("settings.about.releaseNotes.label")}
+      className="max-h-80 overflow-y-auto border-t border-border px-4 py-3 sm:px-5"
+    >
+      {releaseNotes.map((releaseNote, index) => {
+        const omittedItemCount = Math.max(0, releaseNote.totalItems - releaseNote.items.length);
+        return (
+          <div key={releaseNote.version}>
+            {index > 0 && <Separator className="my-3" />}
+            <section>
+              <h3 className="text-foreground text-xs leading-4 font-semibold">
+                {index === 0
+                  ? t("settings.about.releaseNotes.whatsChanged")
+                  : t("settings.about.releaseNotes.changesIn", { version: releaseNote.version })}
+              </h3>
+              {releaseNote.intro ? (
+                <p className="mt-2 break-words text-xs leading-5 text-muted-foreground">{releaseNote.intro}</p>
+              ) : null}
+              <ul className="mt-2 space-y-1.5 pl-4 text-xs leading-5 text-muted-foreground">
+                {keyReleaseNoteItems(releaseNote.items).map(({ item, key }) => (
+                  <li className="list-disc break-words" key={key}>
+                    {item}
+                  </li>
+                ))}
+              </ul>
+              {releaseNote.stats || omittedItemCount > 0 ? (
+                <p className="mt-2 text-xs leading-5 text-muted-foreground">
+                  {releaseNote.stats ??
+                    (omittedItemCount === 1
+                      ? t("settings.about.releaseNotes.moreChanges.one")
+                      : t("settings.about.releaseNotes.moreChanges.other", { count: omittedItemCount }))}
+                </p>
+              ) : null}
+            </section>
+          </div>
+        );
+      })}
+      {omittedReleaseCount > 0 ? (
+        <>
+          <Separator className="my-3" />
+          <p className="text-xs leading-5 text-muted-foreground">
+            {omittedReleaseCount === 1
+              ? t("settings.about.releaseNotes.earlierReleases.one")
+              : t("settings.about.releaseNotes.earlierReleases.other", { count: omittedReleaseCount })}
+          </p>
+        </>
+      ) : null}
+    </div>
+  );
+}
 
 export function AboutSettingsScreen({ updateStatus }: { readonly updateStatus?: AboutUpdateStatusView } = {}) {
   const [showLicenses, setShowLicenses] = useState(false);
@@ -116,6 +192,24 @@ export function AboutSettingsScreen({ updateStatus }: { readonly updateStatus?: 
             description={updatesDescription}
             {...(updatesControl !== undefined ? { control: updatesControl } : {})}
           />
+          {updateStatus?.manualDownload ? (
+            <div className="border-t border-border px-4 py-2 text-xs sm:px-5">
+              <a
+                className="text-muted-foreground underline decoration-dotted underline-offset-4 hover:text-foreground"
+                href={updateStatus.manualDownload.url}
+                target="_blank"
+                rel="noreferrer noopener"
+              >
+                {t("settings.about.manualDownload", { version: updateStatus.manualDownload.version })}
+              </a>
+            </div>
+          ) : null}
+          {updateStatus?.releaseNotes && updateStatus.releaseNotes.length > 0 ? (
+            <UpdateReleaseNotes
+              releaseNotes={updateStatus.releaseNotes}
+              omittedReleaseCount={updateStatus.omittedReleaseCount ?? 0}
+            />
+          ) : null}
           <ProviderUpdatesAction variant="settingsRow" />
           {updateStatus?.installPolicy !== undefined ? (
             <SettingsRow
