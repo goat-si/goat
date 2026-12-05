@@ -40,7 +40,7 @@ use goat2_contracts::limits::{
 use goat2_contracts::{BlobRef, ChatAttachment, ChatAttachmentType, ThreadId};
 use serde::{Deserialize, Serialize};
 
-use super::{AssetService, thread_folder, valid_attachment_id};
+use super::{AssetService, GateRefusal, thread_folder, valid_attachment_id};
 
 mod forward;
 pub use forward::{ForwardSource, KeyedUploads};
@@ -722,7 +722,31 @@ impl AttachmentUploads {
         self.create_inner(Some(thread_id), Some(caller), client_request_id, request)
     }
 
+    /// Every write into a thread's folder below runs under the store's write gate
+    /// ([AssetService::gated]), taken first, before the uploads' own locks and the asset index
+    /// lock, so the lock order stays fixed. The draft area is not a thread folder: no gate.
     fn create_inner(
+        &self,
+        thread_id: Option<&ThreadId>,
+        caller: Option<&ThreadId>,
+        client_request_id: &str,
+        request: AttachmentUploadRequest,
+    ) -> Result<AttachmentUploadUrl, CreateError> {
+        if let Some(id) = thread_id.filter(|id| !is_draft(id)) {
+            return self
+                .assets
+                .gated(id, || {
+                    self.create_unlocked(thread_id, caller, client_request_id, request)
+                })
+                .map_err(|refusal| match refusal {
+                    GateRefusal::Missing => CreateError::ThreadNotFound,
+                    GateRefusal::Refused => CreateError::Storage,
+                })?;
+        }
+        self.create_unlocked(thread_id, caller, client_request_id, request)
+    }
+
+    fn create_unlocked(
         &self,
         thread_id: Option<&ThreadId>,
         caller: Option<&ThreadId>,
@@ -848,6 +872,25 @@ impl AttachmentUploads {
         caller: &ThreadId,
         attachment_id: &str,
     ) -> Result<(), DiscardError> {
+        if is_draft(thread_id) {
+            return self.discard_unlocked(thread_id, caller, attachment_id);
+        }
+        self.assets
+            .gated(thread_id, || {
+                self.discard_unlocked(thread_id, caller, attachment_id)
+            })
+            .map_err(|refusal| match refusal {
+                GateRefusal::Missing => DiscardError::NotFound,
+                GateRefusal::Refused => DiscardError::Storage,
+            })?
+    }
+
+    fn discard_unlocked(
+        &self,
+        thread_id: &ThreadId,
+        caller: &ThreadId,
+        attachment_id: &str,
+    ) -> Result<(), DiscardError> {
         let lock = self.thread_lock(thread_id);
         let _guard = lock.lock().expect("upload record");
         let dir = self.thread_dir(thread_id).ok_or(DiscardError::NotFound)?;
@@ -961,22 +1004,46 @@ impl AttachmentUploads {
             .try_acquire_owned()
             .map_err(|_| UploadError::Busy)?;
         let thread_dir = self.thread_dir(&thread_id).ok_or(UploadError::NotFound)?;
-        let dir = Self::uploads_dir(&thread_dir).map_err(|_| UploadError::Storage)?;
-        let path = dir.join(format!(
-            "{attachment_id}.{:016x}{PART_SUFFIX}",
-            rand::random::<u64>()
-        ));
+        // The part file is made under the thread's write gate; its bytes then stream without any
+        // lock, and publishing them into the thread (blobs, index, record) is gated again.
+        let (path, file) = {
+            let this = self.clone();
+            let thread_id = thread_id.clone();
+            let attachment_id = attachment_id.clone();
+            tokio::task::spawn_blocking(move || {
+                let make = || -> std::io::Result<(PathBuf, std::fs::File)> {
+                    let dir = Self::uploads_dir(&thread_dir)?;
+                    let path = dir.join(format!(
+                        "{attachment_id}.{:016x}{PART_SUFFIX}",
+                        rand::random::<u64>()
+                    ));
+                    let file = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&path)?;
+                    Ok((path, file))
+                };
+                if is_draft(&thread_id) {
+                    make().map_err(|_| UploadError::Storage)
+                } else {
+                    this.assets
+                        .gated(&thread_id, make)
+                        .map_err(|refusal| match refusal {
+                            GateRefusal::Missing => UploadError::NotFound,
+                            GateRefusal::Refused => UploadError::Storage,
+                        })?
+                        .map_err(|_| UploadError::Storage)
+                }
+            })
+            .await
+            .map_err(|_| UploadError::Storage)??
+        };
         self.active_parts
             .lock()
             .expect("active parts")
             .insert(path.clone());
         let part = PartFile(path, self.active_parts.clone());
-        let mut file = tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&part.0)
-            .await
-            .map_err(|_| UploadError::Storage)?;
+        let mut file = tokio::fs::File::from_std(file);
         let mut hasher = sha2::Sha256::new();
         let mut received = 0u64;
         let mut stream = body.into_data_stream();
@@ -1065,7 +1132,19 @@ impl AttachmentUploads {
             .clone();
         let published = {
             let _publishing = publishing.lock().expect("publish");
-            self.publish_one(thread_id, attachment_id, upload, part, digest)
+            if is_draft(thread_id) {
+                self.publish_one(thread_id, attachment_id, upload, part, digest)
+            } else {
+                self.assets
+                    .gated(thread_id, || {
+                        self.publish_one(thread_id, attachment_id, upload, part, digest)
+                    })
+                    .map_err(|refusal| match refusal {
+                        GateRefusal::Missing => UploadError::NotFound,
+                        GateRefusal::Refused => UploadError::Storage,
+                    })
+                    .and_then(|published| published)
+            }
         };
         // The map keeps no entry for a thread nothing publishes to (review r2 check P3).
         let mut locks = self.publish_locks.lock().expect("publish locks");
@@ -1222,6 +1301,29 @@ impl AttachmentUploads {
     /// an earlier input (a retry, or a resend after a refusal or a crash) is taken over by this
     /// one. Never reads the log, so it can run under the host's command lock.
     pub fn resolve_for_send(
+        &self,
+        thread_id: Option<&ThreadId>,
+        sent: &[ChatAttachment],
+        mark: bool,
+        key: Option<&str>,
+    ) -> Result<Resolved, ResolveError> {
+        // Only a marking resolve writes (the thread's record, blobs and index).
+        if let (true, Some(id)) = (
+            mark && !sent.is_empty(),
+            thread_id.filter(|id| !is_draft(id)),
+        ) {
+            return self
+                .assets
+                .gated(id, || self.resolve_unlocked(thread_id, sent, mark, key))
+                .map_err(|refusal| match refusal {
+                    GateRefusal::Missing => ResolveError::NotUploaded,
+                    GateRefusal::Refused => ResolveError::Storage,
+                })?;
+        }
+        self.resolve_unlocked(thread_id, sent, mark, key)
+    }
+
+    fn resolve_unlocked(
         &self,
         thread_id: Option<&ThreadId>,
         sent: &[ChatAttachment],
@@ -1435,6 +1537,18 @@ impl AttachmentUploads {
         if ids.is_empty() {
             return;
         }
+        if self
+            .assets
+            .gated(thread_id, || {
+                self.undo_sent_unlocked(thread_id, ids, key, at)
+            })
+            .is_err()
+        {
+            tracing::warn!(thread = %thread_id, "refused send kept its sent marks: write refused");
+        }
+    }
+
+    fn undo_sent_unlocked(&self, thread_id: &ThreadId, ids: &[String], key: &str, at: u64) {
         let lock = self.thread_lock(thread_id);
         let _guard = lock.lock().expect("upload record");
         let Some(dir) = self.thread_dir(thread_id) else {
@@ -1669,7 +1783,20 @@ impl AttachmentUploads {
                 self.undo_binding(thread_id, &thread_dir, &drafts_dir, bound, key, attempt);
             }
         };
-        settle();
+        if written {
+            // Only the draft area is written.
+            settle();
+        } else {
+            // Undoing writes the thread's record, blobs and index: under its write gate. A thread
+            // that is gone has nothing to undo there (the draft area is still freed).
+            match self.assets.gated(thread_id, &settle) {
+                Ok(()) => {}
+                Err(GateRefusal::Missing) => settle(),
+                Err(GateRefusal::Refused) => {
+                    tracing::warn!(thread = %thread_id, "binding not undone: write refused; a later settle retries");
+                }
+            }
+        }
         {
             let mut in_flight = self.in_flight.lock().expect("in flight");
             for id in bound {
@@ -1840,6 +1967,15 @@ impl AttachmentUploads {
     }
 
     fn sweep_thread(&self, thread_id: &ThreadId) -> SweepReport {
+        if is_draft(thread_id) {
+            return self.sweep_thread_unlocked(thread_id);
+        }
+        self.assets
+            .gated(thread_id, || self.sweep_thread_unlocked(thread_id))
+            .unwrap_or_default()
+    }
+
+    fn sweep_thread_unlocked(&self, thread_id: &ThreadId) -> SweepReport {
         let mut report = SweepReport::default();
         let Some(thread_dir) = self.thread_dir(thread_id) else {
             return report;
@@ -2045,7 +2181,39 @@ mod tests {
         let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
         let threads = dir.path().join("threads");
         let thread = ThreadId::from("thread");
-        std::fs::create_dir_all(threads.join(thread.as_str())).unwrap();
+        // A real thread of the store: writes into its folder go through the store's write gate.
+        {
+            use crate::store::ThreadStore;
+            let engine: goat2_contracts::EngineConfig = serde_json::from_value(serde_json::json!({
+                "providerInstanceId": "codex",
+                "modelSelection": {"instanceId": "codex", "model": "test"},
+                "runtimeMode": "full-access",
+                "cwd": "/tmp"
+            }))
+            .unwrap();
+            store
+                .create(
+                    &thread,
+                    goat2_contracts::ThreadCreated {
+                        kind: goat2_contracts::ThreadKind::User,
+                        title: "uploads".into(),
+                        project_id: None,
+                        bot_id: None,
+                        parent: None,
+                        launched_by: None,
+                        side_chat_of: None,
+                        forked_from: None,
+                        engine_ref: None,
+                        workspace: None,
+                        client_request_id: None,
+                        request_hash: None,
+                        engine,
+                        follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                        bot_work_kind: None,
+                    },
+                )
+                .unwrap();
+        }
         let assets = Arc::new(AssetService::new(threads.clone(), Arc::new(store), None));
         let uploads = Arc::new(AttachmentUploads::new(threads, assets, Arc::new(|| 1000)));
         (dir, uploads, thread, ThreadId::from("caller"))

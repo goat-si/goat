@@ -129,6 +129,16 @@ impl ThreadStore for Counting {
     ) -> StoreResult<ThreadCard> {
         self.inner.restore_from_staged_dir(id, staged_dir)
     }
+    fn with_thread_write_gate(
+        &self,
+        id: &ThreadId,
+        write: &mut dyn FnMut(&std::path::Path),
+    ) -> StoreResult<()> {
+        self.inner.with_thread_write_gate(id, write)
+    }
+    fn write_refusal(&self) -> Option<String> {
+        self.inner.write_refusal()
+    }
     fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch> {
         self.inner.thread_epoch(id)
     }

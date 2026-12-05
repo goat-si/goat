@@ -5186,6 +5186,17 @@ impl Store {
         Ok(())
     }
 
+    /// Why no thread write can succeed in this data folder now (V): the store opened read-only, or
+    /// the data folder's volume is unsupported. A caller that stages thread data before handing it
+    /// to the store (a restore) checks this first, so nothing is staged on such a volume.
+    pub fn write_refusal(&self) -> Option<String> {
+        if let Some(problem) = &self.read_only {
+            return Some(format!("{LOG_IDENTITY_UNAVAILABLE}: {}", problem.message));
+        }
+        self.volume_problem(&self.threads_dir())
+            .map(|problem| format!("{LOG_IDENTITY_UNAVAILABLE}: {}", problem.message))
+    }
+
     /// Read a blob by its `BlobRef.path`.
     pub fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> Result<Vec<u8>> {
         let slot = self

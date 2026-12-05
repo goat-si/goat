@@ -194,6 +194,22 @@ type LiveInflightTx = tokio::sync::watch::Sender<LiveInflightOutcome>;
 pub type FolderClaim =
     Arc<dyn Fn(&Path) -> Result<Box<dyn std::any::Any + Send>, String> + Send + Sync>;
 
+/// The thread store's write gate (`Store::with_thread_write_gate`, goat2_win_store_write_gate
+/// decision 2): runs the write while the thread store holds the thread's lock and its hot log
+/// passed the append's identity check, and answers false (without running it) when the store
+/// refused. The host wires it at start; unset (unit tests) writes run ungated.
+pub type ThreadWriteGate = Arc<dyn Fn(&ThreadId, &mut dyn FnMut()) -> bool + Send + Sync>;
+
+/// Make `dir` (one level) when missing; its parent must already exist, so a removed thread folder
+/// is never recreated around it (`create_dir_all` would).
+fn create_dir_in_existing_parent(dir: &Path) -> std::io::Result<()> {
+    match std::fs::create_dir(dir) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && dir.is_dir() => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 /// The checkpoint service: one per host.
 pub struct CheckpointService {
     data_dir: PathBuf,
@@ -239,6 +255,8 @@ pub struct CheckpointService {
     reverts_warned: Mutex<std::collections::HashSet<ThreadId>>,
     /// Taken by a file restore for its whole rewrite (see [FolderClaim]); unset in unit tests.
     folder_claim: std::sync::OnceLock<FolderClaim>,
+    /// Every write into a thread's folder (`checkpoints/`) runs under it (see [ThreadWriteGate]).
+    thread_gate: std::sync::OnceLock<ThreadWriteGate>,
     /// Test-only barrier invoked inside `restore_ref` after `RestoringGuard` + `check_idle` and
     /// before `restore_worktree_to_commit`, to prove run starts block until restore completes.
     #[cfg(any(test, feature = "test-support"))]
@@ -392,6 +410,7 @@ impl CheckpointService {
             next_start: std::sync::atomic::AtomicU64::new(1),
             reverts_warned: Mutex::new(std::collections::HashSet::new()),
             folder_claim: std::sync::OnceLock::new(),
+            thread_gate: std::sync::OnceLock::new(),
             #[cfg(any(test, feature = "test-support"))]
             test_restore_pause: Mutex::new(None),
             #[cfg(test)]
@@ -404,6 +423,30 @@ impl CheckpointService {
     /// Sets the claim file restores take (once, at host start).
     pub fn set_folder_claim(&self, claim: FolderClaim) {
         let _ = self.folder_claim.set(claim);
+    }
+
+    /// Sets the thread store's write gate (once, at host start).
+    pub fn set_thread_write_gate(&self, gate: ThreadWriteGate) {
+        let _ = self.thread_gate.set(gate);
+    }
+
+    /// Run `write` under the thread store's write gate; false when it refused (nothing ran).
+    /// Lock rule: `write` must not call the thread store for this thread.
+    fn gated(&self, thread: &ThreadId, write: impl FnOnce()) -> bool {
+        let mut write = Some(write);
+        match self.thread_gate.get() {
+            Some(gate) => gate(thread, &mut || {
+                if let Some(write) = write.take() {
+                    write();
+                }
+            }),
+            None => {
+                if let Some(write) = write.take() {
+                    write();
+                }
+                true
+            }
+        }
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -603,7 +646,8 @@ impl CheckpointService {
         let path = self.reverts_path(thread);
         let write = || -> std::io::Result<()> {
             let dir = path.parent().expect("markers have a parent");
-            std::fs::create_dir_all(dir)?;
+            // Only `checkpoints/` itself: a thread folder removed meanwhile is never made again.
+            create_dir_in_existing_parent(dir)?;
             let tmp = dir.join(format!(".reverts-{}.json", uuid::Uuid::new_v4()));
             std::fs::write(
                 &tmp,
@@ -613,7 +657,10 @@ impl CheckpointService {
                 let _ = std::fs::remove_file(&tmp);
             })
         };
-        if let Err(e) = write() {
+        let mut result = Ok(());
+        if !self.gated(thread, || result = write()) {
+            tracing::warn!(thread = %thread.as_str(), "checkpoint revert markers not written: the thread store refused the write");
+        } else if let Err(e) = result {
             tracing::warn!(thread = %thread.as_str(), error = %e, "checkpoint revert markers write failed");
         }
     }
@@ -644,7 +691,8 @@ impl CheckpointService {
         let path = self.index_path(thread);
         let write = || -> std::io::Result<()> {
             let dir = path.parent().expect("index has a parent");
-            std::fs::create_dir_all(dir)?;
+            // Only `checkpoints/` itself: a thread folder removed meanwhile is never made again.
+            create_dir_in_existing_parent(dir)?;
             let tmp = dir.join(format!(".index-{}.json", uuid::Uuid::new_v4()));
             std::fs::write(
                 &tmp,
@@ -654,7 +702,10 @@ impl CheckpointService {
                 let _ = std::fs::remove_file(&tmp);
             })
         };
-        if let Err(e) = write() {
+        let mut written = Ok(());
+        if !self.gated(thread, || written = write()) {
+            tracing::warn!(thread = %thread.as_str(), "checkpoint index not written: the thread store refused the write");
+        } else if let Err(e) = written {
             tracing::warn!(thread = %thread.as_str(), error = %e, "checkpoint index write failed");
         }
         result

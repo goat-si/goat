@@ -496,7 +496,15 @@ pub struct TerminalService {
     launcher: Option<PathBuf>,
     /// Taken around every terminal open (see [OpenGuard]); unset in unit tests.
     open_guard: std::sync::OnceLock<OpenGuard>,
+    /// The thread store's write gate for the TUI marker in a thread's folder (see
+    /// [ThreadWriteGate]); unset in unit tests.
+    thread_gate: std::sync::OnceLock<ThreadWriteGate>,
 }
+
+/// The thread store's write gate (`Store::with_thread_write_gate`, goat2_win_store_write_gate
+/// decision 2): runs the write while the store holds the thread's lock and its hot log passed the
+/// append's identity check, and answers false (without running it) when the store refused.
+pub type ThreadWriteGate = Arc<dyn Fn(&str, &mut dyn FnMut()) -> bool + Send + Sync>;
 
 /// Held while a terminal is being opened in a folder (GOAT 1 #3690; v1 `Manager.ts`
 /// `openWithWorkspaceLease`): the host wires the worktree lease's shared hold, so no terminal starts
@@ -545,12 +553,37 @@ impl TerminalService {
             finished: Arc::new(tokio::sync::watch::channel(0).0),
             launcher: None,
             open_guard: std::sync::OnceLock::new(),
+            thread_gate: std::sync::OnceLock::new(),
         }
     }
 
     /// Sets the hold every terminal open takes (once, at host start).
     pub fn set_open_guard(&self, guard: OpenGuard) {
         let _ = self.open_guard.set(guard);
+    }
+
+    /// Sets the thread store's write gate (once, at host start).
+    pub fn set_thread_write_gate(&self, gate: ThreadWriteGate) {
+        let _ = self.thread_gate.set(gate);
+    }
+
+    /// Create the TUI fence marker (a new, empty file) in the thread's folder under the thread
+    /// store's write gate (#48). `create_new` never makes a missing folder, and a refusal creates
+    /// nothing. The TUI launch that uses it is unix-only today (`open_tui`).
+    #[cfg_attr(not(unix), allow(dead_code))]
+    fn create_tui_marker(&self, thread_id: &str) -> std::io::Result<()> {
+        let marker = self.tui_marker(thread_id);
+        let mut made = Err(std::io::Error::other(
+            "refused by the thread store's write gate",
+        ));
+        let mut create = || made = std::fs::File::create_new(&marker).map(drop);
+        match self.thread_gate.get() {
+            Some(gate) => {
+                gate(thread_id, &mut create);
+            }
+            None => create(),
+        }
+        made
     }
 
     pub fn data_dir(&self) -> &std::path::Path {
@@ -830,8 +863,7 @@ impl TerminalService {
             };
             // Always establish the fence before asking hc to spawn. If delivery is uncertain,
             // the next admission confirms the terminal state with hc before releasing the fence.
-            tokio::fs::File::create_new(self.tui_marker(thread_id))
-                .await
+            self.create_tui_marker(thread_id)
                 .map_err(|_| TerminalError::Tui("reserve"))?;
             let (info, ()) =
                 tokio::try_join!(self.open_with(thread_id, cwd, size, options), async {
@@ -2269,4 +2301,43 @@ async fn start_core(program: &std::path::Path) -> Result<(), HcError> {
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod thread_write_gate_tests {
+    use super::*;
+
+    /// #48: the TUI marker is created only through the thread store's write gate.
+    #[test]
+    fn the_tui_marker_is_created_only_through_the_thread_write_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("threads").join("t");
+        std::fs::create_dir_all(&folder).unwrap();
+        let terminals = TerminalService::new(TerminalConfig {
+            data_dir: dir.path().to_path_buf(),
+            socket: dir.path().join("hc.sock"),
+            hc_program: None,
+            history_lines: 10,
+            history_bytes: 1024,
+        });
+        let allow = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let gate_allow = allow.clone();
+        terminals.set_thread_write_gate(Arc::new(move |_thread: &str, write: &mut dyn FnMut()| {
+            if gate_allow.load(std::sync::atomic::Ordering::SeqCst) {
+                write();
+                true
+            } else {
+                false
+            }
+        }));
+        assert!(terminals.create_tui_marker("t").is_err());
+        assert!(!folder.join(".terminal-tui").exists());
+        allow.store(true, std::sync::atomic::Ordering::SeqCst);
+        terminals.create_tui_marker("t").unwrap();
+        assert!(folder.join(".terminal-tui").is_file());
+        // A removed thread folder is never made again.
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(terminals.create_tui_marker("t").is_err());
+        assert!(!folder.exists());
+    }
 }

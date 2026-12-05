@@ -1360,6 +1360,7 @@ dependencies = [
  "goat2-host-kit",
  "goat2-host-store",
  "goat2-host-testkit",
+ "goat2-thread-store",
  "ignore",
  "libc",
  "notify",
@@ -2260,6 +2261,7 @@ version = "0.0.0"
 dependencies = [
  "goat2-contracts",
  "goat2-secret-redaction",
+ "goat2-thread-store",
  "libc",
  "rusqlite",
  "serde",

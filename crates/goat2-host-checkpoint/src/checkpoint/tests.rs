@@ -3214,3 +3214,47 @@ async fn reverted_turns_are_marked_by_the_host_and_follow_undo() {
         "an unreadable file is no marks, never a failure"
     );
 }
+
+/// #47 (goat2_win_store_write_gate, decision 2): the index and the revert markers are written only
+/// through the thread store's write gate, and a thread folder removed meanwhile is never made
+/// again (`create_dir_all` on `checkpoints/` used to recreate it).
+#[test]
+fn checkpoint_files_go_through_the_thread_write_gate_and_never_recreate_a_removed_folder() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU8, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let svc = CheckpointService::new(dir.path());
+    let thread = ThreadId::from("t");
+    let folder = dir.path().join("threads").join("t");
+    std::fs::create_dir_all(&folder).unwrap();
+    // 0 refuse, 1 allow, 2 remove the thread folder, then run the write.
+    let mode = Arc::new(AtomicU8::new(0));
+    let gate_mode = mode.clone();
+    let gate_folder = folder.clone();
+    svc.set_thread_write_gate(Arc::new(
+        move |_thread: &ThreadId, write: &mut dyn FnMut()| match gate_mode.load(Ordering::SeqCst) {
+            0 => false,
+            1 => {
+                write();
+                true
+            }
+            _ => {
+                std::fs::remove_dir_all(&gate_folder).unwrap();
+                write();
+                true
+            }
+        },
+    ));
+    svc.update_index(&thread, |index| index.turns.clear());
+    svc.update_reverts(&thread, |_| true);
+    assert!(
+        !folder.join("checkpoints").exists(),
+        "written although refused"
+    );
+    mode.store(1, Ordering::SeqCst);
+    svc.update_index(&thread, |index| index.turns.clear());
+    assert!(folder.join("checkpoints").join("index.json").is_file());
+    mode.store(2, Ordering::SeqCst);
+    svc.update_index(&thread, |index| index.turns.clear());
+    assert!(!folder.exists(), "the removed thread folder was made again");
+}

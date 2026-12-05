@@ -1158,6 +1158,18 @@ impl Host {
                 .map(|hold| Box::new(hold) as Box<dyn std::any::Any + Send>)
                 .map_err(|reason| format!("A terminal cannot open in this folder now: {reason}."))
         }));
+        // goat2_win_store_write_gate decision 2: the TUI marker in a thread folder is written
+        // under the thread store's write gate.
+        {
+            let store = store.clone();
+            terminals.set_thread_write_gate(Arc::new(
+                move |thread: &str, write: &mut dyn FnMut()| {
+                    store
+                        .with_thread_write_gate(&ThreadId::from(thread), &mut |_| write())
+                        .is_ok()
+                },
+            ));
+        }
         let devices =
             crate::device::DeviceService::new(opts.data_dir.clone(), opts.ui_token.clone());
         let mut terminal_token_secret = [0u8; 32];
@@ -1179,6 +1191,18 @@ impl Host {
                 .map(|hold| Box::new(hold) as Box<dyn std::any::Any + Send>)
                 .map_err(str::to_owned)
         }));
+        // goat2_win_store_write_gate decision 2: checkpoints/ in a thread folder is written under
+        // the thread store's write gate.
+        {
+            let store = store.clone();
+            checkpoints.set_thread_write_gate(Arc::new(
+                move |thread: &ThreadId, write: &mut dyn FnMut()| {
+                    store
+                        .with_thread_write_gate(thread, &mut |_| write())
+                        .is_ok()
+                },
+            ));
+        }
         let forge = crate::forge::host::ForgeHost::open_with_text_generator(
             opts.data_dir.clone(),
             opts.forge.clone(),
