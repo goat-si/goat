@@ -2659,6 +2659,8 @@ async fn host_status(
                         remote_thread_context: host.serves_remote_thread_context(),
                         // lane goat2_p7_host_events S2: stall notices and work_stall_wait.
                         bot_stall_alerts: host.serves_bot_stall_alerts(),
+                        // lane goat2_p7_host_events S5: bot work rows.
+                        bot_work_ledger: host.serves_bot_work_ledger(),
                         // Add a machine over SSH (lane goat2_ssh_fleet_connect): ssh_hosts_list / ssh_connect / ssh_forget.
                         ssh_connect: host.serves_ssh_connect(),
                         // N10 Dev-to-Nightly/Release import offer (owner sessions: local UI + owner-paired Pen).
@@ -3131,6 +3133,17 @@ async fn cards(
                         HostFrame::BotChanged {
                             sub_id: sub_id.clone(),
                             bot: Box::new((*bot).clone()),
+                        },
+                    );
+                }
+                Some(Ok(CardUpdate::BotWorkChanged { bot_id, rows })) => {
+                    client.flush_held(&tx, &sub_id);
+                    send(
+                        &tx,
+                        HostFrame::BotWorkChanged {
+                            sub_id: sub_id.clone(),
+                            bot_id: bot_id.clone(),
+                            rows: (*rows).clone(),
                         },
                     );
                 }

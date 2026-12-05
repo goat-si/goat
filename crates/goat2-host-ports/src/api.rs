@@ -402,6 +402,10 @@ pub trait WsHost: Send + Sync + 'static {
     fn serves_bot_stall_alerts(&self) -> bool {
         false
     }
+    /// The bot work ledger runs and its rows are served (S5): sent as `host_status.botWorkLedger`.
+    fn serves_bot_work_ledger(&self) -> bool {
+        false
+    }
     /// This host answers `ssh_hosts_list`, `ssh_connect` and `ssh_forget` (Add a machine over SSH): sent as
     /// `host_status.sshConnect`.
     fn serves_ssh_connect(&self) -> bool {

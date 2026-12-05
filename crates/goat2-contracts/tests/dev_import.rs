@@ -96,6 +96,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         slack_channel: false,
         remote_thread_context: false,
         bot_stall_alerts: false,
+        bot_work_ledger: false,
         ssh_connect: false,
         dev_import: Some(DevImportStatus {
             available: true,

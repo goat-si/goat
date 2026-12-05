@@ -1236,6 +1236,13 @@ export const client_frame__list_bot_notes = {
   "type": "list_bot_notes"
 } satisfies ClientFrame;
 
+export const client_frame__list_bot_work = {
+  "botId": "b",
+  "clientRequestId": "c",
+  "reqId": "r",
+  "type": "list_bot_work"
+} satisfies ClientFrame;
+
 export const client_frame__list_computer_use_apps = {
   "clientRequestId": "c",
   "reqId": "r",
@@ -3890,6 +3897,28 @@ export const host_frame__bot_removed = {
   "botId": "example",
   "subId": "example",
   "type": "bot_removed"
+} satisfies HostFrame;
+
+export const host_frame__bot_work_changed = {
+  "botId": "example",
+  "rows": [
+    {
+      "machine": "mac-studio",
+      "since": "2027-01-15T08:20:00.000Z",
+      "state": "no_progress",
+      "threadId": "thr-worker",
+      "title": "Build Release",
+      "workKey": "build release"
+    },
+    {
+      "since": "2027-01-15T08:00:00.000Z",
+      "state": "queued",
+      "title": "Docs",
+      "workKey": "docs"
+    }
+  ],
+  "subId": "example",
+  "type": "bot_work_changed"
 } satisfies HostFrame;
 
 export const host_frame__c537_report = {

@@ -2442,6 +2442,7 @@ async fn handle_merge_back_inner(
             | Command::StopAgents { .. }
             | Command::BrowseDirectory { .. }
             | Command::ListBotNotes { .. }
+            | Command::ListBotWork { .. }
             | Command::SearchAcpRegistry { .. }
             | Command::ComputerUsePermissions { .. }
             // ssh_hosts_list reads ~/.ssh again on every call (lane goat2_ssh_fleet_connect review R1 P2).
@@ -3677,6 +3678,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SetProviderInstance { .. }
         | Command::UpdateBot { .. }
         | Command::WorkStallWait { .. }
+        | Command::ListBotWork { .. }
         | Command::WriteBotNotes { .. } => 6,
         Command::AcceptAcpRegistryUrlAuth { .. }
         | Command::PrepareAcpRegistryAgent { .. }
@@ -6272,6 +6274,19 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         Command::ListBotNotes { bot_id, .. } => crate::bot::commands::list_bot_notes(host, &bot_id)
             .await
             .map_err(Refused::from),
+        Command::ListBotWork { bot_id, .. } => {
+            if host.bot(&bot_id).is_none() {
+                return Err(Refused::from(command_error(
+                    Reason::BotNotFound,
+                    "bot not found",
+                )));
+            }
+            Ok(CommandValue {
+                bot_id: Some(bot_id.clone()),
+                bot_work: Some(crate::bot::watchdog::work_rows(host, &bot_id)),
+                ..Default::default()
+            })
+        }
         Command::WorkStallWait {
             thread_id,
             run_id,
@@ -8808,6 +8823,9 @@ impl WsHost for Host {
         true
     }
     fn serves_bot_stall_alerts(&self) -> bool {
+        crate::bot::watchdog::enabled()
+    }
+    fn serves_bot_work_ledger(&self) -> bool {
         crate::bot::watchdog::enabled()
     }
     fn serves_ssh_connect(&self) -> bool {
