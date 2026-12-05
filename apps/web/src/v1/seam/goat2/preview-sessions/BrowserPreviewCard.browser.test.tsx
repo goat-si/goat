@@ -264,6 +264,33 @@ it("masks an expanded hosted card for human input even before a host takeover ar
   reportController(runtimeTabId, "none");
 });
 
+it("keeps the second window's expanded hosted tab masked when desktop broadcasts human input", async () => {
+  const { id, frame, runtimeTabId, fake, threadKey } = await mount({ width: 1600, height: 900 }, 120);
+  await expect.poll(middleOfPicture).toBe(frame);
+  const iframe = document.createElement("iframe");
+  document.body.append(iframe);
+  const child = iframe.contentWindow!;
+  (child as unknown as { goat2Desktop: unknown }).goat2Desktop = { platform: "darwin", preview: fakePreview };
+  const helper = await child.eval("import('/src/v1/seam/goat2/preview-sessions/BrowserPreviewSecondWindow.test-helper.tsx')") as typeof import("./BrowserPreviewSecondWindow.test-helper.tsx");
+  const other = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+  const unwatch = other.watchThread(id);
+  const second = helper.mountSecondHostedWindow(id, other);
+  cleanups.push(() => { unwatch(); second.close(); other.close(); iframe.remove(); });
+  await expect.poll(() => agentTabListeners.size).toBeGreaterThan(1);
+  for (const listener of agentTabListeners) listener({ action: "open", threadKey, tabId: "agent-tab", url: "https://agent.test/" });
+  const secondCard = () => iframe.contentDocument?.querySelector<HTMLElement>('article[aria-label^="second.test"]') ?? null;
+  await expect.poll(() => iframe.contentDocument?.querySelector(`webview[data-preview-tab="${CSS.escape(runtimeTabId)}"]`) ?? null).not.toBeNull();
+  await expect.poll(() => maskOf(secondCard())).toBeNull();
+  const expand = () => iframe.contentDocument?.querySelector<HTMLElement>('[aria-label="Expand"]') ?? null;
+  await expect.poll(expand).not.toBeNull();
+  expand()!.click();
+  await expect.poll(() => secondCard()?.getAttribute("data-expanded")).toBe("true");
+  reportController(runtimeTabId, "human");
+  await expect.poll(() => maskOf(article())).toBe("person");
+  await expect.poll(() => maskOf(secondCard())).toBe("person");
+  reportController(runtimeTabId, "none");
+});
+
 it("keeps an expanded card masked for another window's person hold and unknown ownership", async () => {
   const { id, frame, runtimeTabId, fake } = await mount({ width: 1600, height: 900 }, 120);
   await expect.poll(middleOfPicture).toBe(frame);
@@ -295,7 +322,8 @@ it("masks local human input immediately and waits for a newer host claim", async
   fake.emitBrowserTabOwner(id, runtimeTabId, "person");
   await expect.poll(() => maskOf(article())).toBe("person");
   await userEvent.click(article()!.querySelector<HTMLElement>('[aria-label="Expand"]')!);
-  await expect.poll(middleOfPicture).toBe(frame);
+  await expect.poll(() => maskOf(article())).toBe("person");
+  expect(middleOfPicture()).not.toBe(frame);
   reportController(runtimeTabId, "none");
   await expect.poll(() => maskOf(article())).toBe("person");
   await userEvent.click(article()!.querySelector<HTMLElement>('[aria-label="Collapse"]')!);
