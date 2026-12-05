@@ -40,14 +40,26 @@ fn read_range(file: &File, start: u64, end: u64) -> io::Result<Vec<u8>> {
     Ok(buf)
 }
 
-/// Create a new log with its header and first line. Fails if the file exists.
-pub fn create(path: &Path, epoch: &Epoch, first: &[u8], fsync: bool) -> io::Result<(u64, u64)> {
+/// Create the log file, empty (fails if it exists), so its identity can be checked before
+/// anything is written to it (the store's only way to make a new goat.jsonl; see
+/// `Store::create_reserved`).
+pub fn create_empty(path: &Path) -> io::Result<File> {
+    OpenOptions::new().write(true).create_new(true).open(path)
+}
+
+/// Write the header and the first line into a log just made by [create_empty]. Returns (header
+/// end, length).
+pub fn write_initial(
+    mut file: &File,
+    epoch: &Epoch,
+    first: &[u8],
+    fsync: bool,
+) -> io::Result<(u64, u64)> {
     let mut header =
         serde_json::to_vec(&LogHeader::new(epoch.clone())).map_err(io::Error::other)?;
     header.push(b'\n');
     let header_end = header.len() as u64;
     header.extend_from_slice(first);
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
     file.write_all(&header)?;
     if fsync {
         file.sync_all()?;

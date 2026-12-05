@@ -192,3 +192,67 @@ fn a_first_writer_without_an_identity_refuses_until_one_is_read() {
     assert!(goat2_thread_store::testing::log_identity(&store, &t).is_some());
     store.recovery_boundary(&t).unwrap();
 }
+
+/// Final delta check P1: creating a thread runs the same volume + handle-identity check before the
+/// log is written; a refusal leaves no thread, no log, no folder, no index row and no announcement,
+/// and the same id can be created once the check passes.
+fn assert_create_refused(faults: goat2_thread_store::Faults, expect: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let t = tid("t");
+    {
+        let store = open_capped(dir.path(), 4);
+        goat2_thread_store::testing::set_faults(&store, faults);
+        let (_, cards) = store.subscribe_cards(None);
+        let err = store
+            .create_thread(Some(t.clone()), created("t", "/w"))
+            .unwrap_err();
+        let StoreError::CorruptLog { detail, .. } = &err else {
+            panic!("{err:?}");
+        };
+        for needle in [expect, "NTFS or ReFS", "GOAT2_DATA_DIR", "--data-dir"] {
+            assert!(detail.contains(needle), "{needle}: {detail}");
+        }
+        assert!(store.card(&t).unwrap().is_none());
+        assert!(
+            !dir.path().join("threads").join("t").exists(),
+            "no folder or log"
+        );
+        assert!(cards.try_recv().is_err(), "nothing announced");
+    }
+    let (store, report) = open(dir.path());
+    assert_eq!(report.threads, 0, "no index row");
+    assert!(
+        report.abandoned_creates.is_empty(),
+        "creation intent removed: {:?}",
+        report.abandoned_creates
+    );
+    assert!(report.repaired.is_empty(), "{:?}", report.repaired);
+    assert!(store.card(&t).unwrap().is_none());
+    store
+        .create_thread(Some(t.clone()), created("t", "/w"))
+        .unwrap();
+    assert!(goat2_thread_store::testing::log_identity(&store, &t).is_some());
+    store.append(&t, vec![input("i1", "one")]).unwrap();
+}
+
+#[test]
+fn create_thread_refuses_when_the_new_log_has_no_identity() {
+    assert_create_refused(
+        goat2_thread_store::Faults {
+            fail_file_id: true,
+            ..Default::default()
+        },
+        "identity lookup failed",
+    );
+}
+
+#[test]
+fn create_thread_refuses_on_an_unsupported_volume() {
+    assert_create_refused(
+        goat2_thread_store::Faults {
+            fake_unsupported_volume: true,
+            ..Default::default()
+        },
+        "an exFAT volume",
+    );
+}

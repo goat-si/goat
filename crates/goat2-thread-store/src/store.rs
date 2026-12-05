@@ -100,6 +100,9 @@ pub struct Faults {
     /// Reading the identity of an open `goat.jsonl` handle fails (as on a volume without stable
     /// file ids, or a failed lookup).
     pub fail_file_id: bool,
+    /// The data folder's volume is classified as unsupported ("an exFAT volume"), as on a Windows
+    /// FAT/exFAT drive or network share: no identity is trusted.
+    pub fake_unsupported_volume: bool,
 }
 
 fn injected(what: &str) -> std::io::Error {
@@ -730,16 +733,6 @@ pub fn data_dir_volume_problem(dir: &Path) -> Option<VolumeProblem> {
     }
 }
 
-/// Why an identity could not be read under `dir`: the volume problem, or a failed lookup.
-fn identity_hint(dir: &Path) -> String {
-    match data_dir_volume_problem(dir) {
-        Some(problem) => problem.message,
-        None => "the identity lookup failed; the next write tries again (on Windows the GOAT 2 \
-                 data folder must be on a local NTFS or ReFS drive)"
-            .into(),
-    }
-}
-
 /// (is a network drive, file system name) of the volume holding `path`; None where unreadable.
 #[cfg(windows)]
 fn windows_volume_of_path(path: &Path) -> (Option<bool>, Option<String>) {
@@ -877,7 +870,7 @@ const REPLACED_OUTSIDE: &str = "goat.jsonl is shorter than the store wrote or is
      wrote: replaced or truncated outside the store";
 
 /// Start of the refusal for an append handle whose identity could not be read (the full detail
-/// adds [identity_hint]): the store cannot prove it is the file it wrote, so nothing is appended.
+/// adds [Store::identity_hint]): the store cannot prove it is the file it wrote, so nothing is appended.
 /// Not a quarantine: the next append tries again.
 const LOG_IDENTITY_UNAVAILABLE: &str = "the identity of goat.jsonl could not be read, so the \
      store cannot prove it is the file it wrote; nothing was appended";
@@ -1483,10 +1476,36 @@ impl Store {
 
     /// Identity of an open log handle at `path` (honours the injected lookup fault).
     fn file_identity(&self, file: &File, meta: &std::fs::Metadata, path: &Path) -> Option<FileId> {
-        if self.faults().fail_file_id {
+        let faults = self.faults();
+        if faults.fail_file_id || faults.fake_unsupported_volume {
             return None;
         }
         file_id(file, meta, path)
+    }
+
+    /// The volume problem of `dir` (honours the injected unsupported volume).
+    fn volume_problem(&self, dir: &Path) -> Option<VolumeProblem> {
+        if self.faults().fake_unsupported_volume {
+            let kind = "an exFAT volume".to_string();
+            return Some(VolumeProblem {
+                message: volume_problem_message(&kind),
+                kind,
+            });
+        }
+        data_dir_volume_problem(dir)
+    }
+
+    /// Why an identity could not be read under `dir`: the volume problem, or a failed lookup.
+    fn identity_hint(&self, dir: &Path) -> String {
+        match self.volume_problem(dir) {
+            Some(problem) => problem.message,
+            None => {
+                "the identity lookup failed; the next write tries again (on Windows the GOAT 2 \
+                     data folder must be on a local NTFS or ReFS drive, set by GOAT2_DATA_DIR or \
+                     goat2-host --data-dir)"
+                    .into()
+            }
+        }
     }
 
     /// Open a log for reading (honours injected read faults).
@@ -2575,6 +2594,14 @@ impl Store {
                 "invalid or unknown value in {field}"
             )));
         }
+        // 0. the volume: on one whose file ids the store cannot trust (Windows: not a local NTFS
+        // or ReFS drive) nothing is created, not even the creation intent.
+        if let Some(problem) = self.volume_problem(&self.threads_dir()) {
+            return Err(StoreError::CorruptLog {
+                thread: id.to_string(),
+                detail: format!("{LOG_IDENTITY_UNAVAILABLE}: {}", problem.message),
+            });
+        }
         // 1. creation intent
         lock(&self.shared).index.mark(id.as_str(), true, true)?;
         if stop_after == 1 {
@@ -2602,7 +2629,29 @@ impl Store {
             fs::write(dir.join(LOG_FILE), header)?;
             return Err(StoreError::InvalidEvent("test stop inside step 3".into()));
         }
-        let (header_end, len) = log::create(&dir.join(LOG_FILE), &epoch, &bytes, self.opts.fsync)?;
+        // The new log's identity is read from its handle before anything is written; without one
+        // the thread is not created: the empty log, the folder and the creation intent go again.
+        let path = dir.join(LOG_FILE);
+        let file = log::create_empty(&path)?;
+        let identity = file
+            .metadata()
+            .ok()
+            .and_then(|meta| self.file_identity(&file, &meta, &path));
+        let Some(identity) = identity else {
+            drop(file);
+            let detail = format!("{LOG_IDENTITY_UNAVAILABLE}: {}", self.identity_hint(&dir));
+            let _ = fs::remove_file(&path);
+            let _ = fs::remove_dir(&dir);
+            // A row left behind (failed delete) is a creation intent without a folder, which the
+            // next start abandons (StartupReport.abandoned_creates).
+            let _ = lock(&self.shared).index.delete(id.as_str());
+            return Err(StoreError::CorruptLog {
+                thread: id.to_string(),
+                detail,
+            });
+        };
+        let (header_end, len) = log::write_initial(&file, &epoch, &bytes, self.opts.fsync)?;
+        drop(file);
         if self.opts.fsync {
             sync_dir(&dir)?;
             sync_dir(&self.threads_dir())?;
@@ -2616,6 +2665,8 @@ impl Store {
         slot.header_end = header_end;
         slot.len = len;
         slot.synced_len = len;
+        // The identity of the file this store created: the first append handle must match it.
+        slot.log_file_id = Some(identity);
         // Nothing is visible until the cache is written; a failure here leaves the committed log for
         // the next start to finish (creating row). The thread is installed with its lock held, so an
         // append or delete on it waits until the card is announced, and the cardSeq is assigned in
@@ -3132,7 +3183,7 @@ impl Store {
             _ => {
                 return Err(corrupt(&format!(
                     "recovery log identity unavailable: {}",
-                    identity_hint(&slot.dir)
+                    self.identity_hint(&slot.dir)
                 )));
             }
         }
@@ -3876,7 +3927,10 @@ impl Store {
         let Some(id) = self.file_identity(&file, &meta, &path) else {
             return Err(StoreError::CorruptLog {
                 thread: slot.id.to_string(),
-                detail: format!("{LOG_IDENTITY_UNAVAILABLE}: {}", identity_hint(&slot.dir)),
+                detail: format!(
+                    "{LOG_IDENTITY_UNAVAILABLE}: {}",
+                    self.identity_hint(&slot.dir)
+                ),
             });
         };
         let same_file = slot.log_file_id.is_none_or(|before| before == id);
