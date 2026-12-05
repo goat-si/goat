@@ -567,3 +567,30 @@ test("GitHub preserves a provider-reported retry deadline for PR and status read
     });
   } finally { await statusHarness.runtime.dispose(); }
 });
+
+test("GitHub capabilities carry admitted account and fresh auto-merge metadata", async () => {
+  const h = harness((request) => {
+    if (request.url === "https://api.github.com/user") return { body: { id: 42, login: "fixture-viewer" } };
+    return response(request, "Pull request 7", { autoMergeRequest: { mergeMethod: "SQUASH" } });
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const result = await adapter.writePullRequest!("pr.capabilities", key, {}, credential("synthetic-write"), signal()) as Record<string, unknown>;
+    assert.equal(result.accountId, "42");
+    assert.equal(result.autoMergeEnabled, true);
+    assert.equal(result.autoMergeMethod, "squash");
+    assert.equal(result.workflowApprovalsRequired, 0);
+    assert.ok(h.requests.every((request) => request.authorization === "Bearer synthetic-write"));
+  } finally { await h.runtime.dispose(); }
+});
+
+for (const [field, expected] of [["accountId", "42"], ["autoMergeEnabled", true], ["autoMergeMethod", "squash"], ["workflowApprovalsRequired", 0]] as const) {
+  test(`GitHub capability field ${field}`, async () => {
+    const h = harness((request) => request.url === "https://api.github.com/user" ? { body: { id: 42, login: "fixture-viewer" } } : response(request, "Pull request 7", { autoMergeRequest: { mergeMethod: "SQUASH" } }));
+    try {
+      const adapter = await makeGitHubAdapter(h.runtime);
+      const result = await adapter.writePullRequest!("pr.capabilities", key, {}, credential("synthetic-write"), signal()) as Record<string, unknown>;
+      assert.equal(result[field], expected);
+    } finally { await h.runtime.dispose(); }
+  });
+}

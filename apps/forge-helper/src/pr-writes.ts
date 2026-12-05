@@ -55,7 +55,7 @@ export function isWriteResult(method: WriteMethod, result: unknown): boolean {
   if (!isObject(result)) return false;
   if (method === "pr.routing_identity") return hasOnlyKeys(result, ["accountId", "viewer"]) && nonempty(result.accountId) && nonempty(result.viewer);
   if (method === "pr.merge_hold") return hasOnlyKeys(result, ["reason"]) && (result.reason === null || oneOf(result.reason, ["draft", "label", "description"]));
-  if (method === "pr.capabilities") return hasOnlyKeys(result, ["capabilities", "viewerPermissions"]) && capabilities(result.capabilities) && permissions(result.viewerPermissions);
+  if (method === "pr.capabilities") return hasOnlyKeys(result, ["capabilities", "viewerPermissions", "accountId", "autoMergeEnabled", "autoMergeMethod", "workflowApprovalsRequired"]) && capabilities(result.capabilities) && permissions(result.viewerPermissions) && optional(result, "accountId", (v) => nonempty(v, 512)) && optional(result, "autoMergeEnabled", bool) && optional(result, "autoMergeMethod", (v) => oneOf(v, ["merge", "squash", "rebase", "fast-forward"])) && optional(result, "workflowApprovalsRequired", (v) => Number.isInteger(v) && typeof v === "number" && v >= 0 && v <= 4294967295);
   if (method === "pr.reviewer_candidates" || method === "pr.label_candidates") return hasOnlyKeys(result, ["candidates", "truncated"]) && Array.isArray(result.candidates) && result.candidates.every(method === "pr.reviewer_candidates" ? reviewer : label) && typeof result.truncated === "boolean";
   if (method === "pr.run_action") return hasOnlyKeys(result, ["summary"]) && (!Object.hasOwn(result, "summary") || isSummary(result.summary));
   return hasOnlyKeys(result, []);

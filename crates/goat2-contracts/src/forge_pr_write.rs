@@ -248,6 +248,38 @@ pub struct PullRequestViewerPermissions {
 pub struct PullRequestPermissionsResult {
     pub capabilities: PullRequestCapabilities,
     pub viewer_permissions: PullRequestViewerPermissions,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "String")]
+    #[ts(optional)]
+    pub account_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "bool")]
+    #[ts(optional)]
+    pub auto_merge_enabled: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "PullRequestMergeMethod")]
+    #[ts(optional)]
+    pub auto_merge_method: Option<PullRequestMergeMethod>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "u32")]
+    #[ts(optional)]
+    pub workflow_approvals_required: Option<u32>,
 }
 
 /// v1 `PullRequestCommentInput` (`pullRequest.ts:855`).
