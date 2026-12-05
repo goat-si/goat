@@ -125,6 +125,25 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 const E = "0".repeat(32);
 const id = (seq: number) => `${E}.host-1:${seq}`;
 
+test("cookie source failure withholds metadata while retaining the agent owner", async () => {
+  const h = harness();
+  const port = h.ports.portFor(THREAD);
+  const events: AutomationEvent[] = [];
+  port.subscribe((event) => events.push(event), { includeOwnerMetadata: true });
+  const getCookies = async () => { throw new Error("cookie read failed"); };
+  const cookies = await getCookies().catch(() => []);
+  h.setSources({ ...echoPage("different-field-secret"), cookies, cookiesComplete: false });
+  const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
+  await flush();
+  const secret = "cookie-secret-79";
+  h.attach(7, { navStatus: { kind: "Loading", url: `https://example.com/${secret}`, title: secret } });
+  await opening;
+  await flush();
+  const reports = events.filter((event) => event.kind === "state" && event.controller === "agent");
+  assert.ok(reports.length > 0, "owner record must still flow");
+  assert.ok(reports.every((event) => !("title" in event) && !("url" in event)), "incomplete cookies must withhold metadata");
+});
+
 test("owner metadata learns page secrets before publication and withholds on collection failure", async () => {
   const h = harness();
   const port = h.ports.portFor(THREAD);
