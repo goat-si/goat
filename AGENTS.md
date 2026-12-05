@@ -219,6 +219,34 @@ and environment can hold secrets, and tool output is stored and relayed. Rule fo
 - If a secret is printed anyway, say so in your report (where, never the value) so the owner can rotate it.
 - Lane briefs carry this rule to subagents.
 
+### Self-hosting isolation: scratch data homes and safe app replacement (owner 2026-12-03)
+
+Lanes, reviewers and their tests usually run inside a live GOAT 2 app: the agent's shell is a child of that app's host,
+so it inherits the host's runtime variables (`GOAT2_DATA_DIR`, `GOAT2_HOST_PORT`, `GOAT2_HOST_TOKEN`,
+`GOAT2_APP_OWNER_ID`, the helper entries, `ELECTRON_RUN_AS_NODE`, ...). On 2026-12-03 a desktop host test that
+passed `...process.env` to its fake host overwrote a canary `host.json` standing in for the live `~/.goat2`
+(fixed in `8ac3e8b859e`); a build script that replaces the app it runs inside kills its own session mid-install and
+can leave the app deleted. Rules for every lane, reviewer and subagent:
+
+- **Scratch data home.** Anything that starts a host, a fake host or an engine, or reads a data dir, gets its own data
+  dir: a `mkdtemp` folder removed by the test (`trap`/`finally`), or `~/.cache/goat2/scratch/<lane>/<name>` for longer
+  probes, passed explicitly (`GOAT2_DATA_DIR=<scratch>`, a free `GOAT2_HOST_PORT`). Never point a test, probe or script
+  at a live data dir (`~/.goat2`, `~/.goat2-dev`, `~/.goat2-release`) or at the port of a running host.
+- **Scrub before you spawn.** A child never inherits the parent host's identity: TS tests build the child env with
+  `cleanHostTestEnv(overrides)` (`apps/desktop/src/test-fixtures/cleanTestEnv.ts`: drops `GOAT2_*`, `GOAT_*`,
+  `T3CODE_*`, `T3_ACP_MCP_*`, `ELECTRON_RUN_AS_NODE`, then applies the overrides), never `{ ...process.env, ... }`;
+  Rust code that starts an agent or helper calls `goat2_engine_api::process::scrub_host_runtime_env`
+  (`HOST_RUNTIME_ENV_KEYS` plus `ELECTRON_RUN_AS_NODE`); shell gates do what `scrub_self_hosting_env` in
+  `scripts/lane-merge.sh` does (it keeps only `GOAT2_MERGE_*`, `GOAT2_MIN_FREE_GB`, `GOAT2_WARN_FREE_GB` and
+  `GOAT_V1_LIFT_SOURCE`). A new spawn site uses one of these; a new host runtime variable is added to the list it reads.
+- **Safe app replacement.** Never quit, kill, delete or overwrite the GOAT app (or the host) that runs your own thread.
+  `scripts/build-dev-app.sh` refuses to replace the app it runs inside (`check_not_replacing_self`: same bundle id or
+  path, found through the macOS responsible process and the ancestor processes). From inside that app build with
+  `--no-install`, or install from outside it; installing another channel side by side (Dev from inside Nightly) is
+  fine. `--allow-self-replace` is only for a detached process that survives the app quitting.
+- Guards print variable names, never values (the rule above), and `scripts/test-self-hosting-guards.sh` is their
+  harness: run it after changing `scrub_self_hosting_env` or `check_not_replacing_self`.
+
 ## Domain features and completion
 
 New domain features start in pure-logic crates, with host and app integration at the boundary.

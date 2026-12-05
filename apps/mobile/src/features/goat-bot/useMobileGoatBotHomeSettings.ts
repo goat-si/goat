@@ -93,6 +93,8 @@ export function useMobileGoatBotHomeSettings() {
     changeHome,
     moveTarget,
     ...home,
+    /** The bot this device saved, which picks the machine where no Home claims exist. */
+    botRef,
     preferencesLoaded,
     environments,
     writableIds,

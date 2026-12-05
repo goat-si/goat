@@ -22,6 +22,7 @@ const ALLOWED_PANEL_TYPES: &[&str] = &[
     "vcs_diff",
     "vcs_patch",
     "vcs_diff_file_contents",
+    "vcs_refresh_upstream",
     "list_refs",
     "git_status",
     "git_run_action",
@@ -97,6 +98,9 @@ pub fn panel_thread_id(frame: &ClientFrame) -> Option<&ThreadId> {
         | ClientFrame::PullRequestList { thread_id, .. }
         | ClientFrame::PullRequestGet { thread_id, .. }
         | ClientFrame::SubscribePullRequest { thread_id, .. }
+        | ClientFrame::SubscribeVcsStatus { thread_id, .. }
+        | ClientFrame::SubscribeVcsBranch { thread_id, .. }
+        | ClientFrame::VcsRefreshUpstream { thread_id, .. }
         | ClientFrame::RescanGlobalSkills { thread_id, .. } => thread_id.as_ref(),
         ClientFrame::WorkspaceWriteFile { thread_id, .. }
         | ClientFrame::TerminalOpen { thread_id, .. }
@@ -151,6 +155,9 @@ pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::LinkThreadPullRequest { machine, .. }
         | ClientFrame::UnlinkThreadPullRequest { machine, .. }
         | ClientFrame::SubscribePullRequest { machine, .. }
+        | ClientFrame::SubscribeVcsStatus { machine, .. }
+        | ClientFrame::SubscribeVcsBranch { machine, .. }
+        | ClientFrame::VcsRefreshUpstream { machine, .. }
         | ClientFrame::RescanGlobalSkills { machine, .. }
         | ClientFrame::SubscribePreviewFrames { machine, .. } => machine.as_ref(),
         _ => None,

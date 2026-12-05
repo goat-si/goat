@@ -1,0 +1,137 @@
+import { describe, it, expect, vi } from 'vitest';
+import { parseDisplayServiceFrame, parseHevcAnnexBNalus, removeEmulationPreventionBytes, parseHevcSpsProfileTierLevel, formatHevcCodecString, buildHevcDecoderConfigurationRecord, nalusToLengthPrefixedAu, nalusToAnnexBAu, createHevcStreamClient } from './hevcStreamClient';
+
+const vps = Uint8Array.of(64, 1, 7), sps = Uint8Array.of(66, 1, 1), pps = Uint8Array.of(68, 1, 9), key = Uint8Array.of(38, 1, 8), delta = Uint8Array.of(2, 1, 8);
+const au = (...n: Uint8Array[]) => nalusToAnnexBAu(n).buffer;
+const tick = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+
+describe('HEVC framing', () => {
+  it('interprets outer length including the message type', () => {
+    expect(parseDisplayServiceFrame(Uint8Array.of(0,0,0,3,7,8,9))).toEqual({ messageType: 7, payload: Uint8Array.of(8,9) });
+    expect(parseDisplayServiceFrame(Uint8Array.of(0,0,0,1,7))?.payload.length).toBe(0);
+    expect(parseDisplayServiceFrame(Uint8Array.of(0,0,0,0,7))).toBeNull();
+    expect(parseDisplayServiceFrame(Uint8Array.of(0,0,0,4,7,8))).toBeNull();
+  });
+  it('scans both start codes and ignores trailing padding and empty NALs', () => {
+    const input = Uint8Array.of(0,0,1,64,1,7,0,0,0,1,66,1,1,0,0,1,68,1,9,0,0,1,38,1,8,0,0,1,42,1,8,0,0,1,2,1,8,0,0);
+    expect(parseHevcAnnexBNalus(input).map(n => (n[0]! >> 1) & 63)).toEqual([32,33,34,19,21,1]);
+  });
+  it('parses profile data and builds exact hvcC arrays', () => {
+    expect(Array.from(removeEmulationPreventionBytes(Uint8Array.of(0,0,3,1,0,0,3,4)))).toEqual([0,0,1,0,0,3,4]);
+    const full = Uint8Array.of(66,1,1,1,0x60,0,0,0,0x90,0,0,0,0,0,120);
+    expect(formatHevcCodecString(parseHevcSpsProfileTierLevel(full))).toBe('hev1.1.6.L120.90');
+    const record = buildHevcDecoderConfigurationRecord({vps,sps,pps});
+    expect(record[0]).toBe(1); expect(record[21]! & 3).toBe(3); expect(record[22]).toBe(3);
+    expect(Array.from(record.subarray(23))).toEqual([32,0,1,0,3,...vps,33,0,1,0,3,...sps,34,0,1,0,3,...pps]);
+    expect(Array.from(nalusToLengthPrefixedAu([key]))).toEqual([0,0,0,3,...key]);
+  });
+});
+
+function setup(support: (config: VideoDecoderConfig) => boolean = () => true) {
+  let socket!: FakeSocket, decoder!: FakeDecoder, callback: FrameRequestCallback | undefined;
+  const fallback = vi.fn(), present = vi.fn(() => true), cancel = vi.fn();
+  class FakeSocket {
+    binaryType = ''; onmessage: ((e: {data: unknown}) => void) | null = null; onerror = null; onclose = null; onopen = null; close = vi.fn();
+    constructor() { socket = this; }
+    send(data: ArrayBuffer | Blob) { this.onmessage?.({ data }); }
+  }
+  class FakeDecoder {
+    static isConfigSupported = vi.fn(async (config: VideoDecoderConfig) => ({ supported: support(config), config }));
+    state = 'unconfigured'; decodeQueueSize = 0; configure = vi.fn((config: VideoDecoderConfig) => { void config; this.state = 'configured'; });
+    decode = vi.fn(); close = vi.fn(() => { this.state = 'closed'; });
+    constructor(public init: VideoDecoderInit) { decoder = this; }
+  }
+  class FakeChunk { constructor(public init: EncodedVideoChunkInit) {} }
+  const client = createHevcStreamClient({url: 'ws://test', sink: {present}, onFallback: fallback,
+    WebSocket: FakeSocket as unknown as typeof WebSocket, VideoDecoder: FakeDecoder as unknown as typeof VideoDecoder,
+    EncodedVideoChunk: FakeChunk as unknown as typeof EncodedVideoChunk,
+    requestAnimationFrame: (cb) => { callback = cb; return 1; }, cancelAnimationFrame: cancel });
+  client.start();
+  return { client, get socket() { return socket; }, get decoder() { return decoder; }, fallback, present, cancel, runFrame: () => callback?.(0) };
+}
+
+describe('HEVC stream client', () => {
+  it('configures hvcC, decodes length prefixes, caps queue and cleans up', async () => {
+    const t = setup(); t.socket.send(au(vps,sps,pps,key)); await tick();
+    expect(t.decoder.configure.mock.calls[0]![0]).toMatchObject({codec: 'hev1.1.6.L120.90', hardwareAcceleration: 'prefer-hardware', description: expect.any(Uint8Array)});
+    expect(Array.from((t.decoder.decode.mock.calls[0]![0] as unknown as {init: EncodedVideoChunkInit}).init.data as Uint8Array).slice(0,4)).toEqual([0,0,0,3]);
+    t.decoder.decodeQueueSize = 2; t.socket.send(au(delta)); await tick(); t.decoder.decodeQueueSize = 0; t.socket.send(au(delta)); await tick();
+    expect(t.decoder.decode).toHaveBeenCalledTimes(1); t.socket.send(au(key)); await tick(); expect(t.decoder.decode).toHaveBeenCalledTimes(2);
+    const one = { close: vi.fn(), displayWidth: 2, displayHeight: 3 } as unknown as VideoFrame;
+    const two = { close: vi.fn(), displayWidth: 2, displayHeight: 3 } as unknown as VideoFrame;
+    t.decoder.init.output(one); t.decoder.init.output(two); expect(one.close).toHaveBeenCalledOnce();
+    t.present.mockImplementation(() => { throw new Error('paint'); }); expect(() => t.runFrame()).toThrow('paint'); expect(two.close).toHaveBeenCalledOnce();
+    const three = { close: vi.fn(), displayWidth: 2, displayHeight: 3 } as unknown as VideoFrame; t.decoder.init.output(three);
+    const decoder = t.decoder, socket = t.socket; t.client.stop(); expect(three.close).toHaveBeenCalledOnce(); expect(t.cancel).toHaveBeenCalledOnce(); expect(decoder.close).toHaveBeenCalledOnce(); expect(socket.close).toHaveBeenCalledOnce();
+  });
+  it('falls back to Annex-B and prepends cached sets', async () => {
+    const t = setup(config => !config.description); t.socket.send(au(vps,sps,pps)); await tick(); t.socket.send(au(key)); await tick();
+    expect(t.decoder.configure.mock.calls[0]![0].description).toBeUndefined();
+    const data = (t.decoder.decode.mock.calls[0]![0] as unknown as {init: EncodedVideoChunkInit}).init.data as Uint8Array;
+    expect(parseHevcAnnexBNalus(data).map(x => (x[0]! >> 1) & 63)).toEqual([32,33,34,19]); t.client.stop();
+  });
+  it('reports unsupported and decoder errors', async () => {
+    const a = setup(() => false); a.socket.send(au(vps,sps,pps,key)); await tick(); expect(a.fallback).toHaveBeenCalledWith('unsupported', undefined);
+    const b = setup(); b.socket.send(au(vps,sps,pps,key)); await tick(); b.decoder.init.error(new DOMException('bad')); expect(b.fallback).toHaveBeenCalledWith('decoder-error', expect.any(DOMException));
+  });
+  it('ignores an asynchronous probe after stop', async () => {
+    const t = setup();
+    t.socket.send(au(vps,sps,pps,key)); t.client.stop(); await tick();
+    expect(t.fallback).not.toHaveBeenCalled();
+  });
+  it('replays contiguous deltas received during async probe and discards stale chain on overflow', async () => {
+    let resolveProbe!: (v: { supported: boolean; config: VideoDecoderConfig }) => void;
+    let socket!: { onmessage: ((e: { data: unknown }) => void) | null; onclose: ((e: unknown) => void) | null; close: ReturnType<typeof vi.fn> };
+    let decoder!: { decode: ReturnType<typeof vi.fn>; decodeQueueSize: number; state: string; close: ReturnType<typeof vi.fn> };
+    const fallback = vi.fn();
+    class FakeSocket {
+      binaryType = ''; onmessage: ((e: { data: unknown }) => void) | null = null; onerror = null; onclose: ((e: unknown) => void) | null = null; onopen = null; close = vi.fn();
+      constructor() { socket = this; }
+    }
+    class FakeDecoder {
+      static isConfigSupported = vi.fn((config: VideoDecoderConfig) => new Promise<{ supported: boolean; config: VideoDecoderConfig }>((r) => { resolveProbe = r; void config; }));
+      state = 'unconfigured'; decodeQueueSize = 0; configure = vi.fn(() => { this.state = 'configured'; }); decode = vi.fn(); close = vi.fn(() => { this.state = 'closed'; });
+      constructor() { decoder = this; }
+    }
+    class FakeChunk { constructor(public init: EncodedVideoChunkInit) {} }
+    const make = () => createHevcStreamClient({
+      url: 'ws://test', sink: { present: () => true }, onFallback: fallback, maxDecodeQueueSize: 2,
+      WebSocket: FakeSocket as unknown as typeof WebSocket, VideoDecoder: FakeDecoder as unknown as typeof VideoDecoder,
+      EncodedVideoChunk: FakeChunk as unknown as typeof EncodedVideoChunk,
+      requestAnimationFrame: () => 1, cancelAnimationFrame: () => {},
+    });
+    // Contiguous delta within cap replays in order after keyframe.
+    const c1 = make(); c1.start();
+    socket.onmessage?.({ data: au(vps, sps, pps, key) });
+    socket.onmessage?.({ data: au(delta) });
+    resolveProbe({ supported: true, config: { codec: 'hev1.1.6.L120.90' } });
+    await tick();
+    expect(decoder.decode.mock.calls.map((c) => (c[0] as { init: EncodedVideoChunkInit }).init.type)).toEqual(['key', 'delta']);
+    c1.stop();
+
+    // Overflow (> maxDecodeQueueSize deltas) during probe drops stale keyframe and waits for next fresh keyframe.
+    const c2 = make(); c2.start();
+    socket.onmessage?.({ data: au(vps, sps, pps, key) });
+    socket.onmessage?.({ data: au(delta) });
+    socket.onmessage?.({ data: au(delta) });
+    socket.onmessage?.({ data: au(delta) });
+    resolveProbe({ supported: true, config: { codec: 'hev1.1.6.L120.90' } });
+    await tick();
+    expect(decoder.decode).toHaveBeenCalledTimes(0);
+    // Subsequent delta without a fresh keyframe is ignored.
+    socket.onmessage?.({ data: au(delta) }); await tick();
+    expect(decoder.decode).toHaveBeenCalledTimes(0);
+    // Fresh keyframe resumes decoding cleanly.
+    socket.onmessage?.({ data: au(key) }); await tick();
+    expect(decoder.decode).toHaveBeenCalledTimes(1);
+    // Clean remote closure triggers fallback instead of stalling.
+    socket.onclose?.({ code: 1000 });
+    expect(fallback).toHaveBeenCalledWith('decoder-error', { code: 1000 });
+  });
+
+  it('ignores an asynchronous blob after stop', async () => {
+    const t = setup(); let resolve!: (b: ArrayBuffer) => void;
+    const blob = new Blob(); blob.arrayBuffer = () => new Promise(r => { resolve = r; });
+    t.socket.send(blob); t.client.stop(); resolve(au(vps,sps,pps,key)); await tick(); expect(t.fallback).not.toHaveBeenCalled();
+  });
+});

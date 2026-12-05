@@ -48,7 +48,7 @@ import { SplitThreadPane } from "./bot-home/SplitThreadPane.tsx";
 import { SplitThreadLayout } from "./bot-home/SplitThreadLayout.tsx";
 import { restoreSplitFocus } from "./bot-home/splitFocus.ts";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
-import { cardActiveRun, collapseV1CapabilityContextForDraft, ComputerUseEmergencyStopCoordinator, connectAppearanceHost, connectSnoozeSettings, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, pendingBackgroundWorkHoldsTurn, ProviderUpdatesAction, RailAccountMenu, RailHostPressureWarning, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, stopParentBackgroundWork, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1ProjectCloneToastCoordinator, setHostProjectClones, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
+import { cardActiveRun, collapseV1CapabilityContextForDraft, ComputerUseEmergencyStopCoordinator, connectAppearanceHost, connectSnoozeSettings, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, ProviderUpdatesAction, RailAccountMenu, RailHostPressureWarning, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, stopParentBackgroundWork, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1ProjectCloneToastCoordinator, setHostProjectClones, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
 import { useAgents } from "./agents/useAgents.ts";
 import { composerStopButtonProps, usePersistentComposerStop } from "./threads/usePersistentComposerStop.ts";
 import { pullRequestSearchContext } from "./composer/pullRequestSearchContext.ts";
@@ -73,10 +73,12 @@ import { t as webTForLocale, useWebLocale, useWebT } from "./i18n/index.ts";
 
 import { SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROVIDERS_PATH } from "./settings/SettingsMode.tsx";
 import { useMemoryDreamReview } from "./settings/memory/useMemoryDreamReview.ts";
+import { routineBotOptions } from "./settings/routines/types.ts";
 import { RouteSuspenseFallback } from "./components/RouteSuspenseFallback.tsx";
 import { hasChunkReloadGuard, LazyRouteBoundary, LazyRouteLoaded, workspaceRecoveryRoute } from "./components/LazyRouteBoundary.tsx";
 import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
 import { DevImportOfferBanner } from "./onboarding/DevImportOfferBanner.tsx";
+import { FirstRunIdentityGate } from "./onboarding/FirstRunIdentityGate.tsx";
 import { useRemoteReadSync } from "./threads/useRemoteReadSync.ts";
 import { useBotModelDock } from "./bot-home/BotModelDock.tsx";
 
@@ -182,6 +184,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   // cards map itself, so a running thread's card change re-renders the screens that show cards, not the whole app.
   // Card-driven effects (read baselines, remote read marks, desktop bridges) run in WorkspaceCardSync below.
   const rows = useHostSelector((s) => botRows(s.state), botRowsEqual);
+  const hostBots = useHostSelector((s) => s.state.bots, Object.is);
   const connection = useHostSelector((s) => s.connection, Object.is);
   const demo = useHostSelector((s) => s.demo, Object.is);
   const client = useClient();
@@ -241,7 +244,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const toggleSidebar = responsiveSidebar.toggle;
   const closeSidebarOverlay = responsiveSidebar.closeOverlay;
   const toggleDesktopRightPanel = useCallback(() => { setBotDiffThreadId(null); setUi((s) => ({ panelOpen: !s.panelOpen })); }, [setUi]);
-  const responsiveRightPanel = useResponsiveSidebar(ui.panelOpen, toggleDesktopRightPanel);
+  const responsiveRightPanel = useResponsiveSidebar(ui.panelOpen, toggleDesktopRightPanel, () => setUi({ panelOpen: true }));
   const toggleBotRightPanel = responsiveRightPanel.toggle;
   const closeRightPanelOverlay = responsiveRightPanel.closeOverlay;
   const splitThreadId = ui.splitThreadId;
@@ -610,6 +613,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
           build={build ? `${build.commit.slice(0, 7)}${build.dirty ? "+" : ""} · ${build.branch}` : demo ? "Demo" : null}
           settingsPath={ui.settingsPath ?? SETTINGS_GENERAL_PATH}
           onOpen={(path) => setUi({ mode: "settings", settingsPath: path, settingsSearch: {} })}
+          onOpenMachines={() => setUi({ mode: "fleet" })}
         />
         </div>
       }
@@ -700,7 +704,13 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     responsiveRightPanel.closeOverlay();
     requestAnimationFrame(() => restoreSplitFocus(splitOriginMessage.current));
   };
-  const botRightPanelContent = bot && (responsiveRightPanel.effectiveOpen || (ui.splitThreadId && ui.panelOpen))
+  // P1-04.1 (GOAT 1 #3367): the panel stays mounted, in one place in the tree, across the docked/sheet breakpoint, so a
+  // typed search or an open tab survives the window crossing it (v1 goatBotLayout.ts:212-246 keeps an open Home open).
+  // Narrowing hides an open docked panel instead of covering the chat with its sheet (it is open by default here, unlike
+  // v1's Home); opening it shows the sheet as left. Widening with the sheet open docks it.
+  const botPanelShown = responsiveRightPanel.effectiveOpen || Boolean(ui.splitThreadId && ui.panelOpen);
+  const botPanelKept = (responsiveRightPanel.isNarrow && ui.panelOpen) || responsiveRightPanel.overlayHeld;
+  const botRightPanelContent = bot && (botPanelShown || botPanelKept)
     ? (splitThreadId
         ? <WithHostCards render={(cards) => <SplitThreadPane threadId={splitThreadId} cards={cards} onClose={closeSplitPane} onOpen={(id) => { responsiveRightPanel.closeOverlay(); setUi({ mode: "threads", threadId: id, splitThreadId: null, panelOpen: false }); }} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} />} />
         : ui.panelThreadId
@@ -713,12 +723,13 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
               onOpenMemory={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: {} })}
               onEdit={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId } })}
               onOpenMachines={() => leaveBotFor({ mode: "settings", settingsPath: BOT_HOME_MACHINES_SETTINGS_PATH, settingsSearch: {} })}
-              onOpenRoutines={() => leaveBotFor({ mode: "routines" })}
+              onOpenRoutines={() => leaveBotFor({ mode: "routines", routineDraftBotId: bot.botId })}
               onOpenChannels={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_CHANNELS_PATH, settingsSearch: { channel: "slack" } })} />)
     : null;
-  const botRightPanel = !botRightPanelContent ? null : responsiveRightPanel.overlayOpen && !ui.splitThreadId ? (
+  const botPanelSheet = botPanelShown && responsiveRightPanel.overlayOpen && !ui.splitThreadId;
+  const botRightPanel = !botRightPanelContent ? null : (
     <>
-      <div
+      {botPanelSheet ? <div
         data-right-panel-scrim=""
         aria-hidden="true"
         onClick={responsiveRightPanel.closeOverlay}
@@ -729,10 +740,11 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
           position: "absolute",
           zIndex: 35,
         }}
-      />
+      /> : null}
       <div
-        data-right-panel-overlay="true"
-        style={{
+        data-right-panel-overlay={botPanelSheet ? "true" : undefined}
+        hidden={!botPanelShown}
+        style={!botPanelShown ? { display: "none" } : !botPanelSheet ? { display: "contents" } : {
           backgroundColor: "var(--goat2-canvas, #FFFFFF)",
           bottom: 0,
           boxShadow: "var(--goat2-shadow-dialog)",
@@ -747,7 +759,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         {botRightPanelContent}
       </div>
     </>
-  ) : botRightPanelContent;
+  );
   const mainArea = bot
     ? <SplitThreadLayout split={Boolean(ui.splitThreadId && botRightPanelContent)} onClose={closeSplitPane} chat={<BotChat key={bot.botId} bot={bot} onOpenTask={(id) => { setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onShowTurnDiff={() => { setBotDiffThreadId(bot.threadId); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })}
       onOpenBotSettings={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId } })} onOpenProviderSettings={(instanceId) => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_PROVIDERS_PATH, settingsSearch: { instanceId } })} />} panel={botRightPanel} />
@@ -809,6 +821,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
 
   const recoveryRoute = workspaceRecoveryRoute(ui, settingsPath);
   const returnBot = ui.returnTo ? rows.find((r) => r.botId === ui.returnTo?.botId) ?? null : null;
+  const routineDraftThreadId = ui.routineDraftBotId ? rows.find((r) => r.botId === ui.routineDraftBotId)?.threadId ?? null : null;
   let screen: ReactNode;
   if (ui.mode === "routines") {
     screen = (
@@ -818,6 +831,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         sidebar={null}
         main={
           <LazyRouteBoundary route="routines-content"><Suspense fallback={<RouteSuspenseFallback />}><RoutinesSettingsMain
+            bots={routineBotOptions(hostBots)}
+            {...(routineDraftThreadId ? { draftBotThreadId: routineDraftThreadId, onDraftDone: () => setUi({ routineDraftBotId: null }) } : {})}
             onOpenThread={(threadId) => {
               const botRow = rows.find((r) => r.threadId === threadId);
               setUi(
@@ -909,6 +924,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         ? <RootErrorBoundary key="settings" route={recoveryRoute}>{screen}<ConfirmUpdateWorkspace /></RootErrorBoundary>
         : <LazyRouteBoundary route={recoveryRoute}>{screen}<LazyRouteLoaded route={recoveryRoute} /><ConfirmUpdateWorkspace /></LazyRouteBoundary>}
       {!scene ? <DevImportOfferBanner /> : null}
+      {!scene ? <FirstRunIdentityGate /> : null}
       {returnBot && (ui.mode === "settings" || ui.mode === "routines")
         ? <BotReturnBanner bot={returnBot} onReturn={() => setUi({ mode: "bots", botId: returnBot.botId, panelThreadId: null, returnTo: null })} onDismiss={() => setUi({ returnTo: null })} />
         : null}
@@ -948,9 +964,11 @@ function botRowsEqual(a: BotRowData[], b: BotRowData[]): boolean {
 function Disconnected() {
   const webT = useWebT();
   const connection = useHostSelector((s) => s.connection, Object.is);
+  // P1-01.5: a host that refused this device shows nothing it sent and says why (v1 availability.ts:89).
+  const refused = useHostSelector((s) => Boolean(s.accessRefused), Object.is);
   return (
     <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13 }}>
-      {connection === "open" ? webT("app.loadingBots") : webT("app.disconnectedBots")}
+      {refused ? webT("app.deviceRefused") : connection === "open" ? webT("app.loadingBots") : webT("app.disconnectedBots")}
     </div>
   );
 }
@@ -1060,6 +1078,8 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
   // Needs-you dock (docs/structure/70): the bot's asks are answered in the composer's top drawer, not in the transcript.
   const dock = useComposerDock({
     threadId: bot.threadId,
+    // Kept answers belong to this bot's thread on its machine (its answers still route as before).
+    draftScope: bot.threadId && bot.card?.machine ? `${bot.card.machine.nodeId}:${bot.threadId}` : bot.threadId,
     openRequests: thread.openRequests,
     requestItems: thread.requestItems,
     hasOlder: thread.hasOlder,
@@ -1112,17 +1132,6 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
   const effectiveBotCards = bot.card && botAgentThreadKey && !snap.cards[botAgentThreadKey]
     ? { ...snap.cards, [botAgentThreadKey]: bot.card }
     : snap.cards;
-  const backgroundWork = bot.card && botAgentThreadKey
-    ? pendingBackgroundWorkHoldsTurn({
-        parentThreadId: botAgentThreadKey,
-        parentCard: bot.card,
-        cards: effectiveBotCards,
-        agents: agents.entries,
-        runningItems: fenced ? BOT_NO_RUNNING : (view?.running ?? null),
-        isParentRunning: running,
-        fenced,
-      })
-    : false;
   const stopState = usePersistentComposerStop({
     threadKey: botAgentThreadKey,
     rawThreadId: bot.card?.id ?? bot.threadId,
@@ -1346,7 +1355,6 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
           history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ?? null, onLoadOlder: () => client.readOlder(botThreadId) }}
           pending={pending}
           starting={!fenced && (thread.starting.length > 0 || hasActiveOutbox)}
-          backgroundWork={backgroundWork}
           locale={locale}
           rowsFilter={botChatRows}
         />

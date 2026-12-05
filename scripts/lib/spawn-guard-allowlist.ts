@@ -13,7 +13,5 @@ export const SPAWN_GUARD_ALLOWLIST: Readonly<Record<string, { readonly maxMatche
   "crates/goat2-host-projects/src/projects/clone.rs": { maxMatches: 4, reason: "not migrated yet (goat2-host-projects slice)" },
   "crates/goat2-host-screen/src/screen/browser_helper.rs": { maxMatches: 1, reason: "name match only: self.spawn() is browser_helper Inner::spawn, whose child spawn runs in spawn_locked" },
   "crates/goat2-host-worktree/src/worktree/git.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host-worktree slice)" },
-  "crates/goat2-host/src/pen_supervisor.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host slice)" },
-  "crates/goat2-host/src/server.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host slice)" },
-  "crates/goat2-host/src/shell_environment.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host slice)" },
+  "crates/goat2-host/src/shell_environment.rs": { maxMatches: 1, reason: "kept outside the lock: the login-shell probe spawns on a worker its caller abandons at a deadline, and a spawn stuck in exec would hold the process-wide lock for every guarded spawn; starts once in main before the runtime, but an abandoned worker can spawn later (residual; spawn_cloexec s23 review)" },
 };

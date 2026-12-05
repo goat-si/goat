@@ -1862,7 +1862,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     use super::settings;
 
     let descriptors = settings::all_setting_descriptors();
-    assert_eq!(descriptors.len(), 30);
+    assert_eq!(descriptors.len(), 31);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -1928,7 +1928,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         assert_eq!(serialized["agentWritable"], desc.agent_writable);
         assert_eq!(serialized["description"], desc.description);
     }
-    assert_eq!(agent_count, 15);
+    assert_eq!(agent_count, 16);
     assert_eq!(person_count, 15);
 }
 
@@ -2000,6 +2000,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
     patch.insert("memoryDreamEnabled".to_owned(), json!(false));
     patch.insert("memoryDreamRequireL1Approval".to_owned(), json!(false));
     patch.insert("memorySemanticEnabled".to_owned(), json!(false));
+    patch.insert("automaticGitFetchInterval".to_owned(), json!(60_000));
 
     settings::validate_human_patch(&patch).unwrap();
     let frame = settings::build_human_update_frame(
@@ -2032,6 +2033,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             memory_dream_enabled,
             memory_dream_require_l1_approval,
             memory_semantic_enabled,
+            automatic_git_fetch_interval,
             new_worktrees_start_from_origin,
             text_generation_model_selection,
             source_control_writing_style,
@@ -2079,6 +2081,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             assert_eq!(memory_dream_enabled, Some(false));
             assert_eq!(memory_dream_require_l1_approval, Some(false));
             assert_eq!(memory_semantic_enabled, Some(false));
+            assert_eq!(automatic_git_fetch_interval, Some(60_000));
             assert_eq!(new_worktrees_start_from_origin, Some(false));
             assert_eq!(
                 source_control_writing_style,

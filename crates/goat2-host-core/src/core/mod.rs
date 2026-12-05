@@ -784,6 +784,8 @@ pub struct Inner {
     /// Add a machine over SSH (\`ssh_hosts_list\`, \`ssh_connect\`, \`ssh_forget\`): made on first use; holds the
     /// pending host-key reviews.
     pub ssh_connector: OnceLock<Arc<crate::ssh::connect::SshConnector>>,
+    /// Tailscale and OS reads behind `identity_read` (tests install fakes; first call wins).
+    pub identity_probes: OnceLock<Arc<dyn crate::identity::IdentityProbes>>,
     /// Fleet-wide auto-updater coordinator (`fleet_update_check`, `fleet_update_apply`, `opencodex_sync`).
     pub fleet_updater: Mutex<Arc<crate::service::fleet_updater::FleetUpdater>>,
     /// This machine's paired phones (R-D phones slice 3b): set by the server from the data folder.
@@ -1285,6 +1287,7 @@ impl Host {
                 settings.clone(),
             ))),
         );
+        forge.set_automatic_git_fetch_interval(initial_settings.automatic_git_fetch_interval);
         let usage_ledger_config = opts.usage_ledger_config.clone().unwrap_or_else(|| {
             let home = opts
                 .skills_home_dir
@@ -1389,6 +1392,7 @@ impl Host {
             fleet_peers,
         )
         .with_desktop_app_path(goat2_fleet::desktop_app::installed_path(&opts.data_dir));
+        let fleet_backend = fleet_backend.with_data_dir(Some(opts.data_dir.clone()));
         let default_fleet_updater = Arc::new(crate::service::fleet_updater::FleetUpdater::new(
             Arc::new(fleet_backend),
         ));
@@ -1435,6 +1439,7 @@ impl Host {
                     crate::ssh::host_prepare::ProcessSshTransport::default(),
                 )),
                 ssh_connector: OnceLock::new(),
+                identity_probes: OnceLock::new(),
                 fleet_updater: Mutex::new(default_fleet_updater),
                 phones: OnceLock::new(),
                 auto_update: OnceLock::new(),
@@ -1713,6 +1718,19 @@ impl Host {
         let _ = self.inner.ssh_connector.set(connector);
     }
 
+    /// What `identity_read` reads besides Pen: the real computer unless a test installed fakes.
+    pub fn identity_probes(&self) -> Arc<dyn crate::identity::IdentityProbes> {
+        self.inner
+            .identity_probes
+            .get_or_init(|| Arc::new(crate::identity::SystemProbes))
+            .clone()
+    }
+
+    /// Installs the identity probes (tests: a fixed Tailscale answer). First call wins.
+    pub fn set_identity_probes(&self, probes: Arc<dyn crate::identity::IdentityProbes>) {
+        let _ = self.inner.identity_probes.set(probes);
+    }
+
     /// Configured fleet auto-updater coordinator.
     pub fn fleet_updater(&self) -> Arc<crate::service::fleet_updater::FleetUpdater> {
         self.inner
@@ -1976,6 +1994,7 @@ impl Host {
         self.inner.scheduled_tasks.start_background(self);
         if let Some(service) = self.inner.opts.auto_update_service {
             crate::auto_update::start(self, service);
+            crate::runtime_locations::start(self);
         }
         pr_watch::start(self);
         self.spawn_memory_sync_trigger_loop();

@@ -12,6 +12,7 @@ import { setWebLocaleForTest } from "../../../../i18n/index.ts";
 import { resolveAdjacentThreadId, visibleSidebarThreadIds } from "../../../../ui-state/shortcuts.ts";
 import { dismissContextMenu } from "../../../contextMenuFallback.ts";
 import { toastManager } from "../../../components/ui/toast.tsx";
+import { __resetNewThreadDraftForTests, readNewThreadDraft } from "../newThreadDraft.ts";
 import { V1I18n } from "../i18n.tsx";
 import { clearSidebarUndo, pushSidebarUndo } from "../../components/sidebar/sidebarUndoStore.ts";
 import { clearPalettePortStateForTests, installPalettePort } from "../palette/palettePort.ts";
@@ -787,5 +788,25 @@ describe("remote rows (owner remote parity sweep, 2026-12-04)", () => {
     expect(calls).toEqual(["pin " + key, "settle " + key, "archive " + key, "rename " + key + " Renamed on studio"]);
     expect(toasts.filter((t) => t.includes("isn't available"))).toEqual([]);
   });
-});
 
+  it("a remote row's New thread on <branch> opens the new-thread draft on that machine, project and branch (S3)", async () => {
+    const machine = { nodeId: "studio-node", name: "mac-studio" };
+    const remote = makeCard("remote-b", "Remote branch thread", 0, { machine, projectId: "proj-r", workspace: { branch: "feature/remote", worktreePath: null, preparation: null } } as Partial<Goat2SidebarCard>);
+    const view = renderList({ cards: { [threadKey("remote-b", machine)]: remote }, foldOpen: true });
+    const row = [...view.container.querySelectorAll<HTMLElement>("[data-sidebar-row]")].find((r) => r.textContent?.includes("Remote branch thread"))!;
+    await act(async () => {
+      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    });
+    const item = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent?.trim().startsWith("New thread on feature/remote"));
+    expect(item).toBeDefined();
+    expect(item!.disabled || item!.getAttribute("aria-disabled") === "true").toBe(false);
+    expect(item!.textContent).not.toContain("isn't available");
+    await act(async () => { item!.click(); });
+    const draft = readNewThreadDraft();
+    expect(draft.machine?.nodeId).toBe("studio-node");
+    expect(draft.projectId).toBe("proj-r");
+    expect(draft.workspace.branch).toBe("feature/remote");
+    __resetNewThreadDraftForTests();
+  });
+});

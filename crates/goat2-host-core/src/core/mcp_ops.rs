@@ -4424,10 +4424,29 @@ impl McpHost for Host {
                     "result": outcome_json(&answer),
                 }));
             }
+            // A bot's child that still has to get its task takes a lane of the bot's work ledger
+            // first (GOAT2_BOT_WATCHDOG), unless it holds one: a replay never bypasses it.
+            let mut lane = if input.is_none() {
+                match crate::bot::work_ledger::admit_replayed_child(
+                    self,
+                    &caller.thread_id,
+                    &existing,
+                    &args.task,
+                    args.client_request_id.as_deref(),
+                ) {
+                    Ok(lane) => lane,
+                    Err(answer) => return *answer,
+                }
+            } else {
+                None
+            };
             // A child slot is held before anything is written: a full budget refuses the retry
             // with nothing registered, never a registered child with no task.
             let reservation = if input.is_none() {
                 let Some(reservation) = held else {
+                    if let Some(lane) = lane {
+                        lane.failed();
+                    }
                     return SurfaceResult::err(
                         ErrorCode::ResourceExhausted,
                         "child_budget",
@@ -4448,6 +4467,9 @@ impl McpHost for Host {
                 let strategy = child_worktree_strategy(parent_card.as_ref());
                 if let Err(e) = crate::worktree::wiring::record_workspace(self, &existing, strategy)
                 {
+                    if let Some(lane) = lane {
+                        lane.failed();
+                    }
                     return internal(e);
                 }
             }
@@ -4465,6 +4487,9 @@ impl McpHost for Host {
                         by_item_id,
                     })],
                 ) {
+                    if let Some(lane) = lane {
+                        lane.failed();
+                    }
                     return internal(e);
                 }
                 completed.push("child.started");
@@ -4487,9 +4512,18 @@ impl McpHost for Host {
                     mode: None,
                     client_request_id: start_key,
                 };
+                if let Some(lane) = lane.as_mut() {
+                    lane.sending();
+                }
                 if let Err(r) = ask(self, &existing.id, |tx| Msg::Input(first, tx)).await {
                     record_child_not_started(self, &caller.thread_id, &existing, &r.message);
+                    if let Some(lane) = lane {
+                        lane.failed();
+                    }
                     return internal(r.message);
+                }
+                if let Some(lane) = lane {
+                    lane.started();
                 }
                 completed.push("first input");
             }
@@ -4570,6 +4604,23 @@ impl McpHost for Host {
         {
             return *error;
         }
+        let title = args
+            .title
+            .clone()
+            .unwrap_or_else(|| clamp_chars(args.task.lines().next().unwrap_or("Task").trim(), 80));
+        // A bot's own delegation, with GOAT2_BOT_WATCHDOG=1: its work ledger decides first
+        // (maxLanes FIFO, STOPPED_AGAIN, JOINED_NOTE, fan-out pause). The lane is freed on any
+        // return before the child accepted its task.
+        let mut lane = match crate::bot::work_ledger::admit_child_start(
+            self,
+            &caller.thread_id,
+            &title,
+            &args.task,
+            args.client_request_id.as_deref(),
+        ) {
+            Ok(lane) => lane,
+            Err(answer) => return *answer,
+        };
         let Some(reservation) = self.reserve_child(&caller.thread_id) else {
             return SurfaceResult::err(
                 ErrorCode::ResourceExhausted,
@@ -4591,10 +4642,6 @@ impl McpHost for Host {
                 .clone()
                 .unwrap_or_else(|| new_id("call"))
         ));
-        let title = args
-            .title
-            .clone()
-            .unwrap_or_else(|| clamp_chars(args.task.lines().next().unwrap_or("Task").trim(), 80));
         let child_cwd = match args.cwd.clone() {
             Some(explicit) => explicit,
             None => match crate::worktree::wiring::resolve_thread_cwd(&parent).await {
@@ -4646,6 +4693,9 @@ impl McpHost for Host {
             Ok(card) => card,
             Err(e) => return internal(e),
         };
+        if let Some(lane) = lane.as_mut() {
+            lane.bind(&child.id);
+        }
         if let Err(e) = self.append(
             &caller.thread_id,
             vec![LogEvent::ChildStarted(ChildStarted {
@@ -4654,6 +4704,9 @@ impl McpHost for Host {
                 by_item_id,
             })],
         ) {
+            if let Some(lane) = lane {
+                lane.failed();
+            }
             return internal(e);
         }
         if self
@@ -4695,15 +4748,27 @@ impl McpHost for Host {
         if crate::bot::registry::bot_of_thread(self, &child.id)
             .is_some_and(|b| b.archived_at.is_some())
         {
+            if let Some(lane) = lane {
+                lane.failed();
+            }
             return err(
                 ErrorCode::PermissionDenied,
                 "not_allowed",
                 "this bot is archived; restore it before sending messages",
             );
         }
+        if let Some(lane) = lane.as_mut() {
+            lane.sending();
+        }
         if let Err(r) = ask(self, &child.id, |tx| Msg::Input(input, tx)).await {
             record_child_not_started(self, &caller.thread_id, &child, &r.message);
+            if let Some(lane) = lane {
+                lane.failed();
+            }
             return internal(r.message);
+        }
+        if let Some(lane) = lane {
+            lane.started();
         }
         drop(reservation);
         drop(fenced);

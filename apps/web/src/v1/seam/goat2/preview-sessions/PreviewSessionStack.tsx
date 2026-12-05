@@ -17,6 +17,8 @@ import { useGoat2HostedBrowserTab } from "../browser/Goat2BrowserHost.tsx";
 import { useThreadHold } from "../browser/personHold.ts";
 import { AGENT_CARDS_SCROLL_ATTRIBUTE, NativeBrowserPicture } from "./NativeBrowserPicture.tsx";
 import { useDocumentVisible } from "./livePictureSource.ts";
+import { BrowserEnginePill } from "../browser/BrowserEnginePill.tsx";
+import { useLocalMachineName } from "../browser/localMachineName.ts";
 
 export interface PreviewCard {
   readonly id: string;
@@ -71,6 +73,10 @@ function CardPicture({ card, stopped, large, controls }: { readonly card: Previe
 
 export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidden = false, onStop, onTakeOver, onResume, threadId }: CardsProps) {
   const t = useWebT();
+  // Browser cards say which engine drives the tab and on which machine (PRD part3/engines.md:181). The cards are this
+  // machine's own threads (useComputerUseSessions skips cards with a machine), and a screen_run tab target is GOAT 2's
+  // built-in browser: the host has no other engine yet (contracts BrowserEngine is set nowhere in crates/ but tests).
+  const machineName = useLocalMachineName();
   const hidden = usePreviewSessionStack((state) => threadId ? state.hidden[threadId] ?? EMPTY : EMPTY);
   const dismiss = usePreviewSessionStack((state) => state.dismiss);
   const [localExpanded, setLocalExpanded] = useState<string | null>(null);
@@ -144,6 +150,7 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
         <div className={`relative aspect-[16/10] overflow-hidden rounded-xl bg-muted/70 ring-1 ring-inset ring-border ${large ? "p-4" : "p-2"}`}>
           <CardPicture card={card} stopped={stopped || card.status === "stopped"} large={large} controls={controls} />
         </div>
+        {card.kind === "browser" && <div className="mt-2 flex min-w-0"><BrowserEnginePill engine="builtin" device={machineName} /></div>}
         {card.kind !== "desktop" && card.status !== "stopped" && <p className="mt-2 text-xs text-muted-foreground">{t("previewSessions.browserStopHint")}</p>}
       </article>;
     })}
