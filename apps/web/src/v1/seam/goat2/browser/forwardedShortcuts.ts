@@ -18,6 +18,8 @@ export const FORWARDED_LAYOUT_COMMANDS = [
   "rightPanel.toggleMaximized",
   "workspace.focusNext",
   "workspace.focusPrevious",
+  "inbox.open",
+  "workspace.nextNeedsAnswer",
 ] as const satisfies ReadonlyArray<KeybindingCommand>;
 
 const PAGE_FOCUS_CONTEXT = {

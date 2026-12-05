@@ -445,6 +445,37 @@ export function dispatchDailyShortcut(
       return true;
     }
 
+    case "open_inbox":
+      event.preventDefault();
+      deps.setUi({ mode: "inbox" });
+      return true;
+
+    case "next_needs_answer": {
+      if (!doc || (cur.ui.mode !== "threads" && cur.ui.mode !== "bots")) return false;
+      const panes = Array.from(doc.querySelectorAll<HTMLElement>("[data-goat2-composer]"));
+      const focused = doc.activeElement;
+      const splitArea = focused?.closest("[data-split-thread-pane], [data-split-main]");
+      const current = panes.findIndex((pane) => pane.contains(focused) || splitArea?.contains(pane));
+      const ordered = [...panes.slice(current + 1), ...panes.slice(0, current + 1)];
+      for (const pane of ordered) {
+        const drawer = pane.querySelector<HTMLElement>('[data-chat-composer-top-drawer="true"]');
+        if (!drawer || drawer.closest('[inert], [hidden], [aria-hidden="true"]')) continue;
+        const controls = drawer.querySelectorAll<HTMLElement>(
+          'input:not(:disabled), textarea:not(:disabled), button:not(:disabled), [contenteditable="true"]',
+        );
+        const target = Array.from(controls).find((control) =>
+          !control.closest('[hidden], [inert], [aria-hidden="true"]') &&
+          (typeof control.checkVisibility !== "function" || control.checkVisibility({ visibilityProperty: true })),
+        );
+        if (!target) continue;
+        target.focus();
+        if (doc.activeElement !== target) continue;
+        event.preventDefault();
+        return true;
+      }
+      return false;
+    }
+
     case "open_composer_control": {
       // GOAT 1 ChatComposer.tsx:3043-3061 openControl: the visible, enabled trigger of that control in the composer
       // the person is in (else the first composer showing it) gets focus and a click.
@@ -521,6 +552,8 @@ const FORWARDED_COMMANDS: ReadonlySet<string> = new Set([
   "rightPanel.toggleMaximized",
   "workspace.focusNext",
   "workspace.focusPrevious",
+  "inbox.open",
+  "workspace.nextNeedsAnswer",
   "view.reopenClosed",
 ]);
 

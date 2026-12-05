@@ -30,6 +30,8 @@ export type DailyShortcutAction =
   | { readonly type: "open_favorite_editor" }
   | { readonly type: "open_settings" }
   | { readonly type: "open_usage" }
+  | { readonly type: "open_inbox" }
+  | { readonly type: "next_needs_answer" }
   | { readonly type: "open_composer_control"; readonly command: ComposerControlCommand }
   | { readonly type: "cycle_composer_host" }
   | { readonly type: "steer_queued_message" };
@@ -190,6 +192,12 @@ export function resolveDailyShortcut(
         case "usage.open":
           if (ctx.hasOverlay || ctx.inTerminal) return null;
           return { type: "open_usage" };
+        case "inbox.open":
+          if (ctx.hasOverlay || ctx.inTerminal) return null;
+          return { type: "open_inbox" };
+        case "workspace.nextNeedsAnswer":
+          if (ctx.hasOverlay || ctx.inTerminal) return null;
+          return { type: "next_needs_answer" };
         case "thread.steerQueuedMessage":
           // A side chat's queue is not the active thread's: never steer the main thread from there.
           if (ctx.hasOverlay || ctx.inTerminal || ctx.inSideChat) return null;

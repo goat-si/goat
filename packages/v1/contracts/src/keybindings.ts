@@ -105,6 +105,8 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "files.copyContents",
   "projectSearch.toggle",
   "usage.open",
+  "inbox.open",
+  "workspace.nextNeedsAnswer",
   "notes.new",
   "notes.toggleList",
   "theme.select",

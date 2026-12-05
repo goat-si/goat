@@ -36,5 +36,5 @@ apps/web/src/lib/projectScriptKeybindings.ts
 apps/web/src/components/settings/KeybindingsSettings.logic.ts
 apps/web/src/components/ui/alert-dialog.tsx
 apps/web/src/components/ui/label.tsx
-adapted:apps/web/src/components/settings/keybindingCommandLabels.ts 41beeaf1a406f7fb42468d29362d65d9d107458f9b918833f39d866d3b848257  # GOAT 2: "Settle" copy renamed to "Mark done" / "Reopen"
+adapted:apps/web/src/components/settings/keybindingCommandLabels.ts 210ed0cd373ed6a542eb5febee23d262b9a4e12f71d2003311fe2ba5e1704382  # GOAT 2 shortcut commands and labels
 apps/web/src/components/usage/usageShortcuts.ts
