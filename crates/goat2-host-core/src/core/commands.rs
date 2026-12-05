@@ -2023,6 +2023,91 @@ async fn remote_secret_answer(host: &Host, frame: Command, from_run: bool) -> Co
         .map_err(|refused| refused.error)
 }
 
+// Keep the merge-back admission future out of the common command handler's stack frame.
+#[inline(never)]
+fn box_merge_back_admission<'a>(
+    host: &'a Host,
+    frame: Command,
+    caller_run: Option<CallerRun>,
+    key: String,
+    command_label: &'static str,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
+    Box::pin(async move {
+        let guard = host.inner.command_lock.lock(command_label).await;
+        let (mut receiver, deduped) = {
+            // Lock order: sessions (the shutdown fence) -> REFRESH_ADMISSION -> dedupe ->
+            // in_flight. These are synchronous locks and none is held across an await.
+            let _sessions = host.inner.sessions.lock().expect("sessions");
+            if host.is_shutting_down() {
+                return Err(command_error(Reason::NotAvailable, "host is shutting down"));
+            }
+            let args = dedupe_args(&frame);
+            let admission = fork_admission(host, &key, &args, true);
+            match admission {
+                RefreshAdmission::Reply(reply) => return *reply,
+                RefreshAdmission::Wait(receiver) => (receiver, true),
+                RefreshAdmission::Run(answered) => {
+                    let receiver = answered.subscribe();
+                    let owned_host = host.clone();
+                    let task = tokio::spawn(async move {
+                        let mut finish = FinishInFlight {
+                            host: &owned_host,
+                            key: &key,
+                            answered: Some(answered),
+                            persist_unknown_on_drop: false,
+                            unknown_on_drop: true,
+                        };
+                        #[cfg(test)]
+                        if !pause_test_merge(&owned_host, &key).await {
+                            return;
+                        }
+                        let executed = merge_back(&owned_host, frame, caller_run).await;
+                        let _guard = owned_host.inner.command_lock.lock(command_label).await;
+                        // The durable receipt, including its expiry and uncertain states, is the
+                        // authority for every completed retry. Keep only the key for conflicts.
+                        let preserve = owned_host
+                            .inner
+                            .dedupe
+                            .lock()
+                            .expect("dedupe")
+                            .contains_key(&key)
+                            && executed.as_ref().err().is_some_and(|e| {
+                                matches!(
+                                    e.error.reason.as_str(),
+                                    "idempotency_conflict" | "unknown_outcome"
+                                )
+                            });
+                        let reply = if preserve {
+                            executed.map_err(|e| e.error)
+                        } else {
+                            remember(&owned_host, key.clone(), args, executed, false, true)
+                        };
+                        finish.answer(reply);
+                    });
+                    let mut tasks = host.inner.merge_tasks.lock().expect("merge tasks");
+                    tasks.retain(|task| !task.is_finished());
+                    tasks.push(task);
+                    (receiver, false)
+                }
+            }
+        };
+        drop(guard);
+        let reply = match receiver.wait_for(Option::is_some).await {
+            Ok(reply) => reply.clone().expect("checked"),
+            Err(_) => Err(command_error(
+                Reason::UnknownOutcome,
+                "merge-back command stopped",
+            )),
+        };
+        reply.map(|mut value| {
+            if deduped {
+                value.deduped = Some(true);
+            }
+            value
+        })
+    })
+}
+
 async fn handle_merge_back_inner(
     host: &Host,
     mut frame: Command,
@@ -2185,78 +2270,7 @@ async fn handle_merge_back_inner(
         Err(frame) => frame,
     };
     if matches!(frame, Command::MergeBack { .. }) {
-        let guard = host.inner.command_lock.lock(command_label).await;
-        let (mut receiver, deduped) = {
-            // Lock order: sessions (the shutdown fence) -> REFRESH_ADMISSION -> dedupe ->
-            // in_flight. These are synchronous locks and none is held across an await.
-            let _sessions = host.inner.sessions.lock().expect("sessions");
-            if host.is_shutting_down() {
-                return Err(command_error(Reason::NotAvailable, "host is shutting down"));
-            }
-            let args = dedupe_args(&frame);
-            let admission = fork_admission(host, &key, &args, true);
-            match admission {
-                RefreshAdmission::Reply(reply) => return *reply,
-                RefreshAdmission::Wait(receiver) => (receiver, true),
-                RefreshAdmission::Run(answered) => {
-                    let receiver = answered.subscribe();
-                    let owned_host = host.clone();
-                    let task = tokio::spawn(async move {
-                        let mut finish = FinishInFlight {
-                            host: &owned_host,
-                            key: &key,
-                            answered: Some(answered),
-                            persist_unknown_on_drop: false,
-                            unknown_on_drop: true,
-                        };
-                        #[cfg(test)]
-                        if !pause_test_merge(&owned_host, &key).await {
-                            return;
-                        }
-                        let executed = merge_back(&owned_host, frame, caller_run).await;
-                        let _guard = owned_host.inner.command_lock.lock(command_label).await;
-                        // The durable receipt, including its expiry and uncertain states, is the
-                        // authority for every completed retry. Keep only the key for conflicts.
-                        let preserve = owned_host
-                            .inner
-                            .dedupe
-                            .lock()
-                            .expect("dedupe")
-                            .contains_key(&key)
-                            && executed.as_ref().err().is_some_and(|e| {
-                                matches!(
-                                    e.error.reason.as_str(),
-                                    "idempotency_conflict" | "unknown_outcome"
-                                )
-                            });
-                        let reply = if preserve {
-                            executed.map_err(|e| e.error)
-                        } else {
-                            remember(&owned_host, key.clone(), args, executed, false, true)
-                        };
-                        finish.answer(reply);
-                    });
-                    let mut tasks = host.inner.merge_tasks.lock().expect("merge tasks");
-                    tasks.retain(|task| !task.is_finished());
-                    tasks.push(task);
-                    (receiver, false)
-                }
-            }
-        };
-        drop(guard);
-        let reply = match receiver.wait_for(Option::is_some).await {
-            Ok(reply) => reply.clone().expect("checked"),
-            Err(_) => Err(command_error(
-                Reason::UnknownOutcome,
-                "merge-back command stopped",
-            )),
-        };
-        return reply.map(|mut value| {
-            if deduped {
-                value.deduped = Some(true);
-            }
-            value
-        });
+        return box_merge_back_admission(host, frame, caller_run, key, command_label).await;
     }
     // refresh_providers has its own path: never the command lock (see refresh_command).
     if matches!(frame, Command::RefreshProviders { .. }) {
