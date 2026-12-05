@@ -14,6 +14,9 @@ import {
   serveFillCardOp,
   serveFillLoginOp,
   serveFillSecretOp,
+  serveHumanInputOp,
+  serveHumanReleaseControlOp,
+  serveHumanTakeControlOp,
   serveLiveFrameOp,
   serveReadPageOp,
   serveScreenshotOp,
@@ -72,6 +75,9 @@ export const READ_OPS: ReadonlySet<string> = new Set([
   "receipt",
   "screenshot",
   "live_frame",
+  "human_take_control",
+  "human_release_control",
+  "human_input",
   "verify_state",
   "list_tabs",
   "select_tab",
@@ -807,6 +813,12 @@ export async function serveExtendedTabOp(input: {
       return serveScreenshotOp(input);
     case "live_frame":
       return serveLiveFrameOp(input);
+    case "human_take_control":
+      return serveHumanTakeControlOp(input);
+    case "human_release_control":
+      return serveHumanReleaseControlOp(input);
+    case "human_input":
+      return serveHumanInputOp(input);
     case "fetch":
       return serveFetchOp(input);
     case "fill_secret":

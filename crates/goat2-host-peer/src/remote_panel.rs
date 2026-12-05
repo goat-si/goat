@@ -153,7 +153,10 @@ pub fn panel_thread_id(frame: &ClientFrame) -> Option<&ThreadId> {
         | ClientFrame::LinkThreadPullRequest { thread_id, .. }
         | ClientFrame::UnlinkThreadPullRequest { thread_id, .. }
         | ClientFrame::WatchThreadPullRequest { thread_id, .. }
-        | ClientFrame::SubscribePreviewFrames { thread_id, .. } => Some(thread_id),
+        | ClientFrame::SubscribePreviewFrames { thread_id, .. }
+        | ClientFrame::LiveViewTakeControl { thread_id, .. }
+        | ClientFrame::LiveViewReleaseControl { thread_id, .. }
+        | ClientFrame::LiveViewInput { thread_id, .. } => Some(thread_id),
         ClientFrame::ChangeThreadWorkspace { thread_id, .. } => Some(thread_id),
         _ => None,
     }
@@ -222,7 +225,10 @@ pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::SubscribeVcsBranch { machine, .. }
         | ClientFrame::VcsRefreshUpstream { machine, .. }
         | ClientFrame::RescanGlobalSkills { machine, .. }
-        | ClientFrame::SubscribePreviewFrames { machine, .. } => machine.as_ref(),
+        | ClientFrame::SubscribePreviewFrames { machine, .. }
+        | ClientFrame::LiveViewTakeControl { machine, .. }
+        | ClientFrame::LiveViewReleaseControl { machine, .. }
+        | ClientFrame::LiveViewInput { machine, .. } => machine.as_ref(),
         _ => None,
     }
 }

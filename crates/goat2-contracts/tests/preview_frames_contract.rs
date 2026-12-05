@@ -2,7 +2,9 @@
 
 use goat2_contracts::screen_relay::{ScreenRelayTabId, ScreenTabRef, ScreenTabRequest};
 use goat2_contracts::{
-    ClientFrame, HostFrame, PreviewFrameEvent, PreviewFrameMime, PreviewFrameNoPicture,
+    ClientFrame, HostFrame, LiveViewControlState, LiveViewController, LiveViewHistoryDirection,
+    LiveViewInputEvent, LiveViewInputText, LiveViewKeyAction, LiveViewMouseAction,
+    LiveViewMouseButton, PreviewFrameEvent, PreviewFrameMime, PreviewFrameNoPicture,
     PreviewFrameSurface, ThreadId, codegen, limits,
 };
 use serde_json::json;
@@ -163,6 +165,8 @@ fn preview_frame_host_events_match_v1_wire_shapes() {
             seq: 7,
             width: 480,
             height: 300,
+            viewport_width: None,
+            viewport_height: None,
             mime: PreviewFrameMime::ImageJpeg,
             data: "/9j/4AAQ".into(),
             captured_at: Some(1_700_000_000_000),
@@ -279,4 +283,145 @@ fn screen_tab_live_frame_round_trips_and_matches_schema() {
             "{key}: null must be rejected"
         );
     }
+}
+
+#[test]
+fn live_view_control_and_input_round_trip_redact_debug_and_validate_bounds() {
+    let client_validator =
+        jsonschema::validator_for(&codegen::schema_value::<ClientFrame>()).expect("client schema");
+    let host_validator =
+        jsonschema::validator_for(&codegen::schema_value::<HostFrame>()).expect("host schema");
+
+    let take = ClientFrame::LiveViewTakeControl {
+        req_id: "req-1".into(),
+        client_request_id: "cr-1".into(),
+        thread_id: ThreadId::new("t-1"),
+        machine: None,
+        surface: PreviewFrameSurface::Browser,
+        tab_id: Some(ScreenRelayTabId::new("tab-7").expect("tab id")),
+    };
+    let take_wire = serde_json::to_value(&take).expect("serialize take");
+    assert!(client_validator.is_valid(&take_wire));
+    assert_eq!(
+        serde_json::from_value::<ClientFrame>(take_wire).expect("round-trip take"),
+        take
+    );
+
+    let release = ClientFrame::LiveViewReleaseControl {
+        req_id: "req-2".into(),
+        client_request_id: "cr-2".into(),
+        thread_id: ThreadId::new("t-1"),
+        machine: None,
+        surface: PreviewFrameSurface::Browser,
+        tab_id: Some(ScreenRelayTabId::new("tab-7").expect("tab id")),
+    };
+    let rel_wire = serde_json::to_value(&release).expect("serialize release");
+    assert!(client_validator.is_valid(&rel_wire));
+    assert_eq!(
+        serde_json::from_value::<ClientFrame>(rel_wire).expect("round-trip release"),
+        release
+    );
+
+    let secret_text = LiveViewInputText::new("my-super-secret-passphrase").expect("valid text");
+    let debug_out = format!("{secret_text:?}");
+    assert!(
+        !debug_out.contains("my-super-secret-passphrase"),
+        "LiveViewInputText Debug must redact user keystrokes: {debug_out}"
+    );
+
+    let events = [
+        LiveViewInputEvent::Mouse {
+            action: LiveViewMouseAction::Down,
+            x: 100,
+            y: 220,
+            button: LiveViewMouseButton::Left,
+            buttons: 1,
+            click_count: 1,
+            modifiers: 0,
+        },
+        LiveViewInputEvent::Wheel {
+            x: 100,
+            y: 220,
+            delta_x: 0,
+            delta_y: 120,
+            modifiers: 0,
+        },
+        LiveViewInputEvent::Key {
+            action: LiveViewKeyAction::Down,
+            key: "Enter".into(),
+            code: "Enter".into(),
+            key_code: Some(13),
+            text: Some(LiveViewInputText::new("\r").expect("enter")),
+            modifiers: 0,
+        },
+        LiveViewInputEvent::Text { text: secret_text },
+        LiveViewInputEvent::Probe { x: 100, y: 220 },
+        LiveViewInputEvent::History {
+            direction: LiveViewHistoryDirection::Back,
+        },
+        LiveViewInputEvent::Reload {
+            ignore_cache: Some(false),
+        },
+    ];
+    for event in events {
+        let frame = ClientFrame::LiveViewInput {
+            req_id: "req-in".into(),
+            thread_id: ThreadId::new("t-1"),
+            machine: None,
+            surface: PreviewFrameSurface::Browser,
+            tab_id: Some(ScreenRelayTabId::new("tab-7").expect("tab id")),
+            event: event.clone(),
+        };
+        let wire = serde_json::to_value(&frame).expect("serialize live_view_input");
+        assert!(client_validator.is_valid(&wire), "schema rejected: {wire}");
+        assert_eq!(
+            serde_json::from_value::<ClientFrame>(wire).expect("round-trip live_view_input"),
+            frame
+        );
+        let tab_req = ScreenTabRequest::HumanInput {
+            tab_ref: ScreenTabRef {
+                thread_id: ThreadId::new("env:t-1"),
+                tab_id: ScreenRelayTabId::new("tab-7").expect("tab id"),
+                generation: 1,
+            },
+            event,
+        };
+        let tab_wire = serde_json::to_value(&tab_req).expect("serialize human_input");
+        assert_eq!(
+            serde_json::from_value::<ScreenTabRequest>(tab_wire).expect("round-trip human_input"),
+            tab_req
+        );
+    }
+
+    // Reject out-of-bounds coords, invalid modifiers, and empty text.
+    for bad in [
+        json!({"type":"live_view_input","reqId":"r","threadId":"t","surface":"browser","event":{"type":"probe","x":-1,"y":10}}),
+        json!({"type":"live_view_input","reqId":"r","threadId":"t","surface":"browser","event":{"type":"probe","x":20000,"y":10}}),
+        json!({"type":"live_view_input","reqId":"r","threadId":"t","surface":"browser","event":{"type":"key","action":"down","key":"a","code":"KeyA","modifiers":16}}),
+        json!({"type":"live_view_input","reqId":"r","threadId":"t","surface":"browser","event":{"type":"text","text":""}}),
+    ] {
+        assert!(
+            serde_json::from_value::<ClientFrame>(bad.clone()).is_err(),
+            "expected invalid live_view_input to fail: {bad}"
+        );
+    }
+
+    let changed = HostFrame::LiveViewControlChanged {
+        control: LiveViewControlState {
+            thread_id: ThreadId::new("t-1"),
+            surface: PreviewFrameSurface::Browser,
+            tab_id: Some(ScreenRelayTabId::new("tab-7").expect("tab id")),
+            controller: LiveViewController::You,
+            can_operate: true,
+            generation: 3,
+            viewport_width: Some(1280),
+            viewport_height: Some(800),
+        },
+    };
+    let changed_wire = serde_json::to_value(&changed).expect("serialize control changed");
+    assert!(host_validator.is_valid(&changed_wire));
+    assert_eq!(
+        serde_json::from_value::<HostFrame>(changed_wire).expect("round-trip control changed"),
+        changed
+    );
 }

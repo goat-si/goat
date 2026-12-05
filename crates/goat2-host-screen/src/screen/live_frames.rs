@@ -29,6 +29,7 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use super::browser_helper::FallbackTabPort;
+use super::live_control::{ControlRevokedCallback, LiveControlTable, LiveViewControlError};
 use super::relay::{TabOwner, TabPort, TabSend};
 
 /// Default browser live frame width (px) when caller omits `maxWidth`.
@@ -277,6 +278,7 @@ pub struct BrowserLiveFramesHub {
     viewers: Mutex<HashMap<u64, ViewerEntry>>,
     /// Active phone/UI human takeover leases keyed by `(thread_id, tab_id_or_star)`.
     human_takeover: Mutex<HashSet<(String, String)>>,
+    control: LiveControlTable,
     wake: Notify,
     worker_running: AtomicBool,
 }
@@ -300,9 +302,68 @@ impl BrowserLiveFramesHub {
             next_frame_seq: AtomicU64::new(1),
             viewers: Mutex::new(HashMap::new()),
             human_takeover: Mutex::new(HashSet::new()),
+            control: LiveControlTable::default(),
             wake: Notify::new(),
             worker_running: AtomicBool::new(false),
         })
+    }
+
+    pub(crate) fn port(&self) -> &dyn BrowserLiveFramePort {
+        &*self.port
+    }
+
+    /// Allocates a unique viewer connection ID for remote peer panel streams.
+    pub fn alloc_control_conn_id(&self) -> u64 {
+        self.control.alloc_conn_id()
+    }
+
+    /// Acquires an exclusive paired-person takeover lease on a browser tab for `conn_id`.
+    pub async fn take_control(
+        self: &Arc<Self>,
+        conn_id: u64,
+        thread_id: &ThreadId,
+        tab_id: Option<&str>,
+        on_revoked: Option<ControlRevokedCallback>,
+    ) -> Result<goat2_contracts::LiveViewControlState, LiveViewControlError> {
+        self.control
+            .take_control(self, conn_id, thread_id, tab_id, on_revoked)
+            .await
+    }
+
+    pub(crate) fn notify_worker(&self) {
+        self.wake.notify_one();
+    }
+
+    /// Releases a paired-person takeover lease ("Give back"), restoring agent access.
+    pub async fn release_control(
+        &self,
+        conn_id: u64,
+        thread_id: &ThreadId,
+        tab_id: Option<&str>,
+    ) -> Result<goat2_contracts::LiveViewControlState, LiveViewControlError> {
+        self.control
+            .release_control(self, conn_id, thread_id, tab_id)
+            .await
+    }
+
+    /// Synchronously clears every takeover lease held by `conn_id` (WS disconnect / revocation)
+    /// and spawns bounded cleanup to release held keys/buttons on the tab.
+    pub fn release_all_for_connection(self: &Arc<Self>, conn_id: u64) {
+        self.control
+            .release_all_for_connection(Arc::clone(self), conn_id);
+    }
+
+    /// Dispatches one paired-person interactive browser input event while `conn_id` holds control.
+    pub async fn send_input(
+        &self,
+        conn_id: u64,
+        thread_id: &ThreadId,
+        tab_id: Option<&str>,
+        event: goat2_contracts::LiveViewInputEvent,
+    ) -> Result<goat2_contracts::LiveViewInputAck, LiveViewControlError> {
+        self.control
+            .send_input(self, conn_id, thread_id, tab_id, event)
+            .await
     }
 
     pub fn from_tabs(tabs: Arc<FallbackTabPort>) -> Arc<Self> {
@@ -380,7 +441,7 @@ impl BrowserLiveFramesHub {
         }
     }
 
-    fn ensure_worker_started(self: &Arc<Self>) {
+    pub(crate) fn ensure_worker_started(self: &Arc<Self>) {
         if self
             .worker_running
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -388,9 +449,13 @@ impl BrowserLiveFramesHub {
         {
             return;
         }
+        // Subscribe to desktop TabOwner events synchronously BEFORE spawning so close,
+        // guest-replace, or indeterminate events emitted right after subscribe/take_control
+        // can never be missed.
+        let owners_rx = self.port.subscribe_desktop_owners();
         let hub = Arc::clone(self);
         tokio::spawn(async move {
-            hub.run_worker().await;
+            hub.run_worker(owners_rx).await;
         });
     }
 
@@ -405,6 +470,11 @@ impl BrowserLiveFramesHub {
         let is_closed = owner.closed;
         let is_indeterminate = !is_closed && owner.owner == BrowserTabOwner::Indeterminate;
         let is_local_human = !is_closed && owner.owner == BrowserTabOwner::Person;
+        if is_closed || is_indeterminate {
+            self.control.revoke_by_tab_ref(self, &owner.tab_ref);
+        } else {
+            self.control.revoke_stale_generation(self, &owner.tab_ref);
+        }
         if !is_closed && !is_indeterminate && !is_local_human {
             return;
         }
@@ -485,8 +555,9 @@ impl BrowserLiveFramesHub {
     }
 
     fn handle_desktop_owner_lag(&self) {
-        // Missed owner events fail closed across every watched browser tab: bump generation to
-        // cancel mid-flight/queued JPEGs and push Paused immediately.
+        // Missed owner events fail closed across every watched browser tab: revoke active
+        // control leases, bump generation to cancel mid-flight/queued JPEGs, and push Paused.
+        self.control.revoke_all(self);
         let gate_gen = self.signal.bump();
         let mut viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
         for entry in viewers.values_mut() {
@@ -499,24 +570,26 @@ impl BrowserLiveFramesHub {
         self.wake.notify_one();
     }
 
-    async fn run_worker(self: Arc<Self>) {
+    async fn run_worker(
+        self: Arc<Self>,
+        owners_rx: Option<tokio::sync::broadcast::Receiver<TabOwner>>,
+    ) {
         // Drain desktop TabOwner events concurrently in a dedicated task so mid-flight captures
         // or multi-tab workloads can NEVER block or starve owner/close fencing.
-        let _owner_watcher =
-            OwnerWatcherGuard(self.port.subscribe_desktop_owners().map(|mut rx| {
-                let hub = Arc::clone(&self);
-                tokio::spawn(async move {
-                    loop {
-                        match rx.recv().await {
-                            Ok(owner) => hub.handle_desktop_owner_event(owner),
-                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                                hub.handle_desktop_owner_lag();
-                            }
-                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+        let _owner_watcher = OwnerWatcherGuard(owners_rx.map(|mut rx| {
+            let hub = Arc::clone(&self);
+            tokio::spawn(async move {
+                loop {
+                    match rx.recv().await {
+                        Ok(owner) => hub.handle_desktop_owner_event(owner),
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            hub.handle_desktop_owner_lag();
                         }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
-                })
-            }));
+                }
+            })
+        }));
 
         let mut in_flight: HashSet<(String, Option<String>)> = HashSet::new();
         let mut in_flight_tasks: tokio::task::JoinSet<(String, Option<String>)> =
@@ -528,12 +601,13 @@ impl BrowserLiveFramesHub {
                 in_flight_tasks.abort_all();
                 in_flight.clear();
                 self.worker_running.store(false, Ordering::Release);
-                // Re-check after clearing flag so a concurrent subscribe never orphans the hub.
+                // Re-check after clearing flag so a concurrent subscribe or take_control never orphans the hub.
                 let still_empty = self
                     .viewers
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .is_empty();
+                    .is_empty()
+                    && !self.control.has_leases();
                 if !still_empty
                     && self
                         .worker_running
@@ -592,7 +666,7 @@ impl BrowserLiveFramesHub {
         let viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
         if viewers.is_empty() {
             return CapturePlan {
-                empty: true,
+                empty: !self.control.has_leases(),
                 due: Vec::new(),
                 next_wake: None,
             };
@@ -905,11 +979,23 @@ fn validate_live_frame_value(
         }
         None => now_millis(),
     };
+    let viewport_width = obj
+        .get("viewportWidth")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|&w| (1..=16_384).contains(&w));
+    let viewport_height = obj
+        .get("viewportHeight")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|&h| (1..=16_384).contains(&h));
     Some(PreviewFrameEvent::Frame {
         seq,
         mime: PreviewFrameMime::ImageJpeg,
         width,
         height,
+        viewport_width,
+        viewport_height,
         data: data.to_owned(),
         captured_at: Some(captured_at),
         age_ms: Some(age_ms),
@@ -1062,6 +1148,7 @@ mod tests {
                 data,
                 captured_at,
                 age_ms,
+                ..
             } => {
                 assert_eq!(seq, 1);
                 assert_eq!(mime, PreviewFrameMime::ImageJpeg);

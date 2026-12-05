@@ -216,6 +216,15 @@ export class FakePage implements PageLike {
     this.actions.push(`upload:${id}:${files.join(",")}`);
     return "ok";
   }
+  cdpCalls: Array<{ readonly method: string; readonly params?: Readonly<Record<string, unknown>> }> = [];
+  probeEditableHook?: (x: number, y: number) => boolean;
+  async sendCdp(method: string, params?: Readonly<Record<string, unknown>>): Promise<unknown> {
+    this.cdpCalls.push({ method, ...(params ? { params } : {}) });
+    return {};
+  }
+  async probeEditableAtPoint(x: number, y: number): Promise<boolean> {
+    return this.probeEditableHook ? this.probeEditableHook(x, y) : false;
+  }
   async screenshotPng(): Promise<{ readonly png: Buffer; readonly width: number; readonly height: number }> {
     return { png: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), width: 1440, height: 900 };
   }

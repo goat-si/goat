@@ -438,6 +438,8 @@ export function createAutomationActions(ctx: ActionContext): Pick<
         png: captured.png,
         width: captured.width,
         height: captured.height,
+        ...(captured.cssWidth !== undefined ? { cssWidth: captured.cssWidth } : {}),
+        ...(captured.cssHeight !== undefined ? { cssHeight: captured.cssHeight } : {}),
         mimeType: "image/jpeg",
       };
     });

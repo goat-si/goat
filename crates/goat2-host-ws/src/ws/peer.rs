@@ -1008,6 +1008,31 @@ async fn panel_stream_connection(
     // still there, so a stalled link wipes the picture there within its silence limit.
     let mut preview_keepalive = false;
     let mut preview_tick = tokio::time::interval(PREVIEW_KEEPALIVE);
+    struct PeerLiveControlGuard {
+        hub: Option<Arc<crate::screen::live_frames::BrowserLiveFramesHub>>,
+        conn_id: u64,
+    }
+    impl PeerLiveControlGuard {
+        fn release_now(&self) {
+            if let Some(hub) = &self.hub {
+                hub.release_all_for_connection(self.conn_id);
+            }
+        }
+    }
+    impl Drop for PeerLiveControlGuard {
+        fn drop(&mut self) {
+            self.release_now();
+        }
+    }
+    let live_control_hub = app.host.browser_preview_frames();
+    let live_control_conn_id = live_control_hub
+        .as_ref()
+        .map(|h| h.alloc_control_conn_id())
+        .unwrap_or(0);
+    let live_control_guard = PeerLiveControlGuard {
+        hub: live_control_hub,
+        conn_id: live_control_conn_id,
+    };
     let panel_peer = PanelPeer {
         app: &app,
         peer: &peer,
@@ -1021,6 +1046,9 @@ async fn panel_stream_connection(
             biased;
             changed = members.changed() => {
                 if changed.is_err() || !panel_stream_allowed(&app, &peer, &device_id) { break; }
+                if !panel_peer_allowed(&app, &peer, &device_id) {
+                    live_control_guard.release_now();
+                }
                 let revoked_ids: Vec<String> = subs
                     .iter()
                     .filter(|(_, (_, cap))| !app.access.peer_may(&peer.node_id, *cap))
@@ -1167,6 +1195,65 @@ async fn panel_stream_connection(
                                 // Ends when this member loses thread control, like the other panel streams.
                                 subs.insert(sub_id, (sub, PeerCapability::ControlThreads));
                             }
+                        }
+                        Ok(ClientFrame::LiveViewTakeControl { req_id, client_request_id: _, thread_id, machine: None, surface, tab_id }) => {
+                            if !panel_peer_allowed(&app, &peer, &device_id) {
+                                send(&tx, HostFrame::command_err(req_id, super::live_view_control_err("not_allowed", "Peer is not permitted to control live views on this machine")));
+                                continue;
+                            }
+                            if let Err(err) = super::remote_panel::validate_peer_thread_cwd(
+                                &*app.host,
+                                &thread_id,
+                                None,
+                                super::remote_panel::WorkspaceAccess::Write,
+                            )
+                            .await
+                            {
+                                send(&tx, HostFrame::command_err(req_id, err));
+                                continue;
+                            }
+                            super::spawn_live_view_take_control(
+                                app.host.clone(),
+                                tx.clone(),
+                                live_control_conn_id,
+                                req_id,
+                                thread_id,
+                                surface,
+                                tab_id,
+                            );
+                        }
+                        Ok(ClientFrame::LiveViewReleaseControl { req_id, client_request_id: _, thread_id, machine: None, surface, tab_id }) => {
+                            if !panel_peer_allowed(&app, &peer, &device_id) {
+                                live_control_guard.release_now();
+                                send(&tx, HostFrame::command_err(req_id, super::live_view_control_err("not_allowed", "Peer is not permitted to control live views on this machine")));
+                                continue;
+                            }
+                            super::spawn_live_view_release_control(
+                                app.host.clone(),
+                                tx.clone(),
+                                live_control_conn_id,
+                                req_id,
+                                thread_id,
+                                surface,
+                                tab_id,
+                            );
+                        }
+                        Ok(ClientFrame::LiveViewInput { req_id, thread_id, machine: None, surface, tab_id, event }) => {
+                            if !panel_peer_allowed(&app, &peer, &device_id) {
+                                live_control_guard.release_now();
+                                send(&tx, HostFrame::command_err(req_id, super::live_view_control_err("not_allowed", "Peer is not permitted to control live views on this machine")));
+                                continue;
+                            }
+                            super::spawn_live_view_input(
+                                app.host.clone(),
+                                tx.clone(),
+                                live_control_conn_id,
+                                req_id,
+                                thread_id,
+                                surface,
+                                tab_id,
+                                event,
+                            );
                         }
                         Ok(ClientFrame::SubscribeWorkspace { sub_id, cwd, directories, thread_id: Some(tid), machine: None }) => {
                             if !panel_peer_allowed(&app, &peer, &device_id) {

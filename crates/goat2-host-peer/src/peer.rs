@@ -82,6 +82,10 @@ pub const MESH_CAP_UI_REMOTE_PREVIEW: &str = "ui_remote_panels.preview/1";
 /// [MESH_CAP_UI_REMOTE_PREVIEW] ignore unknown `surface`/`tabId` fields and would stream
 /// desktop CUA frames instead, so browser subscriptions require this capability.
 pub const MESH_CAP_UI_REMOTE_BROWSER_PREVIEW: &str = "ui_remote_panels.browser_preview/1";
+/// Peer serves paired-person `live_view_take_control`, `live_view_release_control`, and
+/// `live_view_input` over an active `/mesh/panel_stream` live-view subscription, with RAII
+/// disconnect/revocation release.
+pub const MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL: &str = "ui_remote_panels.live_view_control/1";
 pub const MESH_CAP_MEMORY_SYNC: &str = goat2_mesh::memory_sync::MESH_CAP_MEMORY_SYNC;
 /// Capability advertised only when a live remote-update transport executor is configured.
 pub const MESH_CAP_REMOTE_UPDATE: &str = "remote_update/1";
@@ -123,7 +127,7 @@ pub const MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND: &str = "remote_dispatch.bot_wo
 /// (docs/lanes/goat2_mcp_reply_delivery.md S1). Older peers decode `PeerRpcBody` with
 /// `deny_unknown_fields`, so it is asked only of a peer that advertises this.
 pub const MESH_CAP_REMOTE_WAIT_REPLY: &str = "remote_dispatch.wait_reply/1";
-pub const MESH_CAPABILITIES: [&str; 41] = [
+pub const MESH_CAPABILITIES: [&str; 42] = [
     "cards",
     "host_status",
     "usage",
@@ -153,6 +157,7 @@ pub const MESH_CAPABILITIES: [&str; 41] = [
     MESH_CAP_UI_REMOTE_SKILLS,
     MESH_CAP_UI_REMOTE_PREVIEW,
     MESH_CAP_UI_REMOTE_BROWSER_PREVIEW,
+    MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL,
     MESH_CAP_MEMORY_SYNC,
     MESH_CAP_MUX,
     MESH_CAP_SEARCH_THREADS,

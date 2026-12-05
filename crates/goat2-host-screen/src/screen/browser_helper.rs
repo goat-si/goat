@@ -1865,6 +1865,9 @@ fn request_tab(request: &ScreenTabRequest) -> Option<&ScreenTabRef> {
         | ScreenTabRequest::VerifyState { tab_ref, .. }
         | ScreenTabRequest::Screenshot { tab_ref, .. }
         | ScreenTabRequest::LiveFrame { tab_ref, .. }
+        | ScreenTabRequest::HumanTakeControl { tab_ref }
+        | ScreenTabRequest::HumanReleaseControl { tab_ref }
+        | ScreenTabRequest::HumanInput { tab_ref, .. }
         | ScreenTabRequest::Claim { tab_ref }
         | ScreenTabRequest::Keep { tab_ref, .. }
         | ScreenTabRequest::Reload { tab_ref, .. }

@@ -22,6 +22,7 @@ import type {
   ObservedDialog,
   ObservedFrame,
 } from "./observation.ts";
+import { EDITABLE_AT_POINT_SCRIPT } from "./liveControl.ts";
 import { prepareScreenshotRedaction } from "./screenshotRedaction.ts";
 
 export type ModifierKey = "alt" | "ctrl" | "meta" | "shift";
@@ -109,6 +110,8 @@ export interface PageLike {
     timeoutMs: number,
     options: { readonly maxWidth: number; readonly quality: number; readonly maxBytes: number },
   ): Promise<{ readonly jpeg: Buffer; readonly width: number; readonly height: number }>;
+  sendCdp?(method: string, params?: Readonly<Record<string, unknown>>): Promise<unknown>;
+  probeEditableAtPoint?(x: number, y: number): Promise<boolean>;
   evaluateExpression(
     expression: string,
     timeoutMs: number,
@@ -738,6 +741,20 @@ function wrapPlaywrightPage(
       } finally {
         await redaction.cleanup();
       }
+    },
+
+    async sendCdp(method, params) {
+      const session = await ensureCdpSession();
+      return (session as unknown as { send(m: string, p?: Record<string, unknown>): Promise<unknown> }).send(
+        method,
+        params ? { ...params } : {},
+      );
+    },
+
+    async probeEditableAtPoint(x, y) {
+      const expr = `(${EDITABLE_AT_POINT_SCRIPT})(${Math.round(x)}, ${Math.round(y)})`;
+      const { value } = await runInIsolatedWorld(expr, true);
+      return value === true;
     },
 
     async evaluateExpression(expression, timeoutMs) {

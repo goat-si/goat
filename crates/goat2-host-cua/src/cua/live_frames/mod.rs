@@ -401,6 +401,8 @@ pub fn admit_frame(
                 seq: 0,
                 width: *width,
                 height: *height,
+                viewport_width: None,
+                viewport_height: None,
                 mime: PreviewFrameMime::ImageJpeg,
                 data: data.clone(),
                 captured_at: Some(final_captured_at),

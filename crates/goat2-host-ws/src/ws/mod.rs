@@ -568,6 +568,199 @@ fn subscribe_preview_frames(
     }
 }
 
+fn live_view_control_err(code: &str, message: impl Into<String>) -> goat2_contracts::CommandError {
+    let surface_code = match code {
+        "invalid_request" => goat2_contracts::AgentSurfaceErrorCode::InvalidRequest,
+        "not_in_control" => goat2_contracts::AgentSurfaceErrorCode::Conflict,
+        _ => goat2_contracts::AgentSurfaceErrorCode::Unavailable,
+    };
+    goat2_contracts::CommandError {
+        code: surface_code,
+        reason: code.to_owned(),
+        message: message.into(),
+        retryable: false,
+        details: None,
+    }
+}
+
+fn spawn_live_view_take_control(
+    host: Arc<dyn WsHost>,
+    tx: Tx,
+    conn_id: u64,
+    req_id: String,
+    thread_id: ThreadId,
+    surface: goat2_contracts::PreviewFrameSurface,
+    tab_id: Option<goat2_contracts::screen_relay::ScreenRelayTabId>,
+) {
+    tokio::spawn(async move {
+        let reply = match surface {
+            goat2_contracts::PreviewFrameSurface::Browser => match host.browser_preview_frames() {
+                Some(hub) => {
+                    let revoke_tx = tx.clone();
+                    let on_revoked = Arc::new(move |control| {
+                        send(&revoke_tx, HostFrame::LiveViewControlChanged { control });
+                    });
+                    match hub
+                        .take_control(
+                            conn_id,
+                            &thread_id,
+                            tab_id.as_ref().map(|t| t.as_str()),
+                            Some(on_revoked),
+                        )
+                        .await
+                    {
+                        Ok(control) => HostFrame::command_ok(
+                            req_id,
+                            goat2_contracts::CommandValue {
+                                live_view_control: Some(Box::new(control)),
+                                ..goat2_contracts::CommandValue::default()
+                            },
+                        ),
+                        Err(err) => HostFrame::command_err(
+                            req_id,
+                            live_view_control_err(err.code, err.message),
+                        ),
+                    }
+                }
+                None => HostFrame::command_err(
+                    req_id,
+                    live_view_control_err(
+                        "not_available",
+                        "Browser live view is not available on this host.",
+                    ),
+                ),
+            },
+            goat2_contracts::PreviewFrameSurface::Desktop => HostFrame::command_err(
+                req_id,
+                live_view_control_err(
+                    "not_available",
+                    "Desktop computer-use interactive takeover is not available yet.",
+                ),
+            ),
+        };
+        send(&tx, reply);
+    });
+}
+
+fn spawn_live_view_release_control(
+    host: Arc<dyn WsHost>,
+    tx: Tx,
+    conn_id: u64,
+    req_id: String,
+    thread_id: ThreadId,
+    surface: goat2_contracts::PreviewFrameSurface,
+    tab_id: Option<goat2_contracts::screen_relay::ScreenRelayTabId>,
+) {
+    tokio::spawn(async move {
+        let reply = match surface {
+            goat2_contracts::PreviewFrameSurface::Browser => match host.browser_preview_frames() {
+                Some(hub) => match hub
+                    .release_control(conn_id, &thread_id, tab_id.as_ref().map(|t| t.as_str()))
+                    .await
+                {
+                    Ok(control) => HostFrame::command_ok(
+                        req_id,
+                        goat2_contracts::CommandValue {
+                            live_view_control: Some(Box::new(control)),
+                            ..goat2_contracts::CommandValue::default()
+                        },
+                    ),
+                    Err(err) => {
+                        HostFrame::command_err(req_id, live_view_control_err(err.code, err.message))
+                    }
+                },
+                None => HostFrame::command_ok(
+                    req_id,
+                    goat2_contracts::CommandValue {
+                        live_view_control: Some(Box::new(goat2_contracts::LiveViewControlState {
+                            thread_id,
+                            surface,
+                            tab_id,
+                            controller: goat2_contracts::LiveViewController::None,
+                            can_operate: false,
+                            generation: 0,
+                            viewport_width: None,
+                            viewport_height: None,
+                        })),
+                        ..goat2_contracts::CommandValue::default()
+                    },
+                ),
+            },
+            goat2_contracts::PreviewFrameSurface::Desktop => HostFrame::command_ok(
+                req_id,
+                goat2_contracts::CommandValue {
+                    live_view_control: Some(Box::new(goat2_contracts::LiveViewControlState {
+                        thread_id,
+                        surface,
+                        tab_id,
+                        controller: goat2_contracts::LiveViewController::None,
+                        can_operate: false,
+                        generation: 0,
+                        viewport_width: None,
+                        viewport_height: None,
+                    })),
+                    ..goat2_contracts::CommandValue::default()
+                },
+            ),
+        };
+        send(&tx, reply);
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_live_view_input(
+    host: Arc<dyn WsHost>,
+    tx: Tx,
+    conn_id: u64,
+    req_id: String,
+    thread_id: ThreadId,
+    surface: goat2_contracts::PreviewFrameSurface,
+    tab_id: Option<goat2_contracts::screen_relay::ScreenRelayTabId>,
+    event: goat2_contracts::LiveViewInputEvent,
+) {
+    tokio::spawn(async move {
+        let reply = match surface {
+            goat2_contracts::PreviewFrameSurface::Browser => match host.browser_preview_frames() {
+                Some(hub) => match hub
+                    .send_input(
+                        conn_id,
+                        &thread_id,
+                        tab_id.as_ref().map(|t| t.as_str()),
+                        event,
+                    )
+                    .await
+                {
+                    Ok(ack) => HostFrame::command_ok(
+                        req_id,
+                        goat2_contracts::CommandValue {
+                            live_view_input: Some(Box::new(ack)),
+                            ..goat2_contracts::CommandValue::default()
+                        },
+                    ),
+                    Err(err) => {
+                        HostFrame::command_err(req_id, live_view_control_err(err.code, err.message))
+                    }
+                },
+                None => HostFrame::command_err(
+                    req_id,
+                    live_view_control_err(
+                        "not_available",
+                        "Browser live view is not available on this host.",
+                    ),
+                ),
+            },
+            goat2_contracts::PreviewFrameSurface::Desktop => HostFrame::command_err(
+                req_id,
+                live_view_control_err(
+                    "not_available",
+                    "Desktop computer-use interactive input is not available yet.",
+                ),
+            ),
+        };
+        send(&tx, reply);
+    });
+}
+
 /// The person's side of a remote thread's live preview (H6): the owner gates and captures; this
 /// host keeps its own latest-only slot whose gate closes on every refusal the owner sends, so a
 /// JPEG still queued or mid-write here when the owner pauses, goes private or stops is dropped
@@ -1270,6 +1463,9 @@ impl Drop for UiConnGuard {
         // Mark dead BEFORE calling disconnect_ui so any detached command task racing into
         // InterestState either sees alive==false or runs before disconnect_ui removes conn_id.
         self.alive.store(false, Ordering::SeqCst);
+        if let Some(hub) = self.host.browser_preview_frames() {
+            hub.release_all_for_connection(self.conn_id);
+        }
         self.host.disconnect_ui(self.conn_id);
         warm_thread::release_conn(self.conn_id);
     }
@@ -1906,6 +2102,61 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 ) {
                                     subs.insert(sub_id, sub);
                                 }
+                            }
+                            ClientFrame::LiveViewTakeControl {
+                                req_id,
+                                client_request_id: _,
+                                thread_id,
+                                machine: _,
+                                surface,
+                                tab_id,
+                            } => {
+                                spawn_live_view_take_control(
+                                    app.host.clone(),
+                                    tx.clone(),
+                                    conn_id,
+                                    req_id,
+                                    thread_id,
+                                    surface,
+                                    tab_id,
+                                );
+                            }
+                            ClientFrame::LiveViewReleaseControl {
+                                req_id,
+                                client_request_id: _,
+                                thread_id,
+                                machine: _,
+                                surface,
+                                tab_id,
+                            } => {
+                                spawn_live_view_release_control(
+                                    app.host.clone(),
+                                    tx.clone(),
+                                    conn_id,
+                                    req_id,
+                                    thread_id,
+                                    surface,
+                                    tab_id,
+                                );
+                            }
+                            ClientFrame::LiveViewInput {
+                                req_id,
+                                thread_id,
+                                machine: _,
+                                surface,
+                                tab_id,
+                                event,
+                            } => {
+                                spawn_live_view_input(
+                                    app.host.clone(),
+                                    tx.clone(),
+                                    conn_id,
+                                    req_id,
+                                    thread_id,
+                                    surface,
+                                    tab_id,
+                                    event,
+                                );
                             }
                             ClientFrame::QueryUsage { req_id, refresh } => {
                                 let host = app.host.clone();
@@ -14772,6 +15023,8 @@ mod tests {
                 seq,
                 width: 100,
                 height: 80,
+                viewport_width: None,
+                viewport_height: None,
                 mime: goat2_contracts::PreviewFrameMime::ImageJpeg,
                 data: "/9j/4AAQ".into(),
                 captured_at: Some(1_000),
@@ -14828,6 +15081,8 @@ mod tests {
                 seq: 1,
                 width: 100,
                 height: 80,
+                viewport_width: None,
+                viewport_height: None,
                 mime: goat2_contracts::PreviewFrameMime::ImageJpeg,
                 data: "/9j/4AAQ".into(),
                 captured_at: Some(1_000),
@@ -14841,6 +15096,8 @@ mod tests {
                 seq: 2,
                 width: 100,
                 height: 80,
+                viewport_width: None,
+                viewport_height: None,
                 mime: goat2_contracts::PreviewFrameMime::ImageJpeg,
                 data: "/9j/4AAQ".into(),
                 captured_at: Some(2_000),
@@ -14872,6 +15129,8 @@ mod tests {
                 seq: 3,
                 width: 100,
                 height: 80,
+                viewport_width: None,
+                viewport_height: None,
                 mime: goat2_contracts::PreviewFrameMime::ImageJpeg,
                 data: "/9j/4AAQ".into(),
                 captured_at: Some(3_000),

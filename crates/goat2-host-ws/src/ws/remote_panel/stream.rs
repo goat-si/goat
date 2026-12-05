@@ -1,11 +1,15 @@
 //! Sending-host UI socket bridge for remote-thread Files, terminal and Git/Version Control frames.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use goat2_contracts::{ClientFrame, CommandValue, HostFrame, MachineRef, PreviewFrameSurface};
+use goat2_contracts::{
+    AgentSurfaceErrorCode, ClientFrame, CommandError, CommandValue, HostFrame,
+    LiveViewControlState, LiveViewController, MachineRef, PreviewFrameSurface,
+};
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -16,20 +20,26 @@ use crate::api::{Reason, command_error};
 use crate::mcp::remote_dispatch::PeerDialer;
 use crate::remote_links::{HelloCheck, read_hello, ws_config};
 use crate::ws::peer::{
-    MESH_CAP_UI_REMOTE_BROWSER_PREVIEW, MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_REMOTE_PREVIEW,
-    MESH_CAP_UI_REMOTE_VCS_STATUS, PEER_PANEL_STREAM_PATH, PeerIo,
+    MESH_CAP_UI_REMOTE_BROWSER_PREVIEW, MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL,
+    MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_REMOTE_PREVIEW, MESH_CAP_UI_REMOTE_VCS_STATUS,
+    PEER_PANEL_STREAM_PATH, PeerIo,
 };
 use crate::ws::peer_open::{OpenRefusal, open_capable};
 use crate::ws::{Sub, Tx, WsHost, error, send};
 
 type TerminalInputMap =
     Arc<Mutex<HashMap<(String, String), (String, mpsc::UnboundedSender<ClientFrame>)>>>;
+type PreviewControlKey = (String, String, PreviewFrameSurface);
+type PreviewControlEntry = (String, Arc<AtomicBool>, mpsc::UnboundedSender<ClientFrame>);
+type PreviewControlMap = Arc<Mutex<HashMap<PreviewControlKey, PreviewControlEntry>>>;
 
-/// Per-UI-connection remote panel subscription registry (terminal streams, workspace watches, PR leases).
+/// Per-UI-connection remote panel subscription registry (terminal streams, workspace watches, PR leases, live-view control).
 #[derive(Default)]
 pub(crate) struct RemotePanelConn {
     terminal_inputs: TerminalInputMap,
     terminal_sub_keys: HashMap<String, (String, String)>,
+    preview_controls: PreviewControlMap,
+    preview_sub_keys: HashMap<String, PreviewControlKey>,
     workspace_updates: HashMap<String, (String, mpsc::UnboundedSender<ClientFrame>)>,
 }
 
@@ -45,7 +55,92 @@ impl RemotePanelConn {
                 guard.remove(&key);
             }
         }
+        if let Some(key) = self.preview_sub_keys.remove(sub_id) {
+            let mut guard = self
+                .preview_controls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if guard.get(&key).is_some_and(|(id, _, _)| id == sub_id) {
+                guard.remove(&key);
+            }
+        }
     }
+}
+
+fn route_remote_live_view_control(
+    conn: &RemotePanelConn,
+    tx: &Tx,
+    machine: &MachineRef,
+    req_id: String,
+    key: PreviewControlKey,
+    peer_frame: ClientFrame,
+    silent_when_absent: bool,
+) -> bool {
+    let entry = {
+        let guard = conn
+            .preview_controls
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        guard
+            .get(&key)
+            .map(|(_, supports_control, sender)| (supports_control.clone(), sender.clone()))
+    };
+    let Some((supports_control, sender)) = entry else {
+        if !silent_when_absent {
+            send(
+                tx,
+                HostFrame::command_err(
+                    req_id,
+                    CommandError {
+                        code: AgentSurfaceErrorCode::Unavailable,
+                        reason: "not_available".into(),
+                        message: "Open remote live view before taking control.".into(),
+                        retryable: false,
+                        details: None,
+                    },
+                ),
+            );
+        }
+        return false;
+    };
+    if !supports_control.load(Ordering::Acquire) {
+        send(
+            tx,
+            HostFrame::command_err(
+                req_id,
+                CommandError {
+                    code: AgentSurfaceErrorCode::Unavailable,
+                    reason: "remote_outdated".into(),
+                    message: format!(
+                        "{} runs an older GOAT 2; update it to control its live view",
+                        machine_label(machine)
+                    ),
+                    retryable: false,
+                    details: None,
+                },
+            ),
+        );
+        return true;
+    }
+    if sender.send(peer_frame).is_err() {
+        if !silent_when_absent {
+            send(
+                tx,
+                HostFrame::command_err(
+                    req_id,
+                    CommandError {
+                        code: AgentSurfaceErrorCode::Unavailable,
+                        reason: "remote_unreachable".into(),
+                        message: format!("{} live view stream closed", machine_label(machine)),
+                        retryable: false,
+                        details: None,
+                    },
+                ),
+            );
+        }
+        return false;
+    }
+    true
 }
 
 pub(super) fn machine_label(machine: &MachineRef) -> &str {
@@ -302,6 +397,8 @@ pub(in crate::ws) fn handle_ui_frame(
             None
         }
         // H6: the thread's machine captures and gates; this host relays its frames latest-only.
+        // For browser live view, keep a bidirectional command channel on the same `/mesh/panel_stream`
+        // so takeover & input ride the active stream and closing/unsubscribing releases control on the peer.
         ClientFrame::SubscribePreviewFrames {
             sub_id,
             thread_id,
@@ -315,13 +412,14 @@ pub(in crate::ws) fn handle_ui_frame(
         } => {
             conn.unsubscribe(&sub_id);
             subs.remove(&sub_id);
-            let stream_kind = match surface {
-                Some(PreviewFrameSurface::Browser) => StreamKind::BrowserPreview,
-                None | Some(PreviewFrameSurface::Desktop) => StreamKind::Preview,
+            let effective_surface = surface.unwrap_or(PreviewFrameSurface::Desktop);
+            let stream_kind = match effective_surface {
+                PreviewFrameSurface::Browser => StreamKind::BrowserPreview,
+                PreviewFrameSurface::Desktop => StreamKind::Preview,
             };
             let peer_frame = ClientFrame::SubscribePreviewFrames {
                 sub_id: sub_id.clone(),
-                thread_id,
+                thread_id: thread_id.clone(),
                 machine: None,
                 surface,
                 tab_id,
@@ -330,15 +428,152 @@ pub(in crate::ws) fn handle_ui_frame(
                 max_width,
                 frame_interval_ms,
             };
+            let (commands_rx, supports_control, cleanup_key) =
+                if matches!(stream_kind, StreamKind::BrowserPreview) {
+                    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+                    let supports_control = Arc::new(AtomicBool::new(false));
+                    let key = (
+                        machine.node_id.clone(),
+                        thread_id.as_str().to_owned(),
+                        effective_surface,
+                    );
+                    conn.preview_sub_keys.insert(sub_id.clone(), key.clone());
+                    conn.preview_controls
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .insert(
+                            key.clone(),
+                            (sub_id.clone(), supports_control.clone(), cmd_tx),
+                        );
+                    (Some(cmd_rx), Some(supports_control), Some(key))
+                } else {
+                    (None, None, None)
+                };
+            let cleanup_map = conn.preview_controls.clone();
             let sub_tx = tx.for_subscription();
             let live = sub_tx.live.clone();
             let host = host.clone();
             let id = sub_id.clone();
             let handle = goat2_host_mesh::caller_authority::spawn(async move {
-                forward_panel_stream(host, sub_tx, machine, id, peer_frame, None, stream_kind)
-                    .await;
+                forward_panel_stream_with_caps(
+                    host,
+                    sub_tx,
+                    machine,
+                    id.clone(),
+                    peer_frame,
+                    commands_rx,
+                    stream_kind,
+                    supports_control,
+                )
+                .await;
+                if let Some(key) = cleanup_key {
+                    let mut guard = cleanup_map.lock().unwrap_or_else(|p| p.into_inner());
+                    if guard.get(&key).is_some_and(|(sub, _, _)| sub == &id) {
+                        guard.remove(&key);
+                    }
+                }
             });
             subs.insert(sub_id, Sub::new(handle, None, live));
+            None
+        }
+        ClientFrame::LiveViewTakeControl {
+            req_id,
+            client_request_id,
+            thread_id,
+            surface,
+            tab_id,
+            ..
+        } => {
+            let key = (
+                machine.node_id.clone(),
+                thread_id.as_str().to_owned(),
+                surface,
+            );
+            let peer_frame = ClientFrame::LiveViewTakeControl {
+                req_id: req_id.clone(),
+                client_request_id,
+                thread_id,
+                machine: None,
+                surface,
+                tab_id,
+            };
+            route_remote_live_view_control(conn, tx, &machine, req_id, key, peer_frame, false);
+            None
+        }
+        ClientFrame::LiveViewReleaseControl {
+            req_id,
+            client_request_id,
+            thread_id,
+            surface,
+            tab_id,
+            ..
+        } => {
+            let key = (
+                machine.node_id.clone(),
+                thread_id.as_str().to_owned(),
+                surface,
+            );
+            let peer_frame = ClientFrame::LiveViewReleaseControl {
+                req_id: req_id.clone(),
+                client_request_id,
+                thread_id: thread_id.clone(),
+                machine: None,
+                surface,
+                tab_id: tab_id.clone(),
+            };
+            if !route_remote_live_view_control(
+                conn,
+                tx,
+                &machine,
+                req_id.clone(),
+                key,
+                peer_frame,
+                true,
+            ) {
+                send(
+                    tx,
+                    HostFrame::command_ok(
+                        req_id,
+                        CommandValue {
+                            live_view_control: Some(Box::new(LiveViewControlState {
+                                thread_id,
+                                surface,
+                                tab_id,
+                                controller: LiveViewController::None,
+                                can_operate: true,
+                                generation: 0,
+                                viewport_width: None,
+                                viewport_height: None,
+                            })),
+                            ..CommandValue::default()
+                        },
+                    ),
+                );
+            }
+            None
+        }
+        ClientFrame::LiveViewInput {
+            req_id,
+            thread_id,
+            surface,
+            tab_id,
+            event,
+            ..
+        } => {
+            let key = (
+                machine.node_id.clone(),
+                thread_id.as_str().to_owned(),
+                surface,
+            );
+            let peer_frame = ClientFrame::LiveViewInput {
+                req_id: req_id.clone(),
+                thread_id,
+                machine: None,
+                surface,
+                tab_id,
+                event,
+            };
+            route_remote_live_view_control(conn, tx, &machine, req_id, key, peer_frame, false);
             None
         }
         ClientFrame::SubscribePullRequest {
@@ -829,8 +1064,22 @@ async fn forward_panel_stream(
     machine: MachineRef,
     sub_id: String,
     initial: ClientFrame,
+    commands: Option<mpsc::UnboundedReceiver<ClientFrame>>,
+    kind: StreamKind,
+) {
+    forward_panel_stream_with_caps(host, tx, machine, sub_id, initial, commands, kind, None).await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn forward_panel_stream_with_caps(
+    host: Arc<dyn WsHost>,
+    tx: Tx,
+    machine: MachineRef,
+    sub_id: String,
+    initial: ClientFrame,
     mut commands: Option<mpsc::UnboundedReceiver<ClientFrame>>,
     kind: StreamKind,
+    live_view_control_cap: Option<Arc<AtomicBool>>,
 ) {
     // A remote preview fails closed: on any loss of the stream this host first wipes the picture
     // (Private, its gate closed) before the error, and B must show life (its 1 s preview keepalive)
@@ -883,6 +1132,16 @@ async fn forward_panel_stream(
                     .iter()
                     .any(|c| c == MESH_CAP_UI_REMOTE_PANELS) =>
         {
+            if let Some(flag) = live_view_control_cap.as_ref()
+                && opened
+                    .hello
+                    .hello
+                    .capabilities
+                    .iter()
+                    .any(|c| c == MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL)
+            {
+                flag.store(true, Ordering::Release);
+            }
             (opened.socket, opened.hello)
         }
         Ok(Ok(_)) | Ok(Err(OpenRefusal::Outdated)) => {
@@ -978,16 +1237,23 @@ async fn forward_panel_stream(
                     StreamKind::PullRequest => matches!(frame_type, "pull_request_changed" | "error"),
                     StreamKind::VcsStatus => matches!(frame_type, "vcs_status_changed" | "error"),
                     StreamKind::VcsBranch => matches!(frame_type, "vcs_branch_changed" | "error"),
-                    StreamKind::Preview | StreamKind::BrowserPreview => {
-                        matches!(frame_type, "preview_frame" | "error")
-                    }
+                    StreamKind::Preview => matches!(frame_type, "preview_frame" | "error"),
+                    StreamKind::BrowserPreview => matches!(
+                        frame_type,
+                        "preview_frame" | "command_result" | "live_view_control_changed" | "error"
+                    ),
                 };
                 if !allowed {
                     fail("remote_unreachable", offline());
                     break;
                 }
                 let frame_sub = value.get("subId").and_then(Value::as_str);
-                if frame_type != "error" && frame_sub != Some(sub_id.as_str()) {
+                let unsubscribed_control_reply = matches!(kind, StreamKind::BrowserPreview)
+                    && matches!(frame_type, "command_result" | "live_view_control_changed");
+                if frame_type != "error"
+                    && !unsubscribed_control_reply
+                    && frame_sub != Some(sub_id.as_str())
+                {
                     fail("remote_unreachable", offline());
                     break;
                 }
