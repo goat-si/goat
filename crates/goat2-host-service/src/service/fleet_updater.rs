@@ -3410,8 +3410,22 @@ impl FleetBackend for LiveFleetBackend {
         let from = current.unwrap_or_default();
         if same_version(&after, &from) {
             return Err(format!(
-                "{} finished, but {} still reports {after}",
-                command.label, install.command
+                "{} finished, but {} still reports {after}{}",
+                command.label,
+                install.command,
+                if install.shadowed.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " ({}; other copies on the login PATH: {})",
+                        if install.first_on_path {
+                            "it is first on the login PATH"
+                        } else {
+                            "it is the copy GOAT's provider runs, not the first on the login PATH"
+                        },
+                        install.shadowed.join(", ")
+                    )
+                }
             ));
         }
         // OpenCodex goes to exactly the offered version: a newer release must not move a Child
