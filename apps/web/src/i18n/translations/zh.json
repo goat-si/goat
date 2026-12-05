@@ -5388,6 +5388,8 @@
   "lineage.promotedFrom": "提升自",
   "lineage.launchedBy": "启动者",
   "lineage.titleRunning": "谱系 · {count} 个运行中",
+  "lineage.mergeBack": "合并回原会话",
+  "lineage.mergeFailed": "无法合并。请重试。",
   "lineage.title": "谱系",
   "lineage.openAgentsAria": "在右侧面板中打开代理",
   "lineage.relatedUnavailable": "此相关线程不可用",

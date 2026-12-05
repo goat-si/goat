@@ -5388,6 +5388,8 @@
   "lineage.promotedFrom": "Повышено из",
   "lineage.launchedBy": "Запущено из",
   "lineage.titleRunning": "Происхождение · выполняется: {count}",
+  "lineage.mergeBack": "Объединить с исходной веткой",
+  "lineage.mergeFailed": "Не удалось объединить. Повторите попытку.",
   "lineage.title": "Происхождение",
   "lineage.openAgentsAria": "Открыть агентов на правой панели",
   "lineage.relatedUnavailable": "Этот связанный тред недоступен",

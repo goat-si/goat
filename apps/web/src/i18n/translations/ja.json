@@ -5388,6 +5388,8 @@
   "lineage.promotedFrom": "昇格元",
   "lineage.launchedBy": "起動元",
   "lineage.titleRunning": "系譜 · 実行中 {count}",
+  "lineage.mergeBack": "元にマージ",
+  "lineage.mergeFailed": "マージできませんでした。もう一度お試しください。",
   "lineage.title": "系譜",
   "lineage.openAgentsAria": "右パネルでエージェントを開く",
   "lineage.relatedUnavailable": "この関連スレッドは利用できません",

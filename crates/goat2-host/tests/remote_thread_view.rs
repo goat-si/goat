@@ -2327,6 +2327,17 @@ async fn an_older_owner_gets_the_update_reason_and_no_thread_command() {
         "{refused}"
     );
     assert_eq!(frames.load(Ordering::SeqCst), 0, "nothing was sent");
+    for (req, extra) in [
+        ("merge_back", json!({"targetThreadId":"t-origin"})),
+        ("memory_turn_receipt", json!({"turnId":"run-old"})),
+    ] {
+        let mut frame = json!({"type":req,"reqId":req,"clientRequestId":req,"threadId":"t-remote","machine":remote()});
+        frame.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        send(&mut ws, frame).await;
+        let refused = tokio::time::timeout(Duration::from_secs(15), command_result(&mut ws, req)).await.expect("older peer result deadline");
+        assert_eq!(refused["error"]["reason"], "remote_outdated", "{refused}");
+        assert_eq!(frames.load(Ordering::SeqCst), 0, "nothing sent to old peer");
+    }
     drop(ws);
     mesh.close().await;
 }
@@ -2373,6 +2384,85 @@ async fn finished_thread(owner: &TestHost) -> ThreadId {
     })
     .await;
     id
+}
+
+#[tokio::test]
+async fn s3_remote_merge_back_targets_owner_with_colliding_local_ids() {
+    let mesh = Mesh::new().await;
+    let origin = finished_thread(&mesh.b).await;
+    let fork = mesh.b.host.command(serde_json::from_value(json!({
+        "type":"fork_thread", "reqId":"s3-fork", "clientRequestId":"s3-fork", "threadId":origin
+    })).unwrap()).await.unwrap().thread_id.unwrap();
+    mesh.b.host.command(serde_json::from_value(json!({
+        "type":"send_input", "reqId":"s3-input", "clientRequestId":"s3-input", "threadId":fork,
+        "text":"work in the fork", "mode":"followup"
+    })).unwrap()).await.unwrap();
+    until("fork turn ended", || mesh.b.fake.finish_turn(&fork, "fork answer").then_some(())).await;
+    until("fork idle", || (mesh.b.host.store().card(&fork)?.status == goat2_contracts::ThreadStatus::Idle).then_some(())).await;
+    for id in [&origin, &fork] {
+        let lines = mesh.b.host.store().read_after(id, 0).unwrap();
+        let LogEvent::ThreadCreated(created) = &lines[0].event else { panic!("missing creation") };
+        mesh.a.host.store().create(id, *created.clone()).unwrap();
+    }
+    let before_a = mesh.a.host.store().read_after(&origin, 0).unwrap().len();
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"merge_back", "reqId":"s3-merge", "clientRequestId":"s3-merge",
+        "threadId":fork, "targetThreadId":origin, "machine":remote()})).await;
+    let result = tokio::time::timeout(Duration::from_secs(15), command_result(&mut ws, "s3-merge")).await.expect("remote merge result deadline");
+    assert_eq!(result["ok"], true, "{result}");
+    let owner_log = mesh.b.host.store().read_after(&origin, 0).unwrap();
+    assert!(owner_log.iter().any(|line| matches!(&line.event, LogEvent::InputAccepted(input) if input.kind == Some(goat2_contracts::InputKind::MergeBack))));
+    assert_eq!(mesh.a.host.store().read_after(&origin, 0).unwrap().len(), before_a);
+    send(&mut ws, json!({"type":"merge_back", "reqId":"s3-replay", "clientRequestId":"s3-merge",
+        "threadId":fork, "targetThreadId":origin, "machine":remote()})).await;
+    let replay = command_result(&mut ws, "s3-replay").await;
+    assert_eq!(replay["ok"], true, "{replay}");
+    assert_eq!(replay["value"]["inputId"], result["value"]["inputId"]);
+    assert_eq!(replay["value"]["deduped"], true);
+    send(&mut ws, json!({"type":"merge_back", "reqId":"s3-bad-target", "clientRequestId":"s3-bad-target",
+        "threadId":fork, "targetThreadId":"missing-target", "machine":remote()})).await;
+    let bad = command_result(&mut ws, "s3-bad-target").await;
+    assert_eq!(bad["ok"], false, "{bad}");
+    send(&mut ws, json!({"type":"merge_back", "reqId":"s3-bad-lineage", "clientRequestId":"s3-bad-lineage",
+        "threadId":fork, "targetThreadId":fork, "machine":remote()})).await;
+    let bad = command_result(&mut ws, "s3-bad-lineage").await;
+    assert_eq!(bad["error"]["reason"], "not_allowed", "{bad}");
+    send(&mut ws, json!({"type":"merge_back", "reqId":"s3-bad-run", "clientRequestId":"s3-bad-run",
+        "threadId":fork, "targetThreadId":origin, "runId":"missing-run", "machine":remote()})).await;
+    let bad = command_result(&mut ws, "s3-bad-run").await;
+    assert_eq!(bad["ok"], false, "{bad}");
+    drop(ws);
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn s3_remote_memory_receipt_reads_fresh_owner_not_sender() {
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    let a = WsHost::memory(&mesh.a.host).unwrap();
+    let b = WsHost::memory(&mesh.b.host).unwrap();
+    a.receipts().record_provided(&id, Some("s3-turn"), &["sender-only".into()], None);
+    b.receipts().record_provided(&id, Some("s3-turn"), &["owner-first".into()], None);
+    let mut ws = mesh.connect().await;
+    for (req, marker) in [("s3-receipt-1", "owner-first"), ("s3-receipt-2", "owner-second")] {
+        if req == "s3-receipt-2" {
+            b.receipts().record_provided(&id, Some("s3-turn"), &["owner-second".into()], None);
+        }
+        send(&mut ws, json!({"type":"memory_turn_receipt", "reqId":req, "clientRequestId":"s3-receipt-key",
+            "threadId":id, "turnId":"s3-turn", "machine":remote()})).await;
+        let result = tokio::time::timeout(Duration::from_secs(15), command_result(&mut ws, req)).await.expect("remote receipt result deadline");
+        assert_eq!(result["ok"], true, "{result}");
+        let owner = serde_json::to_value(b.turn_receipt(&id, "s3-turn").unwrap()).unwrap();
+        assert_eq!(result["value"]["memoryTurnReceipt"], owner);
+        assert!(owner.to_string().contains(marker));
+        assert!(!result.to_string().contains("sender-only"));
+    }
+    send(&mut ws, json!({"type":"memory_turn_receipt", "reqId":"s3-receipt-conflict", "clientRequestId":"s3-receipt-key",
+        "threadId":id, "turnId":"different-turn", "machine":remote()})).await;
+    let conflict = command_result(&mut ws, "s3-receipt-conflict").await;
+    assert_eq!(conflict["error"]["reason"], "idempotency_conflict", "{conflict}");
+    drop(ws);
+    mesh.close().await;
 }
 
 /// ui_thread_control.side_chat_fork/1 (owner report 2026-12-05: /side and Fork did nothing on a thread of

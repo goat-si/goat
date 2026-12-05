@@ -5388,6 +5388,8 @@
   "lineage.promotedFrom": "Promoted from",
   "lineage.launchedBy": "Launched by",
   "lineage.titleRunning": "Lineage · {count} running",
+  "lineage.mergeBack": "Merge back",
+  "lineage.mergeFailed": "Could not merge back. Try again.",
   "lineage.title": "Lineage",
   "lineage.openAgentsAria": "Open Agents in right panel",
   "lineage.relatedUnavailable": "This related thread is unavailable",

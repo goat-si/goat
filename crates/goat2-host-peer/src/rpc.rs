@@ -355,6 +355,15 @@ fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "workspaceStrategy",
         ],
         Some("stop_thread") => &["type", "reqId", "clientRequestId", "threadId"],
+        Some("merge_back") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "targetThreadId",
+            "runId",
+        ],
+        Some("memory_turn_receipt") => &["type", "reqId", "clientRequestId", "threadId", "turnId"],
         Some("get_thread_workspace_status") => &["type", "reqId", "clientRequestId", "threadId"],
         Some("restore_thread_workspace") => {
             &["type", "reqId", "clientRequestId", "threadId", "mode"]
@@ -1030,14 +1039,21 @@ mod tests {
                 );
             }
         }
-        // Still closed: merge back is not forwarded by this surface (delete and archive are, under
-        // ui_thread_control.delete_archive/1; a secret answer under ui_thread_control.secret_answers/1;
-        // side chat starts and forks under ui_thread_control.side_chat_fork/1).
-        let frame = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":{"type": "merge_back", "reqId":"r", "clientRequestId":"c", "threadId":"t", "targetThreadId":"u"}}});
-        assert!(
-            serde_json::from_value::<PeerRpcRequest>(frame).is_err(),
-            "merge_back"
-        );
+        for frame in [
+            json!({"type":"merge_back","reqId":"r","clientRequestId":"c","threadId":"t","targetThreadId":"u","runId":"run"}),
+            json!({"type":"memory_turn_receipt","reqId":"r","clientRequestId":"c","threadId":"t","turnId":"run"}),
+        ] {
+            let valid = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":frame}});
+            assert!(serde_json::from_value::<PeerRpcRequest>(valid.clone()).is_ok());
+            for field in ["machine", "caller", "unexpected"] {
+                let mut invalid = valid.clone();
+                invalid["body"]["frame"][field] = json!("injected");
+                assert!(
+                    serde_json::from_value::<PeerRpcRequest>(invalid).is_err(),
+                    "{field}"
+                );
+            }
+        }
     }
 
     #[test]

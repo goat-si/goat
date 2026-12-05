@@ -7327,6 +7327,7 @@ impl McpHost for Host {
             }
         };
         let command = crate::api::Command::MergeBack {
+            machine: None,
             req_id: "mcp".into(),
             client_request_id: mcp_command_key(
                 caller,

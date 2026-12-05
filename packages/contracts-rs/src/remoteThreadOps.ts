@@ -29,7 +29,7 @@ export type MachineScopedFrameType = FrameTypeWithKey<"machine">;
  */
 export interface RemoteOwnerOp { readonly remote: "owner"; readonly since?: RemoteHostCapability; readonly what?: string }
 /** Host status flags that turn on more forwarded frames. */
-export type RemoteHostCapability = "remoteThreadCommands" | "remoteSecretAnswers" | "remoteAssets" | "remoteSkills" | "remotePreview" | "remoteSideChatFork" | "remoteMoreThreadCommands" | "remoteThreadWorkspace" | "remoteRemoveWorktree";
+export type RemoteHostCapability = "remoteThreadCommands" | "remoteSecretAnswers" | "remoteAssets" | "remoteSkills" | "remotePreview" | "remoteSideChatFork" | "remoteMoreThreadCommands" | "remoteThreadWorkspace" | "remoteRemoveWorktree" | "remoteMergeAndReceipts";
 /** Deliberately served by the connected host for any thread (say why). */
 export interface RemoteLocalOp { readonly remote: "local"; readonly why: string }
 /** Not available for a thread on another machine yet; `what` names the action for the person ("Renaming"). */
@@ -95,7 +95,7 @@ export const REMOTE_THREAD_OPS = {
   // remote_secret_answer, ui_thread_control.secret_answers/1).
   answer_secret_request: { remote: "owner", since: "remoteSecretAnswers", what: "Answering a secret request of" },
   mcp_app_request: no("Using app views of"),
-  revert_checkpoint: cmd("Reverting a checkpoint of"), memory_turn_receipt: no("Reading memory receipts of"),
+  revert_checkpoint: cmd("Reverting a checkpoint of"), memory_turn_receipt: { remote: "owner", since: "remoteMergeAndReceipts", what: "Reading memory receipts of" },
   subscribe_preview_frames: { remote: "owner", since: "remotePreview", what: "Watching the live preview of" },
   // workspace and worktree
   get_thread_workspace_status: { remote: "owner", since: "remoteThreadWorkspace", what: "Reading the workspace status of" },
@@ -106,7 +106,7 @@ export const REMOTE_THREAD_OPS = {
   // thread organization
   // Created on the thread's machine (goat2-host-peer thread_commands.rs SideChatFork, ui_thread_control.side_chat_fork/1);
   // a side chat start is start_thread {sideChatOf, machine}, which names no threadId.
-  fork_thread: { remote: "owner", since: "remoteSideChatFork", what: "Forking" }, merge_back: no("Merging back"), rename_thread: cmd("Renaming"),
+  fork_thread: { remote: "owner", since: "remoteSideChatFork", what: "Forking" }, merge_back: { remote: "owner", since: "remoteMergeAndReceipts", what: "Merging back" }, rename_thread: cmd("Renaming"),
   regenerate_thread_title: cmd("Regenerating the title of"), archive_thread: OWNER, delete_thread: OWNER,
   settle_thread: cmd("Settling"), unsettle_thread: cmd("Unsettling"), set_auto_settle: cmd("Changing auto-settle of"),
   snooze_thread: cmd("Snoozing"), unsnooze_thread: cmd("Unsnoozing"), pin_thread: cmd("Pinning"), unpin_thread: cmd("Unpinning"),
@@ -137,6 +137,9 @@ export function remoteThreadOp(type: string, host?: Partial<Record<RemoteHostCap
 export function remoteThreadOpRefusal(op: RemoteUnsupportedOp, machineName: string): string {
   if (op.missingCapability === "remoteThreadWorkspace") {
     return `Update GOAT 2 on the connected host to use workspace actions on ${machineName}.`;
+  }
+  if (op.missingCapability === "remoteMergeAndReceipts") {
+    return `Update GOAT 2 on the connected host to merge forks or read memory receipts on ${machineName}.`;
   }
   if (op.missingCapability === "remoteRemoveWorktree") {
     return `Update GOAT 2 on the connected host to remove the worktree on ${machineName}.`;

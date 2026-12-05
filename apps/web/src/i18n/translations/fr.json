@@ -5388,6 +5388,8 @@
   "lineage.promotedFrom": "Promu depuis",
   "lineage.launchedBy": "Lancé par",
   "lineage.titleRunning": "Lignée · {count} en cours",
+  "lineage.mergeBack": "Fusionner avec la source",
+  "lineage.mergeFailed": "Échec de la fusion. Réessayez.",
   "lineage.title": "Lignée",
   "lineage.openAgentsAria": "Ouvrir les agents dans le panneau de droite",
   "lineage.relatedUnavailable": "Ce fil associé n’est pas disponible",

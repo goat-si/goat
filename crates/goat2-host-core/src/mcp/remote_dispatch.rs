@@ -1386,6 +1386,7 @@ pub(crate) struct PeerRpcClient {
     supports_ui_more_thread_commands: bool,
     supports_ui_thread_workspace: bool,
     supports_ui_remove_worktree: bool,
+    supports_ui_merge_receipts: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_OPENCODEX_CHILD_SYNC].
     supports_opencodex_child_sync: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_WAIT_REPLY].
@@ -1656,6 +1657,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOVE_WORKTREE),
+        supports_ui_merge_receipts: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_MERGE_RECEIPTS),
         supports_wait_reply: hello
             .hello
             .capabilities
@@ -5882,6 +5888,12 @@ pub async fn handle_peer_rpc_with_access(
                 }
                 | goat2_contracts::ClientFrame::HandoffWorktree {
                     client_request_id, ..
+                }
+                | goat2_contracts::ClientFrame::MergeBack {
+                    client_request_id, ..
+                }
+                | goat2_contracts::ClientFrame::MemoryTurnReceipt {
+                    client_request_id, ..
                 } => {
                     *client_request_id =
                         peer_workspace_request_id(&peer.node_id, client_request_id);
@@ -6875,6 +6887,16 @@ pub(crate) async fn ui_thread_control(
     // An older peer would refuse the frame shape; say so instead of an opaque refusal (checked before the
     // machine is cleared, so nothing is sent).
     match goat2_host_peer::thread_commands::thread_command_machine(&frame).map(|(_, kind)| kind) {
+        Some(ThreadCommandKind::MergeReceipts) if !client.supports_ui_merge_receipts => {
+            return Err(outdated(&format!(
+                "Update GOAT 2 on {}",
+                if machine.name.trim().is_empty() {
+                    &machine.node_id
+                } else {
+                    &machine.name
+                }
+            )));
+        }
         Some(ThreadCommandKind::RemoveWorktree) if !client.supports_ui_remove_worktree => {
             return Err(outdated(&format!(
                 "Update GOAT 2 on {}",

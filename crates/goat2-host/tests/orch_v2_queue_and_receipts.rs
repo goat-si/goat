@@ -474,6 +474,7 @@ async fn b6_merge_back_receipt_recovers_after_crash_across_restart() {
 
         let merged = host
             .command(ClientFrame::MergeBack {
+                machine: None,
                 req_id: "m1".into(),
                 client_request_id: "b6-merge-present".into(),
                 thread_id: fork_id.clone(),
@@ -562,6 +563,7 @@ async fn b6_merge_back_receipt_recovers_after_crash_across_restart() {
     // 1. Present-in-log receipt reconciles to Accepted replay without appending a duplicate input.
     let replayed = host
         .command(ClientFrame::MergeBack {
+            machine: None,
             req_id: "m2".into(),
             client_request_id: "b6-merge-present".into(),
             thread_id: fork_id.clone(),
@@ -575,6 +577,7 @@ async fn b6_merge_back_receipt_recovers_after_crash_across_restart() {
     // 2. Absent-from-log receipt is released (not wedged in Unknown) so retry admits cleanly.
     let recovered = host
         .command(ClientFrame::MergeBack {
+            machine: None,
             req_id: "m3".into(),
             client_request_id: "b6-merge-absent".into(),
             thread_id: fork_id.clone(),

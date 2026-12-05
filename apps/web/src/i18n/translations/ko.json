@@ -5388,6 +5388,8 @@
   "lineage.promotedFrom": "승격 원본",
   "lineage.launchedBy": "시작한 스레드",
   "lineage.titleRunning": "계보 · 실행 중 {count}개",
+  "lineage.mergeBack": "원본에 병합",
+  "lineage.mergeFailed": "병합하지 못했습니다. 다시 시도하세요.",
   "lineage.title": "계보",
   "lineage.openAgentsAria": "오른쪽 패널에서 에이전트 열기",
   "lineage.relatedUnavailable": "이 관련 스레드를 볼 수 없어요",

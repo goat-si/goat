@@ -4116,6 +4116,15 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "String", length(min = 1, max = 256))]
         run_id: Option<RunId>,
+        /// Route to the thread owner when remoteMergeAndReceipts is advertised.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Create a thread, optionally with its first input.
     StartThread {
@@ -5547,6 +5556,8 @@ pub enum ClientFrame {
         expected_run_id: Option<String>,
     },
     /// Read one turn's structured memory receipt.
+    #[serde(deserialize_with = "closed_memory_turn_receipt")]
+    #[schemars(extend("additionalProperties" = false))]
     MemoryTurnReceipt {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -5557,6 +5568,15 @@ pub enum ClientFrame {
         thread_id: crate::ThreadId,
         #[schemars(length(min = 1, max = 256))]
         turn_id: String,
+        /// Route to the thread owner when remoteMergeAndReceipts is advertised.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Approve and commit the staged `MEMORY.md` dreaming proposal.
     MemoryApprovePendingL1 {
@@ -8299,6 +8319,10 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_remove_worktree: bool,
+        /// This host forwards merge back and memory receipt requests to the thread owner.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_merge_and_receipts: bool,
         /// True when this host's `delete_thread` keeps a 7-day recovery receipt (Recently deleted),
         /// false when it deletes permanently (`GOAT2_SOFT_DELETE_RECEIPTS=0`), so delete dialogs say
         /// which before they ask. Absent from a host before this field (it soft-deletes by default).
@@ -10253,13 +10277,21 @@ closed_frame!(closed_fork_thread, (String, String, ThreadId, Option<ThreadId>, O
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] worktree: Option<ForkWorktreeOptions>,
     #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.parent, r.run_id, r.title, r.worktree, r.machine));
-closed_frame!(closed_merge_back, (String, String, ThreadId, ThreadId, Option<RunId>), {
+closed_frame!(closed_merge_back, (String, String, ThreadId, ThreadId, Option<RunId>, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(deserialize_with = "merge_thread_id")] thread_id: ThreadId,
     #[serde(deserialize_with = "merge_thread_id")] target_thread_id: ThreadId,
-    #[serde(default, deserialize_with = "merge_run_id")] run_id: Option<RunId>
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.target_thread_id, r.run_id));
+    #[serde(default, deserialize_with = "merge_run_id")] run_id: Option<RunId>,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.target_thread_id, r.run_id, r.machine));
+closed_frame!(closed_memory_turn_receipt, (String, String, ThreadId, String, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    thread_id: ThreadId,
+    #[serde(deserialize_with = "client_frame_id")] turn_id: String,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.turn_id, r.machine));
 closed_frame!(closed_open_project_folder, (String, String, crate::ProjectText), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, workspace_root: crate::ProjectText
 }, |r: Raw| (r.req_id, r.client_request_id, r.workspace_root));

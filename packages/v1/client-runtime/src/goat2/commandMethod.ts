@@ -1146,7 +1146,21 @@ export function dispatchGoat2Command(
 ): Effect.Effect<OrchestrationV2DispatchCommandResult, unknown> {
   const threadId = "threadId" in input ? input.threadId : undefined;
   const remote = threadId === undefined ? null : decodeRemoteMachineThreadId(threadId);
-  // Fork, merge back and side chats name their threads in other fields; a remote thread there would
+  if (input.type === "thread.merge_back") {
+    const fork = decodeRemoteMachineThreadId(input.sourceThreadId);
+    const origin = decodeRemoteMachineThreadId(input.targetThreadId);
+    if (fork?.nodeId !== origin?.nodeId) {
+      return Effect.fail(dispatchError(input, "Merge-back requires the fork and its origin to be on the same machine.", "unsupported"));
+    }
+    if (fork) {
+      return buildCommandBody(wire, input).pipe(
+        Effect.flatMap(body => wire.command(body, { clientRequestId: input.commandId })),
+        Effect.map((): OrchestrationV2DispatchCommandResult => ({ sequence: nextSequence() })),
+        Effect.mapError(error => mapDispatchError(input, error)),
+      );
+    }
+  }
+  // Fork and side chats name their threads in other fields; a remote thread there would
   // reach the paired host as a foreign id, so refuse before anything is sent.
   const linkedThreadIds = [
     "sourceThreadId" in input ? input.sourceThreadId : undefined,

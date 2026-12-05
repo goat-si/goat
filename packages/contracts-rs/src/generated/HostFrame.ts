@@ -145,6 +145,10 @@ remoteThreadWorkspace?: boolean,
  */
 remoteRemoveWorktree?: boolean,
 /**
+ * This host forwards merge back and memory receipt requests to the thread owner.
+ */
+remoteMergeAndReceipts?: boolean,
+/**
  * True when this host's `delete_thread` keeps a 7-day recovery receipt (Recently deleted),
  * false when it deletes permanently (`GOAT2_SOFT_DELETE_RECEIPTS=0`), so delete dialogs say
  * which before they ask. Absent from a host before this field (it soft-deletes by default).

@@ -9168,6 +9168,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Route to the thread owner when remoteMergeAndReceipts is advertised."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -11492,12 +11496,17 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
       "description": "Read one turn's structured memory receipt.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Route to the thread owner when remoteMergeAndReceipts is advertised."
         },
         "reqId": {
           "maxLength": 256,

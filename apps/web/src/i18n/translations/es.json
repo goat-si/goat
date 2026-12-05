@@ -5388,6 +5388,8 @@
   "lineage.promotedFrom": "Promovido desde",
   "lineage.launchedBy": "Iniciado por",
   "lineage.titleRunning": "Linaje · {count} en ejecución",
+  "lineage.mergeBack": "Fusionar con el origen",
+  "lineage.mergeFailed": "No se pudo fusionar. Inténtalo de nuevo.",
   "lineage.title": "Linaje",
   "lineage.openAgentsAria": "Abrir Agentes en el panel derecho",
   "lineage.relatedUnavailable": "Este hilo relacionado no está disponible",

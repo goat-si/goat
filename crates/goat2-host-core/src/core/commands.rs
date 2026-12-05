@@ -604,6 +604,7 @@ fn remember(
                 .and_then(Value::as_str),
             Some(
                 "get_turn_item"
+                    | "memory_turn_receipt"
                     | "create_asset_url"
                     | "browse_directory"
                     | "list_bot_notes"
@@ -1696,6 +1697,20 @@ fn box_handle_merge_back_inner<'a>(
     if let Some(err) = reject_unrouted_remote_settings(host, &frame) {
         return Box::pin(std::future::ready(Err(err)));
     }
+    if matches!(
+        frame,
+        Command::MergeBack { .. } | Command::MemoryTurnReceipt { .. }
+    ) && goat2_host_peer::thread_commands::thread_command_machine(&frame).is_some()
+    {
+        return Box::pin(route_merge_receipts(
+            host,
+            frame,
+            caller_run,
+            conn_id,
+            conn_alive,
+            restrict_workspace,
+        ));
+    }
     // Workspace operations belong to the target host, including their read reservations,
     // idempotency receipts and phone authorization. Never consult a colliding local thread.
     if caller_run.is_none()
@@ -1709,7 +1724,7 @@ fn box_handle_merge_back_inner<'a>(
         )
         && is_remote_control(host, &frame)
     {
-        return Box::pin(forward_workspace_command(host, frame, restrict_workspace));
+        return Box::pin(forward_thread_command(host, frame, restrict_workspace));
     }
     Box::pin(handle_merge_back_inner(
         host,
@@ -1719,6 +1734,44 @@ fn box_handle_merge_back_inner<'a>(
         conn_alive,
         restrict_workspace,
     ))
+}
+
+#[inline(never)]
+async fn route_merge_receipts(
+    host: &Host,
+    mut frame: Command,
+    caller_run: Option<CallerRun>,
+    conn_id: u64,
+    conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
+    restrict_workspace: bool,
+) -> CommandReply {
+    let machine = goat2_host_peer::thread_commands::thread_command_machine(&frame)
+        .expect("machine checked before routing")
+        .0
+        .clone();
+    if crate::mcp::remote_dispatch::local_device_id(host)
+        .await
+        .as_deref()
+        == Some(machine.node_id.as_str())
+    {
+        goat2_host_peer::thread_commands::clear_thread_command_machine(&mut frame);
+        return box_handle_merge_back_inner(
+            host,
+            frame,
+            caller_run,
+            conn_id,
+            conn_alive,
+            restrict_workspace,
+        )
+        .await;
+    }
+    if caller_run.is_some() {
+        return Err(command_error(
+            Reason::NotAllowed,
+            "a run cannot control a thread on another machine",
+        ));
+    }
+    Box::pin(forward_thread_command(host, frame, false)).await
 }
 
 #[inline(never)]
@@ -1931,7 +1984,7 @@ fn is_remote_control(host: &Host, frame: &Command) -> bool {
 }
 
 /// Forwards a person's command to the machine it names (see [is_remote_control]).
-async fn forward_workspace_command(host: &Host, frame: Command, from_phone: bool) -> CommandReply {
+async fn forward_thread_command(host: &Host, frame: Command, from_phone: bool) -> CommandReply {
     if frame.client_request_id().is_none_or(str::is_empty) {
         return Err(command_error(
             Reason::InvalidRequest,
@@ -2313,6 +2366,7 @@ async fn handle_merge_back_inner(
     // global command lock while memory work runs. Detached execution keeps the reservation
     // alive when a client disconnects or times out during a spawn_blocking operation.
     if execute_part(&frame) == 11 {
+        let fresh_read = matches!(frame, Command::MemoryTurnReceipt { .. });
         let admission = {
             let _sessions = host.inner.sessions.lock().expect("sessions");
             if host.is_shutting_down() {
@@ -2337,7 +2391,7 @@ async fn handle_merge_back_inner(
                         let executed = Box::pin(execute_11(&owned_host, frame)).await;
                         let _guard = owned_host.inner.command_lock.lock(command_label).await;
                         let reply =
-                            remember(&owned_host, key.clone(), args, executed, false, false);
+                            remember(&owned_host, key.clone(), args, executed, false, fresh_read);
                         finish.answer(reply);
                     });
                     let mut tasks = host.inner.merge_tasks.lock().expect("merge tasks");

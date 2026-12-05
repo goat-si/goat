@@ -14,6 +14,7 @@ import { useTimelineThreadId } from "../../goat2/timeline/threadContext.ts";
 import { WorkLogRow, WorkLogDetails } from "../../../components/chat/WorkLog";
 import { createTurnMemoryViewScheduler, turnMemoryKey } from "./turnMemoryViewScheduler.ts";
 import { findHistoryAddress } from "../../goat2/timeline/hostItems.ts";
+import { threadKey, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { recallActivity } from "./recallActivity.ts";
 export { useOptionalHostClient, useTimelineThreadId, createTurnMemoryViewScheduler };
 export { selectTimelineMemoryKeys } from "./turnMemoryVisibility.ts";
@@ -51,11 +52,18 @@ export function timelineMemoryKey(
     row.kind === "turn-fold" && row.expanded ? row.memoryUserRow : undefined;
   if (!user || user.message.role !== "user" || user.message.inputIntent === "steer" ||
       user.message.inputIntent === "promoted_queued_to_steer") return null;
-  const threadId = user.projectedItem?.sourceThreadId ?? user.projectedItem?.item.threadId ?? timelineThreadId;
-  if (!threadId) return null;
-  const address = user.projectedItem ? findHistoryAddress(client, threadId, user.projectedItem.sourceItemId)?.address : undefined;
+  const sourceThreadId = user.projectedItem?.sourceThreadId ?? user.projectedItem?.item.threadId ?? timelineThreadId;
+  if (!sourceThreadId) return null;
+  const address = user.projectedItem ? findHistoryAddress(client, sourceThreadId, user.projectedItem.sourceItemId)?.address : undefined;
+  const threadId = scopeMemoryThread(address?.sourceThreadId ?? sourceThreadId, timelineThreadId);
   const turnId = address?.originalRunId ?? user.message.runId;
   return turnId ? { threadId, turnId } : null;
+}
+
+function scopeMemoryThread(sourceThreadId: string, timelineThreadId: string | null): string {
+  if (threadKeyParts(sourceThreadId)) return sourceThreadId;
+  const owner = timelineThreadId && threadKeyParts(timelineThreadId);
+  return owner ? threadKey(sourceThreadId, { nodeId: owner.nodeId }) : sourceThreadId;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -323,9 +331,10 @@ export function UserMessageTurnMemory({ row }: { readonly row: Extract<TimelineR
   const client = useOptionalHostClient();
   const scheduler = useContext(TurnMemoryViewContext);
   const timelineThreadId = useTimelineThreadId();
-  const threadId = row.projectedItem?.sourceThreadId ?? row.projectedItem?.item.threadId ?? timelineThreadId ?? null;
-  const address = client && threadId && row.projectedItem
-    ? findHistoryAddress(client, threadId, row.projectedItem.sourceItemId)?.address : undefined;
+  const sourceThreadId = row.projectedItem?.sourceThreadId ?? row.projectedItem?.item.threadId ?? timelineThreadId ?? null;
+  const address = client && sourceThreadId && row.projectedItem
+    ? findHistoryAddress(client, sourceThreadId, row.projectedItem.sourceItemId)?.address : undefined;
+  const threadId = sourceThreadId ? scopeMemoryThread(address?.sourceThreadId ?? sourceThreadId, timelineThreadId) : null;
   const runId = address?.originalRunId ?? row.message.runId;
   const activity = useSyncExternalStore(
     recallActivity.subscribe,

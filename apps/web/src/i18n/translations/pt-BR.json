@@ -5388,6 +5388,8 @@
   "lineage.promotedFrom": "Promovida de",
   "lineage.launchedBy": "Iniciada por",
   "lineage.titleRunning": "Linhagem · {count} em execução",
+  "lineage.mergeBack": "Mesclar na origem",
+  "lineage.mergeFailed": "Não foi possível mesclar. Tente novamente.",
   "lineage.title": "Linhagem",
   "lineage.openAgentsAria": "Abrir Agentes no painel direito",
   "lineage.relatedUnavailable": "Esta conversa relacionada não está disponível",

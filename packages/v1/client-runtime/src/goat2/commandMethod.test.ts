@@ -174,7 +174,7 @@ describe("GOAT 2 command methods", () => {
       return { fork, merge, sent: host.sent };
     })));
     expect(String((result.fork as Error).message)).toContain("unavailable on a remote thread");
-    expect(String((result.merge as Error).message)).toContain("unavailable on a remote thread");
+    expect(String((result.merge as Error).message)).toContain("same machine");
     expect(result.sent).toEqual([]);
   });
 
@@ -1405,6 +1405,32 @@ describe("GOAT 2 command methods", () => {
 });
 
 describe("remote thread commands at the wire (REMOTE_THREAD_OPS)", () => {
+  it("gates owner merge and memory receipts and refuses a foreign merge target", async () => {
+    const result = await run(scoped((host, wire) => Effect.gen(function* () {
+      yield* wire.hello;
+      const source = tid("goat2-remote:peer-1:fork");
+      const merge = { type: "thread.merge_back", commandId: cid("merge"), createdBy: "user", creationSource: "mobile", sourceThreadId: source,
+        targetThreadId: tid("goat2-remote:peer-1:origin"), sourcePoint: { type: "latest_stable" } } as const;
+      const receipt = { type: "memory_turn_receipt", threadId: source, turnId: "turn" } as const;
+      const outdated = yield* Effect.flip(dispatchGoat2Command(wire, merge));
+      const readDenied = yield* Effect.flip(wire.command(receipt));
+      const previous = host.sent.filter(f => f.type === "merge_back" || f.type === "memory_turn_receipt");
+      host.push({ type: "host_status", remoteMergeAndReceipts: true });
+      const wrong = yield* Effect.flip(dispatchGoat2Command(wire, { ...merge, targetThreadId: tid("goat2-remote:peer-2:origin") }));
+      yield* dispatchGoat2Command(wire, merge);
+      yield* wire.command(receipt);
+      return { outdated, readDenied, wrong, previous, sent: host.sent.filter(f => f.type === "merge_back" || f.type === "memory_turn_receipt") };
+    })));
+    expect(String(result.outdated)).toContain("Update GOAT 2");
+    expect(result.readDenied).toMatchObject({ reason: "remote_unsupported" });
+    expect(String(result.wrong)).toContain("same machine");
+    expect(result.previous).toEqual([]);
+    expect(result.sent).toMatchObject([
+      { type: "merge_back", threadId: "fork", targetThreadId: "origin", machine: { nodeId: "peer-1" } },
+      { type: "memory_turn_receipt", threadId: "fork", turnId: "turn", machine: { nodeId: "peer-1" } },
+    ]);
+  });
+
   it("gates remote worktree removal and preserves identity and flags", async () => {
     const result = await run(scoped((host, wire) => Effect.gen(function* () {
       yield* wire.hello;

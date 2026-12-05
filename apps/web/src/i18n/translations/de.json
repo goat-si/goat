@@ -5388,6 +5388,8 @@
   "lineage.promotedFrom": "Hochgestuft aus",
   "lineage.launchedBy": "Gestartet von",
   "lineage.titleRunning": "Herkunft · {count} aktiv",
+  "lineage.mergeBack": "Zurückführen",
+  "lineage.mergeFailed": "Zusammenführen fehlgeschlagen. Versuche es erneut.",
   "lineage.title": "Herkunft",
   "lineage.openAgentsAria": "Agenten im rechten Bereich öffnen",
   "lineage.relatedUnavailable": "Dieser verknüpfte Thread ist nicht verfügbar",

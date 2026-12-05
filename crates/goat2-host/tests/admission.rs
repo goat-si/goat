@@ -462,6 +462,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         remote_more_thread_commands: false,
         remote_thread_workspace: false,
         remote_remove_worktree: false,
+        remote_merge_and_receipts: false,
         soft_delete_receipts: None,
         remote_settings: false,
         keybindings: false,

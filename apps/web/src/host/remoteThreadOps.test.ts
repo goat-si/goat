@@ -5,6 +5,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { MACHINE_SCOPED_BUT_REFUSED, REMOTE_THREAD_OPS, remoteThreadOp } from "@goat2/contracts-rs";
+import { threadKey } from "./threadIdentity.ts";
 import { HostClient } from "./client.ts";
 import { memoryStorage } from "./outbox.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
@@ -124,6 +125,33 @@ describe("HostClient remote thread guard", () => {
       ...extra,
     } as unknown as HostFrame);
   }
+
+  it("routes merge and receipt to one owner and rejects a different scoped target before send", async () => {
+    const { transport, client } = connected();
+    const owner = { nodeId: "mbp-hub", name: "MacBook" };
+    const source = threadKey("t-remote", owner);
+    const target = threadKey("origin", owner);
+    const merge = { type: "merge_back", threadId: source, targetThreadId: target, runId: "completed" } as const;
+    const receipt = { type: "memory_turn_receipt", threadId: source, turnId: "completed" } as const;
+    for (const body of [merge, receipt]) {
+      expect((await client.command(body)).error?.message).toContain("Update GOAT 2");
+    }
+    expect(transport.sent.filter(f => f.type === "merge_back" || f.type === "memory_turn_receipt")).toHaveLength(0);
+    hostStatus(transport, { remoteMergeAndReceipts: true });
+    for (const bad of [
+      { ...merge, targetThreadId: threadKey("origin", { nodeId: "other" }) },
+      { ...merge, threadId: "t-local" },
+    ]) {
+      expect((await client.command(bad)).error?.reason).toBe("cross_machine_merge");
+    }
+    void client.command(merge);
+    void client.command(receipt);
+    expect(transport.sent.filter(f => f.type === "merge_back" || f.type === "memory_turn_receipt")).toMatchObject([
+      { type: "merge_back", threadId: "t-remote", targetThreadId: "origin", runId: "completed", machine: { nodeId: "mbp-hub" } },
+      { type: "memory_turn_receipt", threadId: "t-remote", turnId: "completed", machine: { nodeId: "mbp-hub" } },
+    ]);
+    client.close();
+  });
 
   it("gates remote worktree removal and sends only the owner thread and requested flags", async () => {
     const { transport, client } = connected();

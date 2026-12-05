@@ -70,6 +70,7 @@ pub const MESH_CAP_UI_MORE_THREAD_COMMANDS: &str = "ui_thread_control.more_comma
 /// Peer accepts workspace status, restore, change, and handoff over thread control.
 pub const MESH_CAP_UI_THREAD_WORKSPACE: &str = "ui_thread_control.workspace/1";
 pub const MESH_CAP_UI_REMOVE_WORKTREE: &str = "ui_thread_control.remove_worktree/1";
+pub const MESH_CAP_UI_MERGE_RECEIPTS: &str = "ui_thread_control.merge_receipts/1";
 /// Peer mints asset URLs for its own threads' files for a person on another machine
 /// (`ui_asset_open`) and serves their bytes by chunks (`ui_asset_read`).
 pub const MESH_CAP_UI_ASSETS: &str = "ui_assets/1";
@@ -120,7 +121,7 @@ pub const MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND: &str = "remote_dispatch.bot_wo
 /// (docs/lanes/goat2_mcp_reply_delivery.md S1). Older peers decode `PeerRpcBody` with
 /// `deny_unknown_fields`, so it is asked only of a peer that advertises this.
 pub const MESH_CAP_REMOTE_WAIT_REPLY: &str = "remote_dispatch.wait_reply/1";
-pub const MESH_CAPABILITIES: [&str; 41 + cfg!(unix) as usize] = [
+pub const MESH_CAPABILITIES: [&str; 42 + cfg!(unix) as usize] = [
     "cards",
     "host_status",
     "usage",
@@ -147,6 +148,7 @@ pub const MESH_CAPABILITIES: [&str; 41 + cfg!(unix) as usize] = [
     MESH_CAP_UI_SIDE_CHAT_FORK,
     MESH_CAP_UI_MORE_THREAD_COMMANDS,
     MESH_CAP_UI_THREAD_WORKSPACE,
+    MESH_CAP_UI_MERGE_RECEIPTS,
     // The owner currently verifies managed-record device/inode identity only on Unix.
     #[cfg(unix)]
     MESH_CAP_UI_REMOVE_WORKTREE,
