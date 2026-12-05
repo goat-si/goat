@@ -1,3 +1,4 @@
+import { desktopText } from "../i18n/desktopText.ts";
 // Adapted from apps/desktop/src/updates/DesktopUpdates.ts:291-510,750-930,970-1219,1298-1456 @ 916b5ccc1b2.
 import { compareSemverVersions } from "./semver.ts";
 import type { UpdateStoragePort } from "./UpdateStoragePort.ts";
@@ -189,7 +190,7 @@ export class DesktopUpdates {
           ...this.state,
           status: "available",
           downloadedVersion: null,
-          message: "Update aborted: detected unexpected bundle or artifact swap before installation.",
+          message: desktopText("updateArtifactSwap"),
           errorContext: "install",
           canRetry: true,
         });
@@ -229,7 +230,7 @@ export class DesktopUpdates {
     });
     this.attach("error", (error, detail) => {
       if (this.action || (typeof detail === "string" && detail.startsWith("Cannot check for updates"))) return;
-      this.set({ ...this.state, status: "error", message: `Desktop updater background operation reported an error. ${describeUpdateErrorCause(error)}`, checkedAt: this.timestamp(), downloadPercent: null });
+      this.set({ ...this.state, status: "error", message: desktopText("updateBackgroundError", { error: describeUpdateErrorCause(error) }), checkedAt: this.timestamp(), downloadPercent: null });
     });
     this.timers.push(setTimeout(() => { void this.check("startup"); }, STARTUP_DELAY));
     const poll = () => { if (this.disposed) return; void this.check("poll"); this.timers.push(setTimeout(poll, POLL_INTERVAL)); };
@@ -278,7 +279,7 @@ export class DesktopUpdates {
       }
       this.set({ ...this.state, pendingUpdate: usable, recoveryStatus: usable ? "restoring" : null, ...(notApplied ? { notAppliedVersion: notApplied } : {}) });
     } catch (error) {
-      this.set({ ...this.state, status: "error", message: `Could not restore pending update: ${describeUpdateErrorCause(error)}`, errorContext: "check", canRetry: true });
+      this.set({ ...this.state, status: "error", message: desktopText("updateRestoreFailed", { error: describeUpdateErrorCause(error) }), errorContext: "check", canRetry: true });
       throw error;
     }
   }
@@ -309,13 +310,13 @@ export class DesktopUpdates {
         this.set({ ...noUpdate(this.state, this.timestamp()), ...(this.state.downloadedVersion ? {} : { pendingUpdate: null, recoveryStatus: null, pendingRestartReason: null }) });
       }
       else if (offer) {
-        if (resolveDefaultDesktopUpdateChannel(offer.version) !== this.state.channel) throw new Error("Update offer does not match the selected channel.");
+        if (resolveDefaultDesktopUpdateChannel(offer.version) !== this.state.channel) throw new Error(desktopText("updateChannelMismatch"));
         if (!this.isVersionTransitionAllowed(offer.version)) {
           this.set(noUpdate(this.state, this.timestamp())); return;
         }
         const notes = normalizeDesktopUpdateReleaseNotes(releaseNotesOfOfferedVersion(offer), offer.version, this.state.channel, offer.releaseDate);
         this.set(available(this.state, offer.version, this.timestamp(), notes.releaseNotes, notes.omittedReleaseCount));
-      } else throw new Error("Update feed did not report an available or unavailable update.");
+      } else throw new Error(desktopText("updateFeedNoOffer"));
     } finally {
       this.options.updater.allowDowngrade = prevAllowDowngrade;
       if (timer) clearTimeout(timer);
@@ -335,7 +336,7 @@ export class DesktopUpdates {
   }
   async setChannel(channel: DesktopUpdateChannel): Promise<DesktopUpdateState> {
     await this.ready;
-    if (this.action) throw new Error(`Cannot change the desktop update channel while an update ${this.action} action is in progress.`);
+    if (this.action) throw new Error(desktopText("updateChannelBusy", { action: this.action }));
     if (this.state.channel === channel) return this.state;
     this.clearIdleInstallSchedule();
     await this.options.storage.writePendingUpdate(null);
@@ -368,7 +369,7 @@ export class DesktopUpdates {
     this.set({ ...this.state, status: "downloading", downloadedVersion: null, downloadPercent: 0, message: null, errorContext: null, canRetry: false });
     try {
       const files = await this.options.updater.downloadUpdate();
-      if (!attempt.received || !attempt.file || !files.includes(attempt.file)) throw new Error("Could not confirm the downloaded update. Retry the download.");
+      if (!attempt.received || !attempt.file || !files.includes(attempt.file)) throw new Error(desktopText("updateConfirmFailed"));
       const pending = { version, channel: this.state.channel, downloadedAt: this.timestamp() };
       await this.options.storage.writePendingUpdate(pending);
       this.downloadedFile = attempt.file;
@@ -450,7 +451,7 @@ export class DesktopUpdates {
       try { await this.checkFeed(); }
       catch (error) {
         if (error instanceof UpdateCheckTimeout) {
-          this.set({ ...retained, installPolicy: this.state.installPolicy, message: `Could not refresh update: ${describeUpdateErrorCause(error)}`, errorContext: "install", canRetry: true });
+          this.set({ ...retained, installPolicy: this.state.installPolicy, message: desktopText("updateRefreshFailed", { error: describeUpdateErrorCause(error) }), errorContext: "install", canRetry: true });
           return this.result(true);
         }
         this.set({ ...retained, installPolicy: this.state.installPolicy });
@@ -467,7 +468,7 @@ export class DesktopUpdates {
         this.action = "install";
       }
       if (!this.downloadedFile || !(await this.options.storage.downloadedFileExists(this.downloadedFile))) {
-        this.set({ ...this.state, message: "Could not confirm the downloaded update. Retry the download.", errorContext: "install", canRetry: true });
+        this.set({ ...this.state, message: desktopText("updateConfirmFailed"), errorContext: "install", canRetry: true });
         return this.result(true);
       }
       const postDownloadWork = await this.refreshRunningWorkCount();
@@ -522,7 +523,7 @@ export class DesktopUpdates {
           ...this.state,
           status: "available",
           downloadedVersion: null,
-          message: "Update aborted: detected unexpected bundle or artifact swap before installation.",
+          message: desktopText("updateArtifactSwap"),
           errorContext: "install",
           canRetry: true,
         });

@@ -246,6 +246,7 @@ export interface Goat2DesktopBridge {
   revealWindow(): Promise<void>;
   setNotificationBadge(badge: { count: number; image: string | null }): Promise<void>;
   setTrayMenu?(payload: DesktopTrayMenuPayload): void;
+  setUiStrings?(payload: { locale: string; strings: Record<string, string> }): void;
   onTrayAction?(listener: (action: DesktopTrayAction) => void): () => void;
   readonly preview?: import("../../desktop/src/preview/previewContracts.ts").DesktopPreviewBridge;
   getAvailableEditors?(): Promise<DesktopAvailableEditorsSnapshot>;

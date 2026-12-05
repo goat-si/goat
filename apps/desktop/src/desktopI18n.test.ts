@@ -10,7 +10,7 @@ import { checkForUpdatesFromMenu } from "./updates/menuUpdateCheck.ts";
 import { initialState } from "./updates/updateMachine.ts";
 
 const korean: Record<string, string> = {
-  file: "파일", trayNeedsYou: "확인이 필요해요 {count}", quitCountOther: "이 Mac에서 실행 중인 스레드 {count}개가 중단돼요",
+  file: "파일", trayNeedsYouOther: "확인이 필요해요 {count}", quitCountOther: "이 Mac에서 실행 중인 스레드 {count}개가 중단돼요",
   updateAvailable: "업데이트가 있어요",
 };
 const t = (id: string, vars?: Record<string, string | number>) =>
@@ -41,4 +41,74 @@ test("Korean update dialog uses received strings", async () => {
   const state = { ...initialState("1.0.0", "latest"), status: "available" as const, availableVersion: "1.1.0" };
   await checkForUpdatesFromMenu({ displayName: "GOAT 2", updates: { check: async () => ({ checked: true, state }), download: async () => ({ accepted: true, completed: true, state }), install: async () => ({ accepted: true, completed: true, state }) }, showMessageBox: async (box) => { boxes.push(box); return { response: 1 }; }, translate: t } as Parameters<typeof checkForUpdatesFromMenu>[0]);
   assert.equal(boxes[0]?.title, korean.updateAvailable);
+});
+
+test("desktop catalog rejects untrusted IDs, wrong values and placeholder mismatches atomically", async () => {
+  const { desktopText, setDesktopUiStrings } = await import("./i18n/desktopText.ts");
+  assert.equal(setDesktopUiStrings({ locale: "ko", strings: { trayNeedsYouOther: "확인이 필요해요 {count}" } }), true);
+  assert.equal(desktopText("trayNeedsYouOther", { count: 3 }), "확인이 필요해요 3");
+  assert.equal(setDesktopUiStrings({ locale: "ko", strings: { trayNeedsYouOther: "확인이 필요해요", unknown: "x" } }), false);
+  assert.equal(setDesktopUiStrings({ locale: "ko", strings: { file: "x".repeat(4097) } }), false);
+  assert.equal(setDesktopUiStrings({ locale: "ko", strings: { file: 1 } }), false);
+  assert.equal(setDesktopUiStrings({ locale: "xx", strings: { file: "x" } }), false);
+  assert.equal(desktopText("trayNeedsYouOther", { count: 3 }), "확인이 필요해요 3");
+  assert.equal(setDesktopUiStrings({ locale: "en", strings: {} }), true);
+});
+
+test("validated renderer payload localizes native tray, dialog and update menu together", async () => {
+  const { setDesktopUiStrings } = await import("./i18n/desktopText.ts");
+  assert.equal(setDesktopUiStrings({ locale: "ko", strings: {
+    file: "파일", trayNeedsYouOther: "확인이 필요해요 {count}", quitCountOther: "이 Mac에서 실행 중인 스레드 {count}개가 중단돼요", updateAvailable: "업데이트가 있어요",
+  } }), true);
+  try {
+    const native = await import("./i18n/desktopText.ts");
+    const source = readFileSync(new URL("./window/DesktopApplicationMenu.ts", import.meta.url), "utf8");
+    const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+    const exports: Record<string, unknown> = {};
+    runInNewContext(js, { exports, require: (id: string) => id === "electron" ? { Menu: {}, webContents: {} } : native });
+    const build = exports.buildApplicationMenuTemplate as (actions: object) => Array<{ label?: string }>;
+    assert.equal(build({ displayName: "GOAT 2", platform: "linux", startHost() {}, restartHost() {}, zoomMain() {}, runMainContentsCommand() {} })[0]?.label, "파일");
+    const actions = { inbox() {}, openThread() {}, openBot() {}, stopAllComputerUse() {}, openApp() {}, newThread() {}, quit() {} };
+    assert.equal(trayMenuTemplate({ needsYou: 2, running: 0, recentThreads: [] }, actions, "linux")[0]?.label, "확인이 필요해요 2");
+    assert.equal(quitDialogText({ kind: "count", busyThreads: 2 }).message, "이 Mac에서 실행 중인 스레드 2개가 중단돼요");
+    const boxes: Array<{ title?: string }> = [];
+    const state = { ...initialState("1.0.0", "latest"), status: "available" as const, availableVersion: "1.1.0" };
+    await checkForUpdatesFromMenu({ displayName: "GOAT 2", updates: { check: async () => ({ checked: true, state }), download: async () => ({ accepted: true, completed: true, state }), install: async () => ({ accepted: true, completed: true, state }) }, showMessageBox: async (box) => { boxes.push(box); return { response: 1 }; } });
+    assert.equal(boxes[0]?.title, "업데이트가 있어요");
+  } finally { setDesktopUiStrings({ locale: "en", strings: {} }); }
+});
+
+
+test("translated HUD strings are escaped in native HTML", async () => {
+  const { setDesktopUiStrings } = await import("./i18n/desktopText.ts");
+  const { renderMiniHudHtml } = await import("./cua/ComputerUseMiniHud.ts");
+  assert.equal(setDesktopUiStrings({ locale: "ko", strings: { hudPauseAria: '<img src=x onerror="x">' } }), true);
+  try {
+    const html = renderMiniHudHtml();
+    assert.match(html, /&lt;img/);
+    assert.doesNotMatch(html, /<img src=x/);
+  } finally { setDesktopUiStrings({ locale: "en", strings: {} }); }
+});
+
+test("only an accepted catalog update notifies native consumers", async () => {
+  const { setDesktopUiStrings, subscribeDesktopUiStrings } = await import("./i18n/desktopText.ts");
+  let calls = 0;
+  const unsubscribe = subscribeDesktopUiStrings(() => { calls += 1; });
+  try {
+    assert.equal(setDesktopUiStrings({ locale: "ko", strings: { file: "파일" } }), true);
+    assert.equal(setDesktopUiStrings({ locale: "ko", strings: { unknown: "x" } }), false);
+    assert.equal(calls, 1);
+  } finally { unsubscribe(); setDesktopUiStrings({ locale: "en", strings: {} }); }
+  assert.equal(calls, 1);
+});
+
+test("all nine catalogs produce payloads accepted by the native validator", async () => {
+  const { DESKTOP_TEXT_EN, setDesktopUiStrings } = await import("./i18n/desktopText.ts");
+  try {
+    for (const locale of ["en", "de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"]) {
+      const catalog = JSON.parse(readFileSync(new URL(`../../web/src/i18n/translations/${locale}.json`, import.meta.url), "utf8")) as Record<string, string>;
+      const strings = Object.fromEntries(Object.keys(DESKTOP_TEXT_EN).map((id) => [id, catalog[`desktop.${id}`]]));
+      assert.equal(setDesktopUiStrings({ locale, strings }), true, locale);
+    }
+  } finally { setDesktopUiStrings({ locale: "en", strings: {} }); }
 });

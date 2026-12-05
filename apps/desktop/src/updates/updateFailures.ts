@@ -1,3 +1,4 @@
+import { desktopText } from "../i18n/desktopText.ts";
 // Adapted from apps/desktop/src/updates/updateFailures.ts:30-109 @ 916b5ccc1b2.
 export class UpdaterRequestStalledError extends Error {}
 function errorTag(cause: unknown): string {
@@ -53,7 +54,7 @@ export function describeUpdateErrorCause(cause: unknown): string {
 }
 
 export function checkFailureMessage(reason: string): string {
-  return `Could not check for updates: ${reason}`;
+  return desktopText("updateCheckReason", { reason });
 }
 
 /**
@@ -65,9 +66,9 @@ export function installFailureMessage(cause: unknown, fallback: string): string 
   switch (Object.getOwnPropertyDescriptor(cause, "code")?.value) {
     case "EACCES":
     case "EPERM":
-      return "The installer was denied access. Check the permissions on the app and its folder, or ask an administrator before retrying.";
+      return desktopText("updateAccessDenied");
     case "EROFS":
-      return "The installer encountered a read-only file system. Check that the installation location is writable before retrying.";
+      return desktopText("updateReadOnly");
     default:
       return fallback;
   }
@@ -75,8 +76,8 @@ export function installFailureMessage(cause: unknown, fallback: string): string 
 
 export function downloadFailureMessage(cause: unknown): string {
   return cause instanceof UpdaterRequestStalledError
-    ? `Download stopped: ${cause.message}.`
-    : `Download failed: ${describeUpdateErrorCause(cause)}`;
+    ? desktopText("updateDownloadStopped", { reason: cause.message })
+    : desktopText("updateDownloadFailed", { reason: describeUpdateErrorCause(cause) });
 }
 
 /**

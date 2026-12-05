@@ -30,3 +30,11 @@ lacks (new hard-coded English) and on any baseline entry that is no longer there
   same English, its translations are reused word for word.
 - Left English, as GOAT 1 does: product, provider and model names, example values in inputs (URLs, commands, ids),
   keyboard key names.
+
+## Desktop native UI (S4)
+
+GOAT 1 at `916b5ccc1b2` kept its native application and tray menu text English
+(`apps/desktop/src/window/DesktopApplicationMenu.ts:223`, `tray/trayMenu.ts:128`). The owner explicitly includes
+`apps/desktop` in this lane, so GOAT 2 localizes native menu, dialog and notification copy as well. Native English
+fallbacks and IDs live in `apps/desktop/src/i18n/desktopText.ts`; the renderer supplies the matching `desktop.*`
+web-catalog strings to the main process on startup and language changes.
