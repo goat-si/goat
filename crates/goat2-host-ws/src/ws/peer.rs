@@ -1125,6 +1125,15 @@ async fn panel_stream_connection(
                             verified_terminals.insert(terminal_id.clone(), tid);
                             peer_input_gate.resume_input(&terminal_id);
                             subs.remove(&sub_id);
+                            if let Some(prev_tid) = browser_preview_subs.remove(&sub_id)
+                                && !browser_preview_subs.values().any(|t| t == &prev_tid)
+                            {
+                                peer_live_view_queue.release_thread_now(
+                                    &prev_tid,
+                                    goat2_contracts::PreviewFrameSurface::Browser,
+                                    None,
+                                );
+                            }
                             let mut spawn_sub = |id: String, handle: tokio::task::JoinHandle<()>, live: Option<Arc<std::sync::atomic::AtomicBool>>| {
                                 subs.insert(id, (super::Sub::new(handle, None, live), PeerCapability::ControlThreads));
                             };
@@ -1347,6 +1356,15 @@ async fn panel_stream_connection(
                                     continue;
                                 }
                             };
+                            if let Some(prev_tid) = browser_preview_subs.remove(&sub_id)
+                                && !browser_preview_subs.values().any(|t| t == &prev_tid)
+                            {
+                                peer_live_view_queue.release_thread_now(
+                                    &prev_tid,
+                                    goat2_contracts::PreviewFrameSurface::Browser,
+                                    None,
+                                );
+                            }
                             let mut spawn_sub = |id: String, handle: tokio::task::JoinHandle<()>, live: Option<Arc<std::sync::atomic::AtomicBool>>| {
                                 subs.insert(id, (super::Sub::new(handle, None, live), PeerCapability::ControlThreads));
                             };
@@ -1390,6 +1408,15 @@ async fn panel_stream_connection(
                                 continue;
                             }
                             subs.remove(&sub_id);
+                            if let Some(prev_tid) = browser_preview_subs.remove(&sub_id)
+                                && !browser_preview_subs.values().any(|t| t == &prev_tid)
+                            {
+                                peer_live_view_queue.release_thread_now(
+                                    &prev_tid,
+                                    goat2_contracts::PreviewFrameSurface::Browser,
+                                    None,
+                                );
+                            }
                             match app.host.forge() {
                                 Some(forge) => {
                                     let host = app.host.clone();
@@ -1453,6 +1480,15 @@ async fn panel_stream_connection(
                                 continue;
                             }
                             subs.remove(&sub_id);
+                            if let Some(prev_tid) = browser_preview_subs.remove(&sub_id)
+                                && !browser_preview_subs.values().any(|t| t == &prev_tid)
+                            {
+                                peer_live_view_queue.release_thread_now(
+                                    &prev_tid,
+                                    goat2_contracts::PreviewFrameSurface::Browser,
+                                    None,
+                                );
+                            }
                             match app.host.forge() {
                                 Some(forge) => {
                                     let host = app.host.clone();
@@ -1517,6 +1553,15 @@ async fn panel_stream_connection(
                                 continue;
                             }
                             subs.remove(&sub_id);
+                            if let Some(prev_tid) = browser_preview_subs.remove(&sub_id)
+                                && !browser_preview_subs.values().any(|t| t == &prev_tid)
+                            {
+                                peer_live_view_queue.release_thread_now(
+                                    &prev_tid,
+                                    goat2_contracts::PreviewFrameSurface::Browser,
+                                    None,
+                                );
+                            }
                             match app.host.forge() {
                                 Some(forge) => {
                                     let host = app.host.clone();
@@ -1547,6 +1592,13 @@ async fn panel_stream_connection(
                             | ClientFrame::SubscribeProviders { machine: None, .. }
                             | ClientFrame::RefreshProviders { machine: None, .. }),
                         ) => {
+                            let replaced_sub_id = match &frame {
+                                ClientFrame::SubscribeSettings { sub_id, .. }
+                                | ClientFrame::SubscribeProviders { sub_id, .. } => {
+                                    Some(sub_id.clone())
+                                }
+                                _ => None,
+                            };
                             handle_peer_settings_stream_frame(
                                 frame,
                                 &app,
@@ -1557,6 +1609,16 @@ async fn panel_stream_connection(
                                 &providers_subs,
                                 &refresh_permits,
                             );
+                            if let Some(sub_id) = replaced_sub_id
+                                && let Some(prev_tid) = browser_preview_subs.remove(&sub_id)
+                                && !browser_preview_subs.values().any(|t| t == &prev_tid)
+                            {
+                                peer_live_view_queue.release_thread_now(
+                                    &prev_tid,
+                                    goat2_contracts::PreviewFrameSurface::Browser,
+                                    None,
+                                );
+                            }
                         }
                         Ok(ClientFrame::Unsubscribe { sub_id }) => {
                             let mut spawn_sub = |_: String, _: tokio::task::JoinHandle<()>, _: Option<Arc<std::sync::atomic::AtomicBool>>| {};

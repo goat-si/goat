@@ -820,20 +820,14 @@ impl LiveViewControlQueue {
     }
 
     fn thread_token(&self, thread_id: &ThreadId) -> Arc<AtomicBool> {
-        let mut map = self
-            .thread_alive
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut map = self.thread_alive.lock().unwrap_or_else(|e| e.into_inner());
         map.entry(thread_id.clone())
             .or_insert_with(|| Arc::new(AtomicBool::new(true)))
             .clone()
     }
 
     pub(super) fn revoke_all_thread_tokens(&self) {
-        let mut map = self
-            .thread_alive
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut map = self.thread_alive.lock().unwrap_or_else(|e| e.into_inner());
         for (_, flag) in map.drain() {
             flag.store(false, Ordering::SeqCst);
         }
@@ -856,13 +850,27 @@ impl LiveViewControlQueue {
             flag.store(false, Ordering::SeqCst);
         }
         match surface {
-            goat2_contracts::PreviewFrameSurface::Browser => match self.host.browser_preview_frames() {
-                Some(hub) => hub.release_thread_for_connection(
-                    self.conn_id,
-                    thread_id,
-                    tab_id.as_ref().map(|t| t.as_str()),
-                ),
-                None => goat2_contracts::LiveViewControlState {
+            goat2_contracts::PreviewFrameSurface::Browser => {
+                match self.host.browser_preview_frames() {
+                    Some(hub) => hub.release_thread_for_connection(
+                        self.conn_id,
+                        thread_id,
+                        tab_id.as_ref().map(|t| t.as_str()),
+                    ),
+                    None => goat2_contracts::LiveViewControlState {
+                        thread_id: thread_id.clone(),
+                        surface,
+                        tab_id,
+                        controller: goat2_contracts::LiveViewController::None,
+                        can_operate: false,
+                        generation: 0,
+                        viewport_width: None,
+                        viewport_height: None,
+                    },
+                }
+            }
+            goat2_contracts::PreviewFrameSurface::Desktop => {
+                goat2_contracts::LiveViewControlState {
                     thread_id: thread_id.clone(),
                     surface,
                     tab_id,
@@ -871,18 +879,8 @@ impl LiveViewControlQueue {
                     generation: 0,
                     viewport_width: None,
                     viewport_height: None,
-                },
-            },
-            goat2_contracts::PreviewFrameSurface::Desktop => goat2_contracts::LiveViewControlState {
-                thread_id: thread_id.clone(),
-                surface,
-                tab_id,
-                controller: goat2_contracts::LiveViewController::None,
-                can_operate: false,
-                generation: 0,
-                viewport_width: None,
-                viewport_height: None,
-            },
+                }
+            }
         }
     }
 
@@ -15775,7 +15773,11 @@ mod tests {
                             truncated: false,
                         })
                     }
-                    _ => TabSend::NoChannel,
+                    _ => TabSend::Answered(ScreenTabOutcome::Refused {
+                        reason:
+                            goat2_contracts::screen_relay::ScreenTabRefusalReason::CaptureTimeout,
+                        receipt: None,
+                    }),
                 }
             }
         }
@@ -15790,7 +15792,7 @@ mod tests {
         });
         let hub = BrowserLiveFramesHub::new(port.clone());
 
-        let (_dir, host, _url) = server().await;
+        let (_dir, host, _url) = setup().await;
         *host.browser_preview_frames.lock().unwrap() = Some(hub.clone());
 
         let (raw_tx, mut rx) = mpsc::unbounded_channel::<Outgoing>();
@@ -15884,7 +15886,10 @@ mod tests {
             .expect("release reply");
         let rel_v: Value = serde_json::from_str(&rel_msg.into_text()).unwrap();
         assert_eq!(rel_v["reqId"], "rel-explicit");
-        assert_eq!(rel_v["ok"], true, "release must never fail overloaded: {rel_v}");
+        assert_eq!(
+            rel_v["ok"], true,
+            "release must never fail overloaded: {rel_v}"
+        );
         assert_eq!(rel_v["value"]["liveViewControl"]["controller"], "agent");
 
         // 5. Peer Unsubscribe on t2 while Take for t2 is still sitting at the back of the full queue

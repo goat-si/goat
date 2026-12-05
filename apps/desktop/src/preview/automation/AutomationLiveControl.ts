@@ -172,7 +172,6 @@ export interface LiveControlAgentTab {
   readonly generation: number;
   controller: AutomationController;
   remoteHumanTakeover?: boolean;
-  remoteHumanEchoActive?: boolean;
   closed: boolean;
 }
 
@@ -230,7 +229,6 @@ async function probeEditableIsolated(session: AutomationCdpSession, x: number, y
 export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
   const heldByTab = new Map<string, HeldInputState>();
   const opQueueByTab = new Map<string, Promise<unknown>>();
-  const dispatchingByTab = new Map<string, number>();
 
   /** Per-tab FIFO serialization chain (port of GOAT 1 `ServerBrowser.ts:2490-2522`). */
   const enqueueTab = <T>(tabId: string, run: () => Promise<T>): Promise<T> => {
@@ -241,20 +239,6 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
       if (opQueueByTab.get(tabId) === next) opQueueByTab.delete(tabId);
     });
     return next;
-  };
-
-  const withRemoteDispatch = async <T>(tabId: string, run: () => Promise<T>): Promise<T> => {
-    dispatchingByTab.set(tabId, (dispatchingByTab.get(tabId) ?? 0) + 1);
-    try {
-      return await run();
-    } finally {
-      // Flush one microtask before clearing the dispatch flag so async microtask echoes emitted
-      // during session.send are still recognized as remote-originated.
-      await Promise.resolve();
-      const remaining = (dispatchingByTab.get(tabId) ?? 1) - 1;
-      if (remaining <= 0) dispatchingByTab.delete(tabId);
-      else dispatchingByTab.set(tabId, remaining);
-    }
   };
 
   const heldFor = (tabId: string): HeldInputState => {
@@ -289,33 +273,26 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
     if (!held) return;
     heldByTab.delete(tabId);
     if (!session) return;
-    await withRemoteDispatch(tabId, async () => {
-      for (const { key, code } of held.pressedKeys.values()) {
-        await session.send("Input.dispatchKeyEvent", { type: "keyUp", key, code }).catch(() => undefined);
-      }
-      for (const [button, point] of held.pressedButtons) {
-        await session
-          .send("Input.dispatchMouseEvent", {
-            type: "mouseReleased",
-            button,
-            x: point.x,
-            y: point.y,
-            buttons: 0,
-            clickCount: 1,
-          })
-          .catch(() => undefined);
-      }
-    });
+    for (const { key, code } of held.pressedKeys.values()) {
+      await session.send("Input.dispatchKeyEvent", { type: "keyUp", key, code }).catch(() => undefined);
+    }
+    for (const [button, point] of held.pressedButtons) {
+      await session
+        .send("Input.dispatchMouseEvent", {
+          type: "mouseReleased",
+          button,
+          x: point.x,
+          y: point.y,
+          buttons: 0,
+          clickCount: 1,
+        })
+        .catch(() => undefined);
+    }
   };
 
   return {
     forgetTab(runtimeTabId: string): void {
       heldByTab.delete(runtimeTabId);
-      dispatchingByTab.delete(runtimeTabId);
-    },
-
-    isDispatchingInput(runtimeTabId: string): boolean {
-      return (dispatchingByTab.get(runtimeTabId) ?? 0) > 0;
     },
 
     releaseHeldOnLocalTakeover(runtimeTabId: string): Promise<void> {
@@ -331,12 +308,7 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
         if (tab.threadKey === ctx.threadKey && tab.remoteHumanTakeover === true) {
           tab.remoteHumanTakeover = false;
           const liveState = ctx.tabs.state(runtimeTabId);
-          if (
-            !tab.closed &&
-            liveState !== null &&
-            (liveState.controller !== "human" || tab.remoteHumanEchoActive === true) &&
-            tab.controller === "human"
-          ) {
+          if (!tab.closed && liveState !== null && liveState.controller !== "human" && tab.controller === "human") {
             tab.controller = "agent";
           }
           ownedRemoteTabs.push([runtimeTabId, tab]);
@@ -358,10 +330,7 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
         if ("kind" in resolved) return resolved;
         const { tab, state } = resolved;
         // Never hijack a tab already controlled by the local desktop user (Rules 1 & 4).
-        if (
-          (state.controller === "human" && tab.remoteHumanEchoActive !== true) ||
-          (tab.controller === "human" && tab.remoteHumanTakeover !== true)
-        ) {
+        if (state.controller === "human" || (tab.controller === "human" && tab.remoteHumanTakeover !== true)) {
           return refusal("user_in_control", "The person at the desktop has control of this tab.");
         }
         tab.remoteHumanTakeover = true;
@@ -385,12 +354,7 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
         const wasRemote = tab.remoteHumanTakeover === true;
         tab.remoteHumanTakeover = false;
         const currentState = ctx.tabs.state(ref.tabId);
-        if (
-          wasRemote &&
-          tab.controller === "human" &&
-          currentState !== null &&
-          (currentState.controller !== "human" || tab.remoteHumanEchoActive === true)
-        ) {
+        if (wasRemote && tab.controller === "human" && currentState !== null && currentState.controller !== "human") {
           tab.controller = "agent";
           ctx.emitState(ref.tabId, tab, currentState);
         }
@@ -429,12 +393,18 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
                 : event.action === "up"
                   ? "mouseReleased"
                   : "mouseMoved";
-            if (event.action === "down" && event.button !== "none") {
-              const domButton = event.button === "left" ? 0 : event.button === "middle" ? 1 : 2;
-              ctx.tabs.noteRemoteInput?.(ref.tabId, { kind: "pointer", x: event.x, y: event.y, button: domButton });
-            }
-            await withRemoteDispatch(ref.tabId, () =>
-              session.send("Input.dispatchMouseEvent", {
+            const settleEcho =
+              event.action === "down" && event.button !== "none"
+                ? ctx.tabs.noteRemoteInput?.(ref.tabId, {
+                    kind: "pointer",
+                    x: event.x,
+                    y: event.y,
+                    button: event.button === "left" ? 0 : event.button === "middle" ? 1 : 2,
+                  })
+                : undefined;
+            let dispatched = false;
+            try {
+              await session.send("Input.dispatchMouseEvent", {
                 type,
                 x: event.x,
                 y: event.y,
@@ -442,8 +412,11 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
                 buttons: event.buttons,
                 clickCount: event.clickCount,
                 modifiers: event.modifiers,
-              }),
-            );
+              });
+              dispatched = true;
+            } finally {
+              settleEcho?.(dispatched);
+            }
             if (event.button !== "none") {
               if (event.action === "down") held.pressedButtons.set(event.button, { x: event.x, y: event.y });
               else if (event.action === "up") held.pressedButtons.delete(event.button);
@@ -451,34 +424,35 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
             return {};
           }
           case "wheel":
-            await withRemoteDispatch(ref.tabId, () =>
-              session.send("Input.dispatchMouseEvent", {
-                type: "mouseWheel",
-                x: event.x,
-                y: event.y,
-                deltaX: event.deltaX,
-                deltaY: event.deltaY,
-                modifiers: event.modifiers,
-              }),
-            );
+            await session.send("Input.dispatchMouseEvent", {
+              type: "mouseWheel",
+              x: event.x,
+              y: event.y,
+              deltaX: event.deltaX,
+              deltaY: event.deltaY,
+              modifiers: event.modifiers,
+            });
             return {};
           case "key": {
             if (event.action === "up") {
-              await withRemoteDispatch(ref.tabId, () =>
-                session.send("Input.dispatchKeyEvent", {
-                  type: "keyUp",
-                  key: event.key,
-                  code: event.code,
-                  modifiers: event.modifiers,
-                }),
-              );
+              await session.send("Input.dispatchKeyEvent", {
+                type: "keyUp",
+                key: event.key,
+                code: event.code,
+                modifiers: event.modifiers,
+              });
               held.pressedKeys.delete(event.code || event.key);
               return {};
             }
             const cmd = editingCommand(event.key, event.modifiers);
-            ctx.tabs.noteRemoteInput?.(ref.tabId, { kind: "key", key: event.key, code: event.code });
-            await withRemoteDispatch(ref.tabId, () =>
-              session.send("Input.dispatchKeyEvent", {
+            const settleEcho = ctx.tabs.noteRemoteInput?.(ref.tabId, {
+              kind: "key",
+              key: event.key,
+              code: event.code,
+            });
+            let dispatched = false;
+            try {
+              await session.send("Input.dispatchKeyEvent", {
                 type: event.text ? "keyDown" : "rawKeyDown",
                 key: event.key,
                 code: event.code,
@@ -491,16 +465,17 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
                     : event.key.length === 1
                       ? event.key.toUpperCase().charCodeAt(0)
                       : 0,
-              }),
-            );
+              });
+              dispatched = true;
+            } finally {
+              settleEcho?.(dispatched);
+            }
             held.pressedKeys.set(event.code || event.key, { key: event.key, code: event.code });
             return {};
           }
           case "text":
             if (event.text.length > 0) {
-              await withRemoteDispatch(ref.tabId, () =>
-                session.send("Input.insertText", { text: event.text.slice(0, MAX_TEXT_CHARS) }),
-              );
+              await session.send("Input.insertText", { text: event.text.slice(0, MAX_TEXT_CHARS) });
             }
             return {};
           case "probe":

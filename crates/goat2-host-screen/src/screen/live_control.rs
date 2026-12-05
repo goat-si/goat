@@ -50,7 +50,10 @@ impl ControlAlive {
 
     pub fn is_alive(&self) -> bool {
         self.conn.load(Ordering::SeqCst)
-            && self.thread.as_ref().is_none_or(|t| t.load(Ordering::SeqCst))
+            && self
+                .thread
+                .as_ref()
+                .is_none_or(|t| t.load(Ordering::SeqCst))
     }
 }
 
@@ -364,6 +367,14 @@ impl LiveControlTable {
                             {
                                 entry.ready = true;
                                 entry.viewport = (viewport_width, viewport_height);
+                                // Set human_takeover while still holding `leases` (strictly acyclic:
+                                // leases -> human_takeover) so a concurrent synchronous release
+                                // cannot clear human_takeover before this write lands (P2-2).
+                                hub.set_human_takeover(
+                                    thread_id,
+                                    Some(tab_ref.tab_id.as_str()),
+                                    true,
+                                );
                                 true
                             }
                             _ => false,
@@ -387,7 +398,6 @@ impl LiveControlTable {
                         "Live-view control session ended before takeover completed.",
                     ));
                 }
-                hub.set_human_takeover(thread_id, Some(tab_ref.tab_id.as_str()), true);
                 Ok(LiveViewControlState {
                     thread_id: thread_id.clone(),
                     surface: PreviewFrameSurface::Browser,
@@ -572,6 +582,11 @@ impl LiveControlTable {
             let mut out = Vec::with_capacity(keys.len());
             for key in keys {
                 if let Some(lease) = leases.remove(&key) {
+                    hub.set_human_takeover(
+                        &lease.thread_id,
+                        Some(lease.tab_ref.tab_id.as_str()),
+                        false,
+                    );
                     if lease.ready {
                         pending
                             .entry(key.clone())
@@ -597,9 +612,6 @@ impl LiveControlTable {
             .or_else(|| tab_id.and_then(ScreenRelayTabId::new));
         let released_any = !removed.is_empty();
         if released_any {
-            for (tb, tid) in &removed {
-                hub.set_human_takeover(tid, Some(tb.as_str()), false);
-            }
             hub.notify_worker();
             self.spawn_pending_release_drain(hub, release_keys);
         }
@@ -640,6 +652,11 @@ impl LiveControlTable {
             let mut out = Vec::with_capacity(keys.len());
             for key in keys {
                 if let Some(lease) = leases.remove(&key) {
+                    hub.set_human_takeover(
+                        &lease.thread_id,
+                        Some(lease.tab_ref.tab_id.as_str()),
+                        false,
+                    );
                     if lease.ready {
                         pending
                             .entry(key.clone())
@@ -658,9 +675,6 @@ impl LiveControlTable {
         };
         if removed.is_empty() {
             return;
-        }
-        for (tab_id, _, thread_id) in &removed {
-            hub.set_human_takeover(thread_id, Some(tab_id.as_str()), false);
         }
         hub.notify_worker();
         self.spawn_pending_release_drain(hub, release_keys);
@@ -1376,7 +1390,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn synchronous_thread_release_scopes_to_thread_blocks_inputs_and_serializes_next_takeover() {
+    async fn synchronous_thread_release_scopes_to_thread_blocks_inputs_and_serializes_next_takeover()
+     {
         let port = ControlFakePort::new(None);
         let hub = BrowserLiveFramesHub::new(port.clone());
         let t1 = ThreadId::new("t-rel-1");
@@ -1399,7 +1414,10 @@ mod tests {
         let released = hub.release_thread_for_connection(c1, &t1, None);
         assert_eq!(released.controller, LiveViewController::Agent);
         assert!(!hub.is_human_takeover(&t1, "tab-1"));
-        assert!(hub.is_human_takeover(&t2, "tab-1"), "other thread lease must remain intact");
+        assert!(
+            hub.is_human_takeover(&t2, "tab-1"),
+            "other thread lease must remain intact"
+        );
 
         // Any queued input for t1 immediately fails not_in_control with zero browser dispatch.
         let err = hub
