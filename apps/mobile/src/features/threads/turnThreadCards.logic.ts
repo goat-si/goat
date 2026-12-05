@@ -1,0 +1,95 @@
+import type { OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
+import {
+  collectTurnThreadTargets,
+  type TurnThreadEntry,
+  type TurnThreadPlace,
+  type TurnThreadTarget,
+} from "@goat/shared/turnThreadTargets";
+import { createContext } from "react";
+
+import { encodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
+import type { ThreadFeedEntry } from "../../lib/threadActivity";
+
+/** A machine as the fleet names it (contracts-rs MachineRef). */
+export interface MachineRef {
+  readonly nodeId: string;
+  readonly name: string;
+}
+
+/** A thread a turn started or messaged; `result` is the call row whose kept output names its machine. */
+export type MobileTurnThreadTarget = TurnThreadTarget<OrchestrationV2ProjectedTurnItem>;
+
+const NO_TARGETS: ReadonlyMap<string, ReadonlyArray<MobileTurnThreadTarget>> = new Map();
+
+/** The threads each run of the feed started or messaged, for the cards after the run's answer. */
+export const TurnThreadTargetsContext =
+  createContext<ReadonlyMap<string, ReadonlyArray<MobileTurnThreadTarget>>>(NO_TARGETS);
+
+/** Reads every item of the feed (folded work included), so a folded launch still gets its card. */
+export function collectFeedTurnThreadTargets(
+  feed: ReadonlyArray<ThreadFeedEntry>,
+): ReadonlyMap<string, ReadonlyArray<MobileTurnThreadTarget>> {
+  const entries: TurnThreadEntry<OrchestrationV2ProjectedTurnItem>[] = [];
+  for (const entry of feed) {
+    if (entry.type !== "activity-group") continue;
+    for (const activity of entry.activities) {
+      const projected = activity.projectedItem;
+      entries.push({ runId: projected.item.runId ?? activity.runId, item: projected.item, ref: projected });
+    }
+  }
+  return entries.length === 0 ? NO_TARGETS : collectTurnThreadTargets(entries);
+}
+
+/** The machines the phone knows through one environment (its fleet), to resolve a host label as the host does. */
+export interface KnownMachines {
+  readonly localNodeId: string | null;
+  readonly machines: ReadonlyArray<MachineRef>;
+}
+
+/** Which shell a turn's card reads: a thread of the environment, or one it relays from another machine. */
+export interface MobileTurnThreadLookup {
+  /** The thread id the environment's shells hold it under (a relayed one is machine-scoped). */
+  readonly threadId: string;
+  /** The other machine it runs on; null for the environment's own. */
+  readonly machine: MachineRef | null;
+  /** The label names more than one machine, so the card names none (fail closed, as the host does). */
+  readonly ambiguous: boolean;
+  /** The label names no machine this phone knows. */
+  readonly unknownHost: string | null;
+}
+
+/**
+ * Where a place resolves, as the host resolves a host argument (extra_dispatch.rs select_ssh_host_match): an exact node
+ * id, else one machine by name in any case. No host: the timeline's own machine, which is another machine when the
+ * timeline is a thread relayed from it (`contextNodeId`).
+ */
+export function lookupMobileTurnThread(
+  place: TurnThreadPlace,
+  known: KnownMachines,
+  contextNodeId: string | null,
+): MobileTurnThreadLookup {
+  const byNode = (nodeId: string): MachineRef =>
+    known.machines.find((machine) => machine.nodeId === nodeId) ?? { nodeId, name: place.host ?? nodeId };
+  const on = (machine: MachineRef | null): MobileTurnThreadLookup =>
+    machine === null || machine.nodeId === known.localNodeId
+      ? { threadId: place.threadId, machine: null, ambiguous: false, unknownHost: null }
+      : {
+          threadId: encodeRemoteMachineThreadId(machine.nodeId, place.threadId),
+          machine,
+          ambiguous: false,
+          unknownHost: null,
+        };
+  if (place.nodeId !== null) return on(byNode(place.nodeId));
+  if (place.host === null) return on(contextNodeId === null ? null : byNode(contextNodeId));
+  const exact = known.machines.find((machine) => machine.nodeId === place.host);
+  if (exact !== undefined) return on(exact);
+  const wanted = place.host.trim().toLowerCase();
+  const named = known.machines.filter((machine) => machine.name.trim().toLowerCase() === wanted);
+  if (named.length === 1) return on(named[0] ?? null);
+  return {
+    threadId: place.threadId,
+    machine: null,
+    ambiguous: named.length > 1,
+    unknownHost: named.length > 1 ? null : place.host,
+  };
+}

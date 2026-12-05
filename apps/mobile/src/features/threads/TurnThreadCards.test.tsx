@@ -1,0 +1,155 @@
+import { projectTurnItem } from "../../../../../packages/v1/client-runtime/src/goat2/threadProjection";
+import type { OrchestrationV2TurnItem } from "@goat/contracts";
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import { buildThreadFeed } from "../../lib/threadActivity";
+import { assistantMessage, projected, userMessage } from "../../lib/threadActivity.testkit";
+import { collectFeedTurnThreadTargets, lookupMobileTurnThread } from "./turnThreadCards.logic";
+
+const mocks = vi.hoisted(() => ({
+  shells: new Map<string, unknown>(),
+  listeners: new Set<() => void>(),
+  kept: null as unknown,
+  holds: [] as unknown[][],
+  released: 0,
+  pushed: [] as unknown[],
+}));
+vi.mock("@react-navigation/native", () => ({
+  useNavigation: () => ({ dispatch: (action: unknown) => void mocks.pushed.push(action) }),
+  StackActions: { push: (name: string, params: unknown) => ({ name, params }) },
+}));
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("react-native", () => ({
+  View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  Pressable: (props: { accessibilityLabel?: string; children?: ReactNode; onPress: () => void }) => (
+    <button aria-label={props.accessibilityLabel} onClick={props.onPress}>
+      {props.children}
+    </button>
+  ),
+}));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+}));
+// A store the hook subscribes to, as the shell atoms are: a relayed card arriving re-renders its reader.
+vi.mock("../../state/entities", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useQuietThreadShell: (ref: { environmentId: string; threadId: string } | null) =>
+      useSyncExternalStore(
+        (listener) => {
+          mocks.listeners.add(listener);
+          return () => void mocks.listeners.delete(listener);
+        },
+        () => (ref === null ? null : (mocks.shells.get(`${ref.environmentId}|${ref.threadId}`) ?? null)),
+      ),
+  };
+});
+vi.mock("../../state/queries", () => ({
+  useTurnItemDetail: (target: unknown) =>
+    target === null ? { data: undefined, isPending: false } : { data: { item: mocks.kept }, isPending: false },
+}));
+vi.mock("@goat/client-runtime/goat2/fleet-interest", () => ({
+  getMobileFleetSnapshots: () => SNAPSHOTS,
+  subscribeMobileFleetSnapshots: () => () => {},
+  holdMobileMachineInterest: (...args: unknown[]) => {
+    mocks.holds.push(args);
+    return () => void (mocks.released += 1);
+  },
+}));
+const SNAPSHOTS = [
+  {
+    environmentId: "env-hub",
+    localNodeId: "node-hub",
+    machines: [
+      { status: { machine: { nodeId: "node-hub", name: "mbp-hub" }, state: "online" } },
+      { status: { machine: { nodeId: "peer-c3", name: "cc-03" }, state: "online" } },
+    ],
+  },
+];
+
+import { TurnThreadCards } from "./TurnThreadCards";
+import { TurnThreadTargetsContext } from "./turnThreadCards.logic";
+
+const AT = "2026-12-05T08:00:00.000Z";
+const raw = (id: string, ordinal: number, body: Record<string, unknown>) =>
+  projectTurnItem({
+    id, threadId: "thread-1", runId: "run-1", providerThreadId: null, providerTurnId: null, nativeItemRef: null,
+    parentItemId: null, ordinal, status: "completed", title: null, startedAt: AT, completedAt: AT, updatedAt: AT, ...body,
+  } as never) as OrchestrationV2TurnItem;
+
+// The turn as the phone reads it from the log (owner bug 2026-12-05): Antigravity on mbp-hub launched a thread on
+// cc-03; the thread_created item names no machine and the launch call kept only its compact metadata.
+function storedFeed() {
+  return buildThreadFeed([
+    projected(userMessage(), 0),
+    projected({ ...raw("launch:corr-1", 1, { type: "thread_created", targetThreadId: "t-remote", targetRunId: null, targetProviderInstanceId: "codex", targetModel: "claude" }), title: "P0 Fix" } as OrchestrationV2TurnItem, 1),
+    projected(raw("call-1", 2, { type: "dynamic_tool", toolName: "goat.goat_call", input: { path: "thread.launch" }, outputOmitted: true, outputMeta: { threadId: "t-remote" } }), 2),
+    projected(assistantMessage(), 3),
+  ]);
+}
+
+describe("mobile turn thread cards", () => {
+  it("finds the launched thread and the call whose kept output places it in a stored turn", () => {
+    const targets = collectFeedTurnThreadTargets(storedFeed()).get("run-1") ?? [];
+    expect(targets.map(({ threadId, title, via, host, nodeId }) => ({ threadId, title, via, host, nodeId }))).toEqual([
+      { threadId: "t-remote", title: "P0 Fix", via: "launch", host: null, nodeId: null },
+    ]);
+    expect(targets[0]?.result?.sourceItemId).toBe("call-1");
+  });
+
+  it("resolves places the way the host resolves a host argument", () => {
+    const known = { localNodeId: "node-hub", machines: [{ nodeId: "peer-c3", name: "cc-03" }, { nodeId: "a", name: "Twin" }, { nodeId: "b", name: "twin" }] };
+    expect(lookupMobileTurnThread({ threadId: "t", host: null, nodeId: "peer-c3" }, known, null)).toMatchObject({ threadId: "goat2-remote:peer-c3:t", machine: { name: "cc-03" } });
+    expect(lookupMobileTurnThread({ threadId: "t", host: "CC-03", nodeId: null }, known, null)).toMatchObject({ threadId: "goat2-remote:peer-c3:t" });
+    expect(lookupMobileTurnThread({ threadId: "t", host: "twin", nodeId: null }, known, null)).toMatchObject({ ambiguous: true, machine: null });
+    expect(lookupMobileTurnThread({ threadId: "t", host: "gone", nodeId: null }, known, null)).toMatchObject({ unknownHost: "gone" });
+    expect(lookupMobileTurnThread({ threadId: "t", host: null, nodeId: null }, known, null)).toMatchObject({ threadId: "t", machine: null });
+    // In a thread relayed from cc-03, a child it started without a host is on cc-03.
+    expect(lookupMobileTurnThread({ threadId: "t", host: null, nodeId: null }, known, "peer-c3")).toMatchObject({ threadId: "goat2-remote:peer-c3:t" });
+    expect(lookupMobileTurnThread({ threadId: "t", host: null, nodeId: "node-hub" }, known, null)).toMatchObject({ threadId: "t", machine: null });
+  });
+
+  it("links the machine the kept output names, then shows and opens the relayed card", async () => {
+    mocks.kept = raw("call-1", 2, {
+      type: "dynamic_tool", toolName: "goat.goat_call", input: { path: "thread.launch" },
+      output: { threadId: "t-remote", runId: "rr-1", host: "cc-03", peerNodeId: "peer-c3" },
+    });
+    const targets = collectFeedTurnThreadTargets(storedFeed());
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const view = () => (
+      <TurnThreadTargetsContext value={targets}>
+        <TurnThreadCards runId={"run-1" as never} environmentId={"env-hub" as never} threadId={"thread-1" as never} />
+      </TurnThreadTargetsContext>
+    );
+    await act(async () => root.render(view()));
+    expect(container.textContent).toContain("P0 Fix");
+    expect(container.textContent).toContain("On cc-03 · can't reach it from here right now");
+    expect(mocks.holds).toEqual([["env-hub", { nodeId: "peer-c3", name: "cc-03" }, "visible", { open: true }]]);
+
+    // The hub relays cc-03's card once the link is up.
+    await act(async () => {
+      mocks.shells.set("env-hub|goat2-remote:peer-c3:t-remote", {
+        title: "P0 Fix on cc-03", deletedAt: null, hasPendingApprovals: false, hasPendingUserInput: false,
+        pendingSubagentRequest: null, runtime: { status: "running" }, latestRun: { status: "running" },
+        pendingBackgroundTasks: [], source: { latestAnswerExcerpt: undefined },
+      });
+      for (const listener of mocks.listeners) listener();
+    });
+    expect(container.textContent).toContain("P0 Fix on cc-03");
+    expect(container.textContent).toContain("Working");
+    const link = container.querySelector<HTMLElement>("button");
+    expect(link).not.toBeNull();
+    await act(async () => link?.click());
+    expect(mocks.pushed).toEqual([
+      { name: "Thread", params: { environmentId: "env-hub", threadId: "goat2-remote:peer-c3:t-remote" } },
+    ]);
+    await act(async () => root.unmount());
+    container.remove();
+    expect(mocks.released).toBeGreaterThan(0);
+  });
+});

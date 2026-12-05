@@ -199,6 +199,8 @@ import {
 } from "../../lib/layout";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { PierreEntryIcon } from "../../components/PierreEntryIcon";
+import { TurnThreadCards } from "./TurnThreadCards";
+import { collectFeedTurnThreadTargets, TurnThreadTargetsContext } from "./turnThreadCards.logic";
 import { resolveMarkdownLinkPresentation } from "../../lib/markdownLinks";
 import {
   createThreadFeedCache,
@@ -1538,6 +1540,13 @@ function renderFeedEntry(
               {timestampLabel}
             </Text>
           </View>
+        ) : null}
+        {showAssistantMeta ? (
+          <TurnThreadCards
+            runId={message.runId}
+            environmentId={props.environmentId}
+            threadId={props.threadId}
+          />
         ) : null}
       </Animated.View>
     );
@@ -2895,6 +2904,8 @@ export const ThreadFeed = memo(function ThreadFeed({
     }
     return new Set(terminalIdsByTurn.values());
   }, [props.feed]);
+  // The threads each run started or messaged, for the cards after its answer (folded work included).
+  const turnThreadTargets = useMemo(() => collectFeedTurnThreadTargets(props.feed), [props.feed]);
   // An interrupted run unfolds; a run that is no longer latest folds back.
   const [previousLatestRun, setPreviousLatestRun] = useState(props.latestRun);
   // A settling run folds its work above its reply; anchor the reply, not the user message above.
@@ -3216,67 +3227,69 @@ export const ThreadFeed = memo(function ThreadFeed({
               threadId={props.threadId}
               iconColor={iconSubtleColor}
             >
-              <FeedEntryShimmerContext value={info.index}>
-                <IsolatedFeedEntry
-                  entry={info.item}
-                  index={info.index}
-                  appearanceKey={listAppearanceData}
-                  isFailedRun={rowIsolation.isFailedRun}
-                  isTerminalAssistantMessage={rowIsolation.isTerminalAssistantMessage}
-                  compactionLabelTitle={rowIsolation.compactionLabelTitle}
-                  compactionLabelCompacting={rowIsolation.compactionLabelCompacting}
-                  render={() =>
-                    renderFeedEntry(info, {
-                    setupFoldRowId,
-                    worktreeSetup: props.worktreeSetup ?? null,
-                    setupDetailsOpen: setupDetails.isOpen,
-                    onOpenSetupDetails: setupDetails.open,
-                    formatMessageTime,
-                    environmentId: props.environmentId,
-                    offline: props.offline,
-                    dispatchingMessageId: props.dispatchingMessageId,
-                    onEditPendingMessage: props.onEditPendingMessage,
-                    onUseArtifactTemplate: props.onUseArtifactTemplate,
-                    threadId: props.threadId,
-                    copiedRowId,
-                    expandedWorkRows,
-                    workRowSizing,
-                    workGroupScrollPositions,
-                    terminalAssistantMessageIds,
-                    unsettledTurnId,
-                    compactionLabelsByEntryId,
-                    failedRunIds,
-                    onCopyWorkRow,
-                    onToggleWorkGroup,
-                    onToggleWorkRow,
-                    onToggleTurnFold,
-                    onOpenTurnDiff,
-                    onPressPreview,
-                    onPlaybackStart: onInlinePlaybackStart,
-                    markdownLinkHandlers,
-                    renderMarkdownImage,
-                    renderViewedImage,
-                    renderReasoning,
-                    iconSubtleColor,
-                    replyActionSize,
-                    screenColor,
-                    userBubbleColor,
-                    markdownStyles,
-                    reviewCommentColors,
-                    reviewCommentBubbleWidth,
-                    themeAppearance,
-                    duoColumns,
-                    userBubbleMaxWidth,
-                    markdownContentWidth,
-                    contentWidth,
-                    threadTitle: props.threadTitle,
-                    skills: props.skills,
-                    workspaceRoot: props.workspaceRoot,
-                    workflowOpening,
-                  })
-                }
-              />
-            </FeedEntryShimmerContext>
+              <TurnThreadTargetsContext value={turnThreadTargets}>
+                <FeedEntryShimmerContext value={info.index}>
+                  <IsolatedFeedEntry
+                    entry={info.item}
+                    index={info.index}
+                    appearanceKey={listAppearanceData}
+                    isFailedRun={rowIsolation.isFailedRun}
+                    isTerminalAssistantMessage={rowIsolation.isTerminalAssistantMessage}
+                    compactionLabelTitle={rowIsolation.compactionLabelTitle}
+                    compactionLabelCompacting={rowIsolation.compactionLabelCompacting}
+                    render={() =>
+                      renderFeedEntry(info, {
+                      setupFoldRowId,
+                      worktreeSetup: props.worktreeSetup ?? null,
+                      setupDetailsOpen: setupDetails.isOpen,
+                      onOpenSetupDetails: setupDetails.open,
+                      formatMessageTime,
+                      environmentId: props.environmentId,
+                      offline: props.offline,
+                      dispatchingMessageId: props.dispatchingMessageId,
+                      onEditPendingMessage: props.onEditPendingMessage,
+                      onUseArtifactTemplate: props.onUseArtifactTemplate,
+                      threadId: props.threadId,
+                      copiedRowId,
+                      expandedWorkRows,
+                      workRowSizing,
+                      workGroupScrollPositions,
+                      terminalAssistantMessageIds,
+                      unsettledTurnId,
+                      compactionLabelsByEntryId,
+                      failedRunIds,
+                      onCopyWorkRow,
+                      onToggleWorkGroup,
+                      onToggleWorkRow,
+                      onToggleTurnFold,
+                      onOpenTurnDiff,
+                      onPressPreview,
+                      onPlaybackStart: onInlinePlaybackStart,
+                      markdownLinkHandlers,
+                      renderMarkdownImage,
+                      renderViewedImage,
+                      renderReasoning,
+                      iconSubtleColor,
+                      replyActionSize,
+                      screenColor,
+                      userBubbleColor,
+                      markdownStyles,
+                      reviewCommentColors,
+                      reviewCommentBubbleWidth,
+                      themeAppearance,
+                      duoColumns,
+                      userBubbleMaxWidth,
+                      markdownContentWidth,
+                      contentWidth,
+                      threadTitle: props.threadTitle,
+                      skills: props.skills,
+                      workspaceRoot: props.workspaceRoot,
+                      workflowOpening,
+                    })
+                  }
+                />
+              </FeedEntryShimmerContext>
+              </TurnThreadTargetsContext>
           </ThreadFeedMessageFrame>
           {props.worktreeSetup && info.index === setupAnchorIndex ? (
             <WorktreeSetupCard

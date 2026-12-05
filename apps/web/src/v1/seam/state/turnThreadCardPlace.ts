@@ -75,15 +75,19 @@ export interface TurnThreadCardPlace extends TurnThreadCardLookup {
   readonly ref: ScopedThreadRef | null;
 }
 
-export function useTurnThreadCardPlace(place: TurnThreadPlace, localEnvironmentId: EnvironmentId): TurnThreadCardPlace {
+/** `place` null: no place to look up (a card whose machine is still being read), so no card and no interest. */
+export function useTurnThreadCardPlace(place: TurnThreadPlace | null, localEnvironmentId: EnvironmentId): TurnThreadCardPlace {
   const client = useOptionalHostClient();
-  const { threadId, host, nodeId } = place;
+  const threadId = place?.threadId ?? "";
+  const host = place?.host ?? null;
+  const nodeId = place?.nodeId ?? null;
+  const present = place !== null;
   // The timeline's own environment: a thread on another machine when it is not this one.
   const contextNodeId = localEnvironmentId === GOAT2_ENVIRONMENT_ID ? null : String(localEnvironmentId);
   // A primitive snapshot: the card re-renders when its key or machine changes, not on every card frame.
   const token = useSyncExternalStore(
     client?.subscribe ?? NO_SUBSCRIBE,
-    () => (client ? JSON.stringify(lookupTurnThreadCard(client.getSnapshot().state.cards, { threadId, host, nodeId }, contextNodeId)) : null),
+    () => (client && present ? JSON.stringify(lookupTurnThreadCard(client.getSnapshot().state.cards, { threadId, host, nodeId }, contextNodeId)) : null),
     () => null,
   );
   // Fresh objects each render are fine: useQuietThreadShell and useMachineInterest compare by value.

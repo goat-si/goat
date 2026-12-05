@@ -27,7 +27,7 @@ apps/web/src/components/GoatWordmark.tsx
 apps/web/src/components/chat/DiffStatLabel.tsx
 apps/web/src/components/chat/assistantMessageCopyState.ts
 apps/web/src/components/chat/fileChangeInlineDiff.logic.ts
-adapted:apps/web/src/components/chat/goatThreadCalls.ts c26c4fa583c8a6c522d43debf7737245f09dae53ed38813ffb14f7d837648d10  # GOAT 2 (goat2_turn_thread_cards_remote d22aaf04cd): a card for a thread on another machine shows that machine's live card and opens it like the sidebar
+adapted:apps/web/src/components/chat/goatThreadCalls.ts f0d467e51d0c82f131730ad34b5ae7ac1fe7ded60b1ccda3fc531a6827b8653d  # GOAT 2 (goat2_turn_thread_cards_remote d22aaf04cd): a card for a thread on another machine shows that machine's live card and opens it like the sidebar; goat2_mobile_dispatched_threads_vis: a reloaded turn reads the launch call's kept output to place its thread
 apps/web/src/components/chat/terminalAssistantMessages.ts
 apps/web/src/components/chat/useNoticeCutOff.ts
 apps/web/src/components/chat/MessagesTimeline.toolCallVisibility.ts
@@ -138,8 +138,8 @@ apps/web/src/components/chat/TimelineHistoryControl.tsx
 apps/web/src/components/chat/TimelineListFooter.tsx
 apps/web/src/components/chat/TimelineMinimap.tsx
 apps/web/src/components/chat/TimelineSentByLabel.tsx
-adapted:apps/web/src/components/chat/TurnThreadCards.tsx 30728363dfa21af33b8a6ab4445bbdfc99ac6eeb1278fe65588b64376853abe5  # GOAT 2 (goat2_turn_thread_cards_remote d22aaf04cd): a card for a thread on another machine shows that machine's live card and opens it like the sidebar
-adapted:apps/web/src/components/chat/turnThreadTargets.ts 59c57f725e0c8eb18081150147d814c00975626b67ea93a55886338125c73079  # GOAT 2 (goat2_turn_thread_cards_remote d22aaf04cd): a card for a thread on another machine shows that machine's live card and opens it like the sidebar
+adapted:apps/web/src/components/chat/TurnThreadCards.tsx 21f5400d4c8cb6b86994e24d4f3da4c098f4b9386c066e2e858643081c50fd5e  # GOAT 2 (goat2_turn_thread_cards_remote d22aaf04cd): a card for a thread on another machine shows that machine's live card and opens it like the sidebar; goat2_mobile_dispatched_threads_vis: a reloaded turn reads the launch call's kept output to place its thread
+adapted:apps/web/src/components/chat/turnThreadTargets.ts 63271e7280414e1286beb53f94635399a72626c8d6fce7d15d54f702f5b113f3  # GOAT 2 (goat2_turn_thread_cards_remote d22aaf04cd): a card for a thread on another machine shows that machine's live card and opens it like the sidebar; goat2_mobile_dispatched_threads_vis: a reloaded turn reads the launch call's kept output to place its thread
 apps/web/src/components/chat/UserMessageIntentMarker.tsx
 apps/web/src/components/chat/WorkHistorySkeleton.tsx
 apps/web/src/components/chat/composerFocusRedirect.ts

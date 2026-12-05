@@ -3,11 +3,13 @@ import {
   resolveGoatMcpShippedToolId,
 } from "@goat/shared/goatMcpToolPresentation";
 
+import type { OrchestrationV2TurnItem } from "@goat/contracts";
+
 import type { WorkLogEntry } from "../../session-logic";
 
 /** A goat tool call that started or messaged other threads, read from its arguments and result. */
 export interface GoatThreadCall {
-  readonly kind: "launch" | "create_many" | "ssh_launch" | "send";
+  readonly kind: "launch" | "create_many" | "ssh_launch" | "task" | "send";
   readonly entryId: string;
   readonly runId: string | null;
   /** The threads the call reached, in result order. */
@@ -22,12 +24,21 @@ export interface GoatThreadCall {
   /** The peer's node id when the call ran on another machine over Pen 2 (the result's peerNodeId). */
   readonly nodeId: string | null;
   readonly title: string | null;
+  /**
+   * Whether the result read here is the whole result, so host and nodeId say where the threads are. The host keeps a
+   * tool's output out of the log (thread-store blob.rs prepare_item, outputOmitted) and the timeline gets only its
+   * compact metadata (projectThread.ts), which keeps the thread ids but not host or peerNodeId: such a call names no
+   * machine until its kept output is read (get_turn_item).
+   */
+  readonly placed: boolean;
 }
 
 const KIND_BY_TOOL: Record<string, GoatThreadCall["kind"]> = {
   goat_thread_launch: "launch",
   create_threads: "create_many",
   goat_ssh_thread_launch: "ssh_launch",
+  // task.create: a remote one starts its thread on the other machine and its result names it the same way.
+  delegate_task: "task",
   goat_thread_send: "send",
 };
 
@@ -64,7 +75,16 @@ function toolKind(toolName: string | null | undefined): GoatThreadCall["kind"] |
 /** The thread call a work entry made, or null when it is another tool or has no result yet. */
 export function goatThreadCallOf(entry: WorkLogEntry): GoatThreadCall | null {
   const item = entry.structuredPayload;
-  if (item?.type !== "dynamic_tool" || item.status !== "completed") return null;
+  return item === undefined ? null : goatThreadCallOfItem(item, entry.id, entry.runId ?? null);
+}
+
+/** The thread call a turn item made (a timeline row's, or the kept item get_turn_item returns). */
+export function goatThreadCallOfItem(
+  item: OrchestrationV2TurnItem,
+  entryId: string,
+  runId: string | null,
+): GoatThreadCall | null {
+  if (item.type !== "dynamic_tool" || item.status !== "completed") return null;
   const call = resolveGoatMcpItemCall(item);
   const kind = toolKind(call.toolName);
   if (kind === null) return null;
@@ -85,12 +105,13 @@ export function goatThreadCallOf(entry: WorkLogEntry): GoatThreadCall | null {
   const nodeId = text(first.peerNodeId);
   return {
     kind,
-    entryId: entry.id,
-    runId: entry.runId ?? null,
+    entryId,
+    runId,
     threadIds,
     messageId: kind === "send" ? text(first.messageId) : null,
     host: kind === "send" || nodeId !== null ? text(first.host) : null,
     nodeId,
     title: text(args.title) ?? text(first.title),
+    placed: item.outputOmitted !== true,
   };
 }
