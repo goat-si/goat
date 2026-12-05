@@ -1131,6 +1131,17 @@ export const client_frame__get_machine_new_thread_options = {
   "type": "get_machine_new_thread_options"
 } satisfies ClientFrame;
 
+export const client_frame__get_project_clone = {
+  "clientRequestId": "key",
+  "cloneId": "clone-1",
+  "machine": {
+    "name": "Remote machine",
+    "nodeId": "device-b"
+  },
+  "reqId": "req",
+  "type": "get_project_clone"
+} satisfies ClientFrame;
+
 export const client_frame__get_turn_item = {
   "clientRequestId": "c",
   "itemId": "i",
