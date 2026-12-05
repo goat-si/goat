@@ -4988,5 +4988,9 @@
   "desktop.hostReasonProcess": "host.json 所指定的进程未按记录运行。",
   "desktop.hostReasonLog": "数据目录的所有者日志指向另一服务器启动记录。",
   "desktop.hostReasonHealth": "该端口上的服务器未报告记录所指的启动信息。",
-  "desktop.hostReasonWorkUnknown": "它没有说明是否有工作正在运行。"
+  "desktop.hostReasonWorkUnknown": "它没有说明是否有工作正在运行。",
+  "desktop.hostBlockedNoToken": "主机 PID {pid} 已响应，但其 host.json 中没有令牌",
+  "desktop.hostBlockedLegacy": "旧版 goat2-host（PID {pid}）正在使用此数据目录；请退出它以继续",
+  "desktop.hostBlockedHolder": "goat2-host PID {pid} 占用此数据目录，但未按其 host.json 响应",
+  "desktop.hostBlockedOther": "另一个 goat2-host 占用了此数据目录"
 }

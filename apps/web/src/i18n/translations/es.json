@@ -4988,5 +4988,9 @@
   "desktop.hostReasonProcess": "El proceso indicado en host.json no se ejecuta como consta en el registro.",
   "desktop.hostReasonLog": "El registro de propietario de la carpeta de datos indica otro inicio de servidor.",
   "desktop.hostReasonHealth": "El servidor de su puerto no informa del inicio indicado en sus registros.",
-  "desktop.hostReasonWorkUnknown": "No indicó si hay trabajo en ejecución."
+  "desktop.hostReasonWorkUnknown": "No indicó si hay trabajo en ejecución.",
+  "desktop.hostBlockedNoToken": "el host con PID {pid} responde, pero su host.json no contiene un token",
+  "desktop.hostBlockedLegacy": "un goat2-host anterior (PID {pid}) utiliza esta carpeta de datos; ciérralo para continuar",
+  "desktop.hostBlockedHolder": "goat2-host con PID {pid} ocupa esta carpeta de datos, pero no responde como indica su host.json",
+  "desktop.hostBlockedOther": "otro goat2-host ocupa esta carpeta de datos"
 }

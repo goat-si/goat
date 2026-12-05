@@ -112,3 +112,14 @@ test("all nine catalogs produce payloads accepted by the native validator", asyn
     }
   } finally { setDesktopUiStrings({ locale: "en", strings: {} }); }
 });
+
+test("host startup diagnostics retain their PID and follow the active language", async () => {
+  const { localizeHostBlocked, setDesktopUiStrings } = await import("./i18n/desktopText.ts");
+  const original = "host pid 42 answers but its host.json has no token";
+  assert.equal(localizeHostBlocked(original), original);
+  assert.equal(setDesktopUiStrings({ locale: "ko", strings: { hostBlockedNoToken: "호스트 PID {pid}에 토큰이 없어요" } }), true);
+  try {
+    assert.equal(localizeHostBlocked(original), "호스트 PID 42에 토큰이 없어요");
+    assert.equal(localizeHostBlocked("unrecognized host error"), "unrecognized host error");
+  } finally { setDesktopUiStrings({ locale: "en", strings: {} }); }
+});

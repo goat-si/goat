@@ -4988,5 +4988,9 @@
   "desktop.hostReasonProcess": "O processo indicado no host.json não está em execução conforme registrado.",
   "desktop.hostReasonLog": "O registro de proprietário da pasta de dados indica outra inicialização do servidor.",
   "desktop.hostReasonHealth": "O servidor em sua porta não informa a inicialização indicada nos registros.",
-  "desktop.hostReasonWorkUnknown": "Ele não informou se há trabalho em execução."
+  "desktop.hostReasonWorkUnknown": "Ele não informou se há trabalho em execução.",
+  "desktop.hostBlockedNoToken": "o host PID {pid} responde, mas seu host.json não contém token",
+  "desktop.hostBlockedLegacy": "um goat2-host antigo (PID {pid}) usa esta pasta de dados; encerre-o para continuar",
+  "desktop.hostBlockedHolder": "goat2-host PID {pid} ocupa esta pasta de dados, mas não responde conforme seu host.json",
+  "desktop.hostBlockedOther": "outro goat2-host ocupa esta pasta de dados"
 }

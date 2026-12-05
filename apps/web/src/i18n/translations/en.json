@@ -4988,5 +4988,9 @@
   "desktop.hostReasonProcess": "the process its host.json names is not running as recorded.",
   "desktop.hostReasonLog": "the data dir's owner log names another server start.",
   "desktop.hostReasonHealth": "the server on its port does not report the start its records name.",
-  "desktop.hostReasonWorkUnknown": "it did not say whether work is running."
+  "desktop.hostReasonWorkUnknown": "it did not say whether work is running.",
+  "desktop.hostBlockedNoToken": "host pid {pid} answers but its host.json has no token",
+  "desktop.hostBlockedLegacy": "an older goat2-host (pid {pid}) serves this data dir; quit it to continue",
+  "desktop.hostBlockedHolder": "goat2-host pid {pid} holds this data dir but does not answer as its host.json",
+  "desktop.hostBlockedOther": "another goat2-host holds this data dir"
 }

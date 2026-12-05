@@ -1,4 +1,4 @@
-import { desktopText, setDesktopUiStrings, DESKTOP_TEXT_EN, type DesktopTextId } from "./i18n/desktopText.ts";
+import { desktopText, setDesktopUiStrings, DESKTOP_TEXT_EN, localizeHostBlocked, type DesktopTextId } from "./i18n/desktopText.ts";
 import {
   showPermissionGuide,
   closePermissionGuide,
@@ -582,7 +582,7 @@ const HOST_SUFFIX: Partial<Record<HostState["phase"], DesktopTextId>> = {
 function windowTitle(state: HostState): string {
   const key = HOST_SUFFIX[state.phase];
   const suffix =
-    (state.phase === "blocked" && state.blockedBy !== null ? state.blockedBy : key ? desktopText(key) : undefined) ??
+    (state.phase === "blocked" && state.blockedBy !== null ? localizeHostBlocked(state.blockedBy) : key ? desktopText(key) : undefined) ??
     (state.mode === "attached" && state.replaceQueued
       ? desktopText("hostQueuedSuffix")
       : state.mode === "attached" && state.updateNeeded

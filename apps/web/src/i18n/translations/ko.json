@@ -4988,5 +4988,9 @@
   "desktop.hostReasonProcess": "host.json에 기록된 프로세스가 기록된 대로 실행 중이 아니에요.",
   "desktop.hostReasonLog": "데이터 폴더의 소유자 로그가 다른 서버 시작을 가리켜요.",
   "desktop.hostReasonHealth": "해당 포트의 서버가 기록에 명시된 시작 정보를 보고하지 않아요.",
-  "desktop.hostReasonWorkUnknown": "실행 중인 작업이 있는지 응답하지 않았어요."
+  "desktop.hostReasonWorkUnknown": "실행 중인 작업이 있는지 응답하지 않았어요.",
+  "desktop.hostBlockedNoToken": "호스트 PID {pid}가 응답하지만 host.json에 토큰이 없어요",
+  "desktop.hostBlockedLegacy": "이전 goat2-host (PID {pid})가 이 데이터 폴더를 사용하고 있어요. 계속하려면 종료해 주세요",
+  "desktop.hostBlockedHolder": "goat2-host PID {pid}가 이 데이터 폴더를 사용하지만 host.json에 기록된 대로 응답하지 않아요",
+  "desktop.hostBlockedOther": "다른 goat2-host가 이 데이터 폴더를 사용하고 있어요"
 }

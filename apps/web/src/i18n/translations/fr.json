@@ -4988,5 +4988,9 @@
   "desktop.hostReasonProcess": "Le processus nommé dans host.json ne fonctionne pas comme indiqué.",
   "desktop.hostReasonLog": "Le journal de propriétaire du dossier de données indique un autre démarrage du serveur.",
   "desktop.hostReasonHealth": "Le serveur sur son port ne signale pas le démarrage indiqué dans ses registres.",
-  "desktop.hostReasonWorkUnknown": "Il n’a pas indiqué si du travail est en cours."
+  "desktop.hostReasonWorkUnknown": "Il n’a pas indiqué si du travail est en cours.",
+  "desktop.hostBlockedNoToken": "l’hôte PID {pid} répond, mais son host.json ne contient aucun jeton",
+  "desktop.hostBlockedLegacy": "un ancien goat2-host (PID {pid}) utilise ce dossier de données ; quittez-le pour continuer",
+  "desktop.hostBlockedHolder": "goat2-host PID {pid} occupe ce dossier de données mais ne répond pas comme indiqué par son host.json",
+  "desktop.hostBlockedOther": "un autre goat2-host occupe ce dossier de données"
 }

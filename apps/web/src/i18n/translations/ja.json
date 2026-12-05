@@ -4988,5 +4988,9 @@
   "desktop.hostReasonProcess": "host.json に記載されたプロセスが記録どおりに実行されていません。",
   "desktop.hostReasonLog": "データフォルダーの所有者ログが別のサーバー起動を示しています。",
   "desktop.hostReasonHealth": "そのポートのサーバーが記録に記載された起動を報告していません。",
-  "desktop.hostReasonWorkUnknown": "作業が実行中かどうか応答しませんでした。"
+  "desktop.hostReasonWorkUnknown": "作業が実行中かどうか応答しませんでした。",
+  "desktop.hostBlockedNoToken": "ホスト PID {pid} は応答していますが、host.json にトークンがありません",
+  "desktop.hostBlockedLegacy": "古い goat2-host（PID {pid}）がこのデータフォルダーを使用しています。続行するには終了してください",
+  "desktop.hostBlockedHolder": "goat2-host PID {pid} がこのデータフォルダーを使用していますが、host.json のとおりに応答しません",
+  "desktop.hostBlockedOther": "別の goat2-host がこのデータフォルダーを使用しています"
 }

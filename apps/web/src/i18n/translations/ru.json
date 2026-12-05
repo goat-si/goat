@@ -4988,5 +4988,9 @@
   "desktop.hostReasonProcess": "Процесс, указанный в host.json, не работает согласно записи.",
   "desktop.hostReasonLog": "Журнал владельца каталога данных указывает на другой запуск сервера.",
   "desktop.hostReasonHealth": "Сервер на его порту не сообщает о запуске, указанном в записях.",
-  "desktop.hostReasonWorkUnknown": "Он не сообщил, выполняется ли работа."
+  "desktop.hostReasonWorkUnknown": "Он не сообщил, выполняется ли работа.",
+  "desktop.hostBlockedNoToken": "хост с PID {pid} отвечает, но в его host.json нет токена",
+  "desktop.hostBlockedLegacy": "старый goat2-host (PID {pid}) использует этот каталог данных; завершите его, чтобы продолжить",
+  "desktop.hostBlockedHolder": "goat2-host с PID {pid} занимает этот каталог данных, но не отвечает согласно своему host.json",
+  "desktop.hostBlockedOther": "другой goat2-host занимает этот каталог данных"
 }

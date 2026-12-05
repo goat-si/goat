@@ -4988,5 +4988,9 @@
   "desktop.hostReasonProcess": "Der in host.json genannte Prozess läuft nicht wie aufgezeichnet.",
   "desktop.hostReasonLog": "Das Besitzerprotokoll des Datenordners nennt einen anderen Serverstart.",
   "desktop.hostReasonHealth": "Der Server auf seinem Port meldet nicht den in den Aufzeichnungen genannten Start.",
-  "desktop.hostReasonWorkUnknown": "Er hat nicht angegeben, ob Arbeit läuft."
+  "desktop.hostReasonWorkUnknown": "Er hat nicht angegeben, ob Arbeit läuft.",
+  "desktop.hostBlockedNoToken": "Host mit PID {pid} antwortet, aber seine host.json enthält kein Token",
+  "desktop.hostBlockedLegacy": "Ein älterer goat2-host (PID {pid}) bedient diesen Datenordner; beenden Sie ihn, um fortzufahren",
+  "desktop.hostBlockedHolder": "goat2-host mit PID {pid} belegt diesen Datenordner, antwortet aber nicht entsprechend seiner host.json",
+  "desktop.hostBlockedOther": "Ein anderer goat2-host belegt diesen Datenordner"
 }

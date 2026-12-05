@@ -213,6 +213,10 @@ export const DESKTOP_TEXT_EN = {
   hostReasonLog: "the data dir's owner log names another server start.",
   hostReasonHealth: "the server on its port does not report the start its records name.",
   hostReasonWorkUnknown: "it did not say whether work is running.",
+  hostBlockedNoToken: "host pid {pid} answers but its host.json has no token",
+  hostBlockedLegacy: "an older goat2-host (pid {pid}) serves this data dir; quit it to continue",
+  hostBlockedHolder: "goat2-host pid {pid} holds this data dir but does not answer as its host.json",
+  hostBlockedOther: "another goat2-host holds this data dir",
 } as const;
 export type DesktopTextId = keyof typeof DESKTOP_TEXT_EN;
 export type DesktopTextVars = Readonly<Record<string, string | number>>;
@@ -244,4 +248,15 @@ export function setDesktopUiStrings(value: unknown): boolean {
 export function getDesktopLocale(): string { return currentLocale; }
 export function desktopText(id: DesktopTextId, vars?: DesktopTextVars): string {
   return (current[id] ?? DESKTOP_TEXT_EN[id]).replace(/\{([A-Za-z0-9_]+)\}/g, (match, key: string) => vars?.[key] === undefined ? match : String(vars[key]));
+}
+
+export function localizeHostBlocked(reason: string): string {
+  let match = /^host pid (\d+) answers but its host\.json has no token$/.exec(reason);
+  if (match) return desktopText("hostBlockedNoToken", { pid: match[1] ?? "" });
+  match = /^an older goat2-host \(pid (\d+)\) serves this data dir; quit it to continue$/.exec(reason);
+  if (match) return desktopText("hostBlockedLegacy", { pid: match[1] ?? "" });
+  match = /^goat2-host pid (\d+) holds this data dir but does not answer as its host\.json$/.exec(reason);
+  if (match) return desktopText("hostBlockedHolder", { pid: match[1] ?? "" });
+  if (reason === DESKTOP_TEXT_EN.hostBlockedOther) return desktopText("hostBlockedOther");
+  return reason;
 }
