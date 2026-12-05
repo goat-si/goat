@@ -177,6 +177,10 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::ThreadPullRequest { .. } => "ThreadPullRequest",
         crate::api::Command::LinkThreadPullRequest { .. } => "LinkThreadPullRequest",
         crate::api::Command::UnlinkThreadPullRequest { .. } => "UnlinkThreadPullRequest",
+        crate::api::Command::WatchThreadPullRequest { .. } => "WatchThreadPullRequest",
+        crate::api::Command::SubscribePullRequestRefreshes { .. } => {
+            "SubscribePullRequestRefreshes"
+        }
         crate::api::Command::SubscribePullRequest { .. } => "SubscribePullRequest",
         crate::api::Command::SubscribeVcsStatus { .. } => "SubscribeVcsStatus",
         crate::api::Command::SubscribeVcsBranch { .. } => "SubscribeVcsBranch",

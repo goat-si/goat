@@ -1794,6 +1794,9 @@ pub(super) fn validate_summary(
         "checksState",
         "mergeability",
         "rebaseRequired",
+        "viewerReviewRequested",
+        "mergedAt",
+        "closedAt",
     ];
     if object.keys().any(|key| !FIELDS.contains(&key.as_str())) {
         return Err(ForgeError::Transport);
@@ -1847,6 +1850,20 @@ pub(super) fn validate_summary(
         .is_some_and(|v| !v.is_boolean())
     {
         return Err(ForgeError::Transport);
+    }
+    if object
+        .get("viewerReviewRequested")
+        .is_some_and(|v| !v.is_boolean())
+    {
+        return Err(ForgeError::Transport);
+    }
+    for key in ["mergedAt", "closedAt"] {
+        if object
+            .get(key)
+            .is_some_and(|v| v.as_str().is_none_or(|s| s.trim().is_empty()))
+        {
+            return Err(ForgeError::Transport);
+        }
     }
     if let Some(author) = object.get("author") {
         let author = author.as_object().ok_or(ForgeError::Transport)?;

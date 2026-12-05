@@ -215,6 +215,11 @@ forge?: boolean,
  */
 vcsLiveStatus?: boolean,
 /**
+ * True when this host supports host-side unlink tombstones, `watch_thread_pull_request`,
+ * `subscribe_pull_request_refreshes`, and card PR/watch state projection. Omitted when false.
+ */
+threadPrTracking?: boolean,
+/**
  * This host supports fast-forward Git pulls.
  */
 gitPull?: boolean,
@@ -425,4 +430,4 @@ updateKind?: VcsStatusUpdateKind, status: GitStatusResult, } | { "type": "vcs_br
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, subId: string, cwd: string, refName: string | null, isRepo: boolean, } | { "type": "computer_use_state", emergencyStopped: boolean, reason?: string, stoppedAt?: number, } | { "type": "appearance_updated", appearance: ClientAppearanceSettings, } | { "type": "preview_frame", subId: string, threadId: ThreadId, event: PreviewFrameEvent, };
+machine?: MachineRef, subId: string, cwd: string, refName: string | null, isRepo: boolean, } | { "type": "pull_request_refreshes", subId: string, epoch: number, } | { "type": "computer_use_state", emergencyStopped: boolean, reason?: string, stoppedAt?: number, } | { "type": "appearance_updated", appearance: ClientAppearanceSettings, } | { "type": "preview_frame", subId: string, threadId: ThreadId, event: PreviewFrameEvent, };

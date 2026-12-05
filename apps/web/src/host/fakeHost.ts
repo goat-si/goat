@@ -237,6 +237,8 @@ export function defaultFakeHostSettings(overrides?: Partial<HostSettings>): Host
     ],
     snoozeLimitedThreads: false,
     autoResumeLimitedThreads: false,
+    sidebarAutoSettleOnMerge: true,
+    sidebarAutoSettleKeepPullRequests: false,
     keepAwakeWhileAgentsWork: true,
     computerUseEnabled: true,
     showAgentCursor: true,
@@ -1175,6 +1177,7 @@ export class FakeHost implements Transport {
         for (const [pairingId, pairing] of this.phonePairings) this.emit({ type: "phone_pairing", subId: frame.subId, pairingId, ...pairing });
         return;
       case "subscribe_pull_request":
+      case "subscribe_pull_request_refreshes":
         // As the host: a refused subscription still ends the stream its reused subId named.
         this.dropSubscription(frame.subId);
         this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "Pull request subscriptions are not available in this demo." });
@@ -1665,6 +1668,8 @@ export class FakeHost implements Transport {
           },
         });
       }
+      case "watch_thread_pull_request":
+        return this.fail("not_available", "Pull request watch toggle is not enabled yet.");
       case "thread_pull_request": {
         if (this.linkedPullRequests.has(frame.threadId)) {
           const list = this.linkedPullRequests.get(frame.threadId) ?? [];
@@ -2444,6 +2449,8 @@ export class FakeHost implements Transport {
         if (frame.snoozePresets !== undefined) this.settings = { ...this.settings, snoozePresets: [...frame.snoozePresets] };
         if (frame.snoozeLimitedThreads !== undefined) this.settings = { ...this.settings, snoozeLimitedThreads: frame.snoozeLimitedThreads };
         if (frame.autoResumeLimitedThreads !== undefined) this.settings = { ...this.settings, autoResumeLimitedThreads: frame.autoResumeLimitedThreads };
+        if (frame.sidebarAutoSettleOnMerge !== undefined) this.settings = { ...this.settings, sidebarAutoSettleOnMerge: frame.sidebarAutoSettleOnMerge };
+        if (frame.sidebarAutoSettleKeepPullRequests !== undefined) this.settings = { ...this.settings, sidebarAutoSettleKeepPullRequests: frame.sidebarAutoSettleKeepPullRequests };
         if (frame.keepAwakeWhileAgentsWork !== undefined) this.settings = { ...this.settings, keepAwakeWhileAgentsWork: frame.keepAwakeWhileAgentsWork };
         if (frame.computerUseEnabled !== undefined) {
           this.settings = { ...this.settings, computerUseEnabled: frame.computerUseEnabled };

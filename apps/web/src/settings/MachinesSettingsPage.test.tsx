@@ -141,6 +141,8 @@ function makeHostSettings(overrides?: Partial<HostSettings>): HostSettings {
     snoozePresets: [],
     snoozeLimitedThreads: false,
     autoResumeLimitedThreads: false,
+    sidebarAutoSettleOnMerge: true,
+    sidebarAutoSettleKeepPullRequests: false,
     keepAwakeWhileAgentsWork: true,
     ...overrides,
   };

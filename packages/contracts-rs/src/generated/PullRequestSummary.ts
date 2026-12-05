@@ -17,4 +17,19 @@ host: string,
 /**
  * `owner/name`.
  */
-repository: string, number: number, url: string, state: PullRequestState, title: string, headBranch: string, baseBranch: string, isDraft: boolean, updatedAt: string | null, syncedAt: string, author?: PullRequestActor, additions?: number, deletions?: number, changedFiles?: number, reviewDecision?: PullRequestReviewDecision, checksState?: PullRequestChecksState, mergeability?: PullRequestMergeability, rebaseRequired?: boolean, };
+repository: string, number: number, url: string, state: PullRequestState, title: string, headBranch: string, baseBranch: string, isDraft: boolean, updatedAt: string | null, syncedAt: string, author?: PullRequestActor, additions?: number, deletions?: number, changedFiles?: number, reviewDecision?: PullRequestReviewDecision, checksState?: PullRequestChecksState, mergeability?: PullRequestMergeability, rebaseRequired?: boolean,
+/**
+ * True when the authenticated viewer is requested as a reviewer (v1 `PullRequestListEntry.viewerReviewRequested`,
+ * `packages/contracts/src/pullRequest.ts:379` @ `064e2b2814d`). Absent when unknown; null is invalid.
+ */
+viewerReviewRequested?: boolean,
+/**
+ * RFC 3339 timestamp when the pull request was merged (v1 `ThreadPullRequestSnapshot.mergedAt`,
+ * `packages/contracts/src/threadPullRequest.ts:47` @ `064e2b2814d`). Absent when not merged or unknown; null is invalid.
+ */
+mergedAt?: string,
+/**
+ * RFC 3339 timestamp when the pull request was closed (v1 `ThreadPullRequestSnapshot.closedAt`,
+ * `packages/contracts/src/threadPullRequest.ts:46` @ `064e2b2814d`). Absent when not closed or unknown; null is invalid.
+ */
+closedAt?: string, };

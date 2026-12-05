@@ -142,6 +142,8 @@ pub fn initial(
         woke_at: None,
         context_usage: None,
         open_resends: None,
+        pull_requests: None,
+        background_wake: false,
     };
     // Native agent history is tracked from the thread's first line.
     let fold = Fold {

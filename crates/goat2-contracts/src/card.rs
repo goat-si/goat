@@ -943,6 +943,24 @@ pub struct ThreadCard {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub open_resends: Option<u32>,
+    /// Wire-only compact linked pull requests and watch state projected by the host (`serve_card`).
+    /// Absent when empty; null is invalid. Never written to `card.json`, checkpoints, `goat.jsonl`
+    /// or `cards.sqlite` (the store strips it).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::forge::card_pull_requests_serde"
+    )]
+    #[ts(optional, as = "Option<Vec<crate::ThreadCardPullRequest>>")]
+    #[schemars(with = "Vec<crate::ThreadCardPullRequest>", length(max = 32))]
+    pub pull_requests: Option<Vec<crate::ThreadCardPullRequest>>,
+    /// Wire-only. True when the latest finished run answered a non-terminal background progress
+    /// wake (such as a PR watch update while the watch remains active) with no human steer (v1
+    /// `latestRunBackgroundWake`, `threadShellProjection.ts:528-543` @ `064e2b2814d`). Feeds
+    /// desktop notifications' 5 s completion grace window. Omitted when false; stripped by store.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[ts(as = "Option<bool>", optional)]
+    pub background_wake: bool,
 }
 
 /// `threads/<threadId>/card.json`: `{"v":1,"card":ThreadCard,"fold":Fold}`, replaced atomically. `v` is

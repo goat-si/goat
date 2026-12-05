@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 243] = [
+pub const ROOTS: [&str; 244] = [
     "PullRequestPermissionsResult",
     "PullRequestActionInput",
     "PullRequestUpdateInput",
@@ -272,6 +272,7 @@ pub const ROOTS: [&str; 243] = [
     "DevImportReport",
     "GitPullRequest",
     "GitPullResult",
+    "ThreadCardPullRequest",
 ];
 
 const HEADER: &str =
@@ -615,6 +616,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<GitPullRequest>(&cfg)?;
         export::<GitPullResult>(&cfg)?;
         export::<WidgetDisplayMode>(&cfg)?;
+        export::<ThreadCardPullRequest>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)
@@ -665,6 +667,7 @@ pub fn render_limits() -> String {
         CARD_TITLE_MAX_CHARS,
         NEEDS_YOU_SUMMARY_MAX_CHARS,
         CARD_EXCERPT_MAX_CHARS,
+        CARD_PULL_REQUESTS_MAX,
         CHILD_SUMMARY_MAX_BYTES,
         BLOB_THRESHOLD_BYTES,
         MAX_CONCURRENT_RUNS,
@@ -1084,6 +1087,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<DevImportReport>(&mut files, "DevImportReport");
     schema_file::<GitPullRequest>(&mut files, "GitPullRequest");
     schema_file::<GitPullResult>(&mut files, "GitPullResult");
+    schema_file::<ThreadCardPullRequest>(&mut files, "ThreadCardPullRequest");
     files
 }
 
@@ -1373,6 +1377,7 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "dev_import_report",
         "git_pull_request",
         "git_pull_result",
+        "thread_card_pull_request",
     ] {
         read_tree(&base, &base.join(root), &mut files)?;
     }

@@ -260,6 +260,8 @@ impl World {
                     woke_at: None,
                     context_usage: None,
                     open_resends: None,
+                    pull_requests: None,
+                    background_wake: false,
                     bot_work_kind: None,
                 });
                 machine_of.push(m);
