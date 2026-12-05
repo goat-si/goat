@@ -387,6 +387,33 @@ function mapTargetToRouteKind(entry: ConnectionCatalogEntry): CompactRouteKind {
   }
 }
 
+/**
+ * Which machines the cold-start snapshot keeps when there are more than HOT_SHELL_MAX_MACHINES
+ * (docs/lanes/goat2_fleet_scale_100.md M2: it used to keep the first 30 by catalog order, so at 100 machines a machine
+ * with running or waiting threads could be absent at cold start). Order: the focused machine, live ones, machines whose
+ * last summary had waiting or running threads, then by last activity (newest first), then catalog order.
+ */
+export function hotShellMachineOrder<Id extends string>(
+  enabledIds: ReadonlyArray<Id>,
+  input: {
+    readonly activeId: string | null;
+    readonly liveIds: ReadonlySet<string>;
+    readonly previous: ReadonlyMap<string, Pick<CompactMachineSummary, "waiting" | "running" | "lastActivityMs">>;
+  },
+): Array<Id> {
+  const rank = (id: string) => {
+    if (id === input.activeId) return 0;
+    if (input.liveIds.has(id)) return 1;
+    const prev = input.previous.get(id);
+    if (prev !== undefined && prev.waiting + prev.running > 0) return 2;
+    return 3;
+  };
+  return enabledIds
+    .map((id, index) => ({ id, index, rank: rank(id), at: input.previous.get(id)?.lastActivityMs ?? 0 }))
+    .sort((a, b) => a.rank - b.rank || b.at - a.at || a.index - b.index)
+    .map((entry) => entry.id);
+}
+
 export function buildHotShellSnapshotFromRegistry(
   registry: Pick<AtomRegistry.AtomRegistry, "get"> = appAtomRegistry,
   options?: { readonly now?: () => number },
@@ -394,13 +421,17 @@ export function buildHotShellSnapshotFromRegistry(
   const catalog = registry.get(environmentCatalog.catalogValueAtom);
   const previous = registry.get(hotShellSnapshotAtom) ?? readHotShellSnapshotSync();
   const activeMachineId = registry.get(focusedMachineIdAtom);
-  const enabledIds = [...enabledEnvironmentIds(catalog)].slice(0, HOT_SHELL_MAX_MACHINES);
   const liveIdSet = new Set(registry.get(liveMachineIdsAtom));
 
   const previousMachineById = new Map<string, CompactMachineSummary>();
   for (const machine of previous?.machines ?? []) {
     previousMachineById.set(machine.id, machine);
   }
+  const enabledIds = hotShellMachineOrder([...enabledEnvironmentIds(catalog)], {
+    activeId: activeMachineId,
+    liveIds: liveIdSet,
+    previous: previousMachineById,
+  }).slice(0, HOT_SHELL_MAX_MACHINES);
   const previousCardsByEnv = new Map<string, Array<HotShellCardSummary>>();
   for (const card of previous?.cards ?? []) {
     const existing = previousCardsByEnv.get(card.environmentId);

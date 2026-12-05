@@ -303,6 +303,69 @@ describe("shell L1 hot-shell persistence and focus propagation", () => {
     }
   });
 
+  // Fleet of 100 (owner 2026-12-05, docs/lanes/goat2_fleet_scale_100.md M2): the cold-start snapshot kept the first 30
+  // machines by catalog order, so machines 31-100 with waiting or running threads were absent until live answers came.
+  it("keeps machines with waiting or running threads in the cold-start snapshot of a 100-machine fleet", () => {
+    const registry = AtomRegistry.make();
+    const ids = Array.from({ length: 100 }, (_, n) => EnvironmentId.make("env-" + String(n).padStart(3, "0")));
+    const catalogEntries = new Map(
+      ids.map((id) => [
+        id,
+        {
+          target: new PrimaryConnectionTarget({
+            environmentId: id,
+            label: "Worker " + id,
+            httpBaseUrl: "https://" + id + ".example.test",
+            wsBaseUrl: "wss://" + id + ".example.test",
+          }),
+          enabled: true,
+          profile: Option.none(),
+        },
+      ]),
+    );
+    const busy = ids.slice(90);
+    writeHotShellSnapshotSync({
+      schemaVersion: HOT_SHELL_SCHEMA_VERSION,
+      savedAt: 1_700_000_000_000,
+      lastRoute: "Home",
+      activeMachineId: null,
+      machines: busy.map((id, n) => ({
+        id: String(id),
+        name: "Worker " + id,
+        status: "online",
+        route: "direct",
+        waiting: n % 2,
+        running: 1 - (n % 2),
+        unread: 0,
+        lastActivityMs: 1_700_000_000_000 + n,
+        summarySeq: 1,
+      })),
+      cards: busy.map((id) => ({
+        environmentId: String(id),
+        threadId: "thread-" + id,
+        projectId: "project-1",
+        title: "Busy on " + id,
+        status: "active",
+        updatedAtMs: 1_700_000_000_000,
+      })),
+      pinnedBots: [],
+      inboxCounts: { needsYou: 5, unread: 0, pendingApprovals: 0 },
+      cursors: {},
+      composerDrafts: {},
+      outboxCount: 0,
+    });
+    try {
+      registry.set(mocks.catalogAtom!, { isReady: true, entries: catalogEntries });
+      const persisted = persistHotShellSnapshot(registry, { now: () => 1_700_000_001_000 })!.snapshot;
+      const kept = new Set(persisted.machines.map((machine) => machine.id));
+      expect(persisted.machines).toHaveLength(30);
+      for (const id of busy) expect(kept.has(String(id))).toBe(true);
+      expect(persisted.cards.map((card) => card.environmentId).sort()).toEqual(busy.map(String).sort());
+    } finally {
+      registry.dispose();
+    }
+  });
+
   it("hydrates Frame-0 summary, environments, thread shells, and cursors from hotShellSnapshotAtom before live shells arrive", () => {
     const registry = AtomRegistry.make();
     const envA = EnvironmentId.make("machine-a");
