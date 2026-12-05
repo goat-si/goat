@@ -388,7 +388,10 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
     try {
       own.send(JSON.stringify(frame));
     } catch {
-      // The close handler reconnects.
+      // A failed event may have carried a takeover. End the attachment so the host fences it.
+      drop();
+      schedule(backoff);
+      backoff = Math.min(backoff * 2, retry.max);
     }
   };
   const portFor = (own: RelaySocket, threadKey: string): AutomationPort => {
@@ -396,16 +399,11 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
     if (existing) return existing.port;
     const port = deps.automation.portFor(threadKey);
     const off = port.subscribe((event) => {
-      // The port ends a subscription that overflowed: drop this port so the next request subscribes afresh.
+      // A lost event may be a takeover: detach the relay so every host owner becomes unknown.
       if (event.kind === "overflow") {
-        const entry = ports.get(threadKey);
-        if (entry?.port === port) {
-          ports.delete(threadKey);
-          queueMicrotask(() => {
-            entry.off();
-            entry.port.dispose();
-          });
-        }
+        drop();
+        schedule(backoff);
+        backoff = Math.min(backoff * 2, retry.max);
         return;
       }
       const frame = eventFrame(threadKey, event);

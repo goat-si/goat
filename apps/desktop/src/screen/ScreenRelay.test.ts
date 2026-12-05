@@ -251,7 +251,7 @@ test("a throw after dispatch is unknown for effects and refused for reads", asyn
   assert.deepEqual(read, { kind: "refused", reason: "unavailable" });
 });
 
-test("state and lease_lost events go to the host only while attached; overflow and cdp stay", () => {
+test("state and lease_lost events go to the host only while attached", () => {
   const h = harness();
   const socket = h.attach();
   socket.receive({ type: "screen_tab_request", id: ID, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "observe", tabRef: REF } });
@@ -264,7 +264,6 @@ test("state and lease_lost events go to the host only while attached; overflow a
     reset: "navigated",
   };
   h.port.emit(state);
-  h.port.emit({ kind: "overflow", dropped: 3 });
   h.port.emit({ kind: "lease_lost", ref: REF, leaseId: "l", reason: "tab_closed" });
   const events = socket.sent.filter((f) => f["type"] === "screen_tab_event");
   assert.deepEqual(events, [
@@ -335,7 +334,7 @@ test("navigate and history carry the deadline down to the port", async () => {
   assert.deepEqual(h.port.calls.find(([name]) => name === "history")![1][3], { deadlineAt: h.now() + 1_000 }, "the host's deadline when that is earlier");
 });
 
-test("an overflowed subscription is replaced by a fresh port on the next request", async () => {
+test("an overflowed subscription closes and reconnects before creating a fresh port", async () => {
   const h = harness();
   const socket = h.attach();
   const observe = (n: number) =>
@@ -345,8 +344,14 @@ test("an overflowed subscription is replaced by a fresh port on the next request
   h.port.emit({ kind: "overflow", dropped: 2 });
   await settle();
   assert.equal(h.port.disposed(), true);
+  assert.equal(socket.closed, true);
   assert.equal(socket.sent.filter((f) => f["type"] === "screen_tab_event").length, 0, "the overflow notice stays on the desktop");
-  observe(2);
+  h.timers.find((timer) => !timer.cancelled)!.run();
+  const next = h.sockets.at(-1)!;
+  next.onopen?.({});
+  next.receive({ type: "host_status", subId: "screen-relay-status", screenRelay: true });
+  next.receive({ type: "command_result", reqId: next.sent.at(-1)!["reqId"], ok: true });
+  next.receive({ type: "screen_tab_request", id: `${EPOCH}.host0123456789abcdef-1:2`, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "observe", tabRef: REF } });
   assert.equal(h.portsMade(), 2, "the next request subscribes afresh");
 });
 
