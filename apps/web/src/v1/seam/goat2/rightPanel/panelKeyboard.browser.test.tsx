@@ -193,3 +193,24 @@ it("after closing every tab, Cmd+Shift+T first brings back the tab that was show
   await userEvent.keyboard("{Meta>}{Shift>}t{/Shift}{/Meta}");
   await expect.poll(() => panel(ref).surfaces.map((surface) => surface.kind)).toEqual(["agents", "preview"]);
 });
+
+it("a chord forwarded from the page does not act behind an open dialog (same guard as a key pressed in the app)", async () => {
+  openGoat2BrowserTab(ref, "tab-1", "https://example.com/");
+  useRightPanelStore.getState().openBrowser(ref, "tab-1");
+  await mount(THREAD);
+  await expect.poll(() => tabs().length).toBe(1);
+
+  const dialog = document.createElement("div");
+  dialog.setAttribute("role", "dialog");
+  dialog.textContent = "Rename thread";
+  document.body.append(dialog);
+  cleanups.push(() => dialog.remove());
+  pressInPage("rightPanel.close");
+  pressInPage("sidebar.toggleActivity");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(tabs().length).toBe(1);
+
+  dialog.remove();
+  pressInPage("rightPanel.close");
+  await expect.poll(() => tabs().length).toBe(0);
+});
