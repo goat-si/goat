@@ -132,6 +132,36 @@ mod unix {
         },
     };
 
+    #[cfg(all(test, target_os = "linux"))]
+    thread_local! { static ACCESS_ERROR: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) }; }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn deny_file_access(errno: Option<i32>) {
+        ACCESS_ERROR.with(|value| value.set(errno));
+    }
+
+    #[cfg(target_os = "linux")]
+    fn verify_file_read_access(fd: libc::c_int) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(errno) = ACCESS_ERROR.with(|value| value.get()) {
+            return Err(io::Error::from_raw_os_error(errno));
+        }
+        // An empty path names the pinned O_PATH descriptor, including if the name
+        // is replaced. No path-based fallback is safe on older kernels.
+        let result = unsafe {
+            libc::syscall(
+                libc::SYS_faccessat2,
+                fd,
+                c"".as_ptr(),
+                libc::R_OK,
+                libc::AT_EMPTY_PATH | libc::AT_EACCESS,
+            )
+        };
+        if result != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
     fn invalid() -> io::Error {
         io::Error::other("candidate scan incomplete or changed")
     }
@@ -337,8 +367,17 @@ mod unix {
                         if metadata(&stat(child.as_raw_fd())?) != metadata(&s) {
                             return Err(invalid());
                         }
+                        verify_file_read_access(child.as_raw_fd())?;
+                        if metadata(&stat(child.as_raw_fd())?) != metadata(&s) {
+                            return Err(invalid());
+                        }
+                        *total = total.checked_add(s.st_size as u64).ok_or_else(invalid)?;
                     }
-                    *total = total.checked_add(s.st_size as u64).ok_or_else(invalid)?;
+                    #[cfg(target_os = "macos")]
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "descriptor-based read access check unavailable",
+                    ));
                 }
                 libc::S_IFLNK => {
                     #[cfg(target_os = "linux")]
@@ -756,6 +795,43 @@ mod tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink, time::Duration};
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn candidate_regular_files_fail_closed_without_descriptor_access_check() {
+        let dir = tempfile::tempdir().unwrap();
+        put(dir.path(), "worktrees/project/candidate/file", 3);
+        let root = fs::File::open(fs::canonicalize(dir.path()).unwrap()).unwrap();
+        let parts = [
+            std::ffi::OsStr::new("project"),
+            std::ffi::OsStr::new("candidate"),
+        ];
+        assert_eq!(
+            measure_candidate(&root, &parts, None, limits(100))
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::Unsupported
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn candidate_rejects_denied_and_unsupported_file_access_checks() {
+        let dir = tempfile::tempdir().unwrap();
+        put(dir.path(), "worktrees/project/candidate/file", 3);
+        let root = fs::File::open(fs::canonicalize(dir.path()).unwrap()).unwrap();
+        let parts = [
+            std::ffi::OsStr::new("project"),
+            std::ffi::OsStr::new("candidate"),
+        ];
+        for errno in [libc::EACCES, libc::ENOSYS] {
+            unix::deny_file_access(Some(errno));
+            let result = measure_candidate(&root, &parts, None, limits(100));
+            unix::deny_file_access(None);
+            assert_eq!(result.unwrap_err().raw_os_error(), Some(errno));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn candidate_measurement_is_stable_and_bounded() {
         let dir = tempfile::tempdir().unwrap();
