@@ -1,4 +1,5 @@
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
+import { installLinuxPackage, linuxPackageHelper } from "./linuxPackageInstall.ts";
 import { desktopText, type DesktopTextId } from "../i18n/desktopText.ts";
 import { createPublicKey } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
@@ -55,7 +56,7 @@ const ALLOWED_INSTALLER_EXTENSIONS_BY_PLATFORM: Readonly<
 > = {
   darwin: [".dmg", ".pkg"],
   win32: [".exe", ".msi", ".msix"],
-  linux: [".appimage", ".deb", ".rpm"],
+  linux: [".deb"],
 };
 
 export interface ResolveDesktopReleasePublicKeysInput {
@@ -109,6 +110,9 @@ export interface CreateDesktopUpdaterBackendOptions<
   /** Launches a verified update installer on the host OS; empty string indicates success. */
   readonly openVerifiedArtifact: (downloadedFile: string) => Promise<string>;
   readonly quitApp: () => void;
+  readonly relaunchApp?: () => void;
+  readonly installLinuxPackage?: typeof installLinuxPackage;
+  readonly resolveLinuxPackageHelper?: typeof linuxPackageHelper;
   readonly autoDownload?: boolean;
   readonly checkTimeoutMs?: number;
   readonly idleInstallDelayMs?: number;
@@ -414,10 +418,8 @@ export async function validateVerifiedArtifactForInstall(
   }
 
   if (!isAllowedInstallerFileName(resolvedFile, platform)) {
+    if (platform === "linux") throw new UpdateDiagnostic("updateLinuxManualInstall");
     throw new UpdateDiagnostic("updateDiagnostic76", { v1: String(platform) });
-  }
-  if (platform === "linux" && resolvedFile.toLowerCase().endsWith(".deb")) {
-    throw new UpdateDiagnostic("updateLinuxManualInstall");
   }
 }
 
@@ -502,15 +504,22 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     onBeforeQuitAndInstall: () => {
       quittingForUpdate = true;
     },
-    installUpdate: async (downloadedFile, info) => {
+    installUpdate: async (downloadedFile, info, signature) => {
       if (!releaseKeyResolution.ok) {
         quittingForUpdate = false;
         throw releasePublicKeyError(releaseKeyResolution);
       }
       try {
-        const openError = await options.openVerifiedArtifact(downloadedFile);
-        if (typeof openError === "string" && openError.trim().length > 0) {
-          throw new UpdateDiagnostic("updateDiagnostic77", { v1: String(openError.trim()) });
+        if (platform === "linux" && downloadedFile.toLowerCase().endsWith(".deb")) {
+          const helper = (options.resolveLinuxPackageHelper ?? linuxPackageHelper)(options.execPath, options.bundleId);
+          if (helper === null) throw new UpdateDiagnostic("updateLinuxManualInstall");
+          if (signature === null) throw new UpdateDiagnostic("updateDiagnostic44");
+          await (options.installLinuxPackage ?? installLinuxPackage)(helper, downloadedFile, signature);
+        } else {
+          const openError = await options.openVerifiedArtifact(downloadedFile);
+          if (typeof openError === "string" && openError.trim().length > 0) {
+            throw new UpdateDiagnostic("updateDiagnostic77", { v1: String(openError.trim()) });
+          }
         }
       } catch (error) {
         quittingForUpdate = false;
@@ -518,6 +527,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       }
       options.log?.(`updates: launched verified desktop update installer for ${info.version}`);
       if (!installingOnQuit) {
+        if (platform === "linux" && downloadedFile.toLowerCase().endsWith(".deb")) options.relaunchApp?.();
         options.quitApp();
       }
     },

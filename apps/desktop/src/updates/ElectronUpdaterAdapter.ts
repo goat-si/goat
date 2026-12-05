@@ -88,6 +88,7 @@ export interface ElectronUpdaterAdapterOptions {
   readonly installUpdate?: (
     downloadedFile: string,
     info: DownloadedUpdateInfo,
+    signature: Buffer | null,
   ) => void | Promise<void>;
 }
 
@@ -868,7 +869,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         if (this.options.onBeforeQuitAndInstall !== undefined) {
           await this.options.onBeforeQuitAndInstall(downloaded.file, downloaded.info);
         }
-        await this.options.installUpdate(downloaded.file, downloaded.info);
+        await this.options.installUpdate(downloaded.file, downloaded.info, downloaded.signature);
       } else if (this.options.nativeAutoUpdater !== undefined) {
         if (this.options.verifyDownloadedArtifact !== undefined) {
           await this.options.verifyDownloadedArtifact(downloaded.file, downloaded.info);

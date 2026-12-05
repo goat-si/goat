@@ -1084,6 +1084,7 @@ const desktopUpdaterBackend = createDesktopUpdaterBackend({
     return response === 0 ? "now" : response === 1 ? "when-work-finishes" : "later";
   },
   openVerifiedArtifact: (filePath) => shell.openPath(filePath),
+  relaunchApp: () => app.relaunch(),
   quitApp: () => app.quit(),
   log,
 });

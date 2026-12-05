@@ -19,8 +19,16 @@ import type { RunningWorkPort } from "./DesktopUpdates.ts";
 import type { UpdaterIpcEvent, UpdaterIpcMain } from "./DesktopUpdaterIpc.ts";
 import type { UpdateFeedManifest } from "./ElectronUpdaterAdapter.ts";
 import type { DesktopUpdateState } from "./updateMachine.ts";
+import { linuxPackageHelper } from "./linuxPackageInstall.ts";
 
 const tempDirs: string[] = [];
+
+it("selects only the matching installed Debian helper", () => {
+  assert.equal(linuxPackageHelper("/opt/goat2-desktop/goat2-desktop", "si.goat.goat2"), "/opt/goat2-desktop/install-update");
+  assert.equal(linuxPackageHelper("/opt/goat2-desktop-nightly/goat2-desktop-nightly", "si.goat.goat2.nightly"), "/opt/goat2-desktop-nightly/install-update");
+  assert.equal(linuxPackageHelper("/tmp/goat2-desktop", "si.goat.goat2"), null);
+  assert.equal(linuxPackageHelper("/opt/goat2-desktop/goat2-desktop", "si.goat.goat2.nightly"), null);
+});
 
 async function makeTempDir(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "goat2-updater-backend-"));
@@ -461,20 +469,60 @@ describe("createDesktopUpdaterBackend", () => {
     } finally { backend.dispose(); }
   });
 
+  for (const outcome of ["success", "failure", "cancel"]) it(`handles Debian helper ${outcome} through install IPC`, async () => {
+    const dir = await makeTempDir();
+    const execPath = join(dir, "goat2-desktop");
+    await writeFile(execPath, "binary");
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const payload = Buffer.from("signed Debian package");
+    const fixture = makeSignedFixture(payload, { fileName: "goat2.deb", signWith: privateKey });
+    const ipcMain = new FakeIpcMain();
+    let calls = 0, quits = 0, restarts = 0;
+    const backend = createDesktopUpdaterBackend({
+      appVersion: "1.0.0", isPackaged: false, isDevChannel: false,
+      userDataDir: join(dir, "user"), execPath, platform: "linux", arch: "x64",
+      env: { GOAT2_UPDATE_FEED_URL: "https://updates.example.com/desktop", GOAT2_RELEASE_PUBLIC_KEY: publicKey.export({ type: "spki", format: "pem" }).toString() },
+      fetch: fixture.fetch, runningWork: makeIdleWork(), ipcMain,
+      isTrustedInvoke: (event) => event === trustedEvent, getBroadcastTargets: () => [], askInstall: async () => "now",
+      resolveLinuxPackageHelper: () => "/opt/goat2-desktop/install-update",
+      installLinuxPackage: async (helper, file, signature) => {
+        calls++;
+        assert.equal(helper, "/opt/goat2-desktop/install-update");
+        assert.equal(file, join(dir, "user", "updates", "cache", "goat2.deb"));
+        assert.deepEqual(signature, sign(null, payload, privateKey));
+        if (outcome !== "success") throw new Error(outcome);
+      },
+      openVerifiedArtifact: async () => { throw new Error("unexpected association"); },
+      quitApp: () => { quits++; }, relaunchApp: () => { restarts++; }, autoDownload: false,
+    });
+    backend.configure();
+    try {
+      await ipcMain.invoke(IPC_CHANNELS.UPDATE_CHECK, trustedEvent);
+      const download = await ipcMain.invoke(IPC_CHANNELS.UPDATE_DOWNLOAD, trustedEvent) as { completed: boolean };
+      assert.equal(download.completed, true);
+      const result = await ipcMain.invoke(IPC_CHANNELS.UPDATE_INSTALL, trustedEvent) as { completed: boolean; state: DesktopUpdateState };
+      assert.equal(result.completed, outcome === "success");
+      assert.equal(calls, 1);
+      assert.equal(quits, outcome === "success" ? 1 : 0);
+      assert.equal(restarts, outcome === "success" ? 1 : 0);
+      assert.equal(backend.isQuittingForUpdate(), outcome === "success");
+    } finally { backend.dispose(); }
+  });
+
   it("verifies via GOAT2_RELEASE_PUBLIC_KEY_PATH and runs installOnQuit without recursive quitApp", async () => {
     const dir = await makeTempDir();
     const userDataDir = join(dir, "userData");
     const execPath = join(dir, "goat2-desktop");
-    await writeFile(execPath, "linux-binary-1.0.0");
+    await writeFile(execPath, "windows-binary-1.0.0");
 
     const { publicKey, privateKey } = generateKeyPairSync("ed25519");
     const keyFile = join(dir, "release-key.pub");
     await writeFile(keyFile, publicKey.export({ type: "spki", format: "pem" }).toString());
 
-    const payload = Buffer.from("signed-linux-appimage-payload");
+    const payload = Buffer.from("signed-windows-installer-payload");
     const fixture = makeSignedFixture(payload, {
       version: "1.3.0",
-      fileName: "goat2-1.3.0-x86_64.AppImage",
+      fileName: "goat2-1.3.0-x86_64.exe",
       signWith: privateKey,
     });
 
@@ -488,7 +536,7 @@ describe("createDesktopUpdaterBackend", () => {
       isDevChannel: false,
       userDataDir,
       execPath,
-      platform: "linux",
+      platform: "win32",
       arch: "x64",
       env: {
         GOAT2_UPDATE_FEED_URL: "https://updates.example.com/desktop",
@@ -521,7 +569,7 @@ describe("createDesktopUpdaterBackend", () => {
       const installed = await backend.installOnQuit();
       assert.equal(installed, true);
       assert.deepEqual(openedFiles, [
-        join(userDataDir, "updates", "cache", "goat2-1.3.0-x86_64.AppImage"),
+        join(userDataDir, "updates", "cache", "goat2-1.3.0-x86_64.exe"),
       ]);
       assert.equal(quitCalls, 0);
     } finally {
