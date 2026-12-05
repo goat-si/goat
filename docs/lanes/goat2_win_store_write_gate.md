@@ -336,3 +336,18 @@ on code this branch does not touch (engine-acp/claude/codex/sdk, html_render, fi
 
 the same two writers in `checkpoint/mod.rs` with the same "never recreate a deleted thread folder" fix.
 Whichever lands second resolves the conflict by keeping cc-12's code inside `self.gated(...)`.
+
+Round 1 proof (Windows PC DESKTOP-7ITA50E, head 1e9c76fce05): `cargo test -p goat2-thread-store` green;
+`cargo test --no-fail-fast -p goat2-host-store -p goat2-host-assets -p goat2-host-checkpoint -p goat2-host-terminal`
+ran to completion: all green except 7 host-assets unit tests in `files/` and `html_render/` (code this
+branch does not touch), which fail identically at 682014fef59 with only the `#[cfg(unix)]` compile fix
+applied (before that, this crate's unit tests did not build on Windows at all). All `assets::uploads`
+unit tests pass, including `discarded_during_publish_removes_published_bytes`. host-core filters
+(restore, thread_actions, upload, attachment, asset, tool_image, checkpoint, gate_log): green except
+`thread_turn_diff_reads_checkpoints_and_enforces_access_and_budget` (reads `HOME`; same at base).
+clippy `--no-deps --all-targets -D warnings`: clean for thread-store, host-store, host-checkpoint, host-search;
+host-terminal, host-assets and host-core report nothing in files this branch changed (their Windows
+findings are the existing ones). Windows CI probe: run 47496414620 on probe sha bed7850aca7 (sole parent
+1e9c76fce05, adds only the probe workflow), all steps green; probe branch deleted. (Two earlier probe
+attempts that checked the head out by sha, runs 47496269108 and 47496341745, were rejected by GitHub
+before any job started.)
