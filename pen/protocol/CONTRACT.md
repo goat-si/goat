@@ -868,6 +868,14 @@ A handshake that finds no free slot is refused with 4429 before message 2, after
 
 The line states that the far end proved it holds that Noise key. In the exact form nothing is written to stderr before it (no trace output). On failure the command writes a message to stderr and exits with 255. For a port target the exact form writes no ready line. A pipe also watches the node's view and closes the session with 4401 when either end is revoked.
 
+Since v1.9 the ready line is followed, in the same write, by exactly one path line naming the path the session won:
+
+`pen-path v1 direct <class>` LF, where `<class>` is the winning direct candidate's address class: `tailscale` (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`), `lan` (RFC 1918, `fc00::/7`, link-local, loopback) or `other`; or
+
+`pen-path v1 relay <url>` LF, with the relay's URL reduced to scheme, host, port and path (never userinfo, a query or a fragment), or `pen-path v1 relay` LF when the URL does not parse, has no host, or is longer than 512 bytes or holds a space or a control character. A reader drops userinfo, a query and a fragment from any URL it is given all the same.
+
+A session never changes path: a pipe that reconnects is a new pipe with its own path line. A reader takes only the line right after the ready line, ignores a path line with another version or another first word, and treats a missing one (a pipe older than 1.9) as an unknown path, never as `direct`. Nothing else is promised about stderr after the path line.
+
 ## Direct listener
 
 A node also accepts client sockets directly, without a relay (Options `DirectListen`). Its listener serves the client path of a relay for this node only, so a dialer reaches it exactly as it reaches a relay where the node is online: each WebSocket is one session, carrying Noise messages as binary messages. The Noise handshake authenticates; the listener admits sockets, never members.
@@ -959,6 +967,7 @@ The code marks what each protocol version added in its comments, vectors and mes
 | v1.6 | A handshake that finds no free phone slot is refused with 4429 (section "Phone slots"). A node older than 1.6 refuses it with 4401, which a phone cannot tell from a key the node no longer lists. |
 | v1.7 | The `service.invite` answer carries the node's direct candidates (`direct`), and pairing QR version 2 carries up to 4 of them and allows a code with no relay (section "Pairing QR"). A node older than 1.7 answers without `direct`, and its program writes version 1. |
 | v1.8 | Explained refusals: a kind `0x01` payload may carry `"refusal":1`, and a node then explains a key that its `goat2` registration's applied and vouched list (`service.clients.vouch`) does not name as `unlisted` in message 2 before its 4401 (sections "Explained refusal" and "Service clients"). A node older than 1.8 refuses the vouch as an unknown op and refuses dials with the plain 4401; an initiator that does not ask, and every list not vouched for, get the plain 4401 from every node. |
+| v1.9 | The exact pipe's path line after its ready line (section "Exact dial and the ready line"): `direct` with the address class, or `relay` with the relay's URL (no userinfo, query or fragment). An older pipe writes only the ready line, and its reader shows the path as unknown. |
 
 Not tied to a version number in the code: the shared epoch (record body version 2, sync announcement `"2.0"`, close code 4509), version 2 invite tokens with several relays, bound invites (advertised by the `features` list of `status`), and the feature-gated `/v2/tunnel/<nodeId>` multiplexed client endpoint.
 
