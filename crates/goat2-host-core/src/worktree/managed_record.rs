@@ -31,6 +31,8 @@ pub struct ManagedRecord {
 struct Records {
     version: u32,
     records: Vec<ManagedRecord>,
+    #[serde(default)]
+    adoption_complete: bool,
 }
 
 #[derive(Deserialize)]
@@ -99,6 +101,7 @@ fn read_unlocked(data: &Path) -> io::Result<Records> {
             Stored::Legacy(records) => Ok(Records {
                 version: 1,
                 records,
+                adoption_complete: false,
             }),
         },
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Records {
@@ -107,6 +110,126 @@ fn read_unlocked(data: &Path) -> io::Result<Records> {
         }),
         Err(e) => Err(e),
     }
+}
+
+/// Adopt only cards whose checkout and Git administration agree with the card.
+/// Called on a blocking worker, once per data directory.
+pub fn adopt_once(data: &Path, cards: Vec<goat2_contracts::ThreadCard>) -> io::Result<()> {
+    use super::directory::is_managed_worktree_location;
+    use goat2_contracts::ThreadEnvMode;
+    let _guard = LOCK.lock().unwrap();
+    let mut file = read_unlocked(data)?;
+    if file.adoption_complete {
+        return Ok(());
+    }
+    let root = data.join("worktrees");
+    let handle = tokio::runtime::Handle::current();
+    let git = super::git::Git::default();
+    for card in cards {
+        let Some(ws) = card.workspace else { continue };
+        let (Some(path), Some(branch)) = (ws.worktree_path, ws.branch) else {
+            continue;
+        };
+        let path = PathBuf::from(path);
+        let source = PathBuf::from(ws.root);
+        let check = || -> Option<ManagedRecord> {
+            if !ws.managed
+                || ws.mode != ThreadEnvMode::Worktree
+                || !is_managed_worktree_location(&root, &path)
+            {
+                return None;
+            }
+            no_symlinks(&path).ok()?;
+            no_symlinks(&source).ok()?;
+            let gitfile = std::fs::read_to_string(path.join(".git")).ok()?;
+            let admin = gitfile.trim().strip_prefix("gitdir: ")?;
+            no_symlinks(&path.join(admin)).ok()?;
+            let id = identity(&path).ok()?;
+            no_symlinks(&id.admin_dir).ok()?;
+            if !std::fs::symlink_metadata(id.admin_dir.join("gitdir"))
+                .ok()?
+                .file_type()
+                .is_file()
+            {
+                return None;
+            }
+            let backlink = std::fs::read_to_string(id.admin_dir.join("gitdir")).ok()?;
+            no_symlinks(&id.admin_dir.join(backlink.trim())).ok()?;
+            let query = |cwd: &Path, args: &[&str]| -> Option<String> {
+                let out = handle
+                    .block_on(git.run(
+                        "worktree.adopt",
+                        cwd,
+                        args,
+                        super::git::GitOptions {
+                            timeout: Some(std::time::Duration::from_secs(5)),
+                            max_stdout: Some(16 * 1024),
+                            ..Default::default()
+                        },
+                    ))
+                    .ok()?;
+                if !out.success() || out.stdout_unfinished || out.stdout_truncated {
+                    return None;
+                }
+                Some(out.stdout.trim().to_owned())
+            };
+            if query(&path, &["symbolic-ref", "--short", "HEAD"])? != branch {
+                return None;
+            }
+            let common = query(&source, &["rev-parse", "--git-common-dir"])?;
+            let common = source.join(common);
+            no_symlinks(&common).ok()?;
+            let common = std::fs::canonicalize(common).ok()?;
+            let admin_parent = id.admin_dir.parent()?;
+            if admin_parent != common.join("worktrees") {
+                return None;
+            }
+            Some(ManagedRecord {
+                worktree_path: std::fs::canonicalize(&path).ok()?,
+                main_checkout: std::fs::canonicalize(&source).ok()?,
+                thread_id: card.id.as_str().to_owned(),
+                created_at: super::snapshot::now_ms(),
+                identity: Some(id),
+            })
+        };
+        if let Some(record) = check() {
+            if !file
+                .records
+                .iter()
+                .any(|existing| existing.worktree_path == record.worktree_path)
+            {
+                file.records.push(record);
+            }
+        } else {
+            tracing::debug!("skipped unverified pre-existing managed worktree");
+        }
+    }
+    file.adoption_complete = true;
+    write_unlocked(data, &file)
+}
+
+fn no_symlinks(path: &Path) -> io::Result<()> {
+    use std::path::Component;
+    if !path.is_absolute() {
+        return Err(io::Error::other("path is not absolute"));
+    }
+    let mut current = PathBuf::new();
+    for part in path.components() {
+        if matches!(part, Component::ParentDir) {
+            if !current.pop() {
+                return Err(io::Error::other("parent outside root"));
+            }
+        } else {
+            current.push(part);
+        }
+        if std::fs::symlink_metadata(&current)?
+            .file_type()
+            .is_symlink()
+        {
+            return Err(io::Error::other("symlink component"));
+        }
+    }
+    Ok(())
 }
 
 pub fn load(data: &Path) -> io::Result<Vec<ManagedRecord>> {

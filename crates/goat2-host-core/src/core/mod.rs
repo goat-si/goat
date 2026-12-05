@@ -1615,6 +1615,17 @@ impl Host {
             desk.attach(&host);
         }
         card_forward::spawn(&host.inner);
+        {
+            let data = host.inner.opts.data_dir.clone();
+            let store = host.inner.store.clone();
+            tokio::task::spawn_blocking(move || {
+                if let Err(error) =
+                    crate::worktree::managed_record::adopt_once(&data, store.cards())
+                {
+                    tracing::debug!(%error, "managed worktree adoption failed");
+                }
+            });
+        }
         // Files of a thread on another machine are read from it over the peer link (H3).
         host.inner.assets.set_remote_reader(Arc::new(
             crate::mcp::remote_dispatch::PeerAssetReader {

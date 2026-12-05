@@ -4307,3 +4307,7 @@ GOAT 1 source pin: `916b5ccc1b2`.
 ## Managed worktrees of unregistered repositories (goat2_worktree_projects H2, 2026-12-05)
 
 GOAT 1 `apps/server/src/mcp/WorktreeInventoryService.ts:412-440` scans registered project repositories; its thread launch required a project (`apps/server/src/mcp/ThreadLaunchMcpService.ts:377-389`). GOAT 2 records individual managed worktrees so projectless launches can be inventoried without authorizing unrecorded siblings. Existing retention rules follow `apps/server/src/storageCleanupRetention.ts:23-34` with the GOAT 2 differences described above.
+
+## Adopting pre-existing managed worktrees (goat2_worktree_projects H3, 2026-12-05)
+
+GOAT 1 had no equivalent: thread launch required a project (`apps/server/src/mcp/ThreadLaunchMcpService.ts:377-389`) and inventory scanned registered projects (`apps/server/src/mcp/WorktreeInventoryService.ts:412-440`) at `916b5ccc1b2`. GOAT 2's one-time adoption follows the owner decision of 2026-12-05.

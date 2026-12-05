@@ -1087,6 +1087,130 @@ mod inventory_fix_tests {
 mod removal_tests {
     use super::*;
 
+    fn adoption_card(root: &Path, wt: &Path, branch: &str) -> goat2_contracts::ThreadCard {
+        let mut card: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        card.workspace = Some(
+            serde_json::from_value(serde_json::json!({
+                "mode": "worktree", "root": root, "worktreePath": wt, "branch": branch,
+                "baseRef": null, "managed": true, "preparation": null
+            }))
+            .unwrap(),
+        );
+        card
+    }
+
+    #[tokio::test]
+    async fn worktree_adoption_checks_identity_and_never_revives_retired_records() {
+        use crate::worktree::{
+            managed_record,
+            remove_host::{RemoveRequest, host_remove_worktree},
+        };
+        let f = fixture().await;
+        let wt = worktree(&f, "adopted").await;
+        let card = adoption_card(&f.root, &wt, "adopted");
+        let data = f.data.clone();
+        let saved = card.clone();
+        tokio::task::spawn_blocking(move || managed_record::adopt_once(&data, vec![saved]))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            managed_record::load(&f.data)
+                .unwrap()
+                .iter()
+                .any(|r| managed_record::owns(r, &wt))
+        );
+        managed_record::retire(&f.data, &wt).unwrap();
+        let data = f.data.clone();
+        let saved = card.clone();
+        tokio::task::spawn_blocking(move || managed_record::adopt_once(&data, vec![saved]))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(managed_record::load(&f.data).unwrap().is_empty());
+        managed_record::insert(&f.data, &wt, &f.root, "thread").unwrap();
+        let host = empty_host(&f).await;
+        host_remove_worktree(
+            &host,
+            &RemoveRequest {
+                path: Some(wt.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let data = f.data.clone();
+        tokio::task::spawn_blocking(move || managed_record::adopt_once(&data, vec![card]))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(managed_record::load(&f.data).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn worktree_adoption_refuses_unverified_cards() {
+        use crate::worktree::managed_record;
+        let f = fixture().await;
+        let wrong = worktree(&f, "wrong").await;
+        let linked = worktree(&f, "linked").await;
+        let broken = worktree(&f, "broken").await;
+        let gone = worktree(&f, "gone").await;
+        let outside = f._dir.path().join("outside");
+        sh(
+            &f.root,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "outside",
+                outside.to_str().unwrap(),
+                "main",
+            ],
+        );
+        let alias = linked.parent().unwrap().join("alias");
+        std::os::unix::fs::symlink(&linked, &alias).unwrap();
+        let gitfile = std::fs::read_to_string(broken.join(".git")).unwrap();
+        let admin = PathBuf::from(gitfile.trim().strip_prefix("gitdir: ").unwrap());
+        std::fs::write(
+            admin.join("gitdir"),
+            outside.join(".git").to_string_lossy().as_bytes(),
+        )
+        .unwrap();
+        sh(&f.root, &["worktree", "remove", gone.to_str().unwrap()]);
+        let cards = vec![
+            adoption_card(&f.root, &wrong, "different"),
+            adoption_card(&f.root, &alias, "linked"),
+            adoption_card(&f.root, &broken, "broken"),
+            adoption_card(&f.root, &gone, "gone"),
+            adoption_card(&f.root, &outside, "outside"),
+        ];
+        let data = f.data.clone();
+        tokio::task::spawn_blocking(move || managed_record::adopt_once(&data, cards))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(managed_record::load(&f.data).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn worktree_startup_records_adoption_marker() {
+        let f = fixture().await;
+        let _host = empty_host(&f).await;
+        for _ in 0..100 {
+            if let Ok(bytes) = std::fs::read(f.data.join("worktrees/managed.json")) {
+                let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                if value["adoptionComplete"] == true {
+                    return;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("startup did not record the adoption marker");
+    }
+
     #[tokio::test]
     async fn worktree_replaced_or_symlinked_path_is_refused() {
         use crate::worktree::{
