@@ -27,7 +27,8 @@ impl KeyDomain for Domain {
 pub fn is_durable_receipt_command(command: &Command) -> bool {
     matches!(
         command,
-        Command::ForkThread { .. }
+        Command::ClientSettingsUpdate { .. }
+            | Command::ForkThread { .. }
             | Command::GitPreparePullRequestThread { .. }
             | Command::GitPull { .. }
             | Command::CreateProject { .. }
@@ -141,6 +142,44 @@ fn pull_unknown_json() -> Result<String, serde_json::Error> {
         "Git pull may have changed the repository before the host stopped. Check the repository before using a new request.",
     );
     serde_json::to_string(&Err::<(), _>(error))
+}
+
+fn client_settings_unknown_json() -> Result<String, serde_json::Error> {
+    let error = crate::api::command_error(
+        crate::api::Reason::UnknownOutcome,
+        "Client settings may have changed before the host stopped. Check settings before using a new request.",
+    );
+    serde_json::to_string(&Err::<(), _>(error))
+}
+
+pub async fn reserve_client_settings(
+    keys: &KeysHandle,
+    key: &str,
+    args: &Value,
+) -> Result<CheckoutReservation, ()> {
+    reserve_git_mutation(
+        keys,
+        key,
+        args,
+        client_settings_unknown_json().map_err(|_| ())?,
+    )
+    .await
+}
+
+pub async fn finish_client_settings(
+    keys: &KeysHandle,
+    key: &str,
+    args: &Value,
+    reply: Result<&crate::api::CommandValue, &crate::api::CommandError>,
+) -> Result<(), ()> {
+    finish_git_mutation(
+        keys,
+        key,
+        args,
+        reply,
+        client_settings_unknown_json().map_err(|_| ())?,
+    )
+    .await
 }
 
 pub async fn reserve_checkout(
@@ -618,6 +657,46 @@ mod tests {
         let memory = KeysHandle(Keys::Memory);
         record(&memory, "request", &args, &reply).await.unwrap();
         assert!(lookup(&memory, "request", &args).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn client_settings_reservation_fails_closed_after_restart() {
+        let dir = crate::server::test_support::private_tempdir();
+        let args = json!({"type":"client_settings_update","patch":{"onboardingCompletedAt":"2026-12-05T00:00:00Z"}});
+        let keys = KeysHandle(Keys::Durable(Arc::new(
+            KeyStore::open(dir.path(), now_ms()).unwrap(),
+        )));
+        assert!(matches!(
+            reserve_client_settings(&keys, "settings-key", &args)
+                .await
+                .unwrap(),
+            CheckoutReservation::Fresh
+        ));
+        drop(keys);
+        let keys = KeysHandle(Keys::Durable(Arc::new(
+            KeyStore::open(dir.path(), now_ms()).unwrap(),
+        )));
+        let CheckoutReservation::Replay(reply) =
+            reserve_client_settings(&keys, "settings-key", &args)
+                .await
+                .unwrap()
+        else {
+            panic!("pending receipt must replay");
+        };
+        assert_eq!(reply.unwrap_err().reason, "unknown_outcome");
+        let reply: CommandReply = Ok(CommandValue::default());
+        finish_client_settings(&keys, "settings-key", &args, reply.as_ref())
+            .await
+            .unwrap();
+        assert!(
+            matches!(reserve_client_settings(&keys, "settings-key", &args).await.unwrap(), CheckoutReservation::Replay(found) if *found == reply)
+        );
+        assert!(matches!(
+            reserve_client_settings(&keys, "settings-key", &json!({"different":true}))
+                .await
+                .unwrap(),
+            CheckoutReservation::Conflict
+        ));
     }
 
     #[test]

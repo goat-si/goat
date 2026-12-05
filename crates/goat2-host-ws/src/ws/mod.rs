@@ -1878,18 +1878,6 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 };
                                 send(&tx, reply);
                             }
-                            ClientFrame::ClientSettingsUpdate { req_id, patch, .. } => {
-                                let reply = match app.host.update_client_preferences(patch) {
-                                    Ok(value) => HostFrame::command_ok(req_id, goat2_contracts::CommandValue {
-                                        onboarding_completed_at: value.onboarding_completed_at,
-                                        default_model_selection: value.default_model_selection,
-                                        main_bot_model_chosen_by_person: app.host.main_bot_model_chosen_by_person(),
-                                        ..Default::default()
-                                    }),
-                                    Err(error) => HostFrame::command_err(req_id, *error),
-                                };
-                                send(&tx, reply);
-                            }
                             ClientFrame::KeybindingsGet { req_id, .. } => {
                                 let reply = match (app.host.watch_keybindings(), app.host.keybindings_config_path()) {
                                     (Some(rx), path) => HostFrame::command_ok(

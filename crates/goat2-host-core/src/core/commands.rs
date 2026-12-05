@@ -1624,6 +1624,24 @@ fn digest_of(args: &Value) -> Value {
     )
 }
 
+fn replay_client_settings(host: &Host, reply: CommandReply) -> CommandReply {
+    let mut value = reply?;
+    host.inner
+        .appearance
+        .verify_client_disk_exists()
+        .map_err(|e| command_error(Reason::NotAvailable, e))?;
+    let current = host
+        .inner
+        .appearance
+        .read_preferences()
+        .map_err(|e| command_error(Reason::NotAvailable, e))?;
+    value.onboarding_completed_at = current.onboarding_completed_at;
+    value.default_model_selection = current.default_model_selection;
+    value.main_bot_model_chosen_by_person = WsHost::main_bot_model_chosen_by_person(host);
+    value.deduped = Some(true);
+    Ok(value)
+}
+
 /// Run one command with the dedupe rule.
 #[derive(Debug, Clone)]
 pub(crate) struct CallerRun {
@@ -2248,6 +2266,13 @@ async fn handle_merge_back_inner(
     };
     crate::send_trace::mark("command_lock_acquired");
     let args = dedupe_args(&frame);
+    // Cached acknowledgements are valid only while the settings file still matches the host.
+    if matches!(frame, Command::ClientSettingsUpdate { .. }) {
+        host.inner
+            .appearance
+            .verify_client_disk()
+            .map_err(|e| command_error(Reason::NotAvailable, e))?;
+    }
     // execute_part is an exhaustive match and assigns every memory command to part 11.
     // Keep admission and completion serialized with other request IDs, but never hold the
     // global command lock while memory work runs. Detached execution keeps the reservation
@@ -2306,6 +2331,7 @@ async fn handle_merge_back_inner(
     let pull_receipt = matches!(&frame, Command::GitPull { .. });
     let checkout_receipt = matches!(&frame, Command::GitPreparePullRequestThread { .. });
     let git_receipt = checkout_receipt || pull_receipt;
+    let client_settings_receipt = matches!(&frame, Command::ClientSettingsUpdate { .. });
     let pr_write = super::command_receipts::is_pr_write(&frame);
     let durable = super::command_receipts::is_durable_receipt_command(&frame);
     // Stop must remain usable even if the durable key store is unavailable (fall back to memory
@@ -2334,6 +2360,9 @@ async fn handle_merge_back_inner(
         && let Some(reply) =
             box_find_command_receipt(host, &key, &args, receipt_best_effort, fork_worktree).await
     {
+        if client_settings_receipt {
+            return replay_client_settings(host, *reply);
+        }
         return *reply;
     }
     // Remote starts remain caller-owned so cancelling the caller drops the dial and releases
@@ -2557,6 +2586,9 @@ async fn handle_merge_back_inner(
             ));
         }
         if !entry.rerun {
+            if client_settings_receipt {
+                return replay_client_settings(host, entry.reply);
+            }
             return with_saved_path(entry.reply, &frame).map(|mut v| {
                 v.deduped = Some(true);
                 v
@@ -2763,15 +2795,17 @@ async fn handle_merge_back_inner(
         return reply;
     }
     // Reserve uncertain outcomes durably before any Git or forge mutation.
-    if git_receipt || pr_write {
+    if git_receipt || pr_write || client_settings_receipt {
         let key_host = host.clone();
         let keys = tokio::task::spawn_blocking(move || key_host.keys())
             .await
             .map_err(|_| {
                 command_error(Reason::NotAvailable, "command receipt store unavailable")
             })?;
-        if git_receipt {
-            let reserved = if pull_receipt {
+        if git_receipt || client_settings_receipt {
+            let reserved = if client_settings_receipt {
+                super::command_receipts::reserve_client_settings(&keys, &key, &args).await
+            } else if pull_receipt {
                 super::command_receipts::reserve_git_pull(&keys, &key, &args).await
             } else {
                 super::command_receipts::reserve_checkout(&keys, &key, &args).await
@@ -2992,7 +3026,7 @@ async fn handle_merge_back_inner(
         Some(guard) => guard,
         None => host.inner.command_lock.lock(command_label).await,
     };
-    let executed = if git_receipt {
+    let executed = if git_receipt || client_settings_receipt {
         let reply_ref = match &executed {
             Ok(v) => Ok(v),
             Err(r) => Err(&r.error),
@@ -3001,7 +3035,10 @@ async fn handle_merge_back_inner(
         let keys = tokio::task::spawn_blocking(move || key_host.keys()).await;
         let stored = match keys {
             Ok(keys) => {
-                if pull_receipt {
+                if client_settings_receipt {
+                    super::command_receipts::finish_client_settings(&keys, &key, &args, reply_ref)
+                        .await
+                } else if pull_receipt {
                     super::command_receipts::finish_git_pull(&keys, &key, &args, reply_ref).await
                 } else {
                     super::command_receipts::finish_checkout(&keys, &key, &args, reply_ref).await
@@ -3010,7 +3047,11 @@ async fn handle_merge_back_inner(
             Err(_) => Err(()),
         };
         if stored.is_err() {
-            Err(command_error(Reason::UnknownOutcome, "The Git operation may have changed the repository; its outcome could not be recorded. Check the repository before using a new request.").into())
+            Err(command_error(Reason::UnknownOutcome, if client_settings_receipt {
+                "Client settings may have changed; the outcome could not be recorded. Check settings before using a new request."
+            } else {
+                "The Git operation may have changed the repository; its outcome could not be recorded. Check the repository before using a new request."
+            }).into())
         } else {
             executed.map_err(Refused::cached)
         }
@@ -4352,7 +4393,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::OpenProjectFolder { .. }
         | Command::RetryThread { .. }
         | Command::UpdateProject { .. } => 8,
-        Command::RemoveMcpServer { .. }
+        Command::ClientSettingsUpdate { .. }
+        | Command::RemoveMcpServer { .. }
         | Command::RescanGlobalSkills { .. }
         | Command::UpdateSettings { .. }
         | Command::UpsertMcpServer { .. } => 9,
@@ -4381,7 +4423,6 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SubscribePreviewFrames { .. }
         | Command::QueryUsage { .. }
         | Command::ClientSettingsGet { .. }
-        | Command::ClientSettingsUpdate { .. }
         | Command::KeybindingsGet { .. }
         | Command::KeybindingsSave { .. }
         | Command::SubscribeProjectClones { .. }
@@ -7348,6 +7389,16 @@ async fn execute_8(
 async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
     let store = host.inner.store.clone();
     match frame {
+        Command::ClientSettingsUpdate { patch, .. } => {
+            let value = WsHost::update_client_preferences(host, patch)
+                .map_err(|error| Refused::from(error))?;
+            Ok(CommandValue {
+                onboarding_completed_at: value.onboarding_completed_at,
+                default_model_selection: value.default_model_selection,
+                main_bot_model_chosen_by_person: WsHost::main_bot_model_chosen_by_person(host),
+                ..CommandValue::default()
+            })
+        }
         // docs/structure/71 I-2: absent fields stay; the change is saved before it is published to
         // subscribe_settings, which carries the new value (the answer has none).
         Command::UpdateSettings {

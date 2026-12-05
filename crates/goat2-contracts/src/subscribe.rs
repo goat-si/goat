@@ -6488,6 +6488,9 @@ impl ClientFrame {
             | Self::UpdateSettings {
                 client_request_id, ..
             }
+            | Self::ClientSettingsUpdate {
+                client_request_id, ..
+            }
             | Self::UpsertMcpServer {
                 client_request_id, ..
             }

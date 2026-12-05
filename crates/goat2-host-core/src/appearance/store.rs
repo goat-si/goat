@@ -38,6 +38,7 @@ struct FileSlot<T> {
 pub struct AppearanceStore {
     client: FileSlot<ClientAppearanceSettings>,
     keybindings: FileSlot<Vec<KeybindingEntry>>,
+    client_exists: std::sync::atomic::AtomicBool,
 }
 
 impl AppearanceStore {
@@ -47,10 +48,12 @@ impl AppearanceStore {
         let client_path = data_dir.join(SETTINGS_DIR).join(CLIENT_FILE);
         let keybindings_path = data_dir.join(KEYBINDINGS_FILE);
 
+        let client_exists = client_path.exists();
         let (client_settings, client_frozen) = load_client_file(&client_path);
         let (bindings, keybindings_frozen) = load_keybindings_file(&keybindings_path);
 
         Self {
+            client_exists: std::sync::atomic::AtomicBool::new(client_exists),
             client: FileSlot {
                 path: client_path,
                 current: watch::channel(client_settings).0,
@@ -126,7 +129,7 @@ impl AppearanceStore {
         {
             return Err("invalid model selection".into());
         }
-        let next = self.update_client(|settings| {
+        let next = self.update_client_when(true, |settings| {
             if let Some(value) = patch.onboarding_completed_at {
                 settings
                     .extra
@@ -156,12 +159,76 @@ impl AppearanceStore {
             .map_err(|_| "invalid client preferences".to_owned())
     }
 
+    /// Check the file against the live state before acknowledging a settings update or replay.
+    pub fn verify_client_disk(&self) -> Result<(), String> {
+        if let Some(why) = &self.client.frozen {
+            return Err(why.clone());
+        }
+        let _guard = self
+            .client
+            .write_lock
+            .lock()
+            .expect("client settings write");
+        self.checked_client_disk(&self.read_client()).map(|_| ())
+    }
+
+    pub fn verify_client_disk_exists(&self) -> Result<(), String> {
+        if let Some(why) = &self.client.frozen {
+            return Err(why.clone());
+        }
+        let _guard = self
+            .client
+            .write_lock
+            .lock()
+            .expect("client settings write");
+        self.checked_client_disk(&self.read_client())?;
+        if !self.client.path.is_file() {
+            return Err("the appearance settings file is missing".into());
+        }
+        Ok(())
+    }
+
+    fn checked_client_disk(
+        &self,
+        current: &ClientAppearanceSettings,
+    ) -> Result<serde_json::Value, String> {
+        match std::fs::read(&self.client.path) {
+            Ok(bytes) => {
+                let value: serde_json::Value = serde_json::from_slice(&bytes)
+                    .map_err(|_| "the appearance settings file cannot be read".to_owned())?;
+                let disk: ClientAppearanceSettingsFile = serde_json::from_value(value.clone())
+                    .map_err(|_| "the appearance settings file cannot be read".to_owned())?;
+                if disk.settings != *current {
+                    return Err("the appearance settings file changed on disk".into());
+                }
+                Ok(value)
+            }
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && !self
+                        .client_exists
+                        .load(std::sync::atomic::Ordering::Relaxed) =>
+            {
+                Ok(serde_json::json!({}))
+            }
+            Err(e) => Err(format!("appearance settings file unavailable: {e}")),
+        }
+    }
+
     pub fn watch_client(&self) -> watch::Receiver<ClientAppearanceSettings> {
         self.client.current.subscribe()
     }
 
     pub fn update_client(
         &self,
+        change: impl FnOnce(&mut ClientAppearanceSettings),
+    ) -> Result<ClientAppearanceSettings, String> {
+        self.update_client_when(false, change)
+    }
+
+    fn update_client_when(
+        &self,
+        ensure_file: bool,
         change: impl FnOnce(&mut ClientAppearanceSettings),
     ) -> Result<ClientAppearanceSettings, String> {
         if let Some(why) = &self.client.frozen {
@@ -173,28 +240,15 @@ impl AppearanceStore {
             .lock()
             .expect("client settings write");
         let current = self.read_client();
+        let mut value = self.checked_client_disk(&current)?;
         let mut next = current.clone();
         change(&mut next);
-        if next == current {
+        if next == current && (!ensure_file || self.client.path.is_file()) {
             return Ok(next);
         }
         let envelope = ClientAppearanceSettingsFile {
             version: APPEARANCE_CLIENT_SETTINGS_VERSION,
             settings: next.clone(),
-        };
-        let mut value = match std::fs::read(&self.client.path) {
-            Ok(bytes) => {
-                let value: serde_json::Value =
-                    serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-                let disk: ClientAppearanceSettingsFile = serde_json::from_value(value.clone())
-                    .map_err(|_| "the appearance settings file cannot be read".to_owned())?;
-                if disk.settings != current {
-                    return Err("the appearance settings file changed on disk".to_owned());
-                }
-                value
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
-            Err(e) => return Err(e.to_string()),
         };
         let object = value
             .as_object_mut()
@@ -207,6 +261,8 @@ impl AppearanceStore {
         let bytes = serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?;
         atomic_write(&self.client.path, &bytes)
             .map_err(|e| format!("appearance settings not saved: {e}"))?;
+        self.client_exists
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         self.client.current.send_replace(next.clone());
         Ok(next)
     }
@@ -725,6 +781,26 @@ mod client_preferences_tests {
                 .unwrap()
                 .default_model_selection
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn empty_update_creates_file_for_safe_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AppearanceStore::open(dir.path());
+        assert_eq!(
+            store
+                .update_preferences(ClientPreferencesPatch::default())
+                .unwrap(),
+            Default::default()
+        );
+        let path = dir.path().join("settings/client.json");
+        assert!(path.is_file());
+        std::fs::remove_file(path).unwrap();
+        assert!(
+            store
+                .update_preferences(ClientPreferencesPatch::default())
+                .is_err()
         );
     }
 
