@@ -56,7 +56,7 @@ all of these work on a remote thread.
 | 25 | Model / mode change, queue edits | `ThreadMode.tsx:1020,1496` and the model chip lock: only on a host without `remoteThreadCommands` | Fwd | Works | none |
 | 26 | Bot composer side chat | `App.tsx:1096` `sideChatAvailable: false` is the bot home composer (bots have no side chat on any machine) | n/a | Same | not a remote block |
 | 27 | Resend hold on a remote thread ("The engine could not start. Retry or drop?" / "Not sure a message reached the agent") | Coordinator report 2026-12-05 (Desk B on macmini, no Retry/Drop on this Mac). At goat2 `70683cd5635` + this branch the hold reaches the remote view and the dock offers Resend/Drop, answered on the owner: two-host test `remote_thread_view.rs a_remote_thread_s_resend_hold_reaches_the_view_and_is_answered_on_its_machine`, screen test `apps/web/src/threads/remoteResendHold.component.test.tsx` (both green on the current code, kept as regression tests; the stranded case most likely ran an older build on one side) | Fwd: `resolve_request` (Control kind, `ui_thread_control/1`) | The person answers (v1 has no agent answer for it) | S2 (tests) |
-| 28 | An agent answering a resend hold (launcher or owner, `thread.resend {threadId, host, action}`) | `crates/goat2-host-core/src/bot/decisions.rs:160-186` keeps resend holds out of agent decisions ("agents never answer them", owner O-2, docs/PROVENANCE.md:2201); `decision.answer` says decision_not_found | No MCP path | none | owner decision (O-2) before building |
+| 28 | An agent answering a resend hold (`thread.resend {threadId, host, action}`) | **Superseded 2026-12-05 ~22:30 KST (owner):** the coordinator must be able to answer Resend/Drop over MCP, also remotely via `host`, and Resend recreates a removed managed worktree. The earlier "keep O-2, only a person answers" (coordinator decision A) no longer holds. Built by lane `goat2_resend_missing_worktree_mcp` (cc-15, [thread](goat-thread://v1/thr_14ece010057746efbace98e16616119c)) | being built there | none | lane goat2_resend_missing_worktree_mcp |
 
 Phones: the phone policy (`crates/goat2-host-ws/src/ws/phone.rs:852-859`) already lets `orchestration:operate` phones send
 `StartThread` and `ForkThread` (and rename/pin/settle of remote threads through their host). S2 forwards fork and
@@ -66,17 +66,36 @@ full peers; phones and voters never).
 
 ## Status
 
-- S1 LANDED `0523c218086` (with this inventory).
-- S2 (side chat + fork on the owning machine, plus resend-hold regression tests): READY to Desk A, terra xhigh R2 APPROVE.
+- S1 LANDED `0523c218086`: inventory; remote menu Pin/Unpin, Mark done/Reopen, Snooze/Wake, Auto-settle, Rename (menu and
+  inline), Regenerate title run on the owning machine.
+- S2+S4 LANDED `89c9d3c0573` (Desk B train 35, one squash): `/side` and Fork (peer cap `ui_thread_control.side_chat_fork/1`,
+  host status `remoteSideChatFork`, durable peer-scoped side chat start receipts); pinned reorder and held Codex turn Stop
+  (`ui_thread_control.more_commands/1`, host status `remoteMoreThreadCommands`); resend-hold-on-remote regression tests
+  (rows 27-28: the person path already worked). The decision to keep agents off resend holds (coordinator decision A,
+  owner rule O-2) is superseded: see row 28. Linux post-merge on lidge green (contracts 591, host-peer 21, host remote tests 55, host-core lib 851).
+- S3 LANDED `78fc86c90e5`: New thread on <branch> opens the draft on the thread's machine, project, branch and worktree.
+- S5 LANDED `a8a7b53c3fb`: a pinned drag across machines writes nothing when a remote pin is not forwarded (GOAT 1
+  checkThreadOperations); side chat update notice and the toast in the 9-language catalog.
+- S6 (test-only): a remote thread's held Codex turn is stopped on its machine (two-host test), READY at Desk B.
 
-## Slices
+## Next-wave queue (not started; owner wind-down 2026-12-05)
 
-- **S1 (TS-only, self-land):** remote menu picks run when the host forwards them (`runThreadMenuPick` gets the host's
-  `remoteThreadCommands`), inline rename of a remote row, screen test over the sidebar with a remote row.
-- **S2 (Rust + contracts + TS, Desk A, full review):** side chat and fork of a remote thread run on its machine.
-  New peer cap `ui_thread_control.side_chat_fork/1`, host status `remoteSideChatFork`; `start_thread {sideChatOf, machine}`
-  and `fork_thread {machine}` join the forwarded thread commands; the web opens the owner's side chat / fork by its
-  machine-scoped key.
-- **S3 (TS):** New thread on this branch for a remote thread (draft on that machine).
-- **S4-S6 (Rust):** reorder pinned, merge back, stop held turn, workspace ops, app views/memory receipts, CUA lists.
-- **S7/S8:** device view and settings; open-in-editor, project scripts and draft panels for other machines.
+Each is its own slice through the same peer forwarding path and authorization (`thread_commands.rs` kind + closed
+allowlist in `rpc.rs` + a peer cap + a host status flag + `REMOTE_THREAD_OPS` owner entry), with a two-host host test and a
+screen test, full review for the Rust/contract part.
+
+1. **Worktree and workspace actions** (rows 14): `get_thread_workspace_status`, `restore_thread_workspace`,
+   `change_thread_workspace`, `handoff_worktree`, `remove_worktree`, `handoff_take_over`. Frames need `machine`; the
+   destructive ones (remove worktree, take over) need an owner-trust decision like delete/archive (`ManageThreads`).
+2. **Merge back and app views / memory receipts** (rows 13, 16): `merge_back` (MCP only today, no person control),
+   `mcp_app_request`, `memory_turn_receipt`.
+3. **Computer use app lists** (row 17): `list_computer_use_apps`, `list_desktop_apps`, `revoke_computer_use_app` for
+   a remote thread; CUA permissions are risky class (own review).
+4. **Device view and device settings of another machine** (rows 18-19): needs device frames over the peer link and the
+   device settings in `remote_settings.rs`'s allowlist.
+5. **Open in editor, project scripts and new-thread draft panels for another machine** (rows 20-22, 24): lift GOAT 1's
+   remote-capable editor list (`remoteOpen.ts:195` REMOTE_CAPABLE_EDITOR_IDS), project scripts through the forwarded
+   terminal, file search / skills / version control for a remote draft.
+6. **Fix-forward P2s noted in review, not yet done:** an owner reopen test for the side chat start receipt (S2 R2 P2: the
+   test shows the persisted peer-scoped receipt, not an in-process owner restart); a pinned drag that passes the check but
+   meets an offline owner midway still stops after earlier writes (S4 P2, partial-write recovery).

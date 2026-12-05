@@ -174,7 +174,7 @@ export function newSideChat(
   if (machine && client.remoteSideChatFork?.() !== true) {
     return startSideChat(parentId, async () => ({
       ok: false,
-      message: "Update GOAT 2 on this machine to open side chats on " + (machine.name || machine.nodeId) + ".",
+      message: webT("sideChat.remoteUpdateNeeded", { machine: machine.name || machine.nodeId }),
     }));
   }
   const labels = resolvePermanentLabels(cards, parentId);
