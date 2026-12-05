@@ -1048,15 +1048,27 @@ async fn checkout_reuses_allocated_path_through_symlink() {
     )
     .await
     .unwrap();
+    let checked_paths = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let checked_paths_for_reuse = checked_paths.clone();
     let (_, again, _) = checkout_worktree(
         &Git::default(),
         &root,
         &info,
         &managed,
-        std::sync::Arc::new(|_| true),
+        std::sync::Arc::new(move |path| {
+            checked_paths_for_reuse
+                .lock()
+                .unwrap()
+                .push(path.to_path_buf());
+            true
+        }),
     )
     .await
     .unwrap();
+    let canonical = std::fs::canonicalize(&first).unwrap();
+    let checked_paths = checked_paths.lock().unwrap();
+    assert!(!checked_paths.is_empty());
+    assert!(checked_paths.iter().all(|path| path == &canonical));
     assert_eq!(first, allocated);
     assert_eq!(again, first);
 }
