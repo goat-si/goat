@@ -69,6 +69,55 @@ pub(super) fn is_native_skill_author(q: &QueuedInput) -> bool {
     }
 }
 
+/// Effective send mode for MCP and agent-to-agent `thread.send` calls: preserves explicit
+/// `Interrupt` and leaves unknown modes untouched so validation still rejects them, while
+/// coercing omitted/`Followup`/`Collect` modes to `Steer`.
+pub(crate) fn agent_send_mode(requested: Option<InputMode>) -> Option<InputMode> {
+    match requested {
+        Some(InputMode::Interrupt) => Some(InputMode::Interrupt),
+        Some(InputMode::Unknown(u)) => Some(InputMode::Unknown(u)),
+        _ => Some(InputMode::Steer),
+    }
+}
+
+/// True when an input comes from an agent, MCP tool call, or child wake rather than a human UI
+/// send or system merge-back.
+fn is_agent_or_mcp_input(input: &NewInput) -> bool {
+    input.created_by == Some(goat2_contracts::Actor::Agent)
+        || input.creation_source == Some(goat2_contracts::CreationSource::Mcp)
+        || matches!(input.from, InputSource::Child { .. })
+}
+
+#[cfg(test)]
+mod agent_send_mode_tests {
+    use super::*;
+
+    #[test]
+    fn agent_send_mode_steers_non_interrupt_and_preserves_unknown() {
+        assert_eq!(agent_send_mode(None), Some(InputMode::Steer));
+        assert_eq!(
+            agent_send_mode(Some(InputMode::Followup)),
+            Some(InputMode::Steer)
+        );
+        assert_eq!(
+            agent_send_mode(Some(InputMode::Collect)),
+            Some(InputMode::Steer)
+        );
+        assert_eq!(
+            agent_send_mode(Some(InputMode::Steer)),
+            Some(InputMode::Steer)
+        );
+        assert_eq!(
+            agent_send_mode(Some(InputMode::Interrupt)),
+            Some(InputMode::Interrupt)
+        );
+        assert_eq!(
+            agent_send_mode(Some(InputMode::Unknown("queue".into()))),
+            Some(InputMode::Unknown("queue".into()))
+        );
+    }
+}
+
 #[cfg(test)]
 mod native_skill_author_tests {
     use super::*;
@@ -3868,8 +3917,16 @@ impl Actor {
         {
             return Err(Refusal::passing(Reason::NotAllowed, reason));
         }
-        let mut mode = crate::bot::input_mode(&self.host, &card, &input.from, input.mode)
-            .unwrap_or_else(|| input_mode_for(card.follow_up_mode.clone()));
+        let mut mode = if is_agent_or_mcp_input(&input) {
+            match input.mode {
+                Some(InputMode::Interrupt) => InputMode::Interrupt,
+                _ if crate::bot::engine_steers(&self.host, &card) => InputMode::Steer,
+                _ => InputMode::Followup,
+            }
+        } else {
+            crate::bot::input_mode(&self.host, &card, &input.from, input.mode)
+                .unwrap_or_else(|| input_mode_for(card.follow_up_mode.clone()))
+        };
         // Native Codex compaction runs as its own turn (v1 Orchestrator.ts:4192-4202).
         // Record the follow-up mode before admission so it survives restarts and queue edits.
         if mode == InputMode::Steer

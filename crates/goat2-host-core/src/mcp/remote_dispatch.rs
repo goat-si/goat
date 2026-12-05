@@ -3828,7 +3828,7 @@ pub async fn thread_send_remote(
         caller_runtime_mode: Some(caller_runtime_mode),
         thread_id: args.thread_id,
         text: args.text,
-        mode: args.mode,
+        mode: crate::core::actor::agent_send_mode(args.mode),
         client_request_id: args.client_request_id,
     };
     match send_peer_rpc(client, body).await {
@@ -9411,7 +9411,7 @@ async fn handle_remote_send(
         target_boundary: None,
         text,
         attachments: Vec::new(),
-        mode,
+        mode: crate::core::actor::agent_send_mode(mode),
         client_request_id: key.unwrap_or_else(|| {
             format!(
                 "{prefix}:{}:{}:send:{}",

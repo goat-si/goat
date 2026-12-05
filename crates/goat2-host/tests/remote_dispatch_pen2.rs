@@ -7544,3 +7544,244 @@ async fn organize_with_host_never_archives_a_side_chat_above_the_caller() {
     a.host.shutdown().await;
     b.host.shutdown().await;
 }
+
+#[tokio::test]
+async fn remote_thread_send_steers_followup_target_and_sends_steer_on_wire() {
+    use futures_util::{SinkExt, StreamExt};
+    use goat2_contracts::{HostFrame, MeshHello};
+    use goat2_host::ws::peer::{
+        MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_SEND_MODE, MESH_CAP_REMOTE_STOP,
+    };
+    use tokio_tungstenite::tungstenite::Message;
+
+    // Part 1: Full Pen 2 round-trip onto a FollowUpMode::Followup running target.
+    let (a, b) = linked_pair().await;
+    let (_, coord) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "rem-steer-coord",
+        "Coordinator",
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    let (target, _) = create_active_thread(
+        &b.host,
+        &b.fake,
+        "rem-steer-target",
+        "Target",
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    b.host
+        .command(ClientFrame::ChangeThread {
+            machine: None,
+            req_id: "req-rem-followup".into(),
+            client_request_id: "rem-followup".into(),
+            thread_id: target.clone(),
+            model_selection: None,
+            runtime_mode: None,
+            interaction_mode: None,
+            follow_up_mode: Some(goat2_contracts::FollowUpMode::Followup),
+        })
+        .await
+        .unwrap();
+
+    for (idx, mode) in [None, Some(InputMode::Followup), Some(InputMode::Collect)]
+        .into_iter()
+        .enumerate()
+    {
+        unwrap_ok(
+            a.host
+                .thread_send(
+                    &coord,
+                    ThreadSendArgs {
+                        thread_id: target.clone(),
+                        host: Some("peer-b".into()),
+                        text: format!("remote-steer-{idx}"),
+                        mode,
+                        client_request_id: Some(format!("rem-steer-{idx}")),
+                        wait_for_reply: None,
+                        wait_timeout_ms: None,
+                    },
+                )
+                .await,
+        );
+    }
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let steers = b
+            .fake
+            .calls()
+            .into_iter()
+            .filter(
+                |call| matches!(call, FakeCall::Steer { thread_id, .. } if thread_id == &target),
+            )
+            .count();
+        if steers == 3 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for 3 remote steers (saw {steers})"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // Explicit Interrupt is preserved over Pen 2.
+    unwrap_ok(
+        a.host
+            .thread_send(
+                &coord,
+                ThreadSendArgs {
+                    thread_id: target.clone(),
+                    host: Some("peer-b".into()),
+                    text: "remote-interrupt".into(),
+                    mode: Some(InputMode::Interrupt),
+                    client_request_id: Some("rem-interrupt-1".into()),
+                    wait_for_reply: None,
+                    wait_timeout_ms: None,
+                },
+            )
+            .await,
+    );
+    let log = b.host.store().read_after(&target, 0).unwrap();
+    assert!(log.iter().any(|line| matches!(
+        &line.event,
+        LogEvent::InputAccepted(input)
+            if input.text.contains("remote-interrupt") && input.mode == InputMode::Interrupt
+    )));
+
+    // Unknown mode is still rejected with invalid_params.
+    let bad = surface_error(
+        a.host
+            .thread_send(
+                &coord,
+                ThreadSendArgs {
+                    thread_id: target.clone(),
+                    host: Some("peer-b".into()),
+                    text: "remote-bad-mode".into(),
+                    mode: Some(InputMode::Unknown("queue".into())),
+                    client_request_id: Some("rem-bad-1".into()),
+                    wait_for_reply: None,
+                    wait_timeout_ms: None,
+                },
+            )
+            .await,
+    );
+    assert_eq!(bad.reason, "invalid_params", "{bad:?}");
+
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+
+    // Part 2: Inspect outbound wire PeerRpcBody::SendThread mode so older peers also receive Steer.
+    struct WireCapturePeer(Arc<std::sync::Mutex<Vec<Option<InputMode>>>>);
+    #[async_trait]
+    impl PeerDialer for WireCapturePeer {
+        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+            let (client, server) = tokio::io::duplex(1 << 16);
+            let captured = self.0.clone();
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+                let hello = HostFrame::MeshHello {
+                    hello: MeshHello {
+                        protocol_version: 1,
+                        min_protocol_version: 1,
+                        capabilities: vec![
+                            MESH_CAP_REMOTE_DISPATCH.into(),
+                            MESH_CAP_REMOTE_SEND_MODE.into(),
+                            MESH_CAP_REMOTE_STOP.into(),
+                        ],
+                        host_version: "test".into(),
+                    },
+                    machine: serde_json::from_value(
+                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
+                    )
+                    .unwrap(),
+                };
+                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                    .await
+                    .unwrap();
+                while let Some(Ok(Message::Text(text))) = ws.next().await {
+                    if let Ok(frame) = serde_json::from_str::<serde_json::Value>(&text)
+                        && frame["body"]["op"] == "send_thread"
+                    {
+                        let req_id = frame["reqId"].as_str().unwrap().to_owned();
+                        let mode: Option<InputMode> =
+                            serde_json::from_value(frame["body"]["mode"].clone()).unwrap();
+                        captured.lock().unwrap().push(mode);
+                        let resp = serde_json::json!({
+                            "reqId": req_id,
+                            "ok": true,
+                            "value": {
+                                "threadId": "thr_remote",
+                                "inputId": "in_remote",
+                                "steeredInto": null,
+                            },
+                        });
+                        ws.send(Message::Text(resp.to_string().into()))
+                            .await
+                            .unwrap();
+                    }
+                }
+            });
+            Ok(OpenedPeerStream {
+                stream: peer_io(Vec::new(), client),
+                peer_node_id: "peer-b".into(),
+                peer_name: "peer-b".into(),
+                expect_device: Some("peer-b".into()),
+            })
+        }
+    }
+
+    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sender = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    sender
+        .host
+        .set_peer_dialer(Arc::new(WireCapturePeer(captured.clone())));
+    let (_, wire_coord) = create_active_thread(
+        &sender.host,
+        &sender.fake,
+        "wire-coord",
+        "Wire Coordinator",
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    for (idx, mode) in [
+        None,
+        Some(InputMode::Followup),
+        Some(InputMode::Collect),
+        Some(InputMode::Interrupt),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        unwrap_ok(
+            sender
+                .host
+                .thread_send(
+                    &wire_coord,
+                    ThreadSendArgs {
+                        thread_id: ThreadId::new("thr_remote"),
+                        host: Some("peer-b".into()),
+                        text: format!("wire-{idx}"),
+                        mode,
+                        client_request_id: Some(format!("wire-{idx}")),
+                        wait_for_reply: None,
+                        wait_timeout_ms: None,
+                    },
+                )
+                .await,
+        );
+    }
+    assert_eq!(
+        *captured.lock().unwrap(),
+        vec![
+            Some(InputMode::Steer),
+            Some(InputMode::Steer),
+            Some(InputMode::Steer),
+            Some(InputMode::Interrupt),
+        ]
+    );
+    sender.host.shutdown().await;
+}

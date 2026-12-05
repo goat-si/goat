@@ -705,6 +705,37 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
     assert!(fake.finish_turn(&child_1, "child one done"));
     assert!(fake.finish_turn(&child_2, "child two done"));
 
+    // Child wakes always steer into a steerable active turn; cancel those steers on the fake
+    // engine so they fall back to the tail of `queued_inputs` as Followup ([h1, h2, c1, c2]) and
+    // we can exercise queued child-wake coalescing, mutation guards, and concurrent human steer.
+    eventually("both child wakes steered into parent", || {
+        host.store()
+            .fold(&parent_id)
+            .is_some_and(|f| f.steered_inputs.len() == 2)
+    })
+    .await;
+    let turn_1 = fake.active_turn(&parent_id).unwrap();
+    let steered_wakes: Vec<_> = host
+        .store()
+        .fold(&parent_id)
+        .unwrap()
+        .steered_inputs
+        .into_iter()
+        .map(|q| q.input_id)
+        .collect();
+    for wake_id in steered_wakes {
+        fake.emit(
+            &parent_id,
+            goat2_host::engine::EngineEvent::SteerUpdated {
+                turn_id: turn_1.clone(),
+                input_ids: vec![wake_id],
+                status: goat2_host::engine::SteerStatus::Cancelled {
+                    reason: "turn busy; deferring child wake".into(),
+                },
+            },
+        );
+    }
+
     eventually("parent has 2 human + 2 child queued inputs", || {
         let q = &host.store().fold(&parent_id).unwrap().queued_inputs;
         let child_count = q
@@ -934,6 +965,34 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
     let child_3 = spawn_delegated_child(&host, &parent_caller_3, "do child 3").await;
     eventually("child 3 active", || fake.active_turn(&child_3).is_some()).await;
     assert!(fake.finish_turn(&child_3, "child three done"));
+    eventually("child 3 wake steered into parent", || {
+        host.store().fold(&parent_id).is_some_and(|f| {
+            f.steered_inputs.iter().any(
+                |q| matches!(&q.source, InputSource::Child { thread_id } if thread_id == &child_3),
+            )
+        })
+    })
+    .await;
+    let turn_3 = fake.active_turn(&parent_id).unwrap();
+    let steered_wake_3 = host
+        .store()
+        .fold(&parent_id)
+        .unwrap()
+        .steered_inputs
+        .into_iter()
+        .find(|q| matches!(&q.source, InputSource::Child { thread_id } if thread_id == &child_3))
+        .unwrap()
+        .input_id;
+    fake.emit(
+        &parent_id,
+        goat2_host::engine::EngineEvent::SteerUpdated {
+            turn_id: turn_3,
+            input_ids: vec![steered_wake_3],
+            status: goat2_host::engine::SteerStatus::Cancelled {
+                reason: "turn busy; deferring child 3 wake".into(),
+            },
+        },
+    );
     eventually("child 3 wake queued on parent", || {
         host.store()
             .fold(&parent_id)

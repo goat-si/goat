@@ -43,6 +43,9 @@ async fn next_turn(fake: &FakeEngine, id: &ThreadId, after: &str) -> String {
 async fn a_remote_send_waits_for_the_reply_to_its_own_message_on_the_other_machine() {
     let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
     let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    // Queue the remote MCP message behind the person's active run as a separate follow-up run
+    // (remote MCP sends steer on steerable engines and degrade to Followup without steering).
+    peer_b.fake.without_steering();
     connect(&peer_a, &peer_b);
     let (_coord_id, coord) = create_active_thread(
         &peer_a.host,

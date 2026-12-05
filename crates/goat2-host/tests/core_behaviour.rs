@@ -10475,6 +10475,35 @@ async fn a_person_stop_marks_the_run_and_a_parent_stop_does_not() {
         Some(goat2_contracts::LatestRunOutcome::Interrupted)
     );
 
+    // The child's finish wakes the running bot via steer; confirm the fake engine read it so
+    // stopping the bot tests person Stop without an unconfirmed-steer resend hold blocking resume.
+    eventually("child wake steered into bot", || {
+        !t.host.store().fold(&bot).unwrap().steered_inputs.is_empty()
+    })
+    .await;
+    let bot_turn = t.fake.active_turn(&bot).unwrap();
+    let bot_steered: Vec<_> = t
+        .host
+        .store()
+        .fold(&bot)
+        .unwrap()
+        .steered_inputs
+        .into_iter()
+        .map(|q| q.input_id)
+        .collect();
+    assert!(t.fake.emit(
+        &bot,
+        goat2_host::engine::EngineEvent::SteerUpdated {
+            turn_id: bot_turn,
+            input_ids: bot_steered,
+            status: goat2_host::engine::SteerStatus::Completed,
+        },
+    ));
+    eventually("bot steer read", || {
+        t.host.store().fold(&bot).unwrap().steered_inputs.is_empty()
+    })
+    .await;
+
     // The person presses Stop on the bot: interrupted, stoppedBy person.
     t.host
         .command(ClientFrame::StopThread {
@@ -11329,4 +11358,313 @@ async fn operation_handoff_pages_past_unknown_only_events() {
         t.host.handoff_read(&id, "older-approval").await.unwrap(),
         HandoffObservation::Cancelled
     );
+}
+
+#[tokio::test]
+async fn mcp_and_agent_thread_send_always_steers_and_preserves_interrupt_and_human_queue() {
+    use goat2_host::api::ThreadSendArgs;
+    let t = setup(manual()).await;
+    let parent = start_user_thread(&t, "steer-parent", Some("parent go")).await;
+    let foreign_target = start_user_thread(&t, "steer-foreign", Some("foreign go")).await;
+    eventually("parent and foreign running", || {
+        running(&t, &parent) && running(&t, &foreign_target)
+    })
+    .await;
+
+    // Set both targets to FollowUpMode::Followup so uncoerced sends would queue instead of steer.
+    for target in [&parent, &foreign_target] {
+        t.host
+            .command(ClientFrame::ChangeThread {
+                machine: None,
+                req_id: format!("req-followup-{target}"),
+                client_request_id: format!("followup-{target}"),
+                thread_id: target.clone(),
+                model_selection: None,
+                runtime_mode: None,
+                interaction_mode: None,
+                follow_up_mode: Some(goat2_contracts::FollowUpMode::Followup),
+            })
+            .await
+            .unwrap();
+    }
+
+    // Human UI sends with Followup and Collect remain queued (uncoerced).
+    send(
+        &t,
+        &foreign_target,
+        "human-followup",
+        "human followup",
+        InputMode::Followup,
+    )
+    .await;
+    send(
+        &t,
+        &foreign_target,
+        "human-collect",
+        "human collect",
+        InputMode::Collect,
+    )
+    .await;
+    let human_fold = t.host.store().fold(&foreign_target).unwrap();
+    assert_eq!(human_fold.queued_inputs.len(), 2);
+    assert_eq!(human_fold.queued_inputs[0].mode, InputMode::Followup);
+    assert_eq!(human_fold.queued_inputs[1].mode, InputMode::Collect);
+    assert_eq!(steers_of(&t, &foreign_target), 0);
+
+    // Parent launches a child and sets the child to FollowUpMode::Followup.
+    let me = caller(&t, &parent).await;
+    let child = child_id(
+        &t.host
+            .thread_start(
+                &me,
+                ThreadStartMcpInput {
+                    interaction_mode: None,
+                    task: "child go".into(),
+                    ..thread_start_input("")
+                },
+            )
+            .await,
+    );
+    eventually("child running", || running(&t, &child)).await;
+    t.host
+        .command(ClientFrame::ChangeThread {
+            machine: None,
+            req_id: "req-followup-child".into(),
+            client_request_id: "followup-child".into(),
+            thread_id: child.clone(),
+            model_selection: None,
+            runtime_mode: None,
+            interaction_mode: None,
+            follow_up_mode: Some(goat2_contracts::FollowUpMode::Followup),
+        })
+        .await
+        .unwrap();
+
+    // Parent -> child MCP sends with None, Followup, and Collect all steer into the active run.
+    for (idx, requested_mode) in [None, Some(InputMode::Followup), Some(InputMode::Collect)]
+        .into_iter()
+        .enumerate()
+    {
+        let res = t
+            .host
+            .thread_send(
+                &me,
+                ThreadSendArgs {
+                    thread_id: child.clone(),
+                    host: None,
+                    text: format!("parent-to-child-{idx}"),
+                    mode: requested_mode,
+                    client_request_id: Some(format!("p2c-{idx}")),
+                    wait_for_reply: None,
+                    wait_timeout_ms: None,
+                },
+            )
+            .await;
+        assert!(matches!(res, SurfaceResult::Ok { .. }), "{res:?}");
+    }
+    eventually("three parent->child steers delivered", || {
+        steers_of(&t, &child) == 3
+    })
+    .await;
+
+    // Foreign thread -> Followup-mode thread also steers for None, Followup, and Collect.
+    for (idx, requested_mode) in [None, Some(InputMode::Followup), Some(InputMode::Collect)]
+        .into_iter()
+        .enumerate()
+    {
+        let res = t
+            .host
+            .thread_send(
+                &me,
+                ThreadSendArgs {
+                    thread_id: foreign_target.clone(),
+                    host: None,
+                    text: format!("foreign-{idx}"),
+                    mode: requested_mode,
+                    client_request_id: Some(format!("f2t-{idx}")),
+                    wait_for_reply: None,
+                    wait_timeout_ms: None,
+                },
+            )
+            .await;
+        assert!(matches!(res, SurfaceResult::Ok { .. }), "{res:?}");
+    }
+    eventually("three foreign steers delivered", || {
+        steers_of(&t, &foreign_target) == 3
+    })
+    .await;
+    // Human followup/collect items remain untouched in the queue.
+    let human_still_queued: Vec<_> = t
+        .host
+        .store()
+        .fold(&foreign_target)
+        .unwrap()
+        .queued_inputs
+        .into_iter()
+        .map(|q| (q.text, q.mode))
+        .collect();
+    assert_eq!(
+        human_still_queued,
+        vec![
+            ("human followup".into(), InputMode::Followup),
+            ("human collect".into(), InputMode::Collect),
+        ]
+    );
+
+    // Unknown mode is still rejected with invalid_params before coercion.
+    let invalid = t
+        .host
+        .thread_send(
+            &me,
+            ThreadSendArgs {
+                thread_id: child.clone(),
+                host: None,
+                text: "bad mode".into(),
+                mode: Some(InputMode::Unknown("queue".into())),
+                client_request_id: Some("bad-mode-1".into()),
+                wait_for_reply: None,
+                wait_timeout_ms: None,
+            },
+        )
+        .await;
+    assert!(
+        matches!(invalid, SurfaceResult::Error { ref error } if error.reason == "invalid_params"),
+        "{invalid:?}"
+    );
+
+    // Explicit Interrupt still interrupts (recorded as InputMode::Interrupt).
+    let interrupted = t
+        .host
+        .thread_send(
+            &me,
+            ThreadSendArgs {
+                thread_id: child.clone(),
+                host: None,
+                text: "stop and pivot".into(),
+                mode: Some(InputMode::Interrupt),
+                client_request_id: Some("interrupt-child".into()),
+                wait_for_reply: None,
+                wait_timeout_ms: None,
+            },
+        )
+        .await;
+    assert!(
+        matches!(interrupted, SurfaceResult::Ok { .. }),
+        "{interrupted:?}"
+    );
+    let accepted_interrupt = events(&t, &child).into_iter().any(|ev| {
+        matches!(
+            ev,
+            LogEvent::InputAccepted(a)
+                if a.text == "stop and pivot" && a.mode == InputMode::Interrupt
+        )
+    });
+    assert!(accepted_interrupt, "Interrupt mode must be preserved");
+}
+
+#[tokio::test]
+async fn child_wake_steers_into_running_followup_parent_and_degrades_without_steering() {
+    // 1) Steerable engine: child completion wake steers into a running Followup-mode parent.
+    {
+        let t = setup(manual()).await;
+        let parent = start_user_thread(&t, "wake-parent-steer", Some("parent go")).await;
+        eventually("parent running", || running(&t, &parent)).await;
+        t.host
+            .command(ClientFrame::ChangeThread {
+                machine: None,
+                req_id: "req-wake-followup".into(),
+                client_request_id: "wake-followup".into(),
+                thread_id: parent.clone(),
+                model_selection: None,
+                runtime_mode: None,
+                interaction_mode: None,
+                follow_up_mode: Some(goat2_contracts::FollowUpMode::Followup),
+            })
+            .await
+            .unwrap();
+        let me = caller(&t, &parent).await;
+        let child = child_id(
+            &t.host
+                .thread_start(
+                    &me,
+                    ThreadStartMcpInput {
+                        interaction_mode: None,
+                        task: "child work".into(),
+                        ..thread_start_input("")
+                    },
+                )
+                .await,
+        );
+        eventually("child running", || running(&t, &child)).await;
+        t.fake.finish_turn(&child, "child done");
+
+        eventually("child wake steered into running parent", || {
+            steers_of(&t, &parent) == 1
+        })
+        .await;
+        assert!(events(&t, &parent).into_iter().any(|ev| {
+            matches!(
+                ev,
+                LogEvent::InputAccepted(a)
+                    if matches!(a.from, InputSource::Child { ref thread_id } if thread_id == &child)
+                        && a.mode == InputMode::Steer
+            )
+        }));
+    }
+
+    // 2) Engine without steering: child completion wake degrades cleanly to Followup.
+    {
+        let t = setup(manual()).await;
+        t.fake.without_steering();
+        let parent = start_user_thread(&t, "wake-parent-nosteer", Some("parent go")).await;
+        eventually("parent running", || running(&t, &parent)).await;
+        t.host
+            .command(ClientFrame::ChangeThread {
+                machine: None,
+                req_id: "req-wake-nosteer-followup".into(),
+                client_request_id: "wake-nosteer-followup".into(),
+                thread_id: parent.clone(),
+                model_selection: None,
+                runtime_mode: None,
+                interaction_mode: None,
+                follow_up_mode: Some(goat2_contracts::FollowUpMode::Followup),
+            })
+            .await
+            .unwrap();
+        let me = caller(&t, &parent).await;
+        let child = child_id(
+            &t.host
+                .thread_start(
+                    &me,
+                    ThreadStartMcpInput {
+                        interaction_mode: None,
+                        task: "child work".into(),
+                        ..thread_start_input("")
+                    },
+                )
+                .await,
+        );
+        eventually("child running", || running(&t, &child)).await;
+        t.fake.finish_turn(&child, "child done");
+
+        eventually("child wake accepted as followup", || {
+            events(&t, &parent).into_iter().any(|ev| {
+                matches!(
+                    ev,
+                    LogEvent::InputAccepted(a)
+                        if matches!(a.from, InputSource::Child { ref thread_id } if thread_id == &child)
+                )
+            })
+        })
+        .await;
+        assert!(events(&t, &parent).into_iter().any(|ev| {
+            matches!(
+                ev,
+                LogEvent::InputAccepted(a)
+                    if matches!(a.from, InputSource::Child { ref thread_id } if thread_id == &child)
+                        && a.mode == InputMode::Followup
+            )
+        }));
+        assert_eq!(steers_of(&t, &parent), 0);
+    }
 }

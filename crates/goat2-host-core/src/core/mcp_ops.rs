@@ -5708,10 +5708,9 @@ impl McpHost for Host {
             target_boundary: None,
             text: args.text,
             attachments: Vec::new(),
-            // Another thread's message steers once the turn is ready (GOAT 1 ThreadSendMode.ts:13).
-            mode: args
-                .mode
-                .or(foreign.then_some(goat2_contracts::InputMode::Steer)),
+            // MCP and agent-to-agent messages always steer into an active turn unless
+            // interrupting; unknown modes remain untouched so validation rejects them.
+            mode: crate::core::actor::agent_send_mode(args.mode),
             client_request_id: key
                 .unwrap_or_else(|| format!("mcp:{}:send:{}", caller.thread_id, new_id("call"))),
             model_override: None,

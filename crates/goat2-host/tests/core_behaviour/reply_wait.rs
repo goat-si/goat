@@ -81,6 +81,9 @@ async fn next_turn(t: &T, id: &ThreadId, after: &str) -> String {
 #[tokio::test]
 async fn each_caller_gets_the_reply_to_its_own_send_and_not_the_run_in_front() {
     let t = setup(manual()).await;
+    // Queue each caller's message as a distinct follow-up run (MCP sends steer when active
+    // steering is supported, degrading to Followup on engines without steering).
+    t.fake.without_steering();
     let b = start_user_thread(&t, "rw-b", Some("the person's question")).await;
     let a = start_user_thread(&t, "rw-a", Some("a works")).await;
     let c = start_user_thread(&t, "rw-c", Some("c works")).await;
@@ -269,6 +272,8 @@ async fn reply_waits_report_needs_human_still_running_and_idle() {
 #[tokio::test]
 async fn a_message_in_a_held_queue_is_not_idle() {
     let t = setup(manual()).await;
+    // Queue the MCP follow-up behind B's active run so Stop holds it in `queued_inputs`.
+    t.fake.without_steering();
     let b = start_user_thread(&t, "rw4-b", Some("first")).await;
     let a = start_user_thread(&t, "rw4-a", Some("a works")).await;
     eventually("a running", || running(&t, &a)).await;
