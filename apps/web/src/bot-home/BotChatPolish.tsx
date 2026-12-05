@@ -4,7 +4,7 @@
 import { useReducer, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import type { LogLine } from "../host/wire.ts";
-import { botAnswers, replyExcerpt, withReplyQuote, type BotAnswer } from "./botChatText.ts";
+import { botAnswers, latestReadUserMessageId, replyExcerpt, withReplyQuote, type BotAnswer } from "./botChatText.ts";
 import { initialUnread, unreadReducer, type UnreadAction, type UnreadState } from "./botChatUnread.ts";
 import { BotTimelineOverlay } from "./BotTimelineOverlay.tsx";
 import { BotDocumentViewer } from "./BotDocumentViewer.tsx";
@@ -13,7 +13,9 @@ import { useBotHomeCopy } from "./copy.ts";
 import "./botChatPolish.css";
 
 export interface BotChatPolish {
+  readonly threadId: string | null;
   readonly answers: readonly BotAnswer[];
+  readonly latestReadUserMessageId: string | null;
   readonly reply: BotAnswer | null;
   readonly startReply: (answer: BotAnswer) => void;
   readonly cancelReply: () => void;
@@ -42,6 +44,7 @@ export function useBotChatPolish({ threadId, lines, caughtUp, focusComposer }: {
   readonly focusComposer: () => void;
 }): BotChatPolish {
   const answers = botAnswers(lines);
+  const readUserMessageId = latestReadUserMessageId(lines);
   const keys = answers.map((answer) => answer.key);
   const [unread, dispatchUnread] = useReducer(unreadReducer, null, () => initialUnread(threadId, keys));
   // New answers are folded into the unread state as they render (React's "adjust state while rendering" pattern).
@@ -56,7 +59,9 @@ export function useBotChatPolish({ threadId, lines, caughtUp, focusComposer }: {
   const opener = useRef<HTMLElement | null>(null);
 
   return {
+    threadId,
     answers,
+    latestReadUserMessageId: readUserMessageId,
     reply,
     startReply: (answer) => {
       setView((v) => ({ ...v, replyKey: answer.key }));

@@ -3,6 +3,7 @@
 // Markdown, never text scraped back out of the rendered page.
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import type { LogLine } from "../host/wire.ts";
+import { createBotNotifyDeduper, userMessageIdForRequest } from "../host/botNotifyDedup.ts";
 
 export interface BotAnswer {
   /** The answer's message id; v1 rows carry it (or the item id) as data-message-id. */
@@ -15,10 +16,18 @@ export interface BotAnswer {
 export function botAnswers(lines: readonly LogLine[] | undefined): BotAnswer[] {
   if (!lines) return [];
   const byKey = new Map<string, BotAnswer>();
+  const deduper = createBotNotifyDeduper();
   for (const line of lines) {
+    if (line.type === "user.notified") {
+      if (!deduper.acceptUserNotified(line.runId, line.kind, line.text)) continue;
+      const key = `notify:${line.seq}`;
+      byKey.set(key, { key, ids: [key], text: line.text });
+      continue;
+    }
     if (line.type !== "item.completed" || !isKnownTurnItem(line.item)) continue;
     const item = line.item;
     if (item.type !== "assistant_message" || item.streaming) continue;
+    if (!deduper.acceptAssistantMessage(line.runId, item.text)) continue;
     const key = item.messageId;
     const ids = item.id === key ? [key] : [key, item.id];
     byKey.set(key, { key, ids, text: item.text });
@@ -122,6 +131,123 @@ export function documentWordCount(text: string): number {
   return plain.split(/\s+/).filter((token) => /[\p{L}\p{N}]/u.test(token)).length;
 }
 
+/** Long plain/list/code bubbles fold in-place with "Show more" unless already presented as a structured DocumentCard. */
+const LONG_BUBBLE_MIN_CHARS = 500;
+const LONG_BUBBLE_MIN_LINES = 12;
+
+export function isLongBotBubble(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (documentOutline(trimmed) !== null) return false;
+  return trimmed.length > LONG_BUBBLE_MIN_CHARS || trimmed.split(/\r?\n/).length > LONG_BUBBLE_MIN_LINES;
+}
+
+/**
+ * Resolves the DOM message id of the latest user message that the bot has read: covered by `run.started.inputIds`,
+ * `input.delivered` (`outcome: "accepted"`), `checkpoint.fold.activeRunInputIds`, or a subsequent bot reply.
+ */
+export function latestReadUserMessageId(lines: readonly LogLine[] | undefined): string | null {
+  if (!lines || lines.length === 0) return null;
+  const entries: Array<{ readonly inputId: string; readonly messageId: string; read: boolean }> = [];
+  const byInputId = new Map<string, { readonly inputId: string; readonly messageId: string; read: boolean }>();
+  const nonUserInputIds = new Set<string>();
+  const preReadInputIds = new Set<string>();
+
+  const registerUser = (inputId: string, messageId: string, alreadyRead = false) => {
+    const existing = byInputId.get(inputId);
+    if (existing) {
+      if (alreadyRead) existing.read = true;
+      return existing;
+    }
+    const entry = { inputId, messageId, read: alreadyRead || preReadInputIds.has(inputId) };
+    entries.push(entry);
+    byInputId.set(inputId, entry);
+    return entry;
+  };
+
+  const markRead = (inputId: string) => {
+    if (nonUserInputIds.has(inputId)) return;
+    const entry = byInputId.get(inputId);
+    if (entry) entry.read = true;
+    else preReadInputIds.add(inputId);
+  };
+
+  for (const line of lines) {
+    switch (line.type) {
+      case "checkpoint": {
+        for (const q of line.fold.queuedInputs) {
+          if (q.source.kind === "user") registerUser(q.inputId, q.inputId);
+          else nonUserInputIds.add(q.inputId);
+        }
+        for (const q of line.fold.steeredInputs ?? []) {
+          if (q.source.kind === "user") registerUser(q.inputId, q.inputId, true);
+          else nonUserInputIds.add(q.inputId);
+        }
+        for (const id of line.fold.activeRunInputIds) {
+          if (nonUserInputIds.has(id)) continue;
+          const existing = byInputId.get(id);
+          if (existing) existing.read = true;
+          else registerUser(id, id, true);
+        }
+        break;
+      }
+      case "input.accepted": {
+        if (line.from.kind === "user") {
+          const messageId = line.clientRequestId ? userMessageIdForRequest(line.clientRequestId) : line.inputId;
+          registerUser(line.inputId, messageId);
+        } else {
+          nonUserInputIds.add(line.inputId);
+        }
+        break;
+      }
+      case "input.changed": {
+        if (line.cancelled) {
+          const removed = byInputId.get(line.inputId);
+          if (removed) {
+            byInputId.delete(line.inputId);
+            const idx = entries.indexOf(removed);
+            if (idx >= 0) entries.splice(idx, 1);
+          }
+        }
+        break;
+      }
+      case "run.started": {
+        for (const id of line.inputIds) markRead(id);
+        break;
+      }
+      case "input.delivered": {
+        if (line.outcome === "accepted") markRead(line.inputId);
+        break;
+      }
+      case "user.notified": {
+        if (line.text.trim().length > 0) {
+          for (const entry of entries) entry.read = true;
+        }
+        break;
+      }
+      case "item.completed": {
+        if (!isKnownTurnItem(line.item)) break;
+        if (line.item.type === "user_message") {
+          if (line.item.createdBy === "agent" || line.item.createdBy === "system") break;
+          const existing = byInputId.get(line.item.messageId);
+          if (!existing) registerUser(line.item.messageId, line.item.messageId);
+        } else if (line.item.type === "assistant_message" && !line.item.streaming && line.item.text.trim().length > 0) {
+          for (const entry of entries) entry.read = true;
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (entry?.read) return entry.messageId;
+  }
+  return null;
+}
+
 /** True when a bot thread log already has visible conversational activity (never treat an active thread as empty). */
 export function hasVisibleBotChatActivity(
   lines: readonly LogLine[] | undefined,
@@ -133,6 +259,7 @@ export function hasVisibleBotChatActivity(
   if (!lines || lines.length === 0) return false;
   for (const line of lines) {
     if (line.type === "input.accepted" || line.type === "run.started" || line.type === "request.opened") return true;
+    if (line.type === "user.notified" && line.text.trim().length > 0) return true;
     if (line.type === "item.completed" && isKnownTurnItem(line.item)) {
       if (line.item.type === "user_message" || line.item.type === "assistant_message") return true;
     }

@@ -1,0 +1,342 @@
+// @vitest-environment jsdom
+// Web Grok Bot & Dot UX: bouncing `…` / "작업 중" live footer, multi-bubble grouping, long-bubble fold, and "읽음" / "Read" receipt.
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@legendapp/list/react", () => ({
+  LegendList: (props: {
+    readonly data: ReadonlyArray<unknown>;
+    readonly renderItem: (info: { readonly item: unknown; readonly index: number }) => unknown;
+    readonly keyExtractor?: (item: unknown, index: number) => string;
+    readonly ListFooterComponent?: unknown;
+    readonly className?: string;
+    readonly ref?: { current: unknown } | ((value: unknown) => void);
+  }) => {
+    const { createElement: h, Fragment, useLayoutEffect } = require("react");
+    useLayoutEffect(() => {
+      const handle = {
+        scrollToEnd: () => {},
+        scrollToIndex: () => {},
+        scrollToOffset: () => {},
+        getScrollableNode: () => null,
+        getState: () => ({ listen: () => () => {}, scroll: 0, scrollLength: 0, contentLength: 0, isAtEnd: true }),
+      };
+      if (typeof props.ref === "function") props.ref(handle);
+      else if (props.ref) props.ref.current = handle;
+    }, [props.ref]);
+    return h(
+      "div",
+      { className: props.className, "data-mock-legend-list": "" },
+      props.data.map((item, index) =>
+        h(Fragment, { key: props.keyExtractor ? props.keyExtractor(item, index) : String(index) }, props.renderItem({ item, index })),
+      ),
+      typeof props.ListFooterComponent === "function" ? h(props.ListFooterComponent) : (props.ListFooterComponent ?? null),
+    );
+  },
+}));
+
+import { BotChat } from "../App.tsx";
+import { closeThreadFindForSurface, openThreadFindQueryForId } from "@v1/surfaces";
+import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
+import { item as makeItem } from "../host/fakeHost.ts";
+import { BotLiveStatusFooter } from "./BotLiveStatusFooter.tsx";
+import { botRow, connectedClient, emitAssistant, installTimelineDomShims, makeBotCard, mountWithHost, threadSubId } from "./botChatTestHarness.tsx";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+const THREAD = "t-bot-grok";
+let teardown: Array<() => void> = [];
+
+beforeEach(async () => {
+  window.localStorage.clear();
+  await loadWebLocale("ko");
+  setWebLocaleForTest("en");
+  closeThreadFindForSurface();
+});
+
+afterEach(() => {
+  for (const fn of teardown.reverse()) fn();
+  teardown = [];
+  closeThreadFindForSurface();
+  setWebLocaleForTest(null);
+  document.body.innerHTML = "";
+});
+
+async function flush() {
+  await act(async () => {
+    await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+function renderStandalone(node: ReturnType<typeof createElement>, options: { reducedMotion?: boolean } = {}) {
+  teardown.push(installTimelineDomShims(options));
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  act(() => root.render(node));
+  teardown.push(() => {
+    act(() => root.unmount());
+    host.remove();
+  });
+  return host;
+}
+
+describe("BotLiveStatusFooter (4 states + reduced motion)", () => {
+  it("stays quiet while waiting on person (dock.active)", () => {
+    const host = renderStandalone(
+      createElement(BotLiveStatusFooter, {
+        awaitingUser: true,
+        running: true,
+        hasActiveTool: true,
+        hasStreamedAssistantText: false,
+        backgroundActiveCount: 2,
+      }),
+    );
+    expect(host.querySelector("[data-bot-live-status]")).toBeNull();
+  });
+
+  it("shows bare borderless bouncing 3-dot row with Thinking / 생각 중 while thinking and supports reduced motion", () => {
+    const host = renderStandalone(
+      createElement(BotLiveStatusFooter, {
+        awaitingUser: false,
+        running: true,
+        hasActiveTool: false,
+        hasStreamedAssistantText: false,
+        backgroundActiveCount: 0,
+      }),
+    );
+    const row = host.querySelector<HTMLElement>('[data-bot-live-status="thinking"]');
+    expect(row).not.toBeNull();
+    expect(row?.getAttribute("role")).toBe("status");
+    expect(row?.textContent).toContain("Thinking");
+    expect(row?.querySelectorAll("[data-bot-typing-dot]").length).toBe(3);
+
+    act(() => setWebLocaleForTest("ko"));
+    const reduced = renderStandalone(
+      createElement(BotLiveStatusFooter, {
+        awaitingUser: false,
+        running: true,
+        hasActiveTool: false,
+        hasStreamedAssistantText: false,
+        backgroundActiveCount: 0,
+      }),
+      { reducedMotion: true },
+    );
+    const koRow = reduced.querySelector<HTMLElement>('[data-bot-live-status="thinking"]');
+    expect(koRow?.textContent).toContain("생각 중");
+    expect(koRow?.dataset.reducedMotion).toBe("true");
+  });
+
+  it("shows calm bare Working / 작업 중 row during active tool execution with zero raw tool names or paths", () => {
+    act(() => setWebLocaleForTest("ko"));
+    const host = renderStandalone(
+      createElement(BotLiveStatusFooter, {
+        awaitingUser: false,
+        running: true,
+        hasActiveTool: true,
+        hasStreamedAssistantText: false,
+        backgroundActiveCount: 0,
+      }),
+    );
+    const row = host.querySelector<HTMLElement>('[data-bot-live-status="working"]');
+    expect(row).not.toBeNull();
+    expect(row?.textContent).toContain("작업 중");
+    expect(row?.textContent).not.toContain("bash");
+    expect(row?.textContent).not.toContain("/");
+  });
+
+  it("shows bare Wrapping up / 마무리하는 중 row while assistant text is streaming", () => {
+    const enHost = renderStandalone(
+      createElement(BotLiveStatusFooter, {
+        awaitingUser: false,
+        running: true,
+        hasActiveTool: false,
+        hasStreamedAssistantText: true,
+        backgroundActiveCount: 1,
+      }),
+    );
+    const enRow = enHost.querySelector<HTMLElement>('[data-bot-live-status="wrapping"]');
+    expect(enRow).not.toBeNull();
+    expect(enRow?.textContent).toContain("Wrapping up");
+    expect(enRow?.querySelectorAll("[data-bot-typing-dot]").length).toBe(3);
+
+    act(() => setWebLocaleForTest("ko"));
+    const koHost = renderStandalone(
+      createElement(BotLiveStatusFooter, {
+        awaitingUser: false,
+        running: true,
+        hasActiveTool: false,
+        hasStreamedAssistantText: true,
+        backgroundActiveCount: 0,
+      }),
+    );
+    expect(koHost.querySelector('[data-bot-live-status="wrapping"]')?.textContent).toContain("마무리하는 중");
+  });
+
+  it("shows subtle clickable Working · N / 작업 중 · N trigger when chat is idle and background work is active", () => {
+    act(() => setWebLocaleForTest("ko"));
+    const onOpenWork = vi.fn();
+    const host = renderStandalone(
+      createElement(BotLiveStatusFooter, {
+        awaitingUser: false,
+        running: false,
+        hasActiveTool: false,
+        hasStreamedAssistantText: false,
+        backgroundActiveCount: 3,
+        onOpenWork,
+      }),
+    );
+    const btn = host.querySelector<HTMLButtonElement>('button[data-bot-live-status="background"]');
+    expect(btn).not.toBeNull();
+    expect(btn?.textContent).toContain("작업 중 · 3");
+    act(() => btn?.click());
+    expect(onOpenWork).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("BotChat Grok UX integration (multi-bubble grouping, long-bubble fold, Read receipt, live footer)", () => {
+  async function openChat(cardPatch: Parameters<typeof makeBotCard>[1] = {}) {
+    teardown.push(installTimelineDomShims());
+    const card = makeBotCard(THREAD, cardPatch);
+    const { transport, client } = connectedClient(card);
+    const onOpenWork = vi.fn();
+    const mounted = mountWithHost(client, createElement(BotChat, { bot: botRow(card), onOpenTask: vi.fn(), onOpenWork }));
+    teardown.push(mounted.unmount);
+    return { transport, host: mounted.host, onOpenWork, subId: threadSubId(transport) };
+  }
+
+  it("stamps data-bot-group on multi-bubble user.notified replies and single replies", async () => {
+    const { transport, host, subId } = await openChat();
+    act(() => {
+      transport.emit({ type: "thread_event", subId, threadId: THREAD, line: { v: 1, seq: 1, at: "2026-12-05T00:00:01Z", type: "input.accepted", inputId: "in-1", clientRequestId: "cr-1", from: { kind: "user" }, mode: "followup", text: "Draft two notes" } });
+      transport.emit({ type: "thread_event", subId, threadId: THREAD, line: { v: 1, seq: 2, at: "2026-12-05T00:00:02Z", type: "run.started", runId: "r-1", inputIds: ["in-1"], generation: 1, engineRef: null } });
+      transport.emit({ type: "thread_event", subId, threadId: THREAD, line: { v: 1, seq: 3, at: "2026-12-05T00:00:03Z", type: "user.notified", runId: "r-1", kind: "ack", text: "Short intro bubble.", source: "session" } });
+      transport.emit({ type: "thread_event", subId, threadId: THREAD, line: { v: 1, seq: 4, at: "2026-12-05T00:00:04Z", type: "user.notified", runId: "r-1", kind: "result", text: "Middle summary bubble.", source: "session" } });
+      transport.emit({ type: "thread_event", subId, threadId: THREAD, line: { v: 1, seq: 5, at: "2026-12-05T00:00:05Z", type: "user.notified", runId: "r-1", kind: "result", text: "Final follow-up bubble.", source: "session" } });
+      transport.emit({ type: "thread_event", subId, threadId: THREAD, line: { v: 1, seq: 6, at: "2026-12-05T00:00:06Z", type: "run.finished", runId: "r-1", outcome: "completed" } });
+      transport.emit({ type: "thread_caught_up", subId, threadId: THREAD, cursor: { epoch: "e1", seq: 6 } });
+    });
+    await flush();
+
+    const botRows = [...host.querySelectorAll<HTMLElement>('[data-timeline-row-kind="message"][data-message-role="assistant"]')];
+    expect(botRows).toHaveLength(3);
+    expect(botRows.map((el) => el.dataset.botGroup)).toEqual(["first", "middle", "last"]);
+
+    // Subsequent single turn gets data-bot-group="single"
+    act(() => {
+      transport.emit({ type: "thread_event", subId, threadId: THREAD, line: { v: 1, seq: 7, at: "2026-12-05T00:00:07Z", type: "input.accepted", inputId: "in-2", clientRequestId: "cr-2", from: { kind: "user" }, mode: "followup", text: "Thanks" } });
+      transport.emit({ type: "thread_event", subId, threadId: THREAD, line: { v: 1, seq: 8, at: "2026-12-05T00:00:08Z", type: "run.started", runId: "r-2", inputIds: ["in-2"], generation: 1, engineRef: null } });
+      emitAssistant(transport, THREAD, 9, "msg-single", "Anytime!", "r-2");
+      transport.emit({ type: "thread_event", subId, threadId: THREAD, line: { v: 1, seq: 10, at: "2026-12-05T00:00:10Z", type: "run.finished", runId: "r-2", outcome: "completed" } });
+      transport.emit({ type: "thread_event", subId, threadId: THREAD, line: { v: 1, seq: 11, at: "2026-12-05T00:00:11Z", type: "user.notified", runId: "r-2", kind: "result", text: "Anytime!", source: "session" } });
+    });
+    await flush();
+
+    const after = [...host.querySelectorAll<HTMLElement>('[data-timeline-row-kind="message"][data-message-role="assistant"]')];
+    expect(after).toHaveLength(4);
+    expect(after[3]?.dataset.botGroup).toBe("single");
+  });
+
+  it("folds long non-document bot bubbles with Show more / Show less and auto-expands on beforematch and ThreadFind", async () => {
+    const { transport, host } = await openChat();
+    const longText = Array.from({ length: 16 }, (_, i) => `Line ${i + 1}: detailed progress note with needle-${i + 1} included.`).join("\n");
+    act(() => emitAssistant(transport, THREAD, 1, "msg-long", longText));
+    await flush();
+
+    const row = host.querySelector<HTMLElement>('[data-timeline-row-kind="message"][data-message-id="msg-long"]')!;
+    const md = row.querySelector<HTMLElement>("[data-thread-find-text]")!;
+    expect(md.dataset.botFolded).toBe("true");
+    const toggle = row.querySelector<HTMLButtonElement>("button[data-bot-fold-toggle]");
+    expect(toggle?.textContent).toContain("Show more");
+    expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+
+    // Manual toggle expand & collapse
+    act(() => toggle?.click());
+    await flush();
+    expect(md.dataset.botFolded).toBe("false");
+    expect(row.querySelector<HTMLButtonElement>("button[data-bot-fold-toggle]")?.textContent).toContain("Show less");
+
+    act(() => row.querySelector<HTMLButtonElement>("button[data-bot-fold-toggle]")?.click());
+    await flush();
+    expect(md.dataset.botFolded).toBe("true");
+
+    // beforematch auto-expands
+    act(() => {
+      md.dispatchEvent(new Event("beforematch", { bubbles: false }));
+    });
+    await flush();
+    expect(md.dataset.botFolded).toBe("false");
+
+    // Re-collapse and test ThreadFind auto-expand (ignores other threads, expands matching thread)
+    act(() => row.querySelector<HTMLButtonElement>("button[data-bot-fold-toggle]")?.click());
+    await flush();
+    expect(md.dataset.botFolded).toBe("true");
+    act(() => openThreadFindQueryForId("other-thread", "needle-15"));
+    await flush();
+    expect(md.dataset.botFolded).toBe("true");
+    act(() => openThreadFindQueryForId(THREAD, "needle-15"));
+    await flush();
+    expect(md.dataset.botFolded).toBe("false");
+  });
+
+  it("never folds long assistant text while it is still streaming", async () => {
+    const { transport, host, subId } = await openChat();
+    const longStream = "Streaming prose line with plenty of text. ".repeat(25);
+    act(() => {
+      transport.emit({ type: "thread_event", subId, threadId: THREAD, line: { v: 1, seq: 1, at: "2026-12-05T00:00:01Z", type: "run.started", runId: "r-1", inputIds: [], generation: 1, engineRef: null } });
+      transport.emit({ type: "text_append", subId, threadId: THREAD, itemId: "stream-1", streamKind: "assistant_text", offset: 0, text: longStream });
+      transport.emit({ type: "thread_caught_up", subId, threadId: THREAD, cursor: { epoch: "e1", seq: 1 } });
+    });
+    await flush();
+    const row = host.querySelector<HTMLElement>('[data-timeline-row-kind="message"][data-message-role="assistant"]');
+    expect(row).not.toBeNull();
+    expect(row?.querySelector("[data-bot-folded]")).toBeNull();
+    expect(row?.querySelector("[data-bot-fold-toggle]")).toBeNull();
+    // Live footer shows bare Wrapping up row while streaming
+    expect(host.querySelector('[data-bot-live-status="wrapping"]')?.textContent).toContain("Wrapping up");
+  });
+
+  it("renders Read / 읽음 receipt under the latest read user bubble and keeps it absent before read", async () => {
+    act(() => setWebLocaleForTest("ko"));
+    const { transport, host, subId } = await openChat();
+    act(() => {
+      transport.emit({ type: "thread_event", subId, threadId: THREAD, line: { v: 1, seq: 1, at: "2026-12-05T00:00:01Z", type: "input.accepted", inputId: "in-1", clientRequestId: "cr-1", from: { kind: "user" }, mode: "followup", text: "첫 질문" } });
+      transport.emit({ type: "thread_caught_up", subId, threadId: THREAD, cursor: { epoch: "e1", seq: 1 } });
+    });
+    await flush();
+    expect(host.querySelector('[data-bot-slot="read-receipt"]')).toBeNull();
+
+    // Once run.started covers in-1, 읽음 appears under that user bubble
+    act(() => {
+      transport.emit({ type: "thread_event", subId, threadId: THREAD, line: { v: 1, seq: 2, at: "2026-12-05T00:00:02Z", type: "run.started", runId: "r-1", inputIds: ["in-1"], generation: 1, engineRef: null } });
+    });
+    await flush();
+    const firstUser = host.querySelector<HTMLElement>('[data-timeline-row-kind="message"][data-message-role="user"][data-message-id="req:cr-1"]');
+    expect(firstUser?.querySelector('[data-bot-slot="read-receipt"]')?.textContent).toBe("읽음");
+    expect(host.querySelectorAll('[data-bot-slot="read-receipt"]')).toHaveLength(1);
+    // And live footer shows bouncing thinking bubble (no coding working row)
+    expect(host.querySelector('[data-timeline-row-kind="working"]')).toBeNull();
+    expect(host.querySelector('[data-bot-live-status="thinking"]')).not.toBeNull();
+
+    // Tool starts running -> live footer switches to calm 작업 중
+    act(() => {
+      transport.emit({
+        type: "item_started",
+        subId,
+        threadId: THREAD,
+        item: makeItem(THREAD, "r-1", "cmd-1", "2026-12-05T00:00:03Z", {
+          type: "command_execution",
+          input: "git status /secret/path",
+          exitCode: null,
+          output: "",
+        }),
+      });
+    });
+    await flush();
+    const workingChip = host.querySelector<HTMLElement>('[data-bot-live-status="working"]');
+    expect(workingChip?.textContent).toContain("작업 중");
+    expect(workingChip?.textContent).not.toContain("git status");
+  });
+});

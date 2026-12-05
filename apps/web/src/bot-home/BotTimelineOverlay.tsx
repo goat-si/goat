@@ -4,9 +4,10 @@
 // MutationObserver places slots again as rows mount; slots are removed when the bot chat unmounts.
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { answerFor, documentOutline, documentWordCount, tableToTsv, type BotAnswer, type DocumentOutline } from "./botChatText.ts";
+import { answerFor, documentOutline, documentWordCount, isLongBotBubble, tableToTsv, type BotAnswer, type DocumentOutline } from "./botChatText.ts";
 import { scrolledToBottom } from "./botChatUnread.ts";
 import { useCopyFeedback, writeClipboardText, type CopyState } from "./useCopyFeedback.ts";
+import { useThreadFindQueryForId } from "@v1/surfaces";
 import {
   ArrowDownGlyph,
   BotActionChip,
@@ -24,7 +25,7 @@ import {
 import { useBotHomeCopy, type BotHomeCopy } from "./copy.ts";
 import type { BotChatPolish } from "./BotChatPolish.tsx";
 
-type SlotKind = "actions" | "meta-actions" | "doc" | "table" | "divider";
+type SlotKind = "actions" | "meta-actions" | "doc" | "fold" | "table" | "divider" | "read-receipt";
 
 interface SlotEntry {
   readonly id: number;
@@ -35,6 +36,7 @@ interface SlotEntry {
 }
 
 const ANSWER_ROW = '[data-timeline-row-kind="message"][data-message-role="assistant"]';
+const USER_ROW = '[data-timeline-row-kind="message"][data-message-role="user"]';
 /** v1's per-answer meta row (MessagesTimeline AssistantMessageMeta) holds this button; Reply joins it there. */
 const V1_META_COPY = 'button[aria-label="Copy message"]';
 /** v1's table copy menu (MarkdownTable.tsx); the bot chat hides it beside its own Copy table. */
@@ -77,6 +79,79 @@ function rowBody(row: Element): HTMLElement | null {
 function clearRow(row: Element) {
   for (const slot of row.querySelectorAll("[data-bot-slot]")) slot.remove();
   for (const tools of row.querySelectorAll("[data-bot-table-tools]")) tools.removeAttribute("data-bot-table-tools");
+  for (const md of row.querySelectorAll<HTMLElement>("[data-bot-foldable]")) {
+    md.removeAttribute("data-bot-foldable");
+    md.removeAttribute("data-bot-folded");
+  }
+}
+
+interface FoldOverride {
+  readonly expanded: boolean;
+  readonly query: string;
+}
+
+function isExpandedFold(
+  foldKey: string,
+  answerText: string,
+  foldOverrides: ReadonlyMap<string, FoldOverride>,
+  findQuery: string,
+): boolean {
+  const override = foldOverrides.get(foldKey);
+  if (override !== undefined && override.query === findQuery) return override.expanded;
+  if (findQuery.length > 0 && answerText.toLowerCase().includes(findQuery)) return true;
+  if (override !== undefined) return override.expanded;
+  return false;
+}
+
+/** Stamps `data-bot-group="single|first|middle|last"` on consecutive bot bubbles and marks non-last `assistant-meta` rows. */
+function stampBotBubbleGroups(root: HTMLElement, answers: readonly BotAnswer[], dividerKey: string | null) {
+  const rows = [...root.querySelectorAll<HTMLElement>("[data-timeline-row-kind]")];
+  const groups: Array<{ readonly bubbles: HTMLElement[]; readonly nonLastMeta: HTMLElement[] }> = [];
+  let current: { bubbles: HTMLElement[]; pendingMeta: HTMLElement[]; nonLastMeta: HTMLElement[] } | null = null;
+
+  const flushGroup = () => {
+    if (!current) return;
+    groups.push({ bubbles: current.bubbles, nonLastMeta: current.nonLastMeta });
+    current = null;
+  };
+
+  for (const row of rows) {
+    const kind = row.dataset.timelineRowKind;
+    if (kind === "assistant-meta") {
+      row.removeAttribute("data-bot-group-meta");
+      if (current) current.pendingMeta.push(row);
+      continue;
+    }
+    if (kind === "message" && row.dataset.messageRole === "assistant") {
+      const answer = answerFor(answers, row.dataset.messageId);
+      const startsAfterDivider = dividerKey !== null && answer?.key === dividerKey;
+      if (startsAfterDivider) flushGroup();
+      if (!current) {
+        current = { bubbles: [row], pendingMeta: [], nonLastMeta: [] };
+      } else {
+        if (current.pendingMeta.length > 0) {
+          current.nonLastMeta.push(...current.pendingMeta);
+          current.pendingMeta = [];
+        }
+        current.bubbles.push(row);
+      }
+      continue;
+    }
+    flushGroup();
+  }
+  flushGroup();
+
+  for (const group of groups) {
+    const len = group.bubbles.length;
+    for (let i = 0; i < len; i++) {
+      const bubble = group.bubbles[i];
+      if (!bubble) continue;
+      bubble.dataset.botGroup = len === 1 ? "single" : i === 0 ? "first" : i === len - 1 ? "last" : "middle";
+    }
+    for (const meta of group.nonLastMeta) {
+      meta.dataset.botGroupMeta = "hidden";
+    }
+  }
 }
 
 function placeTableSlots(scope: Element, answerKey: string | null, out: SlotEntry[]) {
@@ -105,15 +180,25 @@ function metaRowCopy(root: HTMLElement, answer: BotAnswer): HTMLElement | null {
   return null;
 }
 
-/** Adds the missing slots for the rendered answers (and the open document's tables) and lists them in page order. */
-function placeSlots(root: HTMLElement, answers: readonly BotAnswer[], dividerKey: string | null): SlotEntry[] {
+/** Adds the missing slots for the rendered answers, read receipt, and open document's tables in page order. */
+function placeSlots(
+  root: HTMLElement,
+  threadId: string | null,
+  answers: readonly BotAnswer[],
+  dividerKey: string | null,
+  latestReadId: string | null,
+  foldOverrides: ReadonlyMap<string, FoldOverride>,
+  findQuery: string,
+): SlotEntry[] {
   const out: SlotEntry[] = [];
-  const push = (kind: SlotKind, el: HTMLElement, answerKey: string) => out.push({ id: slotId(el), kind, el, answerKey, table: null });
+  const push = (kind: SlotKind, el: HTMLElement, answerKey: string | null) => out.push({ id: slotId(el), kind, el, answerKey, table: null });
+  stampBotBubbleGroups(root, answers, dividerKey);
+
   for (const row of root.querySelectorAll<HTMLElement>(ANSWER_ROW)) {
     const answer = answerFor(answers, row.dataset.messageId);
     const body = rowBody(row);
     if (!answer || !body) {
-      // Still streaming (or not a logged answer): v1's row stays as it is.
+      // Still streaming (or not a logged answer): v1's row stays as it is (never fold while streaming).
       clearRow(row);
       continue;
     }
@@ -124,11 +209,28 @@ function placeSlots(root: HTMLElement, answers: readonly BotAnswer[], dividerKey
       push("divider", divider, answer.key);
     } else divider?.remove();
 
-    const markdown = body.querySelector(":scope > [data-thread-find-text]");
+    const markdown = body.querySelector<HTMLElement>(":scope > [data-thread-find-text]");
+    let fold = childSlot(body, "fold");
+    if (markdown && isLongBotBubble(answer.text)) {
+      const expanded = isExpandedFold(`${threadId ?? ""}:${answer.key}`, answer.text, foldOverrides, findQuery);
+      markdown.dataset.botFoldable = "true";
+      markdown.dataset.botFolded = expanded ? "false" : "true";
+      fold ??= makeSlot("fold");
+      if (markdown.nextElementSibling !== fold) markdown.after(fold);
+      push("fold", fold, answer.key);
+    } else {
+      if (markdown) {
+        markdown.removeAttribute("data-bot-foldable");
+        markdown.removeAttribute("data-bot-folded");
+      }
+      fold?.remove();
+    }
+
     let doc = childSlot(body, "doc");
     if (markdown && documentOutline(answer.text)) {
       doc ??= makeSlot("doc");
-      if (markdown.nextElementSibling !== doc) markdown.after(doc);
+      const anchor = fold?.isConnected ? fold : markdown;
+      if (anchor.nextElementSibling !== doc) anchor.after(doc);
       push("doc", doc, answer.key);
     } else doc?.remove();
 
@@ -149,6 +251,26 @@ function placeSlots(root: HTMLElement, answers: readonly BotAnswer[], dividerKey
     }
     placeTableSlots(row, answer.key, out);
   }
+
+  for (const userRow of root.querySelectorAll<HTMLElement>(USER_ROW)) {
+    const body = rowBody(userRow);
+    const existing = userRow.querySelector<HTMLElement>('[data-bot-slot="read-receipt"]');
+    const attribution = body?.dataset.userMessageAttribution;
+    const isLatestRead =
+      latestReadId !== null &&
+      body !== null &&
+      attribution !== "automation" &&
+      attribution !== "agent" &&
+      userRow.dataset.messageId === latestReadId;
+    if (isLatestRead && body) {
+      const slot = existing ?? makeSlot("read-receipt");
+      if (body.lastElementChild !== slot) body.append(slot);
+      push("read-receipt", slot, null);
+    } else {
+      existing?.remove();
+    }
+  }
+
   const documentBody = root.querySelector("[data-bot-document-body]");
   if (documentBody) placeTableSlots(documentBody, null, out);
   return out;
@@ -190,10 +312,23 @@ export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElemen
   const copy = useBotHomeCopy();
   const [slots, setSlots] = useState<readonly SlotEntry[]>(NO_SLOTS);
   const [scroller, setScroller] = useState<HTMLElement | null>(null);
-  const { answers, dispatchUnread } = polish;
+  const [foldOverrides, setFoldOverrides] = useState<ReadonlyMap<string, FoldOverride>>(() => new Map());
+  const { threadId, answers, latestReadUserMessageId, dispatchUnread } = polish;
+  const findQuery = useThreadFindQueryForId(threadId);
   const dividerKey = polish.unread.dividerKey;
 
-  // ratchet-allow react-effect-hooks -- watches the v1 timeline's DOM (rows mount and unmount as the list virtualizes) to place the bot chat's slots
+  const toggleFold = (answerKey: string, nextExpanded: boolean) => {
+    const foldKey = `${threadId ?? ""}:${answerKey}`;
+    setFoldOverrides((prev) => {
+      const current = prev.get(foldKey);
+      if (current?.expanded === nextExpanded && current.query === findQuery) return prev;
+      const next = new Map(prev);
+      next.set(foldKey, { expanded: nextExpanded, query: findQuery });
+      return next;
+    });
+  };
+
+  // ratchet-allow react-effect-hooks -- watches the v1 timeline's DOM (rows mount and unmount as the list virtualizes) to place the bot chat's slots and auto-expand folded bubbles on beforematch
   useEffect(() => {
     if (!root) return;
     let queued = false;
@@ -202,11 +337,27 @@ export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElemen
     const scan = () => {
       queued = false;
       if (disposed) return;
-      const next = placeSlots(root, answers, dividerKey);
+      const next = placeSlots(root, threadId, answers, dividerKey, latestReadUserMessageId, foldOverrides, findQuery);
       setSlots((prev) => (sameSlots(prev, next) ? prev : next));
       setScroller(root.querySelector<HTMLElement>(SCROLLER));
     };
     scan();
+    const onBeforeMatch = (event: Event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      const row = target?.closest<HTMLElement>(ANSWER_ROW);
+      if (!row) return;
+      const answer = answerFor(answers, row.dataset.messageId);
+      if (!answer) return;
+      const foldKey = `${threadId ?? ""}:${answer.key}`;
+      setFoldOverrides((prev) => {
+        const current = prev.get(foldKey);
+        if (current?.expanded === true && current.query === findQuery) return prev;
+        const next = new Map(prev);
+        next.set(foldKey, { expanded: true, query: findQuery });
+        return next;
+      });
+    };
+    root.addEventListener("beforematch", onBeforeMatch, true);
     const observer = new MutationObserver((records) => {
       if (queued || records.every((record) => insideSlot(record.target))) return;
       queued = true;
@@ -215,17 +366,24 @@ export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElemen
     observer.observe(root, { childList: true, subtree: true });
     return () => {
       disposed = true;
+      root.removeEventListener("beforematch", onBeforeMatch, true);
       observer.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [root, answers, dividerKey]);
+  }, [root, threadId, answers, dividerKey, latestReadUserMessageId, foldOverrides, findQuery]);
 
-  // ratchet-allow react-effect-hooks -- removes the slots this layer added to v1's DOM when the bot chat goes away
+  // ratchet-allow react-effect-hooks -- removes the slots and attributes this layer added to v1's DOM when the bot chat goes away
   useEffect(() => {
     if (!root) return;
     return () => {
       for (const slot of root.querySelectorAll("[data-bot-slot]")) slot.remove();
       for (const tools of root.querySelectorAll("[data-bot-table-tools]")) tools.removeAttribute("data-bot-table-tools");
+      for (const grouped of root.querySelectorAll("[data-bot-group]")) grouped.removeAttribute("data-bot-group");
+      for (const meta of root.querySelectorAll("[data-bot-group-meta]")) meta.removeAttribute("data-bot-group-meta");
+      for (const folded of root.querySelectorAll("[data-bot-foldable]")) {
+        folded.removeAttribute("data-bot-foldable");
+        folded.removeAttribute("data-bot-folded");
+      }
     };
   }, [root]);
 
@@ -250,7 +408,20 @@ export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElemen
 
   return (
     <>
-      {slots.map((slot) => createPortal(<SlotContent slot={slot} polish={polish} copy={copy} />, slot.el, String(slot.id)))}
+      {slots.map((slot) =>
+        createPortal(
+          <SlotContent
+            slot={slot}
+            polish={polish}
+            copy={copy}
+            foldOverrides={foldOverrides}
+            findQuery={findQuery}
+            onToggleFold={toggleFold}
+          />,
+          slot.el,
+          String(slot.id),
+        ),
+      )}
       {count > 0 && !polish.unread.atBottom && !polish.documentAnswer ? (
         <UnreadPill count={count} copy={copy} onJump={jump} onDismiss={() => dispatchUnread({ type: "dismissed" })} />
       ) : null}
@@ -258,11 +429,39 @@ export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElemen
   );
 }
 
-function SlotContent({ slot, polish, copy }: { readonly slot: SlotEntry; readonly polish: BotChatPolish; readonly copy: BotHomeCopy }) {
+function SlotContent({
+  slot,
+  polish,
+  copy,
+  foldOverrides,
+  findQuery,
+  onToggleFold,
+}: {
+  readonly slot: SlotEntry;
+  readonly polish: BotChatPolish;
+  readonly copy: BotHomeCopy;
+  readonly foldOverrides: ReadonlyMap<string, FoldOverride>;
+  readonly findQuery: string;
+  readonly onToggleFold: (answerKey: string, nextExpanded: boolean) => void;
+}) {
   if (slot.kind === "table") return slot.table ? <CopyTableButton table={slot.table} copy={copy} /> : null;
   if (slot.kind === "divider") return <UnreadDivider copy={copy} />;
+  if (slot.kind === "read-receipt") return <span className="bot-read-receipt">{copy.readReceipt}</span>;
   const answer = polish.answers.find((a) => a.key === slot.answerKey);
   if (!answer) return null;
+  if (slot.kind === "fold") {
+    const expanded = isExpandedFold(`${polish.threadId ?? ""}:${answer.key}`, answer.text, foldOverrides, findQuery);
+    return (
+      <BotActionChip
+        variant="outline"
+        data-bot-fold-toggle=""
+        aria-expanded={expanded}
+        onClick={() => onToggleFold(answer.key, !expanded)}
+      >
+        <span>{expanded ? copy.showLess : copy.showMore}</span>
+      </BotActionChip>
+    );
+  }
   if (slot.kind === "doc") {
     const outline = documentOutline(answer.text);
     const words = outline ? documentWordCount(answer.text) : 0;
@@ -382,9 +581,8 @@ function UnreadPill({ count, copy, onJump, onDismiss }: {
       style={{
         alignItems: "center",
         backgroundColor: "var(--goat2-surface, #FFFFFF)",
-        border: "1px solid var(--goat2-border-strong, #DADADA)",
         borderRadius: 9999,
-        boxShadow: "0 1px 2px rgb(0 0 0 / 6%), 0 4px 12px rgb(0 0 0 / 8%)",
+        boxShadow: "0 1px 2px rgb(0 0 0 / 8%), 0 6px 18px rgb(0 0 0 / 10%)",
         boxSizing: "border-box",
         display: "flex",
         gap: 2,

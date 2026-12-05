@@ -365,7 +365,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
 
   // Lines project once per new line, decoding only the items it changed (DecodeCache); a streamed delta decodes only the streaming items.
   const [decodeCache] = useState(createDecodeCache);
-  const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines, childCards, decodeCache), [threadId, lines, childCards, decodeCache]);
+  const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines, childCards, decodeCache, variant === "bot" || card?.kind === "bot"), [threadId, lines, childCards, decodeCache, variant, card?.kind]);
   const screenCellImages = cachedScreenCellImagesByToolItem(lines);
   const toolRowDecorations = cachedToolRowDecorations(lines, running);
   let latestEscStopAttachmentId: string | null = null;
