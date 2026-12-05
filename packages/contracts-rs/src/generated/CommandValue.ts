@@ -5,6 +5,7 @@ import type { AssetUrl } from "./AssetUrl.ts";
 import type { AttachmentUploadUrl } from "./AttachmentUploadUrl.ts";
 import type { BotId } from "./BotId.ts";
 import type { BotProfile } from "./BotProfile.ts";
+import type { BotWorkRow } from "./BotWorkRow.ts";
 import type { ChannelListBotNotesResult } from "./ChannelListBotNotesResult.ts";
 import type { CheckpointRevertResult } from "./CheckpointRevertResult.ts";
 import type { ComputerUseApps } from "./ComputerUseApps.ts";
@@ -86,6 +87,7 @@ import type { SshHostPrepareResult } from "./SshHostPrepareResult.ts";
 import type { StopAgentResult } from "./StopAgentResult.ts";
 import type { StopHeldTurnOutcome } from "./StopHeldTurnOutcome.ts";
 import type { StorageCleanupReport } from "./StorageCleanupReport.ts";
+import type { StorageMeasurement } from "./StorageMeasurement.ts";
 import type { SubagentActivity } from "./SubagentActivity.ts";
 import type { TerminalSummary } from "./TerminalSummary.ts";
 import type { ThreadDeleteReceipt } from "./ThreadDeleteReceipt.ts";
@@ -107,7 +109,7 @@ import type { WorktreeInventory } from "./WorktreeInventory.ts";
 import type { WorktreeMcpHandoffResult } from "./WorktreeMcpHandoffResult.ts";
 import type { WorktreeRemoval } from "./WorktreeRemoval.ts";
 
-export type CommandValue = { threadLocation?: ThreadLocation, projectCloneStarted?: ProjectCloneStarted, projectCloneAction?: ProjectCloneActionResult, machineNewThreadOptions?: MachineNewThreadOptions, worktreeInventory?: WorktreeInventory, worktreeRemoval?: WorktreeRemoval, storageCleanupReport?: StorageCleanupReport, threadWorkspaceStatus?: ThreadWorkspaceStatus, threadWorkspaceRestore?: ThreadWorkspaceRestoreResult,
+export type CommandValue = { storageMeasurement?: StorageMeasurement, threadLocation?: ThreadLocation, projectCloneStarted?: ProjectCloneStarted, projectCloneAction?: ProjectCloneActionResult, machineNewThreadOptions?: MachineNewThreadOptions, worktreeInventory?: WorktreeInventory, worktreeRemoval?: WorktreeRemoval, storageCleanupReport?: StorageCleanupReport, threadWorkspaceStatus?: ThreadWorkspaceStatus, threadWorkspaceRestore?: ThreadWorkspaceRestoreResult,
 /**
  * Result of revert_checkpoint.
  */
@@ -115,7 +117,11 @@ checkpointRevert?: CheckpointRevertResult,
 /**
  * Result of handoff_worktree.
  */
-worktreeHandoff?: WorktreeMcpHandoffResult, installState?: ProviderInstallState, authState?: ProviderAuthState, accepted?: boolean, registrySearch?: AcpRegistrySearchResult, registryPrepare?: AcpRegistryPrepareResult, notes?: ChannelListBotNotesResult, turnItem?: TurnItem,
+worktreeHandoff?: WorktreeMcpHandoffResult, installState?: ProviderInstallState, authState?: ProviderAuthState, accepted?: boolean, registrySearch?: AcpRegistrySearchResult, registryPrepare?: AcpRegistryPrepareResult, notes?: ChannelListBotNotesResult,
+/**
+ * Result of `list_bot_work`.
+ */
+botWork?: Array<BotWorkRow>, turnItem?: TurnItem,
 /**
  * Reply-only get_turn_item detail; absent unless a subagent transcript can be read. Never logged or live.
  */

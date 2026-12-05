@@ -212,6 +212,7 @@ mod tests {
                 outcome: RunOutcome::Completed,
                 reason: None,
                 token_usage: None,
+                model_unavailable: None,
             }),
         )
     }
@@ -403,6 +404,7 @@ mod part2_tests {
 
     fn bot(instructions: Option<String>) -> BotProfile {
         BotProfile {
+            tools: None,
             bot_id: BotId::from("bot-1"),
             name: "Bot".into(),
             purpose: String::new(),
@@ -421,6 +423,7 @@ mod part2_tests {
             instructions,
             archived_at: None,
             exclude_shared_memory: false,
+            approved_fallbacks: Vec::new(),
         }
     }
 

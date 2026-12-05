@@ -11,6 +11,15 @@ export {
 } from "./ipc.ts";
 
 export {
+  parseAgentSessionStopped,
+  parseAssistantThreadStarted,
+  parseMessagesTabOpened,
+  routeSlackInteraction,
+  type SlackInteractionDecision,
+  type SlackInteractionIgnoreReason,
+} from "./agentRouting.ts";
+
+export {
   DEFAULT_MAX_ATTACHMENT_BYTES,
   DEFAULT_MAX_ATTACHMENTS_PER_MESSAGE,
   DEFAULT_MAX_TOTAL_ATTACHMENT_BYTES,
@@ -74,6 +83,90 @@ export {
 } from "./socketBridge.ts";
 
 export {
+  callSlackWebApi,
+  isSlackNativeUnavailableError,
+  SLACK_NATIVE_UNAVAILABLE_ERRORS,
+  slackCustomizeFields,
+  SlackRequestValidationError,
+  slackWebApiContextWithQueue,
+  type SlackCustomizeOptions,
+  type SlackWebApiContext,
+  type SlackWebApiScheduler,
+  type SlackWebApiTask,
+} from "./webApi.ts";
+
+export {
+  callSlackAgentSetStatus,
+  callSlackAppendStream,
+  callSlackAssistantSetStatus,
+  callSlackRenameSession,
+  callSlackSetSuggestedPrompts,
+  callSlackStartStream,
+  callSlackStopStream,
+  SLACK_AGENT_SESSION_STATUSES,
+  SLACK_STREAM_MAX_LIFETIME_MS,
+  type SlackAgentSessionStatus,
+  type SlackAgentSetStatusParams,
+  type SlackAppendStreamParams,
+  type SlackAssistantSetStatusParams,
+  type SlackRenameSessionParams,
+  type SlackRenameSessionResult,
+  type SlackSetSuggestedPromptsParams,
+  type SlackStartStreamParams,
+  type SlackStopStreamParams,
+  type SlackStreamChunk,
+  type SlackStreamHandle,
+  type SlackSuggestedPrompt,
+  type SlackTaskDisplayMode,
+} from "./agentApi.ts";
+
+export {
+  callSlackAddReaction,
+  callSlackListChannels,
+  callSlackPostMessage,
+  callSlackRemoveReaction,
+  callSlackUpdateMessage,
+  countSlackMarkdownBlockChars,
+  isSlackMarkdownFallbackError,
+  SLACK_LIST_CHANNELS_MAX_PAGES,
+  SLACK_LIST_CHANNELS_PAGE_LIMIT,
+  SLACK_MARKDOWN_BLOCK_MAX_CHARS,
+  SLACK_MARKDOWN_FALLBACK_ERRORS,
+  type SlackChannelSummary,
+  type SlackListChannelsResult,
+  type SlackPostMessageParams,
+  type SlackPostMessageResult,
+  type SlackReactionParams,
+  type SlackUpdateMessageParams,
+} from "./messageApi.ts";
+
+export {
+  callSlackDownloadFile,
+  SlackDownloadError,
+  type SlackDownloadedFile,
+  type SlackDownloadFileParams,
+} from "./fileDownload.ts";
+
+export {
+  SlackStreamRegistry,
+  type SlackStreamCheck,
+  type SlackStreamMode,
+} from "./streams.ts";
+
+export {
+  buildSlackAppManifest,
+  encodeSlackManifestDeepLink,
+  renderSlackManifestYaml,
+  SLACK_MANIFEST_MINIMAL_BOT_EVENTS,
+  SLACK_MANIFEST_MINIMAL_BOT_SCOPES,
+  SLACK_MANIFEST_RECOMMENDED_BOT_EVENTS,
+  SLACK_MANIFEST_RECOMMENDED_BOT_SCOPES,
+  type SlackAppManifest,
+  type SlackManifestOptions,
+  type SlackManifestProfile,
+} from "./manifest.ts";
+
+export {
   createSlackLeaseFence,
   defaultSlackClock,
   makeSlackLeaseKey,
@@ -85,6 +178,8 @@ export {
   SLACK_WS_OPEN,
   type SlackAppMentionEvent,
   type SlackAppUninstalledEvent,
+  type SlackAgentSessionStoppedEvent,
+  type SlackAgentSessionStoppedNotice,
   type SlackAttachmentRejectReason,
   type SlackClock,
   type SlackDeliveryOutcome,
@@ -97,9 +192,12 @@ export {
   type SlackInboundDedupMetadata,
   type SlackInboundEnvelope,
   type SlackInboundSurface,
+  type SlackInteractionEvent,
+  type SlackInteractionNotice,
   type SlackKnownEvent,
   type SlackLeaseFence,
   type SlackLeaseKey,
+  type SlackMessageFormat,
   type SlackMessageEvent,
   type SlackOutboundDeliveredResult,
   type SlackOutboundMessage,
@@ -119,6 +217,9 @@ export {
   type SlackSocketHelloEnvelope,
   type SlackSocketInteractiveEnvelope,
   type SlackSocketSlashCommandEnvelope,
+  type SlackSurfaceKind,
+  type SlackSurfaceOpenedEvent,
+  type SlackSurfaceOpenedNotice,
   type SlackTokensRevokedEvent,
   type SlackWebSocketCloseEvent,
   type SlackWebSocketFactory,

@@ -577,6 +577,20 @@ pub enum ClientFrame {
         machine: crate::MachineRef,
         level: MachineInterest,
     },
+    /// Switch a remote machine on or off. Supported when its status includes `enabled`.
+    #[serde(deserialize_with = "closed_set_machine_enabled")]
+    #[schemars(extend("additionalProperties" = false))]
+    SetMachineEnabled {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[schemars(with = "ClosedMachineRef")]
+        machine: crate::MachineRef,
+        enabled: bool,
+    },
     /// Subscribe to the entire live fleet snapshot, on subscribe and on change.
     #[serde(deserialize_with = "closed_subscribe_fleet")]
     #[schemars(extend("additionalProperties" = false))]
@@ -962,6 +976,17 @@ pub enum ClientFrame {
     #[serde(deserialize_with = "closed_keybindings_get")]
     #[schemars(extend("additionalProperties" = false))]
     KeybindingsGet {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+    },
+    /// Measure logical storage usage on this host when `storageMeasure` is advertised.
+    #[serde(deserialize_with = "closed_measure_storage")]
+    #[schemars(extend("additionalProperties" = false))]
+    MeasureStorage {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
         req_id: String,
@@ -1742,6 +1767,18 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         exclude_shared_memory: Option<bool>,
+        /// `BotProfile.tools` (v1 `ChannelUpdateBotInput.tools`): absent leaves them unchanged.
+        /// Narrowing them ends the bot's running work (`run.finished` `stoppedBy:
+        /// "tools_changed"`) and replaces its session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        tools: Option<crate::bot::BotTools>,
+        /// Replaces `BotProfile.approvedFallbacks` (an empty list clears it); absent keeps it.
+        /// Checked against the bot's model after this change ([crate::validate_approved_fallbacks]):
+        /// `invalid_request` names the entry that fails.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        approved_fallbacks: Option<Vec<crate::ApprovedFallback>>,
     },
     /// Archive a member bot: stops active runs, pauses bound scheduled tasks, and keeps its
     /// session thread read-only. The main bot cannot be archived. Reversible via `restore_bot`.
@@ -1789,6 +1826,34 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         bot_id: BotId,
+    },
+    /// The bot's work rows from the host's work ledger (`CommandValue.botWork`); live changes
+    /// come as `bot_work_changed` on the cards subscription. Empty while the ledger does not run
+    /// (`host_status.botWorkLedger` false).
+    ListBotWork {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        bot_id: BotId,
+    },
+    /// Wait on a stalled worker (the person's Wait next to Stop on the watchdog's notice): its
+    /// work row leaves "no progress" and that quiet stretch is not reported again. Answers
+    /// `not_found` when the host tracks no such worker run.
+    WorkStallWait {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+        run_id: RunId,
+        /// The notice's `stall.lastActivityAt`: a Wait from an older quiet stretch of the same run
+        /// answers `not_found` instead of quieting a newer stall.
+        last_activity_at: String,
     },
     WriteBotNotes {
         #[serde(deserialize_with = "client_frame_id")]
@@ -2320,6 +2385,27 @@ pub enum ClientFrame {
         sub_id: String,
         item_id: ItemId,
     },
+    /// List local commits issued for a thread, optionally scoped to a turn.
+    #[serde(deserialize_with = "closed_vcs_commits")]
+    #[schemars(extend("additionalProperties" = false))]
+    VcsCommits {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        thread_id: ThreadId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "RunId")]
+        run_id: Option<RunId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
     /// A thread's changed files for one Changes tab scope, without patches (lane P3-D). Answer:
     /// `vcs_diff` with the same `reqId`, or `error` naming it. `runId` picks a turn for the `turn`
     /// scope (the latest when absent). `ignoreWhitespace` defaults to true (v1 `getTurnDiff`).
@@ -2329,6 +2415,18 @@ pub enum ClientFrame {
         req_id: String,
         thread_id: ThreadId,
         scope: crate::vcs::DiffScope,
+        /// Full raw object ID for the commit scope; the host also checks issued membership.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "optional_commit_sha"
+        )]
+        #[ts(optional)]
+        #[schemars(
+            with = "String",
+            regex(pattern = "^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
+        )]
+        commit_sha: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         run_id: Option<RunId>,
@@ -3898,6 +3996,16 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         context_records: Option<Vec<crate::ComposerContextRecord>>,
+        /// This one reply runs on another model ([crate::ReplyModelOverride]); send it only to a
+        /// host whose `host_status.botModelPolicy` (or hello capability
+        /// [crate::BOT_MODEL_POLICY_CAPABILITY]) is on. A host with the policy off refuses it with
+        /// `not_available`; one that cannot run it refuses with `CommandError.details` a
+        /// [crate::ModelUnavailable]. The input never steers a running turn: it starts its own run.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[ts(as = "Option<crate::ReplyModelOverride>")]
+        #[schemars(with = "Option<crate::ReplyModelOverride>")]
+        model_override: Option<Box<crate::ReplyModelOverride>>,
     },
     /// Fork an existing thread. An absent runId selects the latest stable boundary. The
     /// command_result returns the target in CommandValue.threadId. clientRequestId makes retries
@@ -5162,6 +5270,10 @@ pub enum ClientFrame {
         purpose: String,
         face: BotFace,
         model_selection: ModelSelection,
+        /// `BotProfile.approvedFallbacks`, checked as on `update_bot`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        approved_fallbacks: Option<Vec<crate::ApprovedFallback>>,
     },
     /// Contains secrets: never log or persist this frame, including goat.jsonl and tracing.
     /// Electron main attaches as this host's desktop screen relay (P3-S; see
@@ -6461,6 +6573,9 @@ impl ClientFrame {
             | Self::SetMachineInterest {
                 client_request_id, ..
             }
+            | Self::SetMachineEnabled {
+                client_request_id, ..
+            }
             | Self::SendInput {
                 client_request_id, ..
             }
@@ -6690,6 +6805,12 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::ListBotNotes {
+                client_request_id, ..
+            }
+            | Self::ListBotWork {
+                client_request_id, ..
+            }
+            | Self::WorkStallWait {
                 client_request_id, ..
             }
             | Self::WriteBotNotes {
@@ -7036,9 +7157,39 @@ pub enum StopHeldTurnOutcome {
     None,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageMeasurementStatus {
+    Complete,
+    Partial,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StorageMeasurement {
+    pub status: StorageMeasurementStatus,
+    pub categories: std::collections::BTreeMap<String, u64>,
+    pub threads: std::collections::BTreeMap<String, u64>,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<u64>")]
+    pub total_bytes: Option<u64>,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<u64>")]
+    pub recoverable_bytes: Option<u64>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandValue {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "StorageMeasurement")]
+    pub storage_measurement: Option<StorageMeasurement>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -7132,6 +7283,10 @@ pub struct CommandValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub notes: Option<ChannelListBotNotesResult>,
+    /// Result of `list_bot_work`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub bot_work: Option<Vec<crate::bot::BotWorkRow>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub turn_item: Option<TurnItem>,
@@ -8133,6 +8288,12 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_thread_commands: bool,
+        /// This host runs the bot model policy ([crate::BOT_MODEL_POLICY_CAPABILITY]): approved
+        /// fallbacks, `send_input.modelOverride`, structured model refusals and
+        /// `run.accepted.actualExecution`. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        bot_model_policy: bool,
         /// This host forwards `delete_thread` and `archive_thread` naming another machine to that
         /// machine (a host before this field refuses the `machine` field). Omitted when false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -8174,6 +8335,10 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         keybindings: bool,
+        /// This host accepts `measure_storage`. Omitted on older hosts.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        storage_measure: bool,
         /// This host sends a person's answer to a secret request of a thread on another machine
         /// (`answer_secret_request` with `machine`) to that machine, over the direct peer link and
         /// never into a cache or log. Clients send `machine` on it only when this is true. Omitted
@@ -8300,11 +8465,29 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_thread_context: bool,
+        /// True when this host's bot work watchdog runs (`GOAT2_BOT_WATCHDOG`): a bot's worker quiet
+        /// for 20 minutes is told on the bot's thread (`user.notified` `stall`) and `work_stall_wait`
+        /// is answered. The Stop/Wait line shows only then. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        bot_stall_alerts: bool,
+        /// True when this host keeps the bot work ledger (`GOAT2_BOT_WATCHDOG`) and serves its rows
+        /// (`list_bot_work`, `bot_work_changed`). Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        bot_work_ledger: bool,
         /// True when this host answers `ssh_hosts_list`, `ssh_connect` and `ssh_forget` (Add a machine over SSH).
         /// The UI draws Add a machine only then. Omitted when false, as a host before this field sends.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         ssh_connect: bool,
+        /// True when this host keeps `BotProfile.tools` from `update_bot.tools` (and stops a bot's
+        /// work when they narrow). The bot Tools editor shows only then: an older host drops the
+        /// field and answers ok (GOAT 1 gated it on `capabilities.goatBotTools`,
+        /// `GoatBotEditBotDialog.tsx:33` @ 916b5ccc1b2). Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        bot_tools: bool,
         /// True when this host answers `identity_read` and `identity_set` (owner and machine name, first run).
         /// Omitted when false, as a host before this field sends.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -9043,6 +9226,20 @@ pub enum HostFrame {
         #[schemars(with = "InheritedHistory")]
         inherited_history: Option<InheritedHistory>,
     },
+    /// Answer to [ClientFrame::VcsCommits].
+    VcsCommits {
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
+        req_id: String,
+        thread_id: ThreadId,
+        list: crate::vcs::LocalGitCommitList,
+    },
     /// Answer to [ClientFrame::VcsDiff] (lane P3-D).
     VcsDiff {
         /// Forwarded origin; absent for this host.
@@ -9137,6 +9334,12 @@ pub enum HostFrame {
     },
     /// A bot was removed (on the `subscribe_cards` stream).
     BotRemoved { sub_id: String, bot_id: BotId },
+    /// A bot's work rows changed (on the `subscribe_cards` stream; host work ledger).
+    BotWorkChanged {
+        sub_id: String,
+        bot_id: BotId,
+        rows: Vec<crate::bot::BotWorkRow>,
+    },
     /// Terminal output. `cursor.position` is the buffer position after this frame; frames of one
     /// subscription are contiguous unless `gap` (older output was dropped, or the client fell behind)
     /// or `reset` (a new attach: clear the view first). `data` never splits a UTF-8 character; bytes
@@ -9509,6 +9712,9 @@ closed_frame!(closed_refresh_providers, (String, String, Option<ProviderInstance
 closed_frame!(closed_set_machine_interest, (String, String, crate::MachineRef, MachineInterest), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, #[serde(deserialize_with = "closed_machine_ref")] machine: crate::MachineRef, level: MachineInterest
 }, |r: Raw| (r.req_id, r.client_request_id, r.machine, r.level));
+closed_frame!(closed_set_machine_enabled, (String, String, crate::MachineRef, bool), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, #[serde(deserialize_with = "closed_machine_ref")] machine: crate::MachineRef, enabled: bool
+}, |r: Raw| (r.req_id, r.client_request_id, r.machine, r.enabled));
 closed_frame!(closed_subscribe_fleet, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_fleet_summary, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_fleet_usage, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
@@ -10020,6 +10226,10 @@ closed_frame!(closed_client_settings_update, (String, String, crate::ClientPrefe
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     patch: crate::ClientPreferencesPatch
 }, |r: Raw| (r.req_id, r.client_request_id, r.patch));
+closed_frame!(closed_measure_storage, (String, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String
+}, |r: Raw| (r.req_id, r.client_request_id));
 closed_frame!(closed_keybindings_save, (String, String, Vec<crate::KeybindingEntry>, Option<bool>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
@@ -10373,6 +10583,36 @@ fn valid_pr_ref(pr: &crate::PullRequestRef) -> bool {
 }
 
 #[allow(clippy::type_complexity)]
+type VcsCommitsFields = (String, ThreadId, Option<RunId>, Option<crate::MachineRef>);
+
+fn closed_vcs_commits<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<VcsCommitsFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        thread_id: ThreadId,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        run_id: Option<RunId>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
+    }
+    let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    Ok((r.req_id, r.thread_id, r.run_id, r.machine))
+}
+
+fn optional_commit_sha<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let value = crate::serde_util::present_nonnull::<D, String>(d)?;
+    if value.as_ref().is_some_and(|s| {
+        (s.len() != 40 && s.len() != 64) || !s.bytes().all(|b| b.is_ascii_hexdigit())
+    }) {
+        return Err(serde::de::Error::custom("invalid commit SHA"));
+    }
+    Ok(value)
+}
+
 type VcsDiffFileContentsFields = (
     String,
     ThreadId,

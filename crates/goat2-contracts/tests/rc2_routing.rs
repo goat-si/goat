@@ -2,6 +2,39 @@ use goat2_contracts::ClientFrame;
 use serde_json::json;
 
 #[test]
+fn set_machine_enabled_is_closed_and_matches_schema() {
+    let schema = goat2_contracts::codegen::schema_value::<ClientFrame>();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    for enabled in [true, false] {
+        let good = json!({"type":"set_machine_enabled","reqId":"r","clientRequestId":"c","machine":{"nodeId":"n1","name":"Mac"},"enabled":enabled});
+        let frame: ClientFrame = serde_json::from_value(good.clone()).unwrap();
+        assert_eq!(frame.client_request_id(), Some("c"));
+        assert_eq!(serde_json::to_value(frame).unwrap(), good);
+        assert!(validator.is_valid(&good));
+        for key in ["reqId", "clientRequestId", "machine", "enabled"] {
+            let mut missing = good.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            let mut null = good.clone();
+            null[key] = json!(null);
+            for bad in [missing, null] {
+                assert!(!validator.is_valid(&bad));
+                assert!(serde_json::from_value::<ClientFrame>(bad).is_err());
+            }
+        }
+        for nested in [false, true] {
+            let mut bad = good.clone();
+            if nested {
+                bad["machine"]["extra"] = json!(true);
+            } else {
+                bad["extra"] = json!(true);
+            }
+            assert!(!validator.is_valid(&bad));
+            assert!(serde_json::from_value::<ClientFrame>(bad).is_err());
+        }
+    }
+}
+
+#[test]
 fn long_identifiers_and_future_interest_follow_shared_limits_without_error_echo() {
     let long = "secret-sentinel".repeat(1000);
     for kind in ["open_machine", "set_machine_interest"] {

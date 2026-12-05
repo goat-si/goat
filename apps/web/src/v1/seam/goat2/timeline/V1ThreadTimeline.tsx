@@ -55,7 +55,7 @@ import { replyCaptionFor, withReplyCaptionRows, type ReplyCaptionProps } from ".
 import { composerDraftKeyForThread, setComposerDraftText } from "../composer/composerDraftStore.ts";
 import { runProjectScriptInDrawer, setProjectScriptRunError } from "../terminal/projectScriptRun.ts";
 import { useChildCardsForThread, type ThreadMachineProviders } from "./childSubagentRows.ts";
-import { installTimelineHost } from "./hostItems.ts";
+import { installTimelineHost, installTimelineThreadScope } from "./hostItems.ts";
 import {
   type ConversationSubagentCandidate,
 } from "./conversationLinks.ts";
@@ -280,7 +280,14 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   const providers = useProviderEntries();
   const hostChildCards = useChildCardsForThread(client, threadId, providers, threadMachineProviders);
   const childCards = childCardsProp ?? hostChildCards;
-  useLayoutEffect(() => (client ? installTimelineHost(client) : undefined), [client]);
+  useLayoutEffect(() => {
+    const uninstallHost = client ? installTimelineHost(client) : undefined;
+    const uninstallScope = installTimelineThreadScope(threadId, cwd ?? null);
+    return () => {
+      uninstallScope();
+      uninstallHost?.();
+    };
+  }, [client, threadId, cwd]);
 
   const card = useSyncExternalStore(
     client ? client.subscribe : NO_SUBSCRIBE,

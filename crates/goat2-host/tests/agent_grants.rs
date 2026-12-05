@@ -440,6 +440,7 @@ async fn always_allow_persists_for_person_runs_and_respects_mode_downgrade() {
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        model_override: None,
     })
     .await
     .unwrap();
@@ -482,6 +483,7 @@ async fn always_allow_persists_for_person_runs_and_respects_mode_downgrade() {
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        model_override: None,
     })
     .await
     .unwrap();
@@ -620,6 +622,7 @@ async fn worker_run_cannot_offer_or_mint_always_allow_and_parent_cannot_answer()
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        model_override: None,
     })
     .await
     .unwrap();

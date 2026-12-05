@@ -90,7 +90,8 @@ const SETTINGS_SEARCH_TERMS = {
     "keep snapshots",
   ],
   SettingsHubNodes: ["hub", "devices", "nodes", "machines", "child", "ready", "continue setup"],
-  SettingsGoatBot: ["bot", "slack", "channels", "home"],
+  SettingsGoatBot: ["bot", "home"],
+  SettingsChannels: ["slack", "channels", "link code", "manifest", "socket mode"],
   SettingsDecisionInbox: ["decisions", "questions", "approvals"],
   SettingsAbout: [
     "version",

@@ -15,9 +15,12 @@ pub struct AgentPath {
 }
 
 pub fn valid_agent_relative_path(value: &str, allow_root: bool) -> bool {
+    // A leading "/" is absolute on every OS (GOAT 1 used Node's path.isAbsolute, which says so on
+    // Windows too); Rust's Path::is_absolute is false on Windows for a root without a drive.
     if (value.is_empty() && !allow_root)
         || value.contains(['\0', '\\'])
         || value.starts_with('~')
+        || value.starts_with('/')
         || Path::new(value).is_absolute()
         || value.as_bytes().get(1) == Some(&b':') && value.as_bytes()[0].is_ascii_alphabetic()
     {

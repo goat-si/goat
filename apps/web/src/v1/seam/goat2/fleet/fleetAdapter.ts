@@ -19,6 +19,7 @@ import {
   readHostRelayMetadata,
   type HostControlPlaneMetadata,
   type HostDrainState,
+  type HostRelayMetadata,
 } from "../../../../fleet/fleetControlMeta.ts";
 import { recordHostSamples, type HostHistory } from "../../../components/fleet/fleetTelemetry";
 
@@ -54,6 +55,7 @@ export interface Goat2FleetView {
   readonly relayBytesByMachine: ReadonlyMap<string, number>;
   /** Host-reported total relay bytes transferred today across the fleet, or null when not reported. */
   readonly relayTotalBytesToday: number | null;
+  readonly relay: HostRelayMetadata | null;
   /** Host-reported drain/cordon state per machine id (only populated for machines reporting a drain state). */
   readonly drainStates: ReadonlyMap<string, HostDrainState>;
   /** Host-reported Raft / control-plane health metadata, or null when not reported. */
@@ -295,6 +297,7 @@ export function createGoat2FleetAdapter(now: () => number = Date.now) {
       homeMachineName: home?.name ?? null,
       relayBytesByMachine: relay?.perMachineBytes ?? EMPTY_RELAY_MAP,
       relayTotalBytesToday: relay?.bytesToday ?? null,
+      relay,
       drainStates: drainStates.size > 0 ? drainStates : EMPTY_DRAIN_MAP,
       controlPlane,
     };

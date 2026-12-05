@@ -26,7 +26,7 @@ vi.mock("./browserRecording", () => ({
   stopBrowserRecording,
 }));
 
-import { acquireDesktopTab } from "./desktopTabLifetime";
+import { acquireDesktopTab, forgetHibernatedTabDefaults } from "./desktopTabLifetime";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 
 const DEFAULT_TAB_STATE = {
@@ -36,13 +36,14 @@ const DEFAULT_TAB_STATE = {
 import { previewRuntimeTabId } from "./previewRuntimeTabId";
 
 describe("desktopTabLifetime", () => {
-  it("forgets hibernated defaults when the final lease is released", async () => {
+  it("forgets hibernated defaults when the tab is permanently closed", async () => {
     createTab.mockResolvedValue(undefined);
     const first = acquireDesktopTab("tab_defaults_cleanup");
     await first.ready;
     expect(await first.hibernate(42, undefined, undefined, undefined, { zoomFactor: 2, audioMuted: true, colorScheme: "dark" })).toBe(true);
     first.release();
     await vi.advanceTimersByTimeAsync(0);
+    forgetHibernatedTabDefaults("tab_defaults_cleanup");
     const second = acquireDesktopTab("tab_defaults_cleanup");
     await second.ready;
     expect(createTab).toHaveBeenLastCalledWith("tab_defaults_cleanup", DEFAULT_TAB_STATE);

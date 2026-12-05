@@ -13,12 +13,14 @@ pub mod expiry;
 pub mod fast_tier;
 pub mod guards;
 pub mod mcp;
+pub mod model_policy;
 pub mod models;
 pub mod notes;
 pub mod pool;
 pub mod pool_brain;
 pub mod registry;
 pub mod routing;
+pub mod tools;
 pub mod watchdog;
 pub mod work_ledger;
 #[cfg(test)]
@@ -55,6 +57,8 @@ pub struct BotState {
     pub(crate) pool_join: tokio::sync::Mutex<()>,
     /// The Pool switch as host start read it ([pool::start_with]).
     pub(crate) pool_on: std::sync::atomic::AtomicBool,
+    /// The bot model policy switch, read once when the host is made ([model_policy::SWITCH_ENV]).
+    pub(crate) model_policy_on: std::sync::atomic::AtomicBool,
     /// The brain lease this machine holds ([pool_brain]).
     pub(crate) brain: Mutex<Option<pool_brain::HeldBrain>>,
     /// A pending takeover: the lapsed lease's fence and when (monotonic) the record first showed
@@ -65,6 +69,9 @@ pub struct BotState {
         Mutex<std::collections::HashMap<ThreadId, Option<pool_brain::BrainPermit>>>,
     /// What bots delegated ([work_ledger], [watchdog]).
     pub(crate) work: Mutex<work_ledger::Book>,
+    /// The work rows last sent per bot ([watchdog::publish_rows]).
+    pub(crate) work_rows_sent:
+        Mutex<std::collections::HashMap<goat2_contracts::BotId, Vec<goat2_contracts::BotWorkRow>>>,
 }
 
 impl Default for BotState {
@@ -82,11 +89,24 @@ impl Default for BotState {
             seen_batches: std::sync::atomic::AtomicU64::new(0),
             pool_join: tokio::sync::Mutex::new(()),
             pool_on: std::sync::atomic::AtomicBool::new(false),
+            model_policy_on: std::sync::atomic::AtomicBool::new(false),
             brain: Mutex::default(),
             brain_takeover: Mutex::default(),
             brain_permits: Mutex::default(),
             work: Mutex::default(),
+            work_rows_sent: Mutex::default(),
         }
+    }
+}
+
+impl BotState {
+    /// The default state with the bot model policy switch as given.
+    pub(crate) fn with_model_policy(on: bool) -> Self {
+        let state = Self::default();
+        state
+            .model_policy_on
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+        state
     }
 }
 
