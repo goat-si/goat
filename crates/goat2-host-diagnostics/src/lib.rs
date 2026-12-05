@@ -1,14 +1,16 @@
 //! GOAT 2 host: diagnostics. Structured `host.jsonl` logging, stray process cleanup and the storage
 //! usage/compaction consent guard (CORE-P6-H1), moved out of goat2-host (PART_HOT Wave 1a,
 //! `docs/structure/41_host_crates.md`), and the `HostDiagnostics` service bundling them (Wave 2
-//! W2-boot; its snapshot reads the version from goat2-host-kit's build info). goat2-host re-exports
-//! this crate as `goat2_host::diagnostics`.
+//! W2-boot; its snapshot reads the version from goat2-host-kit's build info), and per-server MCP
+//! telemetry (`mcp_telemetry`, PERF-P0-09). goat2-host re-exports this crate as
+//! `goat2_host::diagnostics`.
 
 pub(crate) use crate as diagnostics;
 pub(crate) use goat2_host_kit::{auth, stall, util};
 
 pub mod host_diagnostics;
 pub mod host_log;
+pub mod mcp_telemetry;
 pub mod storage;
 pub mod strays;
 #[cfg(any(test, feature = "test-support"))]
@@ -23,6 +25,9 @@ pub use host_diagnostics::{
 pub use host_log::{
     DEFAULT_RING_CAPACITY, HOST_LOG_MAX_BYTES, HOST_LOG_MAX_FILES, HostLogEntry, HostLogLayer,
     HostLogLevel, HostLogStats, HostLogWriter, rotated_log_path,
+};
+pub use mcp_telemetry::{
+    LiveEngine, McpLaunch, McpServerLaunch, McpSessionConfig, McpTelemetry, McpTelemetrySnapshot,
 };
 pub use storage::{
     CONSENT_TICKETS_FILENAME, DEFAULT_TICKET_TTL_SECS, StorageCleanItemResult,

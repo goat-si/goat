@@ -20,6 +20,8 @@ pub(crate) mod handoff;
 pub mod inbox_feed;
 pub mod instructions;
 pub mod mcp_ops;
+#[cfg(all(test, unix))]
+mod mcp_telemetry_tests;
 mod mcp_terminal;
 #[cfg(all(test, unix))]
 mod mcp_terminal_tests;
@@ -942,6 +944,9 @@ pub struct Inner {
     /// Host health, structured `host.jsonl` diagnostics ring, stray process monitor, and storage
     /// consent guard (CORE-P6-H1).
     pub diagnostics: Option<crate::diagnostics::HostDiagnostics>,
+    /// Per-server MCP telemetry (PERF-P0-09): sessions' servers, tool calls, and on request the
+    /// servers' processes. Read-only; shown in the diagnostics snapshot.
+    pub mcp_telemetry: Arc<crate::diagnostics::McpTelemetry>,
     engine_groups_hook: Mutex<EngineGroupsNotifier>,
     /// Actor and background tasks, aborted on shutdown so the host (and the store lock) drops.
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
@@ -1541,6 +1546,7 @@ impl Host {
                 usage_ledger,
                 scheduled_tasks,
                 diagnostics,
+                mcp_telemetry: Arc::new(crate::diagnostics::McpTelemetry::new()),
                 engine_groups_hook: Mutex::new(EngineGroupsNotifier { hook: None, seq: 0 }),
                 tasks: Mutex::new(Vec::new()),
                 merge_tasks: Mutex::new(Vec::new()),
@@ -2049,6 +2055,45 @@ impl Host {
 
     pub fn diagnostics(&self) -> Option<&crate::diagnostics::HostDiagnostics> {
         self.inner.diagnostics.as_ref()
+    }
+
+    /// Per-server MCP telemetry for the live engine sessions and one process-table read (shared by
+    /// concurrent callers for 2 s). Read-only.
+    pub async fn mcp_telemetry_snapshot(&self) -> crate::diagnostics::McpTelemetrySnapshot {
+        use crate::diagnostics::mcp_telemetry::{ProcessTable, system_exe_kind};
+        // Copy the live sessions and release their lock before the telemetry lock or the scan.
+        let live: Vec<crate::diagnostics::LiveEngine> = {
+            let sessions = self.inner.sessions.lock().expect("sessions");
+            sessions
+                .iter()
+                .map(|(id, (pgen, session))| crate::diagnostics::LiveEngine {
+                    thread_id: id.as_str().to_owned(),
+                    pgen: *pgen,
+                    pgid: session
+                        .process_group_id()
+                        .and_then(|g| u32::try_from(g).ok())
+                        .filter(|&g| g > 0),
+                })
+                .collect()
+        };
+        let telemetry = self.inner.mcp_telemetry.clone();
+        let scan = {
+            let (telemetry, live) = (telemetry.clone(), live.clone());
+            tokio::task::spawn_blocking(move || {
+                let table = telemetry.process_table();
+                let now = chrono::Utc::now().timestamp_millis();
+                telemetry.snapshot(&live, &table, &system_exe_kind, now)
+            })
+        };
+        match scan.await {
+            Ok(snapshot) => snapshot,
+            Err(_) => telemetry.snapshot(
+                &live,
+                &ProcessTable::failed("process table read failed"),
+                &system_exe_kind,
+                chrono::Utc::now().timestamp_millis(),
+            ),
+        }
     }
 
     fn spawn_stray_scan_loop(&self) {

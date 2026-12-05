@@ -9417,10 +9417,11 @@ impl WsHost for Host {
             Some(s) => (Some(s.pressure), Some(s.disk), Some(s.admission)),
             None => (None, None, None),
         };
-        Some(
-            diag.collect_snapshot(opts, pressure, disk, admission, Some(&self.inner.stall))
-                .await,
-        )
+        let mut snapshot = diag
+            .collect_snapshot(opts, pressure, disk, admission, Some(&self.inner.stall))
+            .await;
+        snapshot.mcp_servers = Some(self.mcp_telemetry_snapshot().await);
+        Some(snapshot)
     }
 
     fn assets(&self) -> Option<Arc<crate::assets::AssetService>> {

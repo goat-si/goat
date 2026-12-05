@@ -1162,6 +1162,35 @@ pub struct StartedSessionCapabilities {
     screen_capable: bool,
     provider_instance_id: String,
     initial_caps: crate::skills::builtin::SessionCapabilityMask,
+    /// The servers this session was given, for MCP telemetry; published once it registers.
+    mcp_config: Option<crate::diagnostics::McpSessionConfig>,
+}
+
+/// Reduces a session's MCP servers to a telemetry config (names and keyed digests only).
+fn mcp_telemetry_config(
+    telemetry: &crate::diagnostics::McpTelemetry,
+    driver_kind: &str,
+    has_goat_tools: bool,
+    servers: &[crate::engine::ResolvedExternalMcpServer],
+) -> crate::diagnostics::McpSessionConfig {
+    use crate::diagnostics::{McpLaunch, McpServerLaunch};
+    let launches: Vec<McpServerLaunch> = servers
+        .iter()
+        .map(|s| McpServerLaunch {
+            name: s.name.clone(),
+            provider_name: s.provider_name.clone(),
+            launch: match &s.transport {
+                crate::engine::ExternalMcpTransport::Stdio { command, args, .. } => {
+                    McpLaunch::Stdio {
+                        command: command.clone(),
+                        args: args.clone(),
+                    }
+                }
+                crate::engine::ExternalMcpTransport::Http { .. } => McpLaunch::Http,
+            },
+        })
+        .collect();
+    telemetry.session_config(driver_kind, has_goat_tools, &launches)
 }
 
 struct Session {
@@ -5431,6 +5460,12 @@ impl Actor {
                         spec.external_mcp_servers = resolved.servers;
                         approval_guards = resolved.approval_guards;
                     }
+                    started_caps.mcp_config = Some(mcp_telemetry_config(
+                        &host.inner.mcp_telemetry,
+                        &driver,
+                        has_goat_tools,
+                        &spec.external_mcp_servers,
+                    ));
                     let current = host.inner.store.card(&spec.thread_id);
                     let refusal = if let Some(card) = current.as_ref() {
                         if card.engine.provider_instance_id != spec.engine.provider_instance_id {
@@ -5623,6 +5658,14 @@ impl Actor {
                     session.shutdown().await;
                     drop(permit);
                     return;
+                }
+                if let Some(config) = capabilities.mcp_config.clone() {
+                    self.host.inner.mcp_telemetry.session_registered(
+                        self.id.as_str(),
+                        pgen,
+                        config,
+                        chrono::Utc::now().timestamp_millis(),
+                    );
                 }
                 self.host.engine_groups_changed();
                 let (
@@ -7371,6 +7414,19 @@ impl Actor {
                     tracing::warn!(thread = %self.id, "item for a turn this session did not start: dropped");
                     return;
                 };
+                // MCP telemetry counts each accepted tool item once (PERF-P0-09).
+                if let TurnItemBody::DynamicTool {
+                    tool_name: Some(tool_name),
+                    ..
+                } = &item.body
+                {
+                    self.host.inner.mcp_telemetry.record_tool_call(
+                        self.id.as_str(),
+                        self.session.as_ref().map(|s| s.pgen),
+                        item.id.as_str(),
+                        tool_name,
+                    );
+                }
                 let mut item = *item;
                 item.run_id = Some(run_id.clone());
                 item.thread_id = self.id.clone();
