@@ -11,6 +11,7 @@ import { OfflineTransport, WebSocketTransport, type Transport } from "./transpor
 import { FakeHost } from "./fakeHost.ts";
 import { keyMachine } from "./threadIdentity.ts";
 import { FakeProviders, demoProviderEntries, firstRunProviderEntries } from "./fakeProviders.ts";
+import { demoFleetSnapshot, demoMachineOptions } from "./demoFleetMachines.ts";
 import { DEMO_NOW, demoWorld, withExploredReads, withInterruptedRun, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withOmittedOutput, withPlanAndCompaction, withQueue, withRunningSubagents, withWorktreeCleanup, withWorktreeRestore } from "./demoWorld.ts";
 import { deriveThread, stoppedThread, streamingEntries, type DerivedThread, type ThreadView } from "./store.ts";
 
@@ -66,6 +67,11 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
   if (scene === "disk-usage") fake.enableDiskUsageScene();
   if (scene === "worktree-inventory" || scene === "worktree-inventory-no-remove") fake.enableWorktreeInventoryScene(scene === "worktree-inventory");
   if (scene === "memory" || scene === "memory-conflict" || scene === "memory-full" || scene === "memory-sync-degraded") fake.enableMemoryScene(scene);
+  if (scene === "machine-picker") {
+    // A fleet of several machines for the new thread's Run on picker (dev web build screenshots, e2e).
+    fake.showFleetSnapshot(demoFleetSnapshot());
+    world.machineOptions = demoMachineOptions(demoProviderEntries(nowIso()).filter((entry) => entry.enabled));
+  }
   if (frozen && typeof window !== "undefined") (window as unknown as { __goat2Fake?: FakeHost }).__goat2Fake = fake; // tests count frames
   // 12P-1 is a cold start: the host is not up yet, the UI draws the last session's cache.
   const cache = scene === "12P-1" || scene === "1N65-1" ? {
