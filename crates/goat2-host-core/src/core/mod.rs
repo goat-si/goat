@@ -1304,7 +1304,7 @@ impl Host {
         self.inner.project_clones.cancel(id).await
     }
 
-    /// Build the host and settle the previous generation's runs (PRD runtime.md "?ъ떆??).
+    /// Build the host and settle the previous generation's runs (PRD runtime.md "재시작").
     /// `factories`: driver kind (v1 `ProviderDriverKind` slug) -> its factory; a thread's
     /// engine starts through the factory of its provider instance's driver.
     /// Call [Host::set_mcp_url] before any engine starts, then [Host::start_background].
