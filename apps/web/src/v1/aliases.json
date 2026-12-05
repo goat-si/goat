@@ -6,6 +6,7 @@
   "@base-ui/react/dialog": "apps/web/src/v1/seam/base-ui/dialog.ts",
   "@base-ui/react/menu": "apps/web/src/v1/seam/base-ui/menu.ts",
   "@base-ui/react/popover": "apps/web/src/v1/seam/base-ui/popover.ts",
+  "@base-ui/react/preview-card": "apps/web/src/v1/seam/base-ui/preview-card.ts",
   "@base-ui/react/select": "apps/web/src/v1/seam/base-ui/select.ts",
   "@base-ui/react/toast": "apps/web/src/v1/seam/base-ui/toast.ts",
   "@base-ui/react/tooltip": "apps/web/src/v1/seam/base-ui/tooltip.ts",
