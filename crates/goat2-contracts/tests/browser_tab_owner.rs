@@ -32,5 +32,9 @@ fn agent_owner_metadata_round_trips() {
     let frame: HostFrame = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(serde_json::to_value(frame).unwrap(), value);
     let schema = schemars::schema_for!(HostFrame);
-    assert!(jsonschema::validator_for(&serde_json::to_value(schema).unwrap()).unwrap().is_valid(&value));
+    assert!(
+        jsonschema::validator_for(&serde_json::to_value(schema).unwrap())
+            .unwrap()
+            .is_valid(&value)
+    );
 }

@@ -2481,30 +2481,68 @@ mod phone {
 
     #[tokio::test]
     async fn phone_thread_receives_browser_owner_and_replay_barrier() {
-        use goat2_contracts::screen_relay::{ScreenRelayEpoch, ScreenRelayTabId, ScreenRelayThreadKey, ScreenTabController, ScreenTabEventKind, ScreenTabRef};
+        use goat2_contracts::screen_relay::{
+            ScreenRelayEpoch, ScreenRelayTabId, ScreenRelayThreadKey, ScreenTabController,
+            ScreenTabEventKind, ScreenTabRef,
+        };
         use tokio_tungstenite::tungstenite::Message as WsMsg;
         let h = start_phone_harness(false).await;
-        h.host.set_machine(serde_json::from_value(json!({"nodeId":"host-env-1", "name":"Host Machine"})).unwrap());
+        h.host.set_machine(
+            serde_json::from_value(json!({"nodeId":"host-env-1", "name":"Host Machine"})).unwrap(),
+        );
         let relay = &h.host.inner.screen_relay;
-        let seq = relay.attach(ScreenRelayEpoch::new("0123456789abcdef0123456789abcdef").unwrap(), Arc::new(|_, _| true));
+        let seq = relay.attach(
+            ScreenRelayEpoch::new("0123456789abcdef0123456789abcdef").unwrap(),
+            Arc::new(|_, _| true),
+        );
         let key = ScreenRelayThreadKey::new(format!("goat2-local:{}", h.thread_id)).unwrap();
-        let tab = ScreenTabRef { thread_id: ThreadId::new(key.as_str()), tab_id: ScreenRelayTabId::new("phone-test-tab").unwrap(), generation: 1 };
-        assert!(relay.event_with_controller(seq, &key, &tab, &ScreenTabEventKind::State, None, Some(&ScreenTabController::Agent)));
+        let tab = ScreenTabRef {
+            thread_id: ThreadId::new(key.as_str()),
+            tab_id: ScreenRelayTabId::new("phone-test-tab").unwrap(),
+            generation: 1,
+        };
+        assert!(relay.event_with_controller(
+            seq,
+            &key,
+            &tab,
+            &ScreenTabEventKind::State,
+            None,
+            Some(&ScreenTabController::Agent)
+        ));
         let (client_io, server_io) = tokio::io::duplex(1 << 16);
-        h.streams.send((peer_io(Vec::new(), server_io), h.paired.clone())).await.unwrap();
-        let (mut ws, _) = tokio_tungstenite::client_async(format!("ws://pen{PHONE_WS_PATH}"), client_io).await.unwrap();
-        ws.send(WsMsg::Text(json!({"type":"subscribe_thread", "subId":"s", "threadId":h.thread_id}).to_string().into())).await.unwrap();
+        h.streams
+            .send((peer_io(Vec::new(), server_io), h.paired.clone()))
+            .await
+            .unwrap();
+        let (mut ws, _) =
+            tokio_tungstenite::client_async(format!("ws://pen{PHONE_WS_PATH}"), client_io)
+                .await
+                .unwrap();
+        ws.send(WsMsg::Text(
+            json!({"type":"subscribe_thread", "subId":"s", "threadId":h.thread_id})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
         let mut owner = None;
         let received = tokio::time::timeout(Duration::from_secs(2), async {
             loop {
                 let message = ws.next().await.unwrap().unwrap();
                 let WsMsg::Text(text) = message else { continue };
                 let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-                if value["type"] == "browser_tab_owner" { owner = Some(value); }
-                else if value["type"] == "browser_tab_owners_caught_up" { return value; }
+                if value["type"] == "browser_tab_owner" {
+                    owner = Some(value);
+                } else if value["type"] == "browser_tab_owners_caught_up" {
+                    return value;
+                }
             }
-        }).await;
-        assert!(received.is_ok(), "phone subscription must replay browser owner and barrier");
+        })
+        .await;
+        assert!(
+            received.is_ok(),
+            "phone subscription must replay browser owner and barrier"
+        );
         assert_eq!(owner.unwrap()["owner"], "agent");
         assert_eq!(received.unwrap()["ownerEpoch"], relay.owner_epoch());
     }
