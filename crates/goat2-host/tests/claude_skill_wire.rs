@@ -1,4 +1,5 @@
 //! Host formatting and selected Claude-instance skills at the actual stream-json boundary.
+use goat2_host_testkit as _;
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
@@ -75,13 +76,7 @@ impl World {
             ),
         )
         .unwrap();
-        let binary =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/goat2-fake-claude");
-        assert!(
-            binary.is_file(),
-            "build goat2-fake-claude first: {}",
-            binary.display()
-        );
+        let binary = PathBuf::from(env!("CARGO_BIN_EXE_goat2-host-fake-claude"));
         let (tx, frames) = mpsc::unbounded_channel();
         let mut options = ClaudeEngineOptions::default();
         options.launch.binary = binary;

@@ -11,8 +11,8 @@ import {
 } from "@goat/contracts";
 import type { ThreadSearchHit } from "@goat2/contracts-rs";
 import * as Effect from "effect/Effect";
-import { isGoat2FolderProjectId } from "./shellProjection.ts";
-import { getGoat2ThreadCwd } from "./threadRegistry.ts";
+import { folderProjectIdOf, isGoat2FolderProjectId, remoteFolderProjectIdOf } from "./shellProjection.ts";
+import { getGoat2RecordedCard, getGoat2ThreadCwd } from "./threadRegistry.ts";
 import {
   Goat2CommandError,
   Goat2ResultUnknownError,
@@ -47,6 +47,10 @@ function resolveHitProject(
   if (hit.projectId && hit.projectId.length > 0) {
     return { projectId: ProjectId.make(hit.projectId), known: true };
   }
+  // The folder project the thread shows under (folderPlacement.ts): its checkout, or No project.
+  const card = getGoat2RecordedCard(wire, hit.threadId, hit.host);
+  const placed = card ? (hit.host ? remoteFolderProjectIdOf(card, hit.host) : folderProjectIdOf(card)) : null;
+  if (placed !== null) return { projectId: ProjectId.make(placed), known: true };
   // A hit from another machine is looked up by its machine-qualified id: a local thread with the same id has its own cwd.
   const cwd = getGoat2ThreadCwd(wire, hit.host ? encodeRemoteMachineThreadId(hit.host, hit.threadId) : hit.threadId);
   if (cwd !== undefined && cwd.length > 0) {

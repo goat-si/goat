@@ -8,13 +8,10 @@ import { webT, type WebLocale } from "../../../../i18n/index.ts";
 import { upgradeLegacyContextMessage } from "../../../packages/shared/src/composerContextLegacy.ts";
 import { extractCapabilityContextForDisplay } from "../composer/composerCapabilityContext.ts";
 
-export const OUTBOX_STATUS_PREFIX = "outbox-status:";
-export const USER_REQUEST_MESSAGE_ID_PREFIX = "req:";
+import { USER_REQUEST_MESSAGE_ID_PREFIX, userMessageIdForRequest } from "../../../../host/botNotifyDedup.ts";
 
-/** Namespaces clientRequestId so user message ids never collide with engine item ids (e.g. "c1"). */
-export function userMessageIdForRequest(clientRequestId: string): string {
-  return `${USER_REQUEST_MESSAGE_ID_PREFIX}${clientRequestId}`;
-}
+export const OUTBOX_STATUS_PREFIX = "outbox-status:";
+export { USER_REQUEST_MESSAGE_ID_PREFIX, userMessageIdForRequest };
 
 export interface PendingOutboxMeta {
   readonly status: OutboxStatus;

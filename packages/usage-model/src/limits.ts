@@ -241,6 +241,12 @@ function otherPathName(other: { readonly title: string; readonly instanceId: str
   return other.title === shown ? other.instanceId : other.title;
 }
 
+/** A missing or unreadable check time is older than any real one, so a valid reading always beats it. */
+function readingTime(section: QuotaSection): number {
+  const time = section.checkedAt === null ? Number.NaN : Date.parse(section.checkedAt);
+  return Number.isFinite(time) ? time : Number.NEGATIVE_INFINITY;
+}
+
 export function buildQuotaView(
   entries: ReadonlyArray<ServerProviderEntry>,
   now: number,
@@ -419,7 +425,7 @@ export function buildQuotaView(
       return;
     }
     const previous = merged[at]!;
-    const fresher = Date.parse(section.checkedAt ?? "") > Date.parse(previous.checkedAt ?? "");
+    const fresher = readingTime(section) > readingTime(previous);
     const winner = fresher ? section : previous;
     const other = fresher ? previous : section;
     merged[at] = {

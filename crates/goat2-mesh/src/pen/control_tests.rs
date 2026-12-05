@@ -458,3 +458,29 @@ async fn the_invite_answer_hands_back_the_nodes_direct_candidates() {
         Ok(vec![])
     );
 }
+
+/// Pen v1.8: service.clients.vouch names the list applied. A node older than 1.8 answers an unknown op with a refusal
+/// that names no op; it is this op's answer (the node answers every op in order), so the vouch is refused and the
+/// registration stays usable: an updated host never breaks an older node's registration by vouching.
+#[tokio::test]
+async fn a_vouch_sends_the_contract_line_and_an_older_nodes_unknown_op_refusal_leaves_the_registration_usable()
+ {
+    let (s, mut seen) = op_node(vec![
+        vec![r#"{"t":"vouched","gen":3}"#.into()],
+        vec![r#"{"t":"refused","op":"","reason":"unknown op"}"#.into()],
+        vec![r#"{"t":"clients","gen":4}"#.into()],
+    ]);
+    let reg = register_on(s, "goat2", 1, &ServiceKey::random())
+        .await
+        .unwrap();
+    assert_eq!(reg.vouch_clients(3).await, Ok(()));
+    let line: serde_json::Value = serde_json::from_str(&seen.recv().await.unwrap()).unwrap();
+    assert_eq!(
+        line,
+        serde_json::json!({"op":"service.clients.vouch","gen":3})
+    );
+    assert_eq!(reg.vouch_clients(4).await, Err(OpError::Refused));
+    seen.recv().await.unwrap();
+    assert_eq!(reg.set_clients(4, &[]).await, Ok(()));
+    assert_eq!(reg.vouch_clients(0).await, Err(OpError::Invalid("gen")));
+}

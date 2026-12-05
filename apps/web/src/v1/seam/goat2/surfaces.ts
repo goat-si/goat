@@ -84,7 +84,12 @@ import {
   V1SettingsSwitch as SettingsSwitchComp,
 } from "./generalSettingsBridge.tsx";
 import { V1ThreadTimeline as ThreadTimeline } from "./timeline/V1ThreadTimeline.tsx";
-export { openThreadFindForId } from "./timeline/openThreadFind.ts";
+export {
+  closeThreadFindForSurface,
+  openThreadFindForId,
+  openThreadFindQueryForId,
+  useThreadFindQueryForId,
+} from "./timeline/openThreadFind.ts";
 import { V1ThreadProjectScripts as ThreadProjectScripts, V1ThreadTerminal as ThreadTerminal, useThreadTerminalDrawer as useTerminalDrawer } from "./V1ThreadTerminal.tsx";
 import { closeThreadRightPanelTab as closeRightPanelTab, openThreadPullRequest as openPrTab, openThreadPullRequestsList as openPrListTab, toggleThreadBrowser as toggleBrowser, toggleThreadDiffPanel as toggleDiffPanel, toggleThreadRightPanel as toggleRightPanel, V1ThreadRightPanel as ThreadRightPanel, useThreadRightPanel as useRightPanel } from "./rightPanel/V1ThreadRightPanel.tsx";
 import { hasClosedRightPanelViews as hasClosedViews, reopenClosedRightPanelView as reopenClosedView } from "./rightPanel/reopenClosedTab.ts";

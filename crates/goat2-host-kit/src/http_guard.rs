@@ -666,6 +666,7 @@ fn is_ws_path(path: &str) -> bool {
         || path == "/ws/speech"
         || path.starts_with("/ws/speech/")
         || path == "/api/device-hub/vendor/serve-sim/helper/ws"
+        || path == "/api/device-hub/vendor/serve-emu/ws"
         || path == "/api/device-hub/api/devices/ws"
 }
 
@@ -690,7 +691,8 @@ fn is_mutating_method(method: &Method) -> bool {
 fn is_asset_read_request(method: &Method, path: &str) -> bool {
     if !matches!(*method, Method::GET | Method::HEAD)
         || !(path.starts_with("/api/assets/")
-            || path.starts_with("/api/device-hub/vendor/serve-sim/"))
+            || path.starts_with("/api/device-hub/vendor/serve-sim/")
+            || path.starts_with("/api/device-hub/vendor/serve-emu/"))
     {
         return false;
     }
@@ -1916,5 +1918,40 @@ mod tests {
                 "traversal path should be rejected: {traversal}"
             );
         }
+    }
+
+    #[test]
+    fn serve_emu_guard_preserves_websocket_and_asset_boundaries() {
+        let guard = HttpGuard::new(HttpGuardConfig::base(Some(4242), true));
+        let cross = req_headers(&[("host", "127.0.0.1:4242"), ("sec-fetch-site", "cross-site")]);
+        let ws: Uri = "/api/device-hub/vendor/serve-emu/ws".parse().unwrap();
+        assert!(is_ws_path(ws.path()));
+        assert_eq!(
+            guard.check_request(&Method::GET, &ws, &cross),
+            Err(GuardRejection::CrossSiteRejected)
+        );
+        let asset: Uri = "/api/device-hub/vendor/serve-emu/client.js"
+            .parse()
+            .unwrap();
+        for method in [Method::GET, Method::HEAD] {
+            assert_eq!(guard.check_request(&method, &asset, &cross), Ok(()));
+        }
+        assert_eq!(
+            guard.check_request(&Method::POST, &asset, &cross),
+            Err(GuardRejection::CrossSiteRejected)
+        );
+        for suffix in ["../secret", "%2e%2e/secret", "foo%2fsecret", "foo%5csecret"] {
+            let uri: Uri = format!("/api/device-hub/vendor/serve-emu/{suffix}")
+                .parse()
+                .unwrap();
+            assert_eq!(
+                guard.check_request(&Method::GET, &uri, &cross),
+                Err(GuardRejection::CrossSiteRejected)
+            );
+        }
+        assert_eq!(
+            log_route_label("/api/device-hub/vendor/serve-emu/secret"),
+            "/api/device-hub/<redacted>"
+        );
     }
 }
