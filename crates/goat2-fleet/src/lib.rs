@@ -408,8 +408,9 @@ mod tests {
     fn this_machine_reads() {
         let dir = tempfile::tempdir().unwrap();
         let r = probe::read(dir.path());
-        if cfg!(any(target_os = "macos", target_os = "linux")) {
-            assert!(r.load_per_core.is_some());
+        if cfg!(any(target_os = "macos", target_os = "linux", windows)) {
+            // Windows has no load average (v1 hostCapacity.ts loadAverageForPlatform).
+            assert_eq!(r.load_per_core.is_some(), cfg!(unix));
             assert!(r.cpu_utilization.is_some_and(|c| (0.0..=1.0).contains(&c)));
             assert!(
                 r.memory_free_ratio()
