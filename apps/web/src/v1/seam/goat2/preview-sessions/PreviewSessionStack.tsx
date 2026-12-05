@@ -59,7 +59,7 @@ function CardPicture({ card, stopped, large, controls }: { readonly card: Previe
   const visible = useDocumentVisible();
   const layoutVersion = useContext(AgentStackLayoutContext);
   const picture = <div className="flex size-full items-center justify-center overflow-hidden text-muted-foreground"><TimelineThreadContext.Provider value={card.threadId ?? null}><PreviewSessionPicture card={card} stopped={stopped} /></TimelineThreadContext.Provider></div>;
-  const mask = !browser ? null : hosted ? (large ? null : hosted.overlay?.controller === "human" ? "person" : hosted.hold) : threadHold;
+  const mask = !browser ? null : hosted ? (large ? null : hosted.overlay?.controller === "human" ? "person" : hosted.hold) : card.threadId === undefined ? "unknown" : threadHold;
   if (mask) {
     return <><div data-browser-card-mask={mask} className="flex size-full items-center justify-center overflow-hidden"><Placeholder icon={mask === "person" ? "person" : "lock"} text={t(mask === "person" ? "previewSessions.personInControl" : "previewSessions.ownershipUnknown")} /></div>{controls({ overWebview: false })}</>;
   }

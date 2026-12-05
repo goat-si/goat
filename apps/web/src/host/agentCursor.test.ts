@@ -182,3 +182,27 @@ describe("HostClient multi-target agent_cursor tracking & desktop cursor selecti
     unwatch();
   });
 });
+
+it("accepts owners only for the current local subscription, orders them, and clears on disconnect", () => {
+    const t = new ScriptedTransport(); const client = new HostClient(t, { outbox: memoryStorage(), cache: null, demo: null }); t.open();
+    const unwatch = client.watchThread("t-c");
+    const sub = t.sent.findLast((f) => f.type === "subscribe_thread" && f.threadId === "t-c");
+    if (!sub || sub.type !== "subscribe_thread") throw new Error("missing subscription");
+    const events: string[] = [];
+    const off = client.subscribeBrowserOwners((event) => events.push(event.type === "browser_tab_owner" ? event.owner : event.type));
+    const frame = (sequence: number, owner: string): Extract<HostFrame, { type: "browser_tab_owner" }> => ({ type: "browser_tab_owner", subId: sub.subId, threadId: "t-c", tabId: "tab", generation: 1, sequence, owner });
+    t.emit(frame(2, "person"));
+    t.emit(frame(1, "agent"));
+    t.emit({ ...frame(3, "agent"), subId: "retired" });
+    t.emit({ ...frame(4, "agent"), machine: { nodeId: "other", name: "Other" } });
+    expect(events).toEqual(["person"]);
+    t.emit({ type: "browser_tab_owners_caught_up", subId: sub.subId, threadId: "t-c" });
+    const replay: string[] = [];
+    const offReplay = client.subscribeBrowserOwners((event) => replay.push(event.type === "browser_tab_owner" ? event.owner : event.type));
+    expect(replay).toEqual(["person", "browser_tab_owners_caught_up"]);
+    t.close();
+    expect(events.at(-1)).toBe("browser_tab_owners_reset");
+    const late: unknown[] = []; client.subscribeBrowserOwners((event) => late.push(event))();
+    expect(late).toEqual([]);
+    offReplay(); off(); unwatch();
+  });
