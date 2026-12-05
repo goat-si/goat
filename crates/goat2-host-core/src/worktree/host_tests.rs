@@ -1141,6 +1141,38 @@ mod removal_tests {
         panic!("startup did not finish managed worktree adoption");
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn worktree_adoption_host_accepts_symlinked_data_ancestor() {
+        use crate::worktree::managed_record;
+        let dir = tempfile::tempdir().unwrap();
+        let actual = dir.path().join("actual");
+        std::fs::create_dir(&actual).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&actual, &link).unwrap();
+        let root = repo(&actual, "project");
+        let f = Fixture {
+            _dir: dir,
+            root,
+            data: link.join("data"),
+            git: Git::default(),
+        };
+        let wt = worktree(&f, "ancestor-link").await;
+        let physical = std::fs::canonicalize(&wt).unwrap();
+        let physical_root = std::fs::canonicalize(f.data.join("worktrees")).unwrap();
+        let linked_path = f
+            .data
+            .join("worktrees")
+            .join(physical.strip_prefix(physical_root).unwrap());
+        seed_adoption_cards(&f, &[("thr_ancestor_link", &linked_path, "ancestor-link")]);
+        let _host = empty_host(&f).await;
+        wait_for_adoption(&f.data).await;
+        let records = managed_record::load(&f.data).unwrap();
+        assert_eq!(records.len(), 1);
+        assert!(managed_record::owns(&records[0], &linked_path));
+        assert!(managed_record::owns(&records[0], &physical));
+    }
+
     #[tokio::test]
     async fn worktree_adoption_host_removes_and_restart_does_not_revive() {
         use crate::worktree::{

@@ -148,24 +148,28 @@ pub fn adopt_once(
         if initial
             .records
             .iter()
-            .any(|record| record.worktree_path == path)
+            .any(|record| matches_path(record, &path))
         {
             continue;
         }
         let check = || -> Option<ManagedRecord> {
             if !ws.managed
                 || ws.mode != ThreadEnvMode::Worktree
-                || !is_managed_worktree_location(&root, &path)
+                || !path.is_absolute()
+                || !source.is_absolute()
             {
                 return None;
             }
-            no_symlinks(&path).ok()?;
-            no_symlinks(&source).ok()?;
-            let gitfile = std::fs::read_to_string(path.join(".git")).ok()?;
-            let admin = gitfile.trim().strip_prefix("gitdir: ")?;
-            no_symlinks(&path.join(admin)).ok()?;
+            let metadata = std::fs::symlink_metadata(&path).ok()?;
+            if !metadata.is_dir() || metadata.file_type().is_symlink() {
+                return None;
+            }
+            let canonical_path = std::fs::canonicalize(&path).ok()?;
+            let canonical_root = std::fs::canonicalize(&root).ok()?;
+            if !is_managed_worktree_location(&canonical_root, &canonical_path) {
+                return None;
+            }
             let id = identity(&path).ok()?;
-            no_symlinks(&id.admin_dir).ok()?;
             if !std::fs::symlink_metadata(id.admin_dir.join("gitdir"))
                 .ok()?
                 .file_type()
@@ -173,8 +177,6 @@ pub fn adopt_once(
             {
                 return None;
             }
-            let backlink = std::fs::read_to_string(id.admin_dir.join("gitdir")).ok()?;
-            no_symlinks(&id.admin_dir.join(backlink.trim())).ok()?;
             let query = |cwd: &Path, args: &[&str]| -> Option<String> {
                 let out = handle
                     .block_on(git.run(
@@ -198,14 +200,13 @@ pub fn adopt_once(
             }
             let common = query(&source, &["rev-parse", "--git-common-dir"])?;
             let common = source.join(common);
-            no_symlinks(&common).ok()?;
             let common = std::fs::canonicalize(common).ok()?;
             let admin_parent = id.admin_dir.parent()?;
             if admin_parent != common.join("worktrees") {
                 return None;
             }
             Some(ManagedRecord {
-                worktree_path: std::fs::canonicalize(&path).ok()?,
+                worktree_path: canonical_path,
                 main_checkout: std::fs::canonicalize(&source).ok()?,
                 thread_id: card.id.as_str().to_owned(),
                 created_at: super::snapshot::now_ms(),
@@ -246,30 +247,6 @@ pub fn adopt_once(
     }
     file.adoption_complete = true;
     write_unlocked(data, &file)
-}
-
-fn no_symlinks(path: &Path) -> io::Result<()> {
-    use std::path::Component;
-    if !path.is_absolute() {
-        return Err(io::Error::other("path is not absolute"));
-    }
-    let mut current = PathBuf::new();
-    for part in path.components() {
-        if matches!(part, Component::ParentDir) {
-            if !current.pop() {
-                return Err(io::Error::other("parent outside root"));
-            }
-        } else {
-            current.push(part);
-        }
-        if std::fs::symlink_metadata(&current)?
-            .file_type()
-            .is_symlink()
-        {
-            return Err(io::Error::other("symlink component"));
-        }
-    }
-    Ok(())
 }
 
 pub fn load(data: &Path) -> io::Result<Vec<ManagedRecord>> {
