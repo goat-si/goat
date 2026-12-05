@@ -5623,10 +5623,9 @@ impl Host {
                     .expect("disk overflow")
                     .as_ref()
                     .map(|entry| entry.path.clone())
+                    && !paths.contains(&path)
                 {
-                    if !paths.contains(&path) {
-                        paths.insert(0, path);
-                    }
+                    paths.insert(0, path);
                 }
                 let home = host.inner.opts.data_dir.clone();
                 if !paths.contains(&home) {
