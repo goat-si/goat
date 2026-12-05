@@ -5,6 +5,8 @@ import type { AttachmentUploadRequest } from "./AttachmentUploadRequest.ts";
 import type { BotFace } from "./BotFace.ts";
 import type { BotId } from "./BotId.ts";
 import type { CardCursor } from "./CardCursor.ts";
+import type { CardKey } from "./CardKey.ts";
+import type { CardsOptions } from "./CardsOptions.ts";
 import type { ChatAttachmentInput } from "./ChatAttachmentInput.ts";
 import type { CleanupPreviewId } from "./CleanupPreviewId.ts";
 import type { CleanupPreviewResponse } from "./CleanupPreviewResponse.ts";
@@ -74,6 +76,7 @@ import type { SecretScope } from "./SecretScope.ts";
 import type { SlackChannelOp } from "./SlackChannelOp.ts";
 import type { SnoozePresetInput } from "./SnoozePresetInput.ts";
 import type { SourceControlCloneProtocol } from "./SourceControlCloneProtocol.ts";
+import type { SourceControlWritingStyle } from "./SourceControlWritingStyle.ts";
 import type { StartMode } from "./StartMode.ts";
 import type { StopAgentTarget } from "./StopAgentTarget.ts";
 import type { StorageCleanupSettingsPatch } from "./StorageCleanupSettingsPatch.ts";
@@ -233,7 +236,7 @@ newWorktreesStartFromOrigin?: boolean,
  * Sets [crate::HostSettings::text_generation_model_selection]. Absent leaves it; null is
  * invalid.
  */
-textGenerationModelSelection?: ModelSelection,
+textGenerationModelSelection?: ModelSelection, sourceControlWritingStyle?: SourceControlWritingStyle, sourceControlCustomInstructions?: string, followChangeRequestTemplates?: boolean,
 /**
  * Sets [crate::HostSettings::thread_title_instructions] (trimmed, bounded the same way; ""
  * clears it). Absent leaves it; null is invalid.
@@ -353,7 +356,12 @@ machine?: MachineRef, } | { "type": "subscribe_cards", subId: string, after: Car
  * cards only, as before; such a subscription never sees a remote card or a machine-scoped reset, and
  * `after.remotes` is ignored.
  */
-includeRemote?: boolean, } | { "type": "subscribe_thread", subId: string, threadId: ThreadId,
+includeRemote?: boolean,
+/**
+ * Push budget opt-ins (capability [crate::PUSH_CAPABILITY]; [crate::CardsOptions]). Absent-only
+ * (null is invalid); a host without the capability ignores it.
+ */
+options?: CardsOptions, } | { "type": "set_push", coalesceMs: number, } | { "type": "set_cards_open", subId: string, open: Array<CardKey>, } | { "type": "subscribe_thread", subId: string, threadId: ThreadId,
 /**
  * Destination machine; omitted for this host.
  */
@@ -417,7 +425,7 @@ machine?: MachineRef, } | { "type": "git_status", reqId: string, clientRequestId
  * When true, also consult the linked/open PR for the current branch (default false: zero
  * forge I/O on passive status reads).
  */
-includePr?: boolean, machine?: MachineRef, } | { "type": "git_run_action", reqId: string, clientRequestId: string, cwd: string, action: GitStackedAction, commitMessage?: string, featureBranch?: boolean, branchName?: string, filePaths?: Array<string>, prTitle?: string, prBody?: string, prBaseBranch?: string, prDraft?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_create_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, startPoint?: string, checkout?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_checkout_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "publish_repository", reqId: string, clientRequestId: string, cwd: string, provider: string, repository: string, expectedAccount: string, visibility: PublishVisibility, remoteName: string, protocol: PublishProtocol, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_init", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_delete_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, force?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "forge_providers", reqId: string, clientRequestId: string, cwd?: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_list", reqId: string, clientRequestId: string, cwd: string, host?: string, repository?: string, query?: string, state: PullRequestListState, involvement: PullRequestInvolvement, limit: number, cursor?: PullRequestListCursor, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_get", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, includeDetail?: boolean, refresh?: boolean, threadId?: ThreadId, machine?: MachineRef, } | { "type": "thread_pull_request", reqId: string, clientRequestId: string, threadId: ThreadId, refresh?: boolean, machine?: MachineRef, } | { "type": "link_thread_pull_request", reqId: string, clientRequestId: string, threadId: ThreadId, pullRequest: PullRequestRef, url?: string, machine?: MachineRef, } | { "type": "unlink_thread_pull_request", reqId: string, clientRequestId: string, threadId: ThreadId, pullRequest: PullRequestRef, machine?: MachineRef, } | { "type": "subscribe_pull_request", subId: string, cwd: string, pullRequest: PullRequestRef, threadId?: ThreadId, machine?: MachineRef, } | { "type": "search_threads", reqId: string, clientRequestId: string,
+includePr?: boolean, machine?: MachineRef, } | { "type": "git_pull", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_run_action", reqId: string, clientRequestId: string, cwd: string, action: GitStackedAction, commitMessage?: string, featureBranch?: boolean, branchName?: string, filePaths?: Array<string>, prTitle?: string, prBody?: string, prBaseBranch?: string, prDraft?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_create_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, startPoint?: string, checkout?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_checkout_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "publish_repository", reqId: string, clientRequestId: string, cwd: string, provider: string, repository: string, expectedAccount: string, visibility: PublishVisibility, remoteName: string, protocol: PublishProtocol, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_init", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_delete_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, force?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "forge_providers", reqId: string, clientRequestId: string, cwd?: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_list", reqId: string, clientRequestId: string, cwd: string, host?: string, repository?: string, query?: string, state: PullRequestListState, involvement: PullRequestInvolvement, limit: number, cursor?: PullRequestListCursor, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_get", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, includeDetail?: boolean, refresh?: boolean, threadId?: ThreadId, machine?: MachineRef, } | { "type": "thread_pull_request", reqId: string, clientRequestId: string, threadId: ThreadId, refresh?: boolean, machine?: MachineRef, } | { "type": "link_thread_pull_request", reqId: string, clientRequestId: string, threadId: ThreadId, pullRequest: PullRequestRef, url?: string, machine?: MachineRef, } | { "type": "unlink_thread_pull_request", reqId: string, clientRequestId: string, threadId: ThreadId, pullRequest: PullRequestRef, machine?: MachineRef, } | { "type": "subscribe_pull_request", subId: string, cwd: string, pullRequest: PullRequestRef, threadId?: ThreadId, machine?: MachineRef, } | { "type": "search_threads", reqId: string, clientRequestId: string,
 /**
  * Trimmed, then 2..=200 UTF-16 units (the MCP `thread.search` query type).
  */

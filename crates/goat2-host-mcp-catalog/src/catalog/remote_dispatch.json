@@ -55,7 +55,8 @@
           "type": "string",
           "enum": ["wake", "inbox", "none"]
         },
-        "clientRequestId": { "type": "string" }
+        "clientRequestId": { "type": "string" },
+        "botWorkKind": { "type": "string", "enum": ["coding", "general"], "description": "Bot threads only: what this work is for. coding: code changes (the Threads list shows a bot's running coding threads); general: anything else. Omitted by a bot: coding when the new thread gets its own worktree, else general. Other callers leave it out." }
       },
       "required": ["title"],
       "additionalProperties": false
@@ -180,7 +181,8 @@
           },
           "required": ["nodeId", "name"],
           "additionalProperties": false
-        }
+        },
+        "botWorkKind": { "type": "string", "enum": ["coding", "general"], "description": "Bot threads only: what this work is for. coding: code changes (the Threads list shows a bot's running coding threads); general: anything else. Omitted by a bot: coding when the new thread gets its own worktree, else general. Other callers leave it out." }
       },
       "required": ["task"],
       "additionalProperties": false

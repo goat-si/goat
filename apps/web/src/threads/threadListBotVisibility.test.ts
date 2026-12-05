@@ -30,3 +30,32 @@ describe("Threads list and bot conversations", () => {
     expect(Object.keys(listCardsOf(cards, ui, new Set(), true)).sort()).toEqual(["t-bot", "t-user"]);
   });
 });
+
+describe("Threads list and a bot's child threads (S2c-web, D5)", () => {
+  const launchedBy = (threadId: string) =>
+    ({ kind: "launch", threadId, environmentId: null, environmentLabel: null, threadTitle: null }) as NonNullable<ThreadCard["launchedBy"]>;
+  const parentOf = (threadId: string) => ({ threadId, byItemId: "item-1" }) as ThreadCard["parent"];
+  const family = {
+    "t-user": card("t-user", "user"),
+    "t-user-child": card("t-user-child", "user", { parent: parentOf("t-user") }),
+    "t-bot": card("t-bot", "bot"),
+    // A Slack conversation the bot started: no work kind (pre-S1b or a conversation), so it counts as the bot's.
+    "t-slack": card("t-slack", "user", { launchedBy: launchedBy("t-bot") }),
+    "t-slack-sub": card("t-slack-sub", "user", { parent: parentOf("t-slack") }),
+    "t-general": card("t-general", "user", { botWorkKind: "general", launchedBy: launchedBy("t-bot") }),
+    // Running coding work lives in the "Bots · N running" fold, its subagents with it.
+    "t-coding-live": card("t-coding-live", "user", { botWorkKind: "coding", activeRunId: "run-1", launchedBy: launchedBy("t-bot") }),
+    "t-coding-live-sub": card("t-coding-live-sub", "user", { parent: parentOf("t-coding-live") }),
+    // Finished coding work is an ordinary thread again.
+    "t-coding-done": card("t-coding-done", "user", { botWorkKind: "coding", launchedBy: launchedBy("t-bot") }),
+    "t-coding-done-sub": card("t-coding-done-sub", "user", { parent: parentOf("t-coding-done") }),
+  };
+
+  it("keeps a bot's non-coding children and its running coding work out by default", () => {
+    expect(Object.keys(listCardsOf(family, ui, new Set())).sort()).toEqual(["t-coding-done", "t-coding-done-sub", "t-user", "t-user-child"]);
+  });
+
+  it("lists every one of them when this device shows bot conversations", () => {
+    expect(Object.keys(listCardsOf(family, ui, new Set(), true)).sort()).toEqual(Object.keys(family).sort());
+  });
+});

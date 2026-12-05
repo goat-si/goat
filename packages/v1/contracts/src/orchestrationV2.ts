@@ -2004,6 +2004,15 @@ export const Goat2ProviderWait = Schema.Struct({
 });
 export type Goat2ProviderWait = typeof Goat2ProviderWait.Type;
 
+/**
+ * GOAT 2: what the bot that started a thread dispatched it for (`ThreadCard.botWorkKind`).
+ * `coding` threads with an active run fill the Threads list's `Bots · N running` row; `general`
+ * work stays under the bot. A kind a newer host writes still decodes and is never counted as
+ * coding. Absent on threads no bot started and from older servers.
+ */
+export type OrchestrationV2BotWorkKind = "coding" | "general" | (string & {});
+export const OrchestrationV2BotWorkKind: Schema.Codec<OrchestrationV2BotWorkKind> = Schema.String;
+
 export const OrchestrationV2ThreadShell = Schema.Struct({
   ...OrchestrationV2CreationFields,
   /** Machine owning a GOAT 2 remote card; environmentId remains its transport. */
@@ -2014,6 +2023,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   remoteOpenAsks: Schema.optional(NonNegativeInt),
   /** GOAT 2: the active run waits on its model ([Goat2ProviderWait]). */
   providerWait: Schema.optional(Goat2ProviderWait),
+  /** GOAT 2: what a bot started this thread for ([OrchestrationV2BotWorkKind]). */
+  botWorkKind: Schema.optional(OrchestrationV2BotWorkKind),
   id: ThreadId,
   projectId: ProjectId,
   title: Schema.String,

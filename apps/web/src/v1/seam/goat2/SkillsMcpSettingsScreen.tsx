@@ -119,7 +119,7 @@ function AgentToolsSection({ host }: { readonly host: HostSkillsMcpState }) {
           description={
             host.status === "loading"
               ? t("settings.skillsMcp.hostLoading")
-              : t("settings.skillsMcp.hostUnavailable")
+              : host.unavailableReason ?? t("settings.skillsMcp.hostUnavailable")
           }
         />
       ) : (
@@ -265,19 +265,27 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
 
   return (
     <SettingsSection id="mcp-servers" title={t("settings.skillsMcp.mcpTitle")}>
-      {isLive && !host.externalMcpInjectionEnabled ? (
-        <HostInjectionNotice>{t("settings.skillsMcp.mcpInjectionNote")}</HostInjectionNotice>
-      ) : null}
-      {!isLive ? (
+      {host.isRemoteScope ? (
         <SettingsRow
           title={t("settings.skillsMcp.mcpTitle")}
-          description={
-            host.status === "loading"
-              ? t("settings.skillsMcp.hostLoading")
-              : t("settings.skillsMcp.hostUnavailable")
-          }
+          description={`External MCP servers and their secrets are configured directly on ${host.targetLabel}.`}
+          data-mcp-remote-only=""
         />
       ) : (
+        <>
+          {isLive && !host.externalMcpInjectionEnabled ? (
+            <HostInjectionNotice>{t("settings.skillsMcp.mcpInjectionNote")}</HostInjectionNotice>
+          ) : null}
+          {!isLive ? (
+            <SettingsRow
+              title={t("settings.skillsMcp.mcpTitle")}
+              description={
+                host.status === "loading"
+                  ? t("settings.skillsMcp.hostLoading")
+                  : host.unavailableReason ?? t("settings.skillsMcp.hostUnavailable")
+              }
+            />
+          ) : (
         <>
           <SettingsRow
             title={t("settings.skillsMcp.manageServersTitle")}
@@ -447,6 +455,8 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
               </AlertDialogFooter>
             </AlertDialogPopup>
           </AlertDialog>
+        </>
+      )}
         </>
       )}
     </SettingsSection>
@@ -714,13 +724,19 @@ function GlobalSkillsSection({ host }: { readonly host: HostSkillsMcpState }) {
 
   return (
     <SettingsSection id="global-skills" title={t("settings.skillsMcp.globalSkillsTitle")}>
-      {!isLive ? (
+      {host.isRemoteScope ? (
+        <SettingsRow
+          title={t("settings.skillsMcp.globalSkillsTitle")}
+          description={`Global skills folder management runs directly on ${host.targetLabel}.`}
+          data-global-skills-remote-only=""
+        />
+      ) : !isLive ? (
         <SettingsRow
           title={t("settings.skillsMcp.globalSkillsTitle")}
           description={
             host.status === "loading"
               ? t("settings.skillsMcp.hostLoading")
-              : t("settings.skillsMcp.hostUnavailable")
+              : host.unavailableReason ?? t("settings.skillsMcp.hostUnavailable")
           }
         />
       ) : (

@@ -27,8 +27,17 @@
 //! - model and runtime mode: a model change uses `set_model` on the live process; a runtime mode
 //!   change reopens the session with `--resume` (v1 keys the query on its permission policy,
 //!   `claudeRuntimeQueryPolicyKey`, and declares no runtime-mode switch in session).
+//! - P0-01.8 (GOAT 1 #3973), the host's send gate: the session's instructions (with frozen
+//!   `<goat_memory>`) reach Claude only in the stdin `initialize` request, at the first start and
+//!   at every reopen (argv carries none of them); a turn's memory (recall, brief notes) only in its
+//!   user frame. Both go through the writer task under a [SendGate] permit taken right before the
+//!   write and dropped after its flush; ungated lines (control answers, interrupts, steers) are
+//!   never held up by a gated line waiting for its permit. A refusal writes nothing: a start ends
+//!   `NotAllowed(SEND_REFUSED_MEMORY_WITHDRAWN)`, a turn (or the reopen it needs) is `Declined`
+//!   with it. Steers stay ungated: the host never puts memory in one. Continuations write
+//!   nothing to Claude (a wake turn Claude already runs), so they have nothing to gate.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -45,11 +54,12 @@ use goat2_contracts::{
 use goat2_engine_api::{
     EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession,
     ExternalMcpTransport, ProbeOptions, ProbeOutcome, ProbeUsageUpdate, ProviderTarget,
-    RequestAnswer, ResolvedExternalMcpServer, SessionSpec, SteerResult, SteerStatus,
-    TerminalLaunch, ToolRedaction, TurnOutcome, TurnSettings, TurnStartResult,
+    RequestAnswer, ResolvedExternalMcpServer, SEND_REFUSED_MEMORY_WITHDRAWN, SendGate, SendPermit,
+    SendRefused, SessionSpec, SteerResult, SteerStatus, TerminalLaunch, ToolRedaction, TurnOutcome,
+    TurnSettings, TurnStartResult, is_send_refused,
 };
 use serde_json::{Map, Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::items;
@@ -215,6 +225,28 @@ impl EngineFactory for ClaudeEngineFactory {
             spec,
             Arc::clone(&self.usage_cache),
             Arc::clone(&self.model_routes),
+            None,
+        )
+        .await
+    }
+
+    /// P0-01.8: the gate covers every write of the session's instructions (the `initialize` of
+    /// the first start and of each reopen; see [Inner::spawn]).
+    fn send_gate_support(&self) -> bool {
+        true
+    }
+
+    async fn start_gated(
+        &self,
+        spec: SessionSpec,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> Result<EngineHandle, EngineError> {
+        start_session(
+            self.options.clone(),
+            spec,
+            Arc::clone(&self.usage_cache),
+            Arc::clone(&self.model_routes),
+            gate,
         )
         .await
     }
@@ -687,14 +719,167 @@ type StderrSource = (
 /// How long an exit waits for Claude's last stderr lines before it is reported.
 const STDERR_DRAIN: Duration = Duration::from_millis(500);
 
-/// A stdin line and, for frames whose delivery matters, who to tell once it was written.
-type Outgoing = (String, Option<oneshot::Sender<Result<(), String>>>);
+/// A stdin line for the writer task.
+struct Outgoing {
+    line: String,
+    /// For frames whose delivery matters: who to tell once it was written.
+    ack: Option<oneshot::Sender<Result<(), WriteError>>>,
+    /// P0-01.8: a line that carries GOAT memory is written only under a permit of this gate.
+    gate: Option<Arc<dyn SendGate>>,
+}
+
+/// Why a line was not written.
+enum WriteError {
+    /// Its gate refused it: nothing was written.
+    Refused,
+    /// The writer ended (the process is being replaced or stopped) before this gated line got
+    /// its permit: nothing was written.
+    Closed,
+    /// The write failed: Claude stopped reading its input.
+    Failed(String),
+}
 
 /// How a frame that needs delivery fared.
 enum Delivery {
     Written,
     NotRunning,
+    /// Its [SendGate] refused it: nothing was written.
+    Refused,
     Failed(String),
+}
+
+type Acquiring =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<SendPermit, SendRefused>> + Send>>;
+
+/// The writer task of one process generation: writes each line, a newline and a flush, in order.
+/// Gated lines (P0-01.8) wait for their permit one at a time, in their own order, while ungated
+/// lines keep being written (a control answer, an interrupt or a steer never waits for a memory
+/// pause). A permitted line is written only if its caller still waits for it, under the permit,
+/// which is dropped right after the flush and before the caller hears of it. A refused line is
+/// never written. A line already being written finishes before the next one starts: a pipe takes
+/// one line at a time.
+///
+/// Order: an ungated line queued after a gated one can be written before it. That is safe because
+/// no ungated line refers to a turn whose user frame is unwritten: the host calls start_turn,
+/// steer, interrupt and answer_request one at a time, and `stop_gate` keeps an interrupt and a
+/// configuration change out of a turn start, so what passes a waiting line is the driver's own
+/// answer to a control request Claude sent, a keep-alive or a control withdrawal.
+///
+/// Returns why a write failed (the process is then closed); None when every sender is gone (the
+/// process is being replaced or stopped).
+async fn write_lines<W: AsyncWrite + Unpin>(
+    mut stdin: W,
+    mut rx: mpsc::UnboundedReceiver<Outgoing>,
+    hook: Option<WriteHook>,
+) -> Option<String> {
+    let mut gated: VecDeque<Outgoing> = VecDeque::new();
+    let mut acquiring: Option<Acquiring> = None;
+    let failure = loop {
+        if acquiring.is_none()
+            && let Some(gate) = gated.front().and_then(|next| next.gate.clone())
+        {
+            acquiring = Some(Box::pin(async move { gate.acquire().await }));
+        }
+        tokio::select! {
+            biased;
+            out = rx.recv() => match out {
+                Some(out) if out.gate.is_some() => gated.push_back(out),
+                Some(out) => {
+                    if let Err(reason) = write_line(&mut stdin, out, None, hook.as_ref()).await {
+                        break Some(reason);
+                    }
+                }
+                None => break None,
+            },
+            permit = async {
+                match acquiring.as_mut() {
+                    Some(acquire) => acquire.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                acquiring = None;
+                let Some(out) = gated.pop_front() else {
+                    continue;
+                };
+                match permit {
+                    // The caller stopped waiting: a line nobody waits for is not written.
+                    Ok(permit) if out.ack.as_ref().is_some_and(oneshot::Sender::is_closed) => {
+                        drop(permit);
+                    }
+                    Ok(permit) => {
+                        if let Err(reason) =
+                            write_line(&mut stdin, out, Some(permit), hook.as_ref()).await
+                        {
+                            break Some(reason);
+                        }
+                    }
+                    Err(SendRefused) => {
+                        if let Some(ack) = out.ack {
+                            let _ = ack.send(Err(WriteError::Refused));
+                        }
+                    }
+                }
+            }
+        }
+    };
+    drop(acquiring);
+    // Gated lines still waiting for a permit were never written.
+    for out in gated {
+        if let Some(ack) = out.ack {
+            let _ = ack.send(Err(WriteError::Closed));
+        }
+    }
+    if let Some(reason) = &failure {
+        rx.close();
+        while let Some(out) = rx.recv().await {
+            if let Some(ack) = out.ack {
+                let error = match out.gate {
+                    Some(_) => WriteError::Closed,
+                    None => WriteError::Failed(reason.clone()),
+                };
+                let _ = ack.send(Err(error));
+            }
+        }
+    }
+    failure
+}
+
+/// Write one line, a newline and a flush. `permit` (a gated line's) is held across them only:
+/// dropped after the flush, before the caller is told, never across a reply.
+async fn write_line<W: AsyncWrite + Unpin>(
+    stdin: &mut W,
+    out: Outgoing,
+    permit: Option<SendPermit>,
+    hook: Option<&WriteHook>,
+) -> Result<(), String> {
+    let written = async {
+        stdin.write_all(out.line.as_bytes()).await?;
+        stdin.write_all(b"\n").await?;
+        stdin.flush().await
+    }
+    .await;
+    match written {
+        Ok(()) => {
+            // A test seam (None in production); it runs before the permit is dropped, so tests
+            // can see that a gated line was written under its permit.
+            if let Some(hook) = hook {
+                hook(&out.line);
+            }
+            drop(permit);
+            if let Some(ack) = out.ack {
+                let _ = ack.send(Ok(()));
+            }
+            Ok(())
+        }
+        Err(error) => {
+            drop(permit);
+            let reason = format!("Claude stopped reading its input: {error}");
+            if let Some(ack) = out.ack {
+                let _ = ack.send(Err(WriteError::Failed(reason.clone())));
+            }
+            Err(reason)
+        }
+    }
 }
 
 struct Inner {
@@ -711,6 +896,10 @@ struct Inner {
     extra_secret_needles: Vec<String>,
     tool_redaction: ToolRedaction,
     append_system_prompt: Option<String>,
+    /// P0-01.8: the gate of a session whose instructions carry frozen memory
+    /// ([EngineFactory::start_gated]); every write of those instructions (each `initialize`)
+    /// goes through it.
+    session_gate: Option<Arc<dyn SendGate>>,
     /// `CLAUDE_CONFIG_DIR` came from the provider instance: its path stays out of messages.
     home_from_instance: bool,
     /// Shared per-instance probed scoped limit names & cached windows.
@@ -748,6 +937,7 @@ async fn start_session(
     spec: SessionSpec,
     usage_cache: ClaudeUsageCache,
     model_routes: ClaudeModelRoutes,
+    session_gate: Option<Arc<dyn SendGate>>,
 ) -> Result<EngineHandle, EngineError> {
     let (mut launch, home_from_instance) = instance_launch(&options.launch, spec.instance.as_ref());
     // Host-resolved allowlisted skill/capability env vars go before instance overrides so an
@@ -854,6 +1044,7 @@ async fn start_session(
             .collect();
             (!parts.is_empty()).then(|| parts.join("\n\n"))
         }),
+        session_gate,
         state: Mutex::new(State {
             session_id: identity.id().to_string(),
             model: model.clone(),
@@ -896,6 +1087,10 @@ async fn start_session(
     });
     if let Err(error) = inner.spawn(&identity, &model, permission_mode).await {
         inner.kill_process().await;
+        // P0-01.8: the gate refused the instructions; nothing carrying them was written.
+        if is_send_refused(&error) {
+            return Err(EngineError::NotAllowed(error));
+        }
         return Err(EngineError::StartFailed(error));
     }
     Ok(EngineHandle {
@@ -981,24 +1176,48 @@ impl Inner {
     fn write(&self, frame: &Value) -> bool {
         let writer = self.writer.lock().map(|w| w.clone()).ok().flatten();
         match writer {
-            Some(tx) => tx.send((frame.to_string(), None)).is_ok(),
+            Some(tx) => tx
+                .send(Outgoing {
+                    line: frame.to_string(),
+                    ack: None,
+                    gate: None,
+                })
+                .is_ok(),
             None => false,
         }
     }
 
     /// Write a frame and wait until it is on Claude's stdin (or the write failed).
     async fn deliver(&self, frame: &Value) -> Delivery {
+        self.deliver_gated(frame, None).await
+    }
+
+    /// [Self::deliver]; with a gate (P0-01.8) the writer writes the frame only under a permit of
+    /// it, and a refusal writes nothing ([Delivery::Refused]).
+    async fn deliver_gated(&self, frame: &Value, gate: Option<Arc<dyn SendGate>>) -> Delivery {
         let writer = self.writer.lock().map(|w| w.clone()).ok().flatten();
         let Some(tx) = writer else {
             return Delivery::NotRunning;
         };
         let (ack, written) = oneshot::channel();
-        if tx.send((frame.to_string(), Some(ack))).is_err() {
+        let line = Outgoing {
+            line: frame.to_string(),
+            ack: Some(ack),
+            gate,
+        };
+        let queued = tx.send(line).is_ok();
+        // Only the session holds the writer from here: a stop or a reopen that takes it ends the
+        // writer task even while this line waits for its permit (it is then never written and
+        // answers Closed), instead of keeping the old CLI's input open until the permit comes.
+        drop(tx);
+        if !queued {
             return Delivery::NotRunning;
         }
         match written.await {
             Ok(Ok(())) => Delivery::Written,
-            Ok(Err(error)) => Delivery::Failed(error),
+            Ok(Err(WriteError::Refused)) => Delivery::Refused,
+            Ok(Err(WriteError::Closed)) => Delivery::NotRunning,
+            Ok(Err(WriteError::Failed(error))) => Delivery::Failed(error),
             Err(_) => Delivery::Failed("Claude's input closed before the write".into()),
         }
     }
@@ -1022,6 +1241,28 @@ impl Inner {
         request: Value,
         timeout: Duration,
     ) -> Result<Value, String> {
+        self.control_on(id, request, timeout, None).await
+    }
+
+    /// [Self::control] whose request carries GOAT memory (P0-01.8): with a gate it is written only
+    /// under a permit, and a refusal (nothing written) is [SEND_REFUSED_MEMORY_WITHDRAWN].
+    async fn control_gated(
+        &self,
+        request: Value,
+        timeout: Duration,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> Result<Value, String> {
+        let id = self.request_id();
+        self.control_on(id, request, timeout, gate).await
+    }
+
+    async fn control_on(
+        &self,
+        id: String,
+        request: Value,
+        timeout: Duration,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> Result<Value, String> {
         let subtype = request
             .get("subtype")
             .and_then(Value::as_str)
@@ -1031,11 +1272,24 @@ impl Inner {
         if let Ok(mut controls) = self.controls.lock() {
             controls.insert(id.clone(), tx);
         }
-        if !self.write(&protocol::control_request(&id, request)) {
+        let frame = protocol::control_request(&id, request);
+        let sent = match gate {
+            None if self.write(&frame) => Ok(()),
+            None => Err("Claude is not running".to_string()),
+            // The deadline below starts once the request is written: a gate wait is bounded by
+            // the host (the memory pause bound).
+            Some(gate) => match self.deliver_gated(&frame, Some(gate)).await {
+                Delivery::Written => Ok(()),
+                Delivery::Refused => Err(SEND_REFUSED_MEMORY_WITHDRAWN.to_string()),
+                Delivery::NotRunning => Err("Claude is not running".to_string()),
+                Delivery::Failed(reason) => Err(reason),
+            },
+        };
+        if let Err(error) = sent {
             if let Ok(mut controls) = self.controls.lock() {
                 controls.remove(&id);
             }
-            return Err("Claude is not running".to_string());
+            return Err(error);
         }
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(result)) => result.map_err(|error| self.redact_secrets(&error)),
@@ -1088,7 +1342,21 @@ impl Inner {
                 subagents,
             },
         )?;
-        let mut child = ChildProcess::spawn(&launch).map_err(|error| {
+        // P0-01.8: the session's instructions go out in `initialize` below, under the session's
+        // gate; argv carries none of them. This check right before the spawn means a start or
+        // reopen refused here starts no CLI at all. The permit is held across the spawn only and
+        // dropped before anything awaits (a second permit is never asked for while one is held).
+        let permit = match &self.session_gate {
+            Some(gate) => Some(
+                gate.acquire()
+                    .await
+                    .map_err(|SendRefused| SEND_REFUSED_MEMORY_WITHDRAWN.to_string())?,
+            ),
+            None => None,
+        };
+        let spawned = ChildProcess::spawn(&launch);
+        drop(permit);
+        let mut child = spawned.map_err(|error| {
             format!("could not start {}: {error}", self.launch.binary.display())
         })?;
         let stdin = child.take_stdin().ok_or("claude stdin unavailable")?;
@@ -1098,49 +1366,17 @@ impl Inner {
         if let Ok(mut stderr) = self.stderr.lock() {
             *stderr = Some((generation, child.stderr_handle(), child.stderr_closed()));
         }
-        let (tx, mut rx) = mpsc::unbounded_channel::<Outgoing>();
+        let (tx, rx) = mpsc::unbounded_channel::<Outgoing>();
         if let Ok(mut writer) = self.writer.lock() {
             *writer = Some(tx);
         }
         let owner: Weak<Self> = Arc::downgrade(self);
+        let hook = self.options.write_hook.clone();
         tokio::spawn(async move {
-            let mut stdin = stdin;
-            while let Some((line, ack)) = rx.recv().await {
-                let written = async {
-                    stdin.write_all(line.as_bytes()).await?;
-                    stdin.write_all(b"\n").await?;
-                    stdin.flush().await
-                }
-                .await;
-                match written {
-                    Ok(()) => {
-                        if let Some(hook) = owner
-                            .upgrade()
-                            .and_then(|inner| inner.options.write_hook.clone())
-                        {
-                            hook(&line);
-                        }
-                        if let Some(ack) = ack {
-                            let _ = ack.send(Ok(()));
-                        }
-                    }
-                    Err(error) => {
-                        let reason = format!("Claude stopped reading its input: {error}");
-                        if let Some(ack) = ack {
-                            let _ = ack.send(Err(reason.clone()));
-                        }
-                        rx.close();
-                        while let Some((_, ack)) = rx.recv().await {
-                            if let Some(ack) = ack {
-                                let _ = ack.send(Err(reason.clone()));
-                            }
-                        }
-                        if let Some(inner) = owner.upgrade() {
-                            inner.close_process(generation, reason).await;
-                        }
-                        return;
-                    }
-                }
+            if let Some(reason) = write_lines(stdin, rx, hook).await
+                && let Some(inner) = owner.upgrade()
+            {
+                inner.close_process(generation, reason).await;
             }
         });
         {
@@ -1192,9 +1428,21 @@ impl Inner {
         if !append.is_empty() {
             initialize.insert("appendSystemPrompt".into(), json!(append.join("\n\n")));
         }
-        self.control(Value::Object(initialize), self.options.boot_timeout)
-            .await
-            .map_err(|error| format!("Claude did not initialize: {error}"))?;
+        // P0-01.8: the request that carries the session's instructions (frozen memory included),
+        // written only under a permit of the session's gate.
+        self.control_gated(
+            Value::Object(initialize),
+            self.options.boot_timeout,
+            self.session_gate.clone(),
+        )
+        .await
+        .map_err(|error| {
+            if is_send_refused(&error) {
+                error
+            } else {
+                format!("Claude did not initialize: {error}")
+            }
+        })?;
         let (servers, requested) = build_mcp_set_servers_payload(
             &self.mcp_url,
             &self.mcp_token,
@@ -3399,6 +3647,19 @@ impl Inner {
             || model.effort != current_model.effort
             || model.settings != current_model.settings;
         if relaunch {
+            // P0-01.8: a reopen writes the session's instructions again (`initialize`). When
+            // their memory was withdrawn the reopen is refused here, before the old CLI is
+            // touched: no new CLI starts, the turn that needed it is Declined(SEND_REFUSED) and the
+            // host restarts the session without memory. This is a check only (its permit is
+            // dropped at once); the spawn and the initialize take their own (see [Self::spawn]).
+            // Reopens happen only inside a turn start, so a turn always waits for this answer.
+            let withdrawn = match &self.session_gate {
+                Some(gate) => gate.acquire().await.is_err(),
+                None => false,
+            };
+            if withdrawn {
+                return Err(SEND_REFUSED_MEMORY_WITHDRAWN.to_string());
+            }
             // v1 refuses to replace a process that runs background work
             // (ClaudeAdapterV2.ts:8918-8926; text from ClaudeQueryRunnerErrors.ts:61-67).
             // v1 reopens the query when its policy or model identity changes. The background check
@@ -3410,6 +3671,9 @@ impl Inner {
             self.kill_process().await;
             let identity = SessionIdentity::Resume(session_id);
             if let Err(error) = self.spawn(&identity, &model, mode).await {
+                // Also when the gate refused after the check above (the spawn's own check, or the
+                // initialize): the old CLI is gone and the new one got no instructions, so the
+                // session ends; the reason stays SEND_REFUSED so the turn is Declined with it.
                 self.kill_process().await;
                 self.mark_exited(&error);
                 return Err(error);
@@ -3650,12 +3914,16 @@ fn permission_result(
     }
 }
 
-#[async_trait]
-impl EngineSession for ClaudeSession {
-    async fn start_turn(
+impl ClaudeSession {
+    /// [EngineSession::start_turn]; with a gate (P0-01.8, [EngineSession::start_turn_gated]) the
+    /// user frame, which carries the turn's memory (recall, brief notes), is written only under a
+    /// permit of it. A refusal writes nothing and the turn is Declined(SEND_REFUSED), never
+    /// retried here. A reopen this turn needs is checked against the session's own gate.
+    async fn start_turn_with(
         &self,
         inputs: Vec<EngineInput>,
         settings: &TurnSettings,
+        gate: Option<Arc<dyn SendGate>>,
     ) -> TurnStartResult {
         let inner = &self.inner;
         let _gate = inner.stop_gate.lock().await;
@@ -3686,6 +3954,19 @@ impl EngineSession for ClaudeSession {
             Ok(content) => content,
             Err(reason) => return TurnStartResult::Declined { reason },
         };
+        // Claude review R1 P2: a turn that will take a pending wake announces itself and replays
+        // the wake before its frame is written, so a refusal there would decline a turn the host
+        // already saw start and drop the wake. Ask the gate once first and drop the permit: a
+        // refusal declines here with the wake still held (and offered). The frame's own permit is
+        // still taken by the writer; a memory pause between the two keeps the edge in the lane doc.
+        if let Some(gate) = gate.as_ref() {
+            let wake_pending = inner.state.lock().is_ok_and(|state| state.wake.is_some());
+            if wake_pending && gate.acquire().await.is_err() {
+                return TurnStartResult::Declined {
+                    reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
+                };
+            }
+        }
         let auto_compact_window = inner.auto_compact_window();
         let turn_id = format!("turn:{}", util::uuid());
         let prompt_uuid = util::uuid();
@@ -3718,7 +3999,10 @@ impl EngineSession for ClaudeSession {
             }
         }
         let delivery = inner
-            .deliver(&protocol::user_message(content, Some(&prompt_uuid), None))
+            .deliver_gated(
+                &protocol::user_message(content, Some(&prompt_uuid), None),
+                gate,
+            )
             .await;
         let Ok(mut state) = inner.state.lock() else {
             return TurnStartResult::Unknown {
@@ -3752,6 +4036,15 @@ impl EngineSession for ClaudeSession {
                     reason: "Claude is not running".into(),
                 }
             }
+            // The gate refused the frame: nothing was written.
+            Delivery::Refused => {
+                if ours {
+                    state.turn = None;
+                }
+                TurnStartResult::Declined {
+                    reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
+                }
+            }
             Delivery::Failed(reason) => {
                 if ours {
                     state.turn = None;
@@ -3759,6 +4052,46 @@ impl EngineSession for ClaudeSession {
                 TurnStartResult::Unknown { reason }
             }
         }
+    }
+}
+
+#[async_trait]
+impl EngineSession for ClaudeSession {
+    async fn start_turn(
+        &self,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+    ) -> TurnStartResult {
+        self.start_turn_with(inputs, settings, None).await
+    }
+
+    /// P0-01.8: turn frames and the session's reopens go through their gates
+    /// ([ClaudeSession::start_turn_with]).
+    fn send_gate_support(&self) -> bool {
+        true
+    }
+
+    async fn start_turn_gated(
+        &self,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> TurnStartResult {
+        self.start_turn_with(inputs, settings, gate).await
+    }
+
+    /// P0-01.8: a continuation writes nothing to Claude (it replays a wake turn Claude already
+    /// runs on its own, [EngineSession::start_continuation] below), and the host appends no
+    /// recall to one, so there is no write to gate.
+    async fn start_continuation_gated(
+        &self,
+        key: &str,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> TurnStartResult {
+        let _ = gate;
+        self.start_continuation(key, inputs, settings).await
     }
 
     /// Runs a wake Claude began on its own (`ContinuationRequested`): its held frames are replayed
@@ -3860,6 +4193,9 @@ impl EngineSession for ClaudeSession {
             );
             state.steer_waiters.insert(uuid.clone(), tx);
         }
+        // P0-01.8: a steer stays ungated. The host never puts GOAT memory in one (recall is
+        // appended only to a turn start's input, the session's instructions go only in
+        // `initialize`), so this frame carries none and never waits for a memory pause.
         let delivery = inner
             .deliver(&protocol::user_message(content, Some(&uuid), Some("next")))
             .await;
@@ -3867,6 +4203,10 @@ impl EngineSession for ClaudeSession {
             Delivery::Written => None,
             Delivery::NotRunning => Some(SteerResult::Declined {
                 reason: "Claude is not running".into(),
+            }),
+            // Not reached (the steer has no gate); a refusal wrote nothing.
+            Delivery::Refused => Some(SteerResult::Declined {
+                reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
             }),
             Delivery::Failed(reason) => Some(SteerResult::Unknown { reason }),
         };
@@ -4068,6 +4408,10 @@ impl EngineSession for ClaudeSession {
         {
             Delivery::Written => Ok(()),
             Delivery::NotRunning => Err(EngineError::Transport("Claude is not running".into())),
+            // Not reached (an answer has no gate); a refusal wrote nothing.
+            Delivery::Refused => Err(EngineError::NotAllowed(
+                SEND_REFUSED_MEMORY_WITHDRAWN.into(),
+            )),
             Delivery::Failed(reason) => Err(EngineError::Transport(reason)),
         }
     }
@@ -5373,6 +5717,7 @@ mod tool_redaction_tests {
             extra_secret_needles,
             tool_redaction,
             append_system_prompt: None,
+            session_gate: None,
             home_from_instance: false,
             usage_cache: ClaudeUsageCache::default(),
             model_routes: ClaudeModelRoutes::default(),
@@ -5675,8 +6020,8 @@ mod tool_redaction_tests {
 
     fn drain_written(rx: &mut mpsc::UnboundedReceiver<Outgoing>) -> Vec<Value> {
         let mut out = Vec::new();
-        while let Ok((line, _)) = rx.try_recv() {
-            out.push(serde_json::from_str(&line).expect("valid json frame"));
+        while let Ok(out_line) = rx.try_recv() {
+            out.push(serde_json::from_str(&out_line.line).expect("valid json frame"));
         }
         out
     }

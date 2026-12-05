@@ -1173,16 +1173,16 @@ fn convert_icon_via_sips(src_path: &Path, cache_dir: &Path) -> Option<Vec<u8>> {
     let nonce: u64 = rand::random();
     let out_path = cache_dir.join(format!(".sips-tmp-{}-{nonce:016x}.png", std::process::id()));
 
-    let mut child = Command::new("/usr/bin/sips")
-        .args(["-s", "format", "png", "-z", "64", "64"])
+    let mut sips = Command::new("/usr/bin/sips");
+    sips.args(["-s", "format", "png", "-z", "64", "64"])
         .arg(src_path)
         .arg("--out")
         .arg(&out_path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
+    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| sips.spawn()).ok()?;
 
     let deadline = Instant::now() + SUBPROCESS_TIMEOUT;
     let exited_ok = loop {
@@ -1217,14 +1217,15 @@ fn convert_icon_via_sips(src_path: &Path, cache_dir: &Path) -> Option<Vec<u8>> {
 fn convert_plist_via_plutil(plist_path: &Path) -> Option<String> {
     use std::process::{Command, Stdio};
 
-    let mut child = Command::new("/usr/bin/plutil")
+    let mut plutil = Command::new("/usr/bin/plutil");
+    plutil
         .args(["-convert", "xml1", "-o", "-", "--"])
         .arg(plist_path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
+    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| plutil.spawn()).ok()?;
 
     let mut stdout = child.stdout.take()?;
     let reader = std::thread::spawn(move || {

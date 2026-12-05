@@ -1,0 +1,5 @@
+{"type":"transcript_start","provider":"claudeAgent","protocol":"claude-stream-json","version":"2.1.332","scenario":"gate_ungated_passes","metadata":{"prompts":[],"model":"claude-sonnet-5-5","nativeSessionId":"11111111-2222-4333-8444-555555555555","generatedBy":"goat2 hand-written from claude 2.1.332 wire shapes (P0-01.8 send gate)"}}
+{"type":"expect_outbound","label":"query.open","frame":{"type":"query.open","options":{"model":"claude-sonnet-5-5","permissionMode":"default","sessionId":"11111111-2222-4333-8444-555555555555"}}}
+{"type":"hold","label":"hold","file":"release"}
+{"type":"emit_wire","label":"mcp_message","frame":{"type":"control_request","request_id":"mcp_probe_1","request":{"subtype":"mcp_message","server_name":"probe","message":{"jsonrpc":"2.0","id":1,"method":"ping"}}}}
+{"type":"expect_wire","label":"mcp_message answer","frame":{"type":"control_response","response":{"subtype":"error","request_id":"mcp_probe_1"}}}

@@ -286,6 +286,8 @@ pub struct HostStatusValue {
     pub admission: goat2_contracts::HostAdmission,
     /// A desktop adapter is attached to the tab relay (host_status.screenRelayReady, P3-S).
     pub screen_relay_ready: bool,
+    /// The selected source-control text generator is ready.
+    pub git_text_generation: bool,
 }
 
 /// A card index change, broadcast to every `subscribe_cards`. `Reset`: the host's card relay fell

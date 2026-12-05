@@ -80,6 +80,7 @@ async fn host_opens_site_notes_sqlite_and_wires_supervisor_delivery() {
                 cwd: dir.path().display().to_string(),
                 interaction_mode: None,
             },
+            bot_work_kind: None,
         },
     )
     .unwrap();
@@ -236,6 +237,7 @@ async fn host_opens_site_notes_sqlite_and_wires_supervisor_delivery() {
                 cwd: dir.path().display().to_string(),
                 interaction_mode: None,
             },
+            bot_work_kind: None,
         },
     )
     .unwrap();

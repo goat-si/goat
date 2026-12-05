@@ -349,3 +349,18 @@ async fn unmerged_path_check_fails_closed_on_cut_off_output() {
         "a cut-off list must fail the check, got {capped:?}"
     );
 }
+
+/// Review R2 P2: a cut-off `rev-parse --symbolic-full-name` answer cannot prove the ref is not
+/// an open operation, so the check fails instead of reading as "no operation".
+#[tokio::test]
+async fn operation_ref_check_fails_closed_on_cut_off_output() {
+    let (_dir, work) = init_repo(&[]);
+    let git = Git::default();
+    git_ok(&work, &["update-ref", "REVERT_HEAD", "HEAD"]);
+    let capped =
+        super::partial_commit::is_operation_ref_capped(&git, &work, "REVERT_HEAD", Some(4)).await;
+    assert!(
+        capped.is_err(),
+        "a cut-off answer must fail the check, got {capped:?}"
+    );
+}

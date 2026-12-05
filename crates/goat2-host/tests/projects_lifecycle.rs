@@ -636,6 +636,7 @@ fn setup_script_host_with_engine(
                     request_hash: None,
                     engine: example_engine(cwd),
                     follow_up_mode: FollowUpMode::Steer,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();
@@ -1357,6 +1358,7 @@ async fn force_delete_does_not_deadlock_with_concurrent_project_update_on_runnin
                 request_hash: None,
                 engine: example_engine(&repo),
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             },
         )
         .unwrap();

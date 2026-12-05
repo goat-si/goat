@@ -10,6 +10,8 @@ pub mod card_forward;
 pub(crate) mod child_preparation;
 pub(crate) mod command_lock;
 pub(crate) use goat2_host_ports::core::command_receipts;
+#[cfg(test)]
+mod bot_work_kind_tests;
 pub mod commands;
 #[cfg(test)]
 mod context_screen_tests;
@@ -731,6 +733,9 @@ pub struct Inner {
     /// writer of `<data dir>/worktree-snapshots.json`.
     pub worktree_snapshots: crate::worktree::snapshot::SnapshotStore,
     pub store: Arc<dyn ThreadStore>,
+    /// The approval gates' per-thread view of the log (gate_log.rs): a gated call reads only the
+    /// lines written since the previous one.
+    pub gate_logs: crate::gate_log::GateLogs,
     /// Title generations at once (thread_actions/title.rs): one, apart from the run start slots
     /// so a slow title never holds up a thread's start.
     pub title_jobs: Arc<tokio::sync::Semaphore>,
@@ -881,7 +886,7 @@ pub struct Inner {
     /// With the order each link was set in (a refreshed link counts as new).
     signin_links: Mutex<SigninLinks>,
     /// Provider instances, probes and the `providers` list (docs/part2/provider-wire.md).
-    pub providers: crate::providers::Providers,
+    pub providers: Arc<crate::providers::Providers>,
     /// Projects in `<dataDir>/projects.json` (lane P5-P), or why the file could not be opened (it is
     /// then never written; the `projects` feed answers with the reason).
     pub projects: Result<Arc<crate::projects::Projects>, String>,
@@ -889,7 +894,7 @@ pub struct Inner {
     /// Project lifecycle scripts (`runOnSettle` dedupe + `runAsCheck` observed check ledger, lane P5-P).
     pub project_scripts: Arc<crate::projects::ProjectScripts>,
     /// <dataDir>/settings.json (subscribe_settings / update_settings).
-    pub settings: crate::settings::SettingsStore,
+    pub settings: Arc<crate::settings::SettingsStore>,
     /// Live host-wide computer-use emergency stop control state broadcast to UI connections.
     pub computer_use_state: tokio::sync::watch::Sender<goat2_contracts::ComputerUseControlState>,
     /// <dataDir>/settings/{client,keybindings}.json (appearance theme, machine color, keybindings).
@@ -1127,7 +1132,7 @@ impl Host {
         stall: StallRecorder,
     ) -> StoreResult<Self> {
         let (cards_tx, _) = broadcast::channel(CARDS_TX_CAPACITY);
-        let providers = crate::providers::Providers::open(&opts.data_dir, factories);
+        let providers = Arc::new(crate::providers::Providers::open(&opts.data_dir, factories));
         let projects = crate::projects::Projects::open(
             crate::projects::ProjectsOptions::for_data_dir(&opts.data_dir),
         )
@@ -1143,7 +1148,7 @@ impl Host {
             opts.clone_git_bin.clone(),
         );
         let project_scripts = Arc::new(crate::projects::ProjectScripts::open(&opts.data_dir));
-        let settings = crate::settings::SettingsStore::open(&opts.data_dir);
+        let settings = Arc::new(crate::settings::SettingsStore::open(&opts.data_dir));
         let appearance = Arc::new(crate::appearance::AppearanceStore::open(&opts.data_dir));
         let initial_settings = settings.get();
         let _ = std::fs::create_dir_all(&opts.data_dir);
@@ -1246,10 +1251,14 @@ impl Host {
                 .map(|hold| Box::new(hold) as Box<dyn std::any::Any + Send>)
                 .map_err(str::to_owned)
         }));
-        let forge = crate::forge::host::ForgeHost::open(
+        let forge = crate::forge::host::ForgeHost::open_with_text_generator(
             opts.data_dir.clone(),
             opts.forge.clone(),
             Some(secret_reader.clone()),
+            Some(Arc::new(crate::git_text::EngineGitTextGenerator::new(
+                providers.clone(),
+                settings.clone(),
+            ))),
         );
         let usage_ledger_config = opts.usage_ledger_config.clone().unwrap_or_else(|| {
             let home = opts
@@ -1406,6 +1415,7 @@ impl Host {
                 machine: OnceLock::new(),
                 opts,
                 store,
+                gate_logs: Default::default(),
                 stall,
                 mcp_url: OnceLock::new(),
                 cards_tx,
@@ -4745,21 +4755,40 @@ impl Host {
     }
 
     /// Person-only import from the local GOAT 2 (Dev) data directory.
-    pub fn import_from_dev(
+    ///
+    /// P0-01.8 (v1 #3973): the import can turn memory off on a live host, so it runs under the
+    /// memory send fence like the settings change: it waits (bounded) for provider writes that
+    /// carry memory to finish and holds new ones until the imported settings are applied; when
+    /// such a write does not finish in time the import is refused and nothing is imported.
+    pub async fn import_from_dev(
         &self,
     ) -> Result<goat2_contracts::DevImportReport, crate::dev_import::DevImportError> {
-        let _guard = self
-            .inner
-            .dev_import_lock
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let result = crate::dev_import::run_import(
-            self,
-            &self.inner.opts.data_dir,
-            self.inner.opts.dev_data_dir.as_deref(),
-        );
-        self.notify_host_status();
-        result
+        let Some(memory_fence) = self.inner.memory.send_fence_pause().await else {
+            return Err(crate::dev_import::DevImportError::Internal(
+                "Nothing was imported: a provider write that carries memory is still in progress. Try again."
+                    .into(),
+            ));
+        };
+        let host = self.clone();
+        // The fence moves into the blocking task: a cancelled caller cannot release it while the
+        // import still runs (a running blocking task is not cancelled with its awaiting future).
+        tokio::task::spawn_blocking(move || {
+            let _memory_fence = memory_fence;
+            let _guard = host
+                .inner
+                .dev_import_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let result = crate::dev_import::run_import(
+                &host,
+                &host.inner.opts.data_dir,
+                host.inner.opts.dev_data_dir.as_deref(),
+            );
+            host.notify_host_status();
+            result
+        })
+        .await
+        .map_err(|e| crate::dev_import::DevImportError::Internal(format!("dev import join: {e}")))?
     }
 
     /// Person-only dismissal of the one-time first-run offer to import from GOAT 2 (Dev).
@@ -4935,9 +4964,15 @@ impl Host {
 /// Read resident set size (bytes) summed by process group id in one O(1) `/bin/ps` invocation.
 #[cfg(unix)]
 fn read_os_group_rss_snapshot() -> Option<HashMap<u32, u64>> {
-    let output = std::process::Command::new("/bin/ps")
-        .args(["-A", "-o", "pgid=,rss="])
-        .output()
+    let mut ps = std::process::Command::new("/bin/ps");
+    ps.args(["-A", "-o", "pgid=,rss="])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    // std output()'s stdio, spawned under the host's spawn lock (goat2_engine_api::spawn_guard);
+    // the wait runs outside it.
+    let output = goat2_engine_api::spawn_guard::spawn_locked(|| ps.spawn())
+        .and_then(std::process::Child::wait_with_output)
         .ok()?;
     if !output.status.success() {
         return None;
@@ -5285,6 +5320,7 @@ mod shutdown_tests {
             request_hash: None,
             engine: card.engine,
             follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+            bot_work_kind: None,
         };
         let source = ThreadId::new("cleanup-source");
         store.create(&source, created.clone()).unwrap();
@@ -5559,6 +5595,7 @@ mod shutdown_tests {
                     request_hash: None,
                     engine: card.engine,
                     follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();
@@ -5993,6 +6030,7 @@ mod tool_output_seal_tests {
                 request_hash: None,
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             }
         };
         let wt_workspace: goat2_contracts::ThreadWorkspace =
@@ -6292,6 +6330,7 @@ mod tool_output_seal_tests {
                     request_hash: None,
                     engine: card.engine,
                     follow_up_mode: FollowUpMode::Steer,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();
@@ -6496,6 +6535,7 @@ mod tool_output_seal_tests {
                 request_hash: None,
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             }
         };
         let t1 = ThreadId::new("thr-restore-1");
