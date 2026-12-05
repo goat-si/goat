@@ -451,7 +451,7 @@ enum Queued {
 /// a request never written then is never written, and a written screen tab request is followed
 /// by one ScreenTabCancel so the desktop starts none of its remaining steps (GOAT 1 #1303).
 struct PendingGuard<'a> {
-    state: &'a Arc<Mutex<State>>,
+    relay: &'a TabRelay,
     seq: u64,
     id: String,
 }
@@ -459,7 +459,7 @@ struct PendingGuard<'a> {
 impl PendingGuard<'_> {
     /// Takes the request off the attachment; whether it had been written.
     fn take(&self) -> Option<bool> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.relay.state.lock().unwrap();
         let current = state.current.as_mut().filter(|a| a.seq == self.seq)?;
         current.pending.remove(&self.id).map(|p| p.written)
     }
@@ -469,7 +469,7 @@ impl Drop for PendingGuard<'_> {
     /// Only a waiter that goes away unsettled finds its request still pending here: an answer,
     /// the deadline ([Self::take]), the write gate and a replacement all remove it first.
     fn drop(&mut self) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.relay.state.lock().unwrap();
         let Some(current) = state.current.as_mut().filter(|a| a.seq == self.seq) else {
             return;
         };
@@ -483,13 +483,16 @@ impl Drop for PendingGuard<'_> {
             return;
         };
         let gate = WriteGate {
-            state: Arc::downgrade(self.state),
+            state: Arc::downgrade(&self.relay.state),
             seq: self.seq,
             id: None,
         };
-        // A cancel that cannot be queued is moot: that connection is ending, and its requests
-        // end with it.
-        let _ = (current.sink)(HostFrame::ScreenTabCancel { id }, gate);
+        if !(current.sink)(HostFrame::ScreenTabCancel { id }, gate) {
+            drop(state.current.take());
+            self.relay.unknown_owners(&mut state);
+            drop(state);
+            self.relay.changed();
+        }
     }
 }
 
@@ -666,7 +669,7 @@ impl TabRelay {
         controller: Option<&ScreenTabController>,
     ) {
         let key = tab_key(&tab_ref);
-        if !state.owners.contains_key(&key) && state.owners.len() >= TABS_KEPT {
+        if !closed && !state.owners.contains_key(&key) && state.owners.len() >= TABS_KEPT {
             // Once a live record can no longer be retained, the host cannot attest to the
             // complete set. Fence all records for this host lifetime rather than guess.
             state.owners_poisoned = true;
@@ -707,8 +710,13 @@ impl TabRelay {
             closed,
             controller,
         };
-        state.owners.insert(key, record.clone());
-        let _ = self.owners_tx.send(record);
+        if closed {
+            let _ = self.owners_tx.send(record);
+            state.owners.remove(&key);
+        } else {
+            state.owners.insert(key, record.clone());
+            let _ = self.owners_tx.send(record);
+        }
     }
 
     fn unknown_owners(&self, state: &mut State) {
@@ -854,14 +862,24 @@ impl TabRelay {
         };
         if let (Some(id), Some(seq)) = (sent.open_id(), seq) {
             let mut state = self.state.lock().unwrap();
+            let mut failed = false;
             if let Some(current) = state.current.as_mut().filter(|a| a.seq == seq) {
                 current.open_guides.push_back(id.to_owned());
                 // Past the bound the oldest is closed, never just forgotten.
                 while current.open_guides.len() > GUIDES_KEPT {
                     if let Some(oldest) = current.open_guides.pop_front() {
-                        self.queue_close(current, &oldest);
+                        if !self.queue_close(current, &oldest) {
+                            failed = true;
+                            break;
+                        }
                     }
                 }
+            }
+            if failed {
+                drop(state.current.take());
+                self.unknown_owners(&mut state);
+                drop(state);
+                self.changed();
             }
         }
         sent
@@ -879,22 +897,25 @@ impl TabRelay {
             return;
         };
         current.open_guides.remove(at);
-        self.queue_close(current, id);
+        if !self.queue_close(current, id) {
+            drop(state.current.take());
+            self.unknown_owners(&mut state);
+            drop(state);
+            self.changed();
+        }
     }
 
     /// Queues one ClosePermissionGuide for the attachment (called under the state lock).
-    fn queue_close(&self, current: &Attachment, id: &str) {
+    fn queue_close(&self, current: &Attachment, id: &str) -> bool {
         let Some(id) = ScreenRelayRequestId::new(id.to_owned()) else {
-            return;
+            return true;
         };
         let gate = WriteGate {
             state: Arc::downgrade(&self.state),
             seq: current.seq,
             id: None,
         };
-        // A close that cannot be queued is moot: that connection is ending, and the desktop
-        // closes its guides with it.
-        let _ = (current.sink)(HostFrame::ClosePermissionGuide { id }, gate);
+        (current.sink)(HostFrame::ClosePermissionGuide { id }, gate)
     }
 
     /// Queue one request frame for the attached desktop and wait for its answer until
@@ -958,12 +979,13 @@ impl TabRelay {
                 current.pending.remove(&key);
                 // Settled under the lock, like a replacement.
                 drop(state.current.take());
+                self.unknown_owners(&mut state);
                 drop(state);
                 self.changed();
                 return Ok(Queued::Unavailable);
             }
             let guard = PendingGuard {
-                state: &self.state,
+                relay: self,
                 seq: current.seq,
                 id: key,
             };
@@ -1018,6 +1040,11 @@ impl TabRelay {
             return false;
         }
         if matches!(kind, ScreenTabEventKind::State) {
+            // Closed generations and stale events must not resurrect an owner after its
+            // closing record was removed from the live owner table.
+            if state.refusal(tab_ref).is_some() {
+                return true;
+            }
             state.learn(tab_ref, matches!(reset, Some(ScreenTabReset::Closed)));
             let closed = matches!(reset, Some(ScreenTabReset::Closed));
             let owner = match controller {
@@ -1390,31 +1417,70 @@ mod tests {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let count = sent.clone();
-        let seq = relay.attach(ScreenRelayEpoch::new(EPOCH).unwrap(), Arc::new(move |frame, gate| {
-            if count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 { tx.send((frame, gate)).is_ok() } else { false }
-        }));
+        let seq = relay.attach(
+            ScreenRelayEpoch::new(EPOCH).unwrap(),
+            Arc::new(move |frame, gate| {
+                if count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    tx.send((frame, gate)).is_ok()
+                } else {
+                    false
+                }
+            }),
+        );
         let key = ScreenRelayThreadKey::new("env:t").unwrap();
         let tab_ref = tab("env:t", "tab", 1);
-        assert!(report_owner_for_test(&relay, seq, &key, &tab_ref, ScreenTabController::Agent));
-        let task = { let relay = relay.clone(); tokio::spawn(async move { relay.send(&ThreadId::new("t"), open(), soon()).await }) };
+        assert!(report_owner_for_test(
+            &relay,
+            seq,
+            &key,
+            &tab_ref,
+            ScreenTabController::Agent
+        ));
+        let task = {
+            let relay = relay.clone();
+            tokio::spawn(async move { relay.send(&ThreadId::new("t"), open(), soon()).await })
+        };
         let (mut frame, gate) = rx.recv().await.unwrap();
         assert!(gate.admit(&mut frame).is_some());
         task.abort();
         let _ = task.await;
-        assert_eq!(relay.watch_owners(&ThreadId::new("t")).0[0].owner, BrowserTabOwner::Indeterminate);
+        assert_eq!(
+            relay.watch_owners(&ThreadId::new("t")).0[0].owner,
+            BrowserTabOwner::Indeterminate
+        );
     }
 
     #[test]
     fn failed_guide_close_sink_fences_owners() {
         let relay = relay();
-        let seq = relay.attach(ScreenRelayEpoch::new(EPOCH).unwrap(), Arc::new(|_, _| false));
+        let seq = relay.attach(
+            ScreenRelayEpoch::new(EPOCH).unwrap(),
+            Arc::new(|_, _| false),
+        );
         let key = ScreenRelayThreadKey::new("env:t").unwrap();
         let tab_ref = tab("env:t", "tab", 1);
-        assert!(report_owner_for_test(&relay, seq, &key, &tab_ref, ScreenTabController::Agent));
+        assert!(report_owner_for_test(
+            &relay,
+            seq,
+            &key,
+            &tab_ref,
+            ScreenTabController::Agent
+        ));
         let guide_id = format!("{EPOCH}.host0123456789abcdef-1:1");
-        relay.state.lock().unwrap().current.as_mut().unwrap().open_guides.push_back(guide_id.clone());
+        relay
+            .state
+            .lock()
+            .unwrap()
+            .current
+            .as_mut()
+            .unwrap()
+            .open_guides
+            .push_back(guide_id.clone());
         relay.close_permission_guide(&guide_id);
-        assert_eq!(relay.watch_owners(&ThreadId::new("t")).0[0].owner, BrowserTabOwner::Indeterminate);
+        assert_eq!(
+            relay.watch_owners(&ThreadId::new("t")).0[0].owner,
+            BrowserTabOwner::Indeterminate
+        );
     }
 
     #[test]
@@ -1424,14 +1490,80 @@ mod tests {
         let key = ScreenRelayThreadKey::new("env:t").unwrap();
         for index in 0..=TABS_KEPT {
             let tab_ref = tab("env:t", &format!("tab-{index}"), 1);
-            assert!(report_owner_for_test(&relay, seq, &key, &tab_ref, ScreenTabController::Agent));
-            assert!(relay.event_with_controller(seq, &key, &tab_ref, &ScreenTabEventKind::State, Some(&ScreenTabReset::Closed), Some(&ScreenTabController::Agent)));
+            assert!(report_owner_for_test(
+                &relay,
+                seq,
+                &key,
+                &tab_ref,
+                ScreenTabController::Agent
+            ));
+            assert!(relay.event_with_controller(
+                seq,
+                &key,
+                &tab_ref,
+                &ScreenTabEventKind::State,
+                Some(&ScreenTabReset::Closed),
+                Some(&ScreenTabController::Agent)
+            ));
         }
         let new_tab = tab("env:t", "new-tab", 1);
-        assert!(report_owner_for_test(&relay, seq, &key, &new_tab, ScreenTabController::Agent));
+        assert!(report_owner_for_test(
+            &relay,
+            seq,
+            &key,
+            &new_tab,
+            ScreenTabController::Agent
+        ));
         let live = relay.watch_owners(&ThreadId::new("t")).0;
         assert_eq!(live.len(), 1);
         assert_eq!(live[0].owner, BrowserTabOwner::Agent);
+    }
+
+    #[test]
+    fn closed_generation_cannot_be_resurrected_and_live_overflow_fences() {
+        let relay = relay();
+        let (seq, _) = holding(&relay);
+        let key = ScreenRelayThreadKey::new("env:t").unwrap();
+        let closed = tab("env:t", "closed", 1);
+        assert!(report_owner_for_test(
+            &relay,
+            seq,
+            &key,
+            &closed,
+            ScreenTabController::Agent
+        ));
+        assert!(relay.event_with_controller(
+            seq,
+            &key,
+            &closed,
+            &ScreenTabEventKind::State,
+            Some(&ScreenTabReset::Closed),
+            Some(&ScreenTabController::Agent)
+        ));
+        assert!(report_owner_for_test(
+            &relay,
+            seq,
+            &key,
+            &closed,
+            ScreenTabController::Agent
+        ));
+        assert!(relay.watch_owners(&ThreadId::new("t")).0.is_empty());
+        for index in 0..=TABS_KEPT {
+            let tab_ref = tab("env:t", &format!("live-{index}"), 1);
+            assert!(report_owner_for_test(
+                &relay,
+                seq,
+                &key,
+                &tab_ref,
+                ScreenTabController::Agent
+            ));
+        }
+        let live = relay.watch_owners(&ThreadId::new("t")).0;
+        assert!(!live.is_empty());
+        assert!(
+            live.iter()
+                .all(|entry| entry.owner == BrowserTabOwner::Indeterminate)
+        );
     }
 
     fn soon() -> Instant {
