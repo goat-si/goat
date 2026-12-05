@@ -4,12 +4,13 @@
 // coding-thread crons never show here. Loading, offline, unsupported and error each say so (UX-STATE-01); New routine
 // opens the Routines page with a new routine for this bot.
 import { useEffect, useId, useRef, useState } from "react";
+import { useRoutineMissedSupported } from "../host/routineMissedCapability.ts";
 import { useHostSelector, useOptionalHostClient, useOptionalHostNow } from "../host/HostProvider.tsx";
-import { useWebLocale } from "../i18n/index.ts";
+import { t, useWebLocale } from "../i18n/index.ts";
 import { shortTime } from "../lib/format.ts";
 import * as P from "../paper/parts.tsx";
 import { createHostRoutinesStore } from "../settings/routines/hostAdapter.ts";
-import { formatRoutineSchedule, type RoutineEntry, type RoutineLastRunStatus, type RoutinesStorePort } from "../settings/routines/types.ts";
+import { routineDetails, missedRoutineText, formatRoutineTimestamp, formatRoutineSchedule, type RoutineEntry, type RoutineLastRunStatus, type RoutinesStorePort } from "../settings/routines/types.ts";
 import { ClockChromeIcon, PlusChromeIcon } from "./BotChromeChips.tsx";
 import { fillCopy, useBotHomeCopy, type BotHomeCopy } from "./copy.ts";
 import { overviewConnection, type OverviewConnection } from "./taskListState.ts";
@@ -152,6 +153,7 @@ function ScheduleSwitch({ on, busy, disabled, label, onToggle }: { readonly on: 
 }
 
 export interface BotOverviewRoutinesProps {
+  readonly showMissed?: boolean;
   readonly store: RoutinesStorePort;
   /** The bot's own chat (its sessionThreadId): only routines bound to it show. Null while the bot has no chat. */
   readonly botThreadId: string | null;
@@ -168,7 +170,7 @@ export function botOwnedRoutines(routines: readonly RoutineEntry[], botThreadId:
   return botThreadId === null ? [] : routines.filter((routine) => routine.boundThreadId === botThreadId);
 }
 
-export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpenRoutines, onRoutineCount }: BotOverviewRoutinesProps) {
+export function BotOverviewRoutines({ showMissed, store, botThreadId, connection, now, onOpenRoutines, onRoutineCount }: BotOverviewRoutinesProps) {
   const copy = useBotHomeCopy();
   const locale = useWebLocale();
   const titleId = useId();
@@ -292,7 +294,7 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
             {visible.map((routine) => {
               const error = toggleErrors.get(routine.id) ?? null;
               // Run result first, then the schedule cadence chip so both stay scannable in the 320 px panel.
-              const runLine = [routine.enabled ? null : copy.routinePaused, runText(routine, nowDate, copy)].filter((part): part is string => Boolean(part)).join(" · ");
+              const runLine = [routine.enabled ? null : copy.routinePaused, showMissed && routine.missedAt && routine.lastRunStatus === "never" ? null : runText(routine, nowDate, copy)].filter((part): part is string => Boolean(part)).join(" · ");
               const cadence = formatRoutineSchedule(routine.schedule, locale);
               return (
                 <li key={routine.id} data-routine-row={routine.id} style={{ display: "flex", flexDirection: "column", padding: "5px 8px" }}>
@@ -304,6 +306,9 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
                       >
                         {routine.title}
                       </span>
+                      {routineDetails(routine, locale).map((detail) => <span key={detail} style={noteStyle}>{detail}</span>)}
+                      <span style={noteStyle}>{t("settings.routines.nextRunLabel", undefined, locale)}: {formatRoutineTimestamp(routine.nextRunAt, locale)}</span>
+                      {showMissed && routine.missedAt ? <span data-routine-missed="" style={noteStyle}>{missedRoutineText(routine.missedAt, locale)}</span> : null}
                       <span
                         data-routine-status=""
                         style={{
@@ -406,6 +411,7 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
 export function HostBotOverviewRoutines({ botThreadId, onOpenRoutines, onRoutineCount }: { readonly botThreadId: string | null; readonly onOpenRoutines: () => void; readonly onRoutineCount?: ((count: number) => void) | undefined }) {
   const client = useOptionalHostClient();
   const now = useOptionalHostNow();
+  const missedSupported = useRoutineMissedSupported(client);
   const [bound, setBound] = useState(() => ({ client, store: createHostRoutinesStore(client), generation: 0 }));
   if (bound.client !== client) setBound({ client, store: createHostRoutinesStore(client), generation: bound.generation + 1 });
   const connection = useHostSelector(
@@ -413,5 +419,5 @@ export function HostBotOverviewRoutines({ botThreadId, onOpenRoutines, onRoutine
     Object.is,
   );
   // Keyed by client: another client remounts the card, so no row, switch or late answer of the old one survives.
-  return <BotOverviewRoutines key={bound.generation} store={bound.store} botThreadId={botThreadId} connection={connection} now={now} onOpenRoutines={onOpenRoutines} onRoutineCount={onRoutineCount} />;
+  return <BotOverviewRoutines showMissed={missedSupported === true} key={bound.generation} store={bound.store} botThreadId={botThreadId} connection={connection} now={now} onOpenRoutines={onOpenRoutines} onRoutineCount={onRoutineCount} />;
 }

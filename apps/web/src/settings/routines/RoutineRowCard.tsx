@@ -14,6 +14,7 @@ import {
 } from "../projects/styles.tsx";
 import type { RoutinesCopy } from "./copy.ts";
 import {
+  routineDetails, missedRoutineText,
   formatRoutineSchedule,
   formatRoutineTimestamp,
   routineBotChoices,
@@ -58,6 +59,7 @@ export function lastRunTone(status: RoutineLastRunStatus): PillTone {
 
 export interface RoutineRowCardProps {
   readonly routine: RoutineEntry;
+  readonly showMissed?: boolean;
   readonly locale: WebLocale;
   readonly copy: RoutinesCopy;
   readonly onToggleEnabled: (
@@ -75,6 +77,7 @@ export interface RoutineRowCardProps {
 
 export function RoutineRowCard({
   routine,
+  showMissed,
   locale,
   copy,
   onToggleEnabled,
@@ -220,6 +223,8 @@ export function RoutineRowCard({
             {routine.projectTitle ? <StatusPill label={routine.projectTitle} tone="muted" /> : null}
           </div>
 
+          {routineDetails(routine, locale).map((detail) => <span key={detail} style={text(12, MUTED)}>{detail}</span>)}
+          {showMissed && routine.missedAt ? <span data-routine-missed="" style={text(12, MUTED)}>{missedRoutineText(routine.missedAt, locale)}</span> : null}
           <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>{routine.prompt}</p>
 
           {routine.createdBy === "agent" ? (
@@ -302,11 +307,11 @@ export function RoutineRowCard({
         <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
           <span style={text(11, FAINT, 500)}>{copy.lastRunLabel}</span>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <StatusPill
+            {!(showMissed && routine.missedAt && routine.lastRunStatus === "never") ? <StatusPill
               label={copy.lastRunStatuses[routine.lastRunStatus]}
               tone={lastRunTone(routine.lastRunStatus)}
               dot
-            />
+            /> : null}
             {routine.lastRunAt ? (
               <span style={{ ...TABULAR_VALUE, color: MUTED }}>
                 {formatRoutineTimestamp(routine.lastRunAt, locale)}

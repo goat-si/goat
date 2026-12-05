@@ -59,11 +59,12 @@ export type HostCapabilityField =
   | "storageMeasure"
   | "botModelPolicy"
   | "botTools"
+  | "routineMissed"
   | "hostStatus";
 
 type HostCapabilityFrame = Pick<
   Extract<HostFrame, { type: "host_status" }>,
-  Exclude<HostCapabilityField, "hostStatus" | "botModelPolicy">
+  Exclude<HostCapabilityField, "hostStatus" | "botModelPolicy" | "routineMissed">
 >;
 
 const EMPTY_CAPABILITIES: Record<HostCapabilityField, boolean | null> = {
@@ -82,6 +83,7 @@ const EMPTY_CAPABILITIES: Record<HostCapabilityField, boolean | null> = {
   storageMeasure: null,
   botModelPolicy: null,
   botTools: null,
+  routineMissed: null,
   hostStatus: null,
 };
 
@@ -192,6 +194,7 @@ export class HostCapabilityFeed {
       botModelPolicy: value === null ? null : hostStatusBotModelPolicy(value),
       // goat2_p7_host_events S1: BotProfile.tools and update_bot.tools (GOAT2_BOT_TOOLS on the host).
       botTools: value === null ? null : value.botTools === true,
+      routineMissed: value === null ? null : "routineMissed" in value && value.routineMissed === true,
       hostStatus: value === null ? null : true,
     };
     for (const [cb, field] of this.watchers) cb(this.enabled[field]);

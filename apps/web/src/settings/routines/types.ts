@@ -35,6 +35,9 @@ export type RoutineCreatorKind = "user" | "agent";
 export type RoutineStatusFilter = "all" | "active" | "paused" | "failed";
 
 export interface RoutineEntry {
+  readonly routineMode?: string | null;
+  readonly activeHours?: { readonly start: string; readonly end: string; readonly timezone?: string };
+  readonly missedAt?: string | null;
   readonly id: string;
   readonly title: string;
   readonly prompt: string;
@@ -266,4 +269,16 @@ export function filterRoutines(
       .toLowerCase();
     return haystack.includes(normalized);
   });
+}
+
+export function routineDetails(routine: RoutineEntry, locale: WebLocale): string[] {
+  const mode = routine.routineMode === "check_in" ? t("settings.routines.modeCheckIn", undefined, locale) : routine.routineMode === "work" ? t("settings.routines.modeWork", undefined, locale) : null;
+  const hours = routine.activeHours;
+  return [mode, hours ? t("settings.routines.activeHours", { hours: `${hours.start}–${hours.end}${hours.timezone ? ` (${hours.timezone})` : ""}` }, locale) : null].filter((v): v is string => v !== null);
+}
+
+export function missedRoutineText(iso: string, locale: WebLocale): string {
+  const date = new Date(iso);
+  const time = Number.isNaN(date.getTime()) ? iso : new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(date);
+  return t("settings.routines.missedRun", { time }, locale);
 }

@@ -80,6 +80,20 @@ function switches(host: HTMLElement) {
 }
 
 describe("BotOverviewRoutines", () => {
+  it("shows mode, active hours and a missed run in the bot card", async () => {
+    setWebLocaleForTest("en");
+    const item = routine("missed", { schedule: { type: "fixed_time", timeOfDay: "09:00" }, routineMode: "work", activeHours: { start: "09:00", end: "17:00", timezone: "UTC" }, missedAt: "2026-12-01T09:00:00Z" } as never);
+    const store = fakeStore(() => Promise.resolve({ ok: true, routines: [item] }));
+    const { host, rerender } = render({ store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn(), showMissed: true });
+    await flush();
+    expect(host.textContent).toContain("Work routine");
+    expect(host.textContent).toContain("09:00–17:00");
+    expect(host.textContent).toContain(`Missed ${new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit" }).format(new Date("2026-12-01T09:00:00Z"))} run`);
+    expect((host.querySelector("[data-routine-missed]") as HTMLElement)?.style.color).not.toContain("danger");
+    expect(host.textContent).not.toContain("Failed");
+    rerender({ store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn() });
+    expect(host.querySelector("[data-routine-missed]")).toBeNull();
+  });
   it("lists five routines with a schedule switch and last-run text, and Show more reveals the rest", async () => {
     setWebLocaleForTest("en");
     const routines = [

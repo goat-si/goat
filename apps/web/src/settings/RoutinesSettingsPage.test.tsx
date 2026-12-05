@@ -168,6 +168,7 @@ function makeMemoryStore(
 }
 
 async function renderRoutinesPage(options?: {
+  readonly showMissed?: boolean;
   readonly store?: RoutinesStorePort;
   readonly onOpenThread?: (threadId: string) => void;
   readonly bots?: readonly RoutineBotOption[];
@@ -180,6 +181,7 @@ async function renderRoutinesPage(options?: {
   await act(async () => {
     root.render(
       <RoutinesSettingsMain
+        showMissed={options?.showMissed ?? false}
         {...(options?.store ? { store: options.store } : {})}
         {...(options?.onOpenThread ? { onOpenThread: options.onOpenThread } : {})}
         {...(options?.bots ? { bots: options.bots } : {})}
@@ -202,6 +204,29 @@ function findButton(container: HTMLElement, label: string): HTMLButtonElement | 
 }
 
 describe("RoutinesSettingsPage", () => {
+  it("maps missed host records without treating them as failed", async () => {
+    const task = { scheduledTaskId: "one", title: "Morning", prompt: "Check", enabled: true, schedule: { type: "fixed_time", timeOfDay: "09:00" }, routineMode: "check_in", activeHours: { start: "09:00", end: "17:00", timezone: "UTC" }, lastRunStatus: "failed", lastRun: { status: "missed", requestedAt: "2026-12-01T09:00:00Z" } };
+    const client = { getSnapshot: () => ({ connection: "open" }), command: async () => ({ ok: true, value: { scheduledTasks: [task] } }) };
+    const result = await createHostRoutinesStore(client as never).listRoutines();
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.routines[0]).toMatchObject({ routineMode: "check_in", activeHours: task.activeHours, missedAt: task.lastRun.requestedAt, lastRunStatus: "never" });
+  });
+  it("shows routine mode, active hours and a neutral missed firing", async () => {
+    setWebLocaleForTest("en");
+    const item = makeRoutine({ id: "missed", title: "Morning", schedule: { type: "fixed_time", timeOfDay: "09:00" }, routineMode: "check_in", activeHours: { start: "09:00", end: "17:00", timezone: "UTC" }, missedAt: "2026-12-01T09:00:00Z" } as never);
+    const { store } = makeMemoryStore([item]);
+    const { container } = await renderRoutinesPage({ store, showMissed: true });
+    await flush();
+    const row = container.querySelector('[data-routine-row="missed"]');
+    expect(row?.textContent).toContain("Check-in");
+    expect(row?.textContent).toContain("09:00–17:00");
+    expect(row?.textContent).toContain(`Missed ${new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit" }).format(new Date("2026-12-01T09:00:00Z"))} run`);
+    expect((row?.querySelector("[data-routine-missed]") as HTMLElement)?.style.color).not.toContain("danger");
+    const hidden = await renderRoutinesPage({ store });
+    await flush();
+    expect(hidden.container.querySelector("[data-routine-missed]")).toBeNull();
+    expect(row?.textContent).not.toContain("Failed");
+  });
   const BOTS: readonly RoutineBotOption[] = [
     { botId: "main", name: "GOAT", threadId: "t-main" },
     { botId: "reviewer", name: "Reviewer", threadId: "t-reviewer" },

@@ -1,4 +1,5 @@
 import { useEffect, useId, useState, type CSSProperties } from "react";
+import { useRoutineMissedSupported } from "../host/routineMissedCapability.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebLocale } from "../i18n/index.ts";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
@@ -111,6 +112,7 @@ type LoadState =
   | { readonly kind: "error"; readonly message?: string };
 
 export interface RoutinesSettingsMainProps {
+  readonly showMissed?: boolean;
   readonly store?: RoutinesStorePort;
   readonly onOpenThread?: (threadId: string) => void;
   /** Bots a routine can belong to (Main Bot and active members); each row says which one owns it. */
@@ -167,10 +169,11 @@ function RoutinesLoadingSkeleton({ label }: { readonly label: string }) {
   );
 }
 
-export function RoutinesSettingsMain({ store, onOpenThread, bots = [], draftBotThreadId = null, onDraftDone }: RoutinesSettingsMainProps = {}) {
+export function RoutinesSettingsMain({ showMissed, store, onOpenThread, bots = [], draftBotThreadId = null, onDraftDone }: RoutinesSettingsMainProps = {}) {
   const locale = useWebLocale();
   const copy = getRoutinesCopy(locale);
   const hostClient = useOptionalHostClient();
+  const missedSupported = useRoutineMissedSupported(hostClient);
   const searchId = useId();
 
   const [loadState, setLoadState] = useState<LoadState>({ kind: "loading" });
@@ -604,6 +607,7 @@ export function RoutinesSettingsMain({ store, onOpenThread, bots = [], draftBotT
                   <RoutineRowCard
                     key={routine.id}
                     routine={routine}
+                    showMissed={showMissed ?? missedSupported === true}
                     locale={locale}
                     copy={copy}
                     onToggleEnabled={handleToggleEnabled}

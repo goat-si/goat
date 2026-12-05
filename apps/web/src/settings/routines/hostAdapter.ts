@@ -149,7 +149,16 @@ function parseRoutineEntry(raw: unknown): RoutineEntry | null {
   const createdByThreadTitle =
     asString(raw.createdByThreadTitle) ?? asString(createdByActor?.threadTitle);
 
+  const hours = isRecord(raw.activeHours) ? raw.activeHours : null;
+  const start = asString(hours?.start);
+  const end = asString(hours?.end);
+  const timezone = asString(hours?.timezone);
+  const lastIsMissed = lastRunRecord?.status === "missed" || lastRunRecord?.dispatchStatus === "missed";
+  const missed = [lastRunRecord, ...(Array.isArray(raw.recentRuns) ? raw.recentRuns : [])].find((run) => isRecord(run) && (run.status === "missed" || run.dispatchStatus === "missed"));
   return {
+    routineMode: asString(raw.routineMode),
+    ...(start && end ? { activeHours: { start, end, ...(timezone ? { timezone } : {}) } } : {}),
+    missedAt: schedule.type === "fixed_time" && isRecord(missed) ? asString(missed.requestedAt) : null,
     id,
     title,
     prompt,
@@ -157,7 +166,7 @@ function parseRoutineEntry(raw: unknown): RoutineEntry | null {
     schedule,
     nextRunAt: asString(raw.nextRunAt),
     lastRunAt,
-    lastRunStatus: parseLastRunStatus(raw.lastRunStatus),
+    lastRunStatus: lastIsMissed ? "never" : parseLastRunStatus(raw.lastRunStatus),
     lastRunError,
     lastRunThreadId,
     ...(typeof raw.runCount === "number" ? { runCount: raw.runCount } : {}),
