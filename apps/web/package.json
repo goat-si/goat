@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "VITE_GOAT2_MODE=prototype vite",
     "build": "vite build",
-    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.v1.json",
+    "typecheck": "tsc -p tsconfig.json && node --max-old-space-size=4096 node_modules/typescript/bin/tsc -p tsconfig.v1.json",
     "test": "vitest run --project unit",
     "test:perf": "vitest run --project perf",
     "test:browser": "vitest run --project browser",
