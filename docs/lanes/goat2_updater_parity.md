@@ -16,6 +16,9 @@ and `.20261205.1` (`git merge-base --is-ancestor`). Bug 1 is not "shipped after 
 - cc-13 (Linux container, PID 1 not systemd, no user bus, host `owner: service` started 02:21Z, idle):
   `~/.goat2/auto-update.json` last round 05:31:26Z `up_to_date`, no failures, nothing pending. Rounds read the feeds
   only hourly after an up-to-date round, so the release at 05:49 was not looked at before 06:31.
+  Left untouched as an experiment: at 06:31:26Z its round staged `.20261205.1`, switched `~/.local/bin/goat2-host`
+  and logged "No service is installed for this data directory"; at 06:44Z `pendingServer` was set and the `.8`
+  process still ran: the same dead end as the five VMs below.
 - cc-09 (same kind of VM): last round `failed` "Codex: still on 0.167.2", `failures {local:codex@0.174.0: 1}`,
   `notBeforeMs` +10 min, no server step: a failed runtime ends the round before the server and backs the whole
   machine off (fleet-update-ops lane, thr_2becc67a).
