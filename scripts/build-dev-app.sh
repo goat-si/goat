@@ -675,6 +675,51 @@ echo "==> $APP_NAME from $BRANCH $COMMIT$DIRTY_MARK"
 # Before any build step: a Developer ID build that cannot sign here stops now, not after the compile.
 signing_preflight "$REPO"
 
+# Nightly and Stable bundle the Ed25519 release public key. Without it the updater refuses every feed entry
+# ("release public key unavailable (fail-closed)", apps/desktop/src/updates/desktopUpdateBackend.ts), so a hand-built
+# Nightly could never take an official update (P1 backlog 2026-12-03). The key is public and committed
+# (apps/desktop/resources/release-public-key.pem, SHA-256 of its DER 34d5c0d985a1c0a0...); GOAT2_RELEASE_PUBLIC_KEY_FILE
+# overrides it, as in the release workflow. Dev builds take it when present and build without it.
+RELEASE_KEY_REQUIRED=0
+[[ "$CHANNEL" == "nightly" || "$CHANNEL" == "stable" ]] && RELEASE_KEY_REQUIRED=1
+if [[ -n "$RELEASE_KEY_FILE" && ! -f "$RELEASE_KEY_FILE" ]]; then
+  # A named override that is missing is a mistake, never a reason to bundle another key.
+  if [[ $RELEASE_KEY_REQUIRED == 1 ]]; then
+    echo "GOAT2_RELEASE_PUBLIC_KEY_FILE names $RELEASE_KEY_FILE, which is not a file: not building $APP_NAME" >&2
+    exit 1
+  fi
+  RELEASE_KEY_FILE=""
+fi
+if [[ -z "$RELEASE_KEY_FILE" && -f apps/desktop/resources/release-public-key.pem ]]; then
+  RELEASE_KEY_FILE="$PWD/apps/desktop/resources/release-public-key.pem"
+fi
+if [[ $RELEASE_KEY_REQUIRED == 1 ]]; then
+  if [[ -z "$RELEASE_KEY_FILE" || ! -s "$RELEASE_KEY_FILE" ]]; then
+    echo "$APP_NAME needs the Ed25519 release public key to take updates, and $COMMIT has no Ed25519 release public key: commit apps/desktop/resources/release-public-key.pem or set GOAT2_RELEASE_PUBLIC_KEY_FILE. Not building." >&2
+    exit 1
+  fi
+  # The rules of the app's loader (decodeEd25519PublicKeysToPem, desktopUpdateBackend.ts): at most 16 KiB, PEM
+  # public key blocks and nothing else, every key Ed25519. Without node on PATH (the build needs it anyway) only
+  # the size and the PEM header are checked here.
+  KEY_BYTES="$(wc -c < "$RELEASE_KEY_FILE" | tr -d ' ')"
+  if (( KEY_BYTES > 16384 )) || ! grep -q -- '-----BEGIN PUBLIC KEY-----' "$RELEASE_KEY_FILE"; then
+    echo "$RELEASE_KEY_FILE is not a PEM public key of at most 16 KiB: not building $APP_NAME" >&2
+    exit 1
+  fi
+  if command -v node >/dev/null 2>&1 && ! node -e '
+    const fs = require("fs"), crypto = require("crypto");
+    const text = fs.readFileSync(process.argv[1], "utf8").trim();
+    const re = /-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/g;
+    const blocks = text.match(re);
+    if (!blocks || text.replace(re, "").trim() !== "") process.exit(1);
+    for (const block of blocks) if (crypto.createPublicKey(block).asymmetricKeyType !== "ed25519") process.exit(1);
+  ' "$RELEASE_KEY_FILE" 2>/dev/null; then
+    echo "$RELEASE_KEY_FILE is not a PEM public key the app accepts (Ed25519 SPKI only): not building $APP_NAME" >&2
+    exit 1
+  fi
+  echo "==> checks: release public key: $RELEASE_KEY_FILE"
+fi
+
 # AGENTS.md section 4 and 7, on the machine that builds: enough free space, and kache 2.4.0+ with its
 # daemon and cache settings (disk-preflight.sh runs dev-machine-check.sh). Refuses before any build.
 if [[ -x scripts/disk-preflight.sh && -x scripts/dev-machine-check.sh ]]; then
@@ -984,8 +1029,9 @@ node apps/desktop/scripts/set-electron-fuses.ts "$APP"
 
 if [[ -n "$RELEASE_KEY_FILE" && -f "$RELEASE_KEY_FILE" ]]; then
   cp "$RELEASE_KEY_FILE" "$RES/release-public-key.pem"
-elif [[ -f "apps/desktop/resources/release-public-key.pem" ]]; then
-  cp "apps/desktop/resources/release-public-key.pem" "$RES/release-public-key.pem"
+elif [[ $RELEASE_KEY_REQUIRED == 1 ]]; then
+  echo "$RELEASE_KEY_FILE disappeared during the build: $APP_NAME would ship without its release public key" >&2
+  exit 1
 fi
 
 echo "==> macOS signing (@electron/osx-sign + goat2-host, Developer ID U9ATA49N28 auto with ad-hoc fallback, 4-plist minimal entitlements)"
