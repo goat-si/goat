@@ -17,7 +17,7 @@
 #     "goat2_<lane>: <what>". Conflict with goat2 -> stop (rebase/merge goat2 into your branch first).
 #  2. Smart gate on that candidate (owner 2026-12-01, Option A), in YOUR worktree, with NO lock held:
 #     - no Rust change (nothing under crates/, no Cargo.toml/Cargo.lock): no cargo at all; pnpm -r typecheck when
-#       TS changed, pnpm check:ratchets, conflict markers;
+#       TS changed, pnpm check:ratchets, the v1 lift check when apps/web/src/v1/ or the lift lists changed, conflict markers;
 #     - Rust changed: cargo fmt --check, cargo check --workspace --all-targets --locked, then clippy + cargo test
 #       -p <crate> for the touched crates only (root manifests alone: the workspace check, no crate tests);
 #       plus the TS checks above when TS changed too.
@@ -131,6 +131,24 @@ mobile_gate() {
   [ -d apps/mobile ] || return 0
   pnpm --filter @goat/mobile test --maxWorkers=6
 }
+# The lifted v1 files must stay GOAT 1's bytes at V1_REF or their recorded adaptation (scripts/v1-lift.py --check, CI
+# Repo Hygiene "v1 lift check"). 475aaf1945c landed a change to a lifted file because this gate did not run it. Runs
+# when the candidate changes the lifted tree, the seam or the lift lists; GOAT 1 comes from ~/Developer/goat (the
+# script's default) or, when that lacks V1_REF, from this repository after fetching the pinned commit as CI does.
+v1_lift_gate() {
+  [ -f scripts/v1-lift.py ] || return 0
+  grep -Eq '^(apps/web/src/v1/|scripts/v1-lift)' <<<"$(git diff --name-only "${BASE:-HEAD~1}" HEAD)" || return 0
+  local ref full tried src="${GOAT_V1_LIFT_SOURCE:-$HOME/Developer/goat}"
+  tried="$src"
+  ref="$(sed -n 's/^V1_REF = "\([0-9a-f]*\)"$/\1/p' scripts/v1-lift.py)"
+  if ! git -C "$src" cat-file -e "$ref^{commit}" 2>/dev/null; then
+    full="$(sed -n 's/^ *V1_LIFT_REF_FULL: *\([0-9a-f]*\)$/\1/p' .github/workflows/ci.yml | head -1)"
+    src="$(git rev-parse --show-toplevel)"
+    git cat-file -e "$ref^{commit}" 2>/dev/null || { [ -n "$full" ] && git fetch -q --no-tags --depth=1 origin "$full"; } ||
+      { echo "v1 lift check: GOAT 1 at $ref is neither in $tried nor fetchable from origin; set GOAT_V1_LIFT_SOURCE to a GOAT 1 checkout that has it"; return 1; }
+  fi
+  GOAT_V1_LIFT_SOURCE="$src" python3 scripts/v1-lift.py --check
+}
 # Smart scope (owner 2026-12-01, Option A, docs/lanes/PART1.md): prints "<MODE> <crates...>".
 #   FULL   --full-tests / GOAT2_MERGE_FULL=1: whole workspace (fmt, clippy, cargo test --workspace).
 #   SHARED root Cargo.toml/Cargo.lock/rust-toolchain.toml/.cargo or an unowned crates/ path: cargo check of the
@@ -238,7 +256,7 @@ gates() {
     pnpm -r typecheck || return 1
   fi
   pnpm check:ratchets || return 1
-  pen_gate && goat_pen_gate && mobile_gate && markers
+  pen_gate && goat_pen_gate && mobile_gate && v1_lift_gate && markers
   )
 }
 lock() {
