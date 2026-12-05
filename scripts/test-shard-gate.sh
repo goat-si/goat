@@ -5,7 +5,7 @@
 #   green units -> exit 0; a deterministic lone red -> 3 isolated reruns, still red -> exit 1; a test that fails once
 #   and then passes -> FLAKE, exit 0; two reds -> no rerun, exit 1; exit 0 without a "test result:" line -> red;
 #   "-- --skip <test>" reaches every test binary; a wrong or dirty checkout -> the gate could not run (exit 6).
-# The fixture is a few seconds of cargo, not a load run; GOAT2_SHARD_ALLOW_THIS_HOST lets it run on any machine.
+# The fixture is a few seconds of cargo, not a load run; GOAT2_MERGE_SHARD_ALLOW_THIS_HOST lets it run on any machine.
 # shellcheck disable=SC2015
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -13,7 +13,7 @@ TOOL="$ROOT/scripts/lib/shard_gate.py"
 W="$HOME/.cache/goat2/scratch/shard-gate-test"
 rm -rf "$W"; mkdir -p "$W"
 trap '[ -n "${KEEP_W:-}" ] || rm -rf "$W"' EXIT   # KEEP_W=1 keeps the fixture and logs for a look
-export GOAT2_SHARD_ALLOW_THIS_HOST=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GOAT2_MERGE_SHARD_ALLOW_THIS_HOST=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 FAILS=0
 fail() { echo "FAIL: $*"; FAILS=$((FAILS + 1)); }
 ok() { echo "ok: $*"; }
@@ -96,8 +96,21 @@ has flake "isolated reruns of fx:test:flaky: 3 of 3 green"
 has flake "FLAKE (not blamed): fx:test:flaky (once)"
 
 run two_reds 1 FX_BROKEN=1 FY_BROKEN=1 -- --crate fx --crate fy
-grep -q "rerunning it alone" "$W/two_reds.log" && fail "two_reds: reran" || ok "two_reds: no rerun with two reds"
+has two_reds "isolated reruns of fx:test:fail: 0 of 3 green"
+has two_reds "isolated reruns of fy:test:other: 0 of 3 green"
 has two_reds "2 red"
+
+# Per-binary results kept across runs on the same Rust inputs (--cache-dir/--cache-key, as lane-merge.sh passes them).
+run cache_red 1 FX_BROKEN=1 -- --crate fx --cache-dir "$W/cache" --cache-key k1
+run cache_skip 0 FX_BROKEN=1 -- --crate fx --cache-dir "$W/cache" --cache-key k1 -- --skip broken
+has cache_skip "resume: all 5 test binaries passed before on the same Rust inputs (key k1); nothing reruns"
+has cache_skip "resume: fx:test:fail counts green: red earlier only in tests now skipped (broken)"
+[ ! -d "$W/out-cache_skip/local" ] && ok "cache_skip: no test binary ran" || fail "cache_skip: a test binary ran"
+run cache_noskip 1 FX_BROKEN=1 -- --crate fx --cache-dir "$W/cache" --cache-key k1
+has cache_noskip "resume: 4 of 5 test binaries kept from earlier runs"
+has cache_noskip "RED fx:test:fail on local"
+run cache_newkey 1 FX_BROKEN=1 -- --crate fx --cache-dir "$W/cache" --cache-key k2
+grep -q "resume:" "$W/cache_newkey.log" && fail "cache_newkey: kept results across Rust inputs" || ok "cache_newkey: other Rust inputs keep nothing"
 
 run silent 1 FY_SILENT_FAIL=1 -- --crate fy
 has silent "no final 'test result:' line"
