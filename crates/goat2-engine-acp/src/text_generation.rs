@@ -246,6 +246,7 @@ async fn run(
                 authored_range: None,
                 source_range: None,
                 native_skills: None,
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: InputId::new("text-gen-1"),
                 text: prompt_text,
                 attachments: Vec::new(),

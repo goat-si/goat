@@ -2377,6 +2377,7 @@
   "voice.cancel": "Annuler l’enregistrement vocal (Échap)",
   "voice.confirm": "Confirmer le texte vocal",
   "context.startFirst": "Démarrez d’abord le fil.",
+  "context.historyUnknown": "L’historique de la conversation n’est pas disponible. Envoyez d’abord un message.",
   "context.waitTurn": "Attendez la fin du tour en cours.",
   "context.offline": "Non connecté à l’hôte.",
   "context.waitModel": "Attendez la fin du changement de modèle.",

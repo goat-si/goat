@@ -41,6 +41,7 @@ async fn private_instance_skill_is_sent_as_native_command() {
         .session
         .start_turn(
             vec![EngineInput {
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: "one".into(),
                 text: "$review".into(),
                 authored_text: Some("$review".into()),
@@ -112,6 +113,7 @@ async fn formatted_unicode_and_duplicate_context_dispatch_only_authored_skills()
         .session
         .start_turn(
             vec![EngineInput {
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: "one".into(),
                 text,
                 authored_text: Some(authored.into()),
@@ -171,6 +173,7 @@ async fn active_steer_delivers_native_skill() {
         .session
         .start_turn(
             vec![EngineInput {
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: "first".into(),
                 text: "Count to three.".into(),
                 authored_text: None,
@@ -190,6 +193,7 @@ async fn active_steer_delivers_native_skill() {
         .steer(
             &turn_id,
             vec![EngineInput {
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: "steer".into(),
                 text: "$review".into(),
                 authored_text: Some("$review".into()),
@@ -231,6 +235,7 @@ async fn live_private_home_is_redacted_from_exit_errors() {
         .session
         .start_turn(
             vec![EngineInput {
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: "one".into(),
                 text: "Work.".into(),
                 authored_text: None,
@@ -282,6 +287,7 @@ async fn native_skill_keeps_attachment_context_on_wire() {
         .session
         .start_turn(
             vec![EngineInput {
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: "one".into(),
                 text: "$review".into(),
                 authored_text: Some("$review".into()),
@@ -356,6 +362,7 @@ async fn native_skill_preserves_prompt_effort_on_wire() {
         .session
         .start_turn(
             vec![EngineInput {
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: "one".into(),
                 text: text.into(),
                 authored_text: Some(text.into()),
@@ -414,6 +421,7 @@ async fn goal_with_a_skill_mention_stays_one_leading_block() {
         .session
         .start_turn(
             vec![EngineInput {
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: "one".into(),
                 text: authored.into(),
                 authored_text: Some(authored.into()),

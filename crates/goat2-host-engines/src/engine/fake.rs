@@ -144,6 +144,7 @@ struct Shared {
     turn_attempts: Vec<(ThreadId, Vec<String>)>,
     /// The attachments of every input start_turn and steer were handed, in order.
     input_attachments: Vec<(ThreadId, Vec<goat2_contracts::ChatAttachment>)>,
+    input_kinds: Vec<(ThreadId, goat2_engine_api::EngineInputKind)>,
     turn_results: HashMap<ThreadId, VecDeque<TurnStartResult>>,
     /// Answers for the next turn starts of any thread with nothing queued for itself.
     next_turn_results: VecDeque<TurnStartResult>,
@@ -411,6 +412,10 @@ impl FakeEngine {
     /// as the engine got them.
     pub fn input_attachments(&self) -> Vec<(ThreadId, Vec<goat2_contracts::ChatAttachment>)> {
         self.shared.lock().expect("fake").input_attachments.clone()
+    }
+
+    pub fn input_kinds(&self) -> Vec<(ThreadId, goat2_engine_api::EngineInputKind)> {
+        self.shared.lock().expect("fake").input_kinds.clone()
     }
 
     /// The most concurrent process starts seen.
@@ -1387,6 +1392,9 @@ impl EngineSession for FakeSession {
             ));
             for input in &inputs {
                 shared
+                    .input_kinds
+                    .push((self.thread_id.clone(), input.kind.clone()));
+                shared
                     .input_attachments
                     .push((self.thread_id.clone(), input.attachments.clone()));
             }
@@ -1577,6 +1585,9 @@ impl EngineSession for FakeSession {
             .or_default()
             .push(inputs.clone());
         for input in &inputs {
+            shared
+                .input_kinds
+                .push((self.thread_id.clone(), input.kind.clone()));
             shared
                 .input_attachments
                 .push((self.thread_id.clone(), input.attachments.clone()));

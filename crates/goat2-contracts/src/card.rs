@@ -534,6 +534,18 @@ pub struct HandoffPending {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadCard {
+    /// Whether a non-compaction user input is known to have reached the engine. `false` means
+    /// the known history has none; absent means the card predates this projection (it is not
+    /// backfilled), the thread was imported or forked, or it cannot be reconstructed. Absence is
+    /// not an empty conversation.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub has_delivered_conversation: Option<bool>,
     /// The latest provider goal, absent after it is cleared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

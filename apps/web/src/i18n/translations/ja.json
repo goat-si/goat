@@ -2377,6 +2377,7 @@
   "voice.cancel": "音声の録音をキャンセル（Escape）",
   "voice.confirm": "音声のテキストを確定",
   "context.startFirst": "先にスレッドを開始してください。",
+  "context.historyUnknown": "会話の履歴を確認できません。先にメッセージを送信してください。",
   "context.waitTurn": "現在のターンが終わるまでお待ちください。",
   "context.offline": "ホストに接続されていません。",
   "context.waitModel": "モデルの変更が完了するまでお待ちください。",

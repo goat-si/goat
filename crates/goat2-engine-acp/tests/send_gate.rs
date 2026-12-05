@@ -135,6 +135,7 @@ fn settings(mode: RuntimeMode) -> TurnSettings {
 
 fn input(text: &str) -> Vec<EngineInput> {
     vec![EngineInput {
+        kind: goat2_engine_api::EngineInputKind::Prompt,
         authored_text: None,
         authored_range: None,
         source_range: None,
