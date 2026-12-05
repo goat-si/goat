@@ -691,6 +691,9 @@ async fn peer_terminal_input_worker(
     }
 }
 
+/// Keepalive period of a panel stream that carries a live preview (see remote_panel::PREVIEW_SILENCE).
+const PREVIEW_KEEPALIVE: std::time::Duration = std::time::Duration::from_secs(1);
+
 async fn write_panel_frame(
     sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
     text: String,
@@ -698,14 +701,26 @@ async fn write_panel_frame(
     members: &mut tokio::sync::watch::Receiver<BTreeSet<String>>,
     timer: &mut tokio::time::Interval,
     last_seen: Instant,
+    gate: Option<(Arc<crate::cua::live_frames::LiveStateSignal>, u64)>,
 ) -> bool {
     let write = sink.send(Message::Text(text.into()));
     let deadline = tokio::time::sleep(PEER_RPC_WRITE_TIMEOUT);
+    // A live preview JPEG whose control-state generation changes mid-write (Pause, Private,
+    // Stop, Revoke on this machine) is abandoned with the stream, never finished late (as the
+    // local UI socket does, ws/mod.rs write_frame_with_cancel).
+    let gate_closed = async {
+        match gate {
+            Some((signal, expected)) => super::preview_gate_closed(&signal, expected).await,
+            None => std::future::pending().await,
+        }
+    };
     tokio::pin!(write);
     tokio::pin!(deadline);
+    tokio::pin!(gate_closed);
     loop {
         tokio::select! {
             biased;
+            () = &mut gate_closed => return false,
             changed = members.changed() => {
                 if changed.is_err() || !panel_stream_allowed(target.app, target.peer, target.device_id) {
                     return false;
@@ -974,6 +989,10 @@ async fn panel_stream_connection(
         tokio::time::Instant::now() + app.options.ping_interval,
         app.options.ping_interval,
     );
+    // A live preview on this stream: a ping every second tells the person's host this machine is
+    // still there, so a stalled link wipes the picture there within its silence limit.
+    let mut preview_keepalive = false;
+    let mut preview_tick = tokio::time::interval(PREVIEW_KEEPALIVE);
     let panel_peer = PanelPeer {
         app: &app,
         peer: &peer,
@@ -1100,6 +1119,34 @@ async fn panel_stream_connection(
                                     "terminal_error",
                                     format!("{terminal_id}{}", crate::terminal::ws::INPUT_OVERFLOW),
                                 );
+                            }
+                        }
+                        // ui_remote_panels.preview/1: a person on another machine watches one of this
+                        // machine's threads' computer-use window. Same hub, slot and gate as the local
+                        // UI socket; the writer below drops or cancels any JPEG the gate closed on.
+                        Ok(ClientFrame::SubscribePreviewFrames { sub_id, thread_id, machine: None, bundle_id, target, max_width, frame_interval_ms }) => {
+                            if !subs.contains_key(&sub_id) && subs.len() >= MAX_PEER_SUBSCRIPTIONS {
+                                error(&tx, Some(sub_id), None, "bad_frame", "too many panel subscriptions on this stream");
+                                continue;
+                            }
+                            if let Err(err) = super::remote_panel::validate_peer_thread_cwd(
+                                &*app.host,
+                                &thread_id,
+                                None,
+                                super::remote_panel::WorkspaceAccess::Read,
+                            )
+                            .await
+                            {
+                                error(&tx, Some(sub_id), None, &err.reason, &err.message);
+                                continue;
+                            }
+                            subs.remove(&sub_id);
+                            preview_keepalive = true;
+                            if let Some(sub) = super::subscribe_preview_frames(
+                                &app.host, &tx, sub_id.clone(), thread_id, bundle_id, target, max_width, frame_interval_ms,
+                            ) {
+                                // Ends when this member loses thread control, like the other panel streams.
+                                subs.insert(sub_id, (sub, PeerCapability::ControlThreads));
                             }
                         }
                         Ok(ClientFrame::SubscribeWorkspace { sub_id, cwd, directories, thread_id: Some(tid), machine: None }) => {
@@ -1242,15 +1289,38 @@ async fn panel_stream_connection(
                     tx.sent.fetch_add(len as u64, std::sync::atomic::Ordering::SeqCst);
                     continue;
                 }
+                // A live preview slot pops its newest event right before the write: a JPEG whose
+                // gate changed is dropped, a pending Private wipe is confirmed only once written.
+                let (text, gate, commit) = match out.body {
+                    super::Body::PreviewFrame { slot } => match slot.take_admitted() {
+                        Some((text, cancel, commit)) => {
+                            let gate = match cancel {
+                                Some(super::WriteCancel::PreviewGate(signal, expected)) => Some((signal, expected)),
+                                _ => None,
+                            };
+                            (text, gate, commit)
+                        }
+                        None => {
+                            tx.queued.fetch_sub(len, std::sync::atomic::Ordering::SeqCst);
+                            tx.sent.fetch_add(len as u64, std::sync::atomic::Ordering::SeqCst);
+                            continue;
+                        }
+                    },
+                    body => (super::Outgoing { body, live: None }.into_text(), None, None),
+                };
                 let ok = write_panel_frame(
                     &mut sink,
-                    out.into_text(),
+                    text,
                     &panel_peer,
                     &mut members,
                     &mut timer,
                     last_seen,
+                    gate,
                 )
                 .await;
+                if ok && let Some(commit) = commit {
+                    commit.confirm();
+                }
                 tx.queued.fetch_sub(len, std::sync::atomic::Ordering::SeqCst);
                 tx.sent.fetch_add(len as u64, std::sync::atomic::Ordering::SeqCst);
                 if !ok { break; }
@@ -1265,6 +1335,7 @@ async fn panel_stream_connection(
                         &mut members,
                         &mut timer,
                         last_seen,
+                        None,
                     )
                     .await;
                     if !ok { break; }
@@ -1280,10 +1351,19 @@ async fn panel_stream_connection(
                         &mut members,
                         &mut timer,
                         last_seen,
+                        None,
                     )
                     .await;
                     if !ok { break; }
                     last_seen = Instant::now();
+                }
+            }
+            _ = preview_tick.tick(), if preview_keepalive => {
+                let Ok(ping) = serde_json::to_string(&HostFrame::Ping { at: crate::util::now_rfc3339() }) else {
+                    break;
+                };
+                if !write_panel_frame(&mut sink, ping, &panel_peer, &mut members, &mut timer, last_seen, None).await {
+                    break;
                 }
             }
             _ = timer.tick() => {
@@ -1298,6 +1378,7 @@ async fn panel_stream_connection(
                     &mut members,
                     &mut timer,
                     last_seen,
+                    None,
                 )
                 .await {
                     break;

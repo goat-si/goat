@@ -37,7 +37,7 @@ L = local thread. D = remote thread on the desktop/web client (`card.machine`). 
 | composer | runtime mode, plan mode (`change_thread`) | sent to this host | read-only (plan toggle already hidden) | refused | refused | host (H1) |
 | composer | queue edit/cancel/reorder/promote/resume | sent to this host | say why | refused | refused | host (H1) |
 | composer | `/compact` | sent to this host without machine | routed send to the owner | routed send | routed send | done |
-| composer | `$` skills, skills in `@` and `/` | this machine's catalog | none, `$` says why | not traced | unchanged | host: owner skill catalog (H4) |
+| composer | `$` skills, skills in `@` and `/` | this machine's catalog | the owner's catalog for the thread (host status `remoteSkills`, peer cap `ui_remote_panels.skills/1`); without it none, `$` says why | not traced | unchanged (phone has no thread-scoped skill menu) | H4 (skills) |
 | composer | provider slash commands | this host's commands for a remote folder | not listed | not traced | unchanged | host (H4) |
 | composer | context window fallback | local catalog | owner catalog | not traced | unchanged | done (web) |
 | composer | usage chip (`useProviderUsage`) | this host's usage | unchanged (P2) | paired host | unchanged | host: peer usage (H4) |
@@ -51,8 +51,8 @@ L = local thread. D = remote thread on the desktop/web client (`card.machine`). 
 | timeline | tool detail (`get_turn_item`) | this host | refused with reason (inherited history may lose machine: P2) | paired host | refused | host (H1) |
 | timeline | checkpoint revert | this host | refused with reason | refused | refused | host (H1) |
 | timeline | fork / merge back / side chat | this host | refused | fork helper sent encoded id | refused at the wire | host (H1) |
-| right panel | files, search, write, git status, diff, PR, terminal | owner when the caller passes the thread | unchanged (works; per-caller scope not all audited) | cwd-only on the paired host: wrong repo; branch checkout/pull could change it | git status, actions, Files and Git inspectors off for a remote thread; thread-scoped frames scoped at the wire | TS done; host none |
-| right panel | browser preview frames | this host's desktop | no subscription | not checked | unchanged | host: stream route (H6) |
+| right panel | files, search, write, git status, diff, PR, terminal | owner when the caller passes the thread | unchanged (works; per-caller scope not all audited) | cwd-only on the paired host: wrong repo; branch checkout/pull could change it | Files, Git status/actions/inspector and Terminal routed to the owner (thread id + machine on every frame, host status `remotePanels`; goat2 e8269c5c9d9); branch create/checkout/delete stay phone-refused as for local threads | done |
+| right panel | live computer-use preview frames | this host's desktop | the owner captures and gates, this host relays latest-only (host status `remotePreview`, peer cap `ui_remote_panels.preview/1`); the owner's Pause/Private/Stop drop or cancel any queued or in-flight picture on both hosts | phone: LocalUiOnly | unchanged | H6 |
 | right panel | computer use apps, worktree status/restore/handoff | this host | refused with reason | refused | refused | host (H1) |
 | sidebar | open, mark read | owner | owner | owner (gated on remoteMarkRead) | owner | done |
 | sidebar | rename (menu) | menu disabled with reason | unchanged | alert after refusal | refused at the wire | host (H1) |

@@ -132,7 +132,13 @@ acceptParts?: boolean, } | { "type": "subscribe_attention", subId: string, after
 /**
  * Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
  */
-machine?: MachineRef, } | { "type": "subscribe_usage", subId: string, } | { "type": "subscribe_preview_frames", subId: string, threadId: ThreadId, bundleId?: string, target?: string, maxWidth?: number, frameIntervalMs?: number, } | { "type": "query_usage", reqId: string, refresh?: boolean, } | { "type": "subscribe_projects", subId: string, } | { "type": "subscribe_project_clones", subId: string, } | { "type": "clone_project", reqId: string, clientRequestId: string, remoteUrl: string, destinationPath: string, title?: string, protocol?: SourceControlCloneProtocol, } | { "type": "cancel_project_clone", reqId: string, clientRequestId: string, cloneId: string, } | { "type": "create_project", reqId: string, clientRequestId: string, title: string, workspaceRoot?: string, createWorkspaceRootIfMissing?: boolean,
+machine?: MachineRef, } | { "type": "subscribe_usage", subId: string, } | { "type": "subscribe_preview_frames", subId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one: this host subscribes there and relays
+ * its frames (host status `remotePreview`), latest-only, with that machine's Pause,
+ * Private and Stop applied before any queued picture. A host before it refuses the field.
+ */
+machine?: MachineRef, bundleId?: string, target?: string, maxWidth?: number, frameIntervalMs?: number, } | { "type": "query_usage", reqId: string, refresh?: boolean, } | { "type": "subscribe_projects", subId: string, } | { "type": "subscribe_project_clones", subId: string, } | { "type": "clone_project", reqId: string, clientRequestId: string, remoteUrl: string, destinationPath: string, title?: string, protocol?: SourceControlCloneProtocol, } | { "type": "cancel_project_clone", reqId: string, clientRequestId: string, cloneId: string, } | { "type": "create_project", reqId: string, clientRequestId: string, title: string, workspaceRoot?: string, createWorkspaceRootIfMissing?: boolean,
 /**
  * Absent or null: no default model.
  */

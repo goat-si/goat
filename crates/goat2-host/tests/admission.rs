@@ -382,6 +382,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         remote_assets: false,
         remote_skills: false,
         checkpoint_revert_markers: false,
+        remote_preview: false,
         sub_id: "s".into(),
         pressure: value.pressure,
         disk: value.disk,

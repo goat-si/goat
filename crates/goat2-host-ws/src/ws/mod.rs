@@ -434,9 +434,134 @@ impl std::fmt::Debug for PreviewFrameSlot {
     }
 }
 
+/// Starts a live preview frame subscription of this host's own computer-use window for
+/// `thread_id` on `tx` (a person's UI socket here, or a peer's `/mesh/panel_stream` for a person on
+/// another machine): latest-only slot, JPEGs dropped or cancelled when the control-state generation
+/// changes (Pause, Private, Stop, Revoke). Answers bad_frame or Unsupported itself; Some only when
+/// a subscription runs.
+#[allow(clippy::too_many_arguments)]
+fn subscribe_preview_frames(
+    host: &Arc<dyn WsHost>,
+    tx: &Tx,
+    sub_id: String,
+    thread_id: ThreadId,
+    bundle_id: Option<String>,
+    target: Option<String>,
+    max_width: Option<u32>,
+    frame_interval_ms: Option<u32>,
+) -> Option<Sub> {
+    if max_width == Some(0) || frame_interval_ms == Some(0) {
+        error(
+            tx,
+            Some(sub_id),
+            None,
+            "bad_frame",
+            "maxWidth and frameIntervalMs must be positive",
+        );
+        return None;
+    }
+    let Some(hub) = host.preview_frames() else {
+        send(
+            tx,
+            HostFrame::PreviewFrame {
+                sub_id,
+                thread_id,
+                event: goat2_contracts::PreviewFrameEvent::Unavailable {
+                    reason: goat2_contracts::PreviewFrameNoPicture::Unsupported,
+                },
+            },
+        );
+        return None;
+    };
+    let watch = crate::cua::live_frames::PreviewFrameWatch {
+        thread_id: thread_id.clone(),
+        bundle_id,
+        target,
+        ask: crate::cua::live_frames::ViewerAsk::clamped(max_width, frame_interval_ms),
+    };
+    let mut rx = hub.subscribe(watch);
+    let slot = PreviewFrameSlot::new(rx.state_signal(), sub_id.clone(), thread_id.clone());
+    let tx = tx.tagged();
+    let live = tx.live.clone();
+    let handle = tokio::spawn(async move {
+        while let Some((event, gate_gen, carry_private)) = rx.next_stamped().await {
+            let frame = HostFrame::PreviewFrame {
+                sub_id: sub_id.clone(),
+                thread_id: thread_id.clone(),
+                event,
+            };
+            if slot.put(frame, gate_gen, carry_private) {
+                enqueue(
+                    &tx,
+                    Outgoing {
+                        body: Body::PreviewFrame { slot: slot.clone() },
+                        live: None,
+                    },
+                );
+            }
+        }
+    });
+    Some(Sub::new(handle, None, live))
+}
+
+/// The person's side of a remote thread's live preview (H6): the owner gates and captures; this
+/// host keeps its own latest-only slot whose gate closes on every refusal the owner sends, so a
+/// JPEG still queued or mid-write here when the owner pauses, goes private or stops is dropped
+/// or cancelled exactly as a local one would be.
+struct PreviewRelay {
+    signal: Arc<crate::cua::live_frames::LiveStateSignal>,
+    slot: Arc<PreviewFrameSlot>,
+}
+
+impl PreviewRelay {
+    fn new(sub_id: String, thread_id: ThreadId) -> Self {
+        let signal = crate::cua::live_frames::LiveStateSignal::new();
+        let slot = PreviewFrameSlot::new(signal.clone(), sub_id, thread_id);
+        Self { signal, slot }
+    }
+
+    /// The stream to the thread's machine is gone (or silent): wipe whatever picture is shown or
+    /// pending here, cancelling one mid-write.
+    fn fail_closed(&self, tx: &Tx) {
+        self.put(tx, self.slot.private_frame.clone());
+    }
+
+    fn put(&self, tx: &Tx, frame: HostFrame) {
+        if PreviewFrameSlot::is_refusal(&frame) {
+            self.signal.bump();
+        }
+        // Never the dropping queue: the slot has one wakeup at most, and losing it would lose the
+        // wipe that follows (put leaves the slot marked enqueued).
+        if self.slot.put(frame, self.signal.generation(), false) {
+            enqueue(
+                &tx.unbounded(),
+                Outgoing {
+                    body: Body::PreviewFrame {
+                        slot: self.slot.clone(),
+                    },
+                    live: None,
+                },
+            );
+        }
+    }
+}
+
 enum WriteCancel {
     Relay(tokio::time::Instant),
     PreviewGate(Arc<crate::cua::live_frames::LiveStateSignal>, u64),
+}
+
+/// Resolves once the preview control-state generation moves past `expected_gen`.
+async fn preview_gate_closed(signal: &crate::cua::live_frames::LiveStateSignal, expected_gen: u64) {
+    loop {
+        let notified = signal.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if signal.generation() != expected_gen {
+            return;
+        }
+        notified.await;
+    }
 }
 
 async fn write_frame_with_cancel<S, E>(
@@ -458,17 +583,7 @@ where
         // generation bumps mid-send is abandoned immediately rather than finishing after Stop,
         // Pause, Private, or Revoke.
         Some(WriteCancel::PreviewGate(signal, expected_gen)) => tokio::select! { biased;
-            _ = async {
-                loop {
-                    let notified = signal.notified();
-                    tokio::pin!(notified);
-                    notified.as_mut().enable();
-                    if signal.generation() != expected_gen {
-                        break;
-                    }
-                    notified.await;
-                }
-            } => Err(()),
+            () = preview_gate_closed(&signal, expected_gen) => Err(()),
             sent = sink.send(Message::Text(text.into())) => sent.map_err(|_| ()),
         },
         None => sink.send(Message::Text(text.into())).await.map_err(|_| ()),
@@ -1492,78 +1607,24 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             ClientFrame::SubscribePreviewFrames {
                                 sub_id,
                                 thread_id,
+                                machine: _,
                                 bundle_id,
                                 target,
                                 max_width,
                                 frame_interval_ms,
                             } => {
                                 subs.remove(&sub_id);
-                                if max_width == Some(0) || frame_interval_ms == Some(0) {
-                                    error(
-                                        &tx,
-                                        Some(sub_id),
-                                        None,
-                                        "bad_frame",
-                                        "maxWidth and frameIntervalMs must be positive",
-                                    );
-                                    continue;
-                                }
-                                match app.host.preview_frames() {
-                                    Some(hub) => {
-                                        let watch = crate::cua::live_frames::PreviewFrameWatch {
-                                            thread_id: thread_id.clone(),
-                                            bundle_id,
-                                            target,
-                                            ask: crate::cua::live_frames::ViewerAsk::clamped(
-                                                max_width,
-                                                frame_interval_ms,
-                                            ),
-                                        };
-                                        let mut rx = hub.subscribe(watch);
-                                        let slot = PreviewFrameSlot::new(
-                                            rx.state_signal(),
-                                            sub_id.clone(),
-                                            thread_id.clone(),
-                                        );
-                                        let tx = tx.tagged();
-                                        let live = tx.live.clone();
-                                        let id = sub_id.clone();
-                                        let handle = tokio::spawn(async move {
-                                            while let Some((event, gate_gen, carry_private)) =
-                                                rx.next_stamped().await
-                                            {
-                                                let frame = HostFrame::PreviewFrame {
-                                                    sub_id: id.clone(),
-                                                    thread_id: thread_id.clone(),
-                                                    event,
-                                                };
-                                                if slot.put(frame, gate_gen, carry_private) {
-                                                    enqueue(
-                                                        &tx,
-                                                        Outgoing {
-                                                            body: Body::PreviewFrame {
-                                                                slot: slot.clone(),
-                                                            },
-                                                            live: None,
-                                                        },
-                                                    );
-                                                }
-                                            }
-                                        });
-                                        subs.insert(sub_id, Sub::new(handle, None, live));
-                                    }
-                                    None => {
-                                        send(
-                                            &tx,
-                                            HostFrame::PreviewFrame {
-                                                sub_id,
-                                                thread_id,
-                                                event: goat2_contracts::PreviewFrameEvent::Unavailable {
-                                                    reason: goat2_contracts::PreviewFrameNoPicture::Unsupported,
-                                                },
-                                            },
-                                        );
-                                    }
+                                if let Some(sub) = subscribe_preview_frames(
+                                    &app.host,
+                                    &tx,
+                                    sub_id.clone(),
+                                    thread_id,
+                                    bundle_id,
+                                    target,
+                                    max_width,
+                                    frame_interval_ms,
+                                ) {
+                                    subs.insert(sub_id, sub);
                                 }
                             }
                             ClientFrame::QueryUsage { req_id, refresh } => {
@@ -2555,6 +2616,7 @@ async fn host_status(
                         // backlog P1.md:318: goat2-host-checkpoint keeps the revert markers
                         // (threads/<id>/checkpoints/reverts.json) and vcs_diff sends them.
                         checkpoint_revert_markers: true,
+                        remote_preview: true,
                         // v1 KeepAwake.ts:27: capability depends on the host platform.
                         keep_awake_while_agents_work: crate::keep_awake::supports_keep_awake(
                             std::env::consts::OS,
@@ -13045,6 +13107,67 @@ mod tests {
         let parsed_delta: HostFrame =
             serde_json::from_value(delta2).expect("valid HostFrame::FleetDelta");
         assert!(matches!(parsed_delta, HostFrame::FleetDelta { seq: 3, .. }));
+    }
+
+    /// H6: on the person's host a refusal from the thread's machine closes the relay's gate, so a
+    /// picture still queued is replaced by the wipe and one mid-write is cancelled; a full
+    /// subscription queue never swallows the slot's wakeup (the wipe would be lost with it).
+    #[test]
+    fn a_relayed_preview_refusal_replaces_the_queued_picture_and_closes_its_gate() {
+        let (raw, mut rx) = mpsc::unbounded_channel();
+        // A queue already over its cap: a dropping subscription sender would drop every frame.
+        let tx = Tx::new(raw, 0).for_subscription();
+        enqueue(&tx, Outgoing::text("x".repeat(16)));
+        assert!(rx.try_recv().is_err(), "the subscription queue is full");
+        let relay = PreviewRelay::new("pf-1".into(), ThreadId::new("t-1"));
+        let picture = |seq| HostFrame::PreviewFrame {
+            sub_id: "pf-1".into(),
+            thread_id: ThreadId::new("t-1"),
+            event: goat2_contracts::PreviewFrameEvent::Frame {
+                seq,
+                width: 100,
+                height: 80,
+                mime: goat2_contracts::PreviewFrameMime::ImageJpeg,
+                data: "/9j/4AAQ".into(),
+                captured_at: Some(1_000),
+                age_ms: Some(2),
+            },
+        };
+        let private = HostFrame::PreviewFrame {
+            sub_id: "pf-1".into(),
+            thread_id: ThreadId::new("t-1"),
+            event: goat2_contracts::PreviewFrameEvent::Unavailable {
+                reason: goat2_contracts::PreviewFrameNoPicture::Private,
+            },
+        };
+        // Queued picture, then private before the writer gets to it: only the wipe is written.
+        relay.put(&tx, picture(1));
+        relay.put(&tx, private.clone());
+        let Body::PreviewFrame { slot } = rx.try_recv().expect("one slot wakeup").body else {
+            panic!("expected the preview slot");
+        };
+        assert!(rx.try_recv().is_err(), "one wakeup for the slot");
+        let (text, cancel, _) = slot.take_admitted().expect("the wipe");
+        assert!(text.contains(r#""reason":"private""#), "{text}");
+        assert!(cancel.is_none());
+
+        // A picture being written when the next refusal arrives: its gate closes.
+        relay.put(&tx, picture(2));
+        let Body::PreviewFrame { slot } = rx.try_recv().expect("slot wakeup").body else {
+            panic!("expected the preview slot");
+        };
+        let (text, cancel, _) = slot.take_admitted().expect("the picture");
+        assert!(text.contains(r#""type":"frame""#), "{text}");
+        let Some(WriteCancel::PreviewGate(signal, expected)) = cancel else {
+            panic!("a picture is written under the gate");
+        };
+        assert_eq!(signal.generation(), expected);
+        relay.put(&tx, private);
+        assert_ne!(
+            signal.generation(),
+            expected,
+            "the in-flight picture's gate closed"
+        );
     }
 
     #[test]

@@ -583,6 +583,32 @@ describe("PreviewSessionPicture live computer-use frames", () => {
     expect(container.textContent).toContain("Private");
   });
 
+  it("drops the retained picture when its preview stream fails (a remote thread's machine lost), also batched with a wipe, so a stopped card shows no old pixels", async () => {
+    for (const batched of [false, true]) {
+      const card: PreviewCard = { ...baseCard, id: `card-stream-failed-${batched}`, image: "https://example.test/pre-failure.png" };
+      const { fake, container, rerender } = await mountWithFakeHost([card]);
+      await act(async () => {
+        fake.emitPreviewFrame("t-1", { type: "frame", seq: 1, width: 320, height: 200, mime: "image/jpeg", data: JPEG_1, ageMs: 5 });
+        await flushMicrotasks();
+      });
+      expect(container.querySelector<HTMLImageElement>('img[data-live-frame="true"]')?.getAttribute("src")).toBe(
+        `data:image/jpeg;base64,${JPEG_1}`,
+      );
+      const [sub] = fake.getPreviewFrameSubscriptions();
+      if (!sub) throw new Error("expected a preview subscription");
+      await act(async () => {
+        if (batched) fake.emit({ type: "preview_frame", subId: sub.subId, threadId: "t-1", event: { type: "unavailable", reason: "private" } });
+        fake.emit({ type: "error", subId: sub.subId, code: "remote_unreachable", message: "jun's MacBook Pro is offline or unreachable" });
+        await flushMicrotasks();
+      });
+      expect(container.querySelector('img[data-live-frame="true"]')).toBeNull();
+      await rerender({ stopped: true });
+      expect(container.querySelector("img")).toBeNull();
+      cleanup?.();
+      cleanup = undefined;
+    }
+  });
+
   it("wipes lastLive and cached live frame on WS disconnect/teardown so stopped or reconnected card never shows pre-disconnect image", async () => {
     const cardWithFallback: PreviewCard = {
       ...baseCard,

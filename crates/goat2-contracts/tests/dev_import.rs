@@ -53,6 +53,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         remote_assets: false,
         remote_skills: false,
         checkpoint_revert_markers: false,
+        remote_preview: false,
         sub_id: "hs-1".into(),
         pressure: HostPressure {
             level: HostPressureLevel::Ok,

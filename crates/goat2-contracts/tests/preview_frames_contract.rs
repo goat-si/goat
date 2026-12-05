@@ -11,6 +11,7 @@ fn subscribe_preview_frames_round_trips_and_rejects_null_optionals() {
     let frame = ClientFrame::SubscribePreviewFrames {
         sub_id: "pf-1".into(),
         thread_id: ThreadId::new("t-1"),
+        machine: None,
         bundle_id: Some("com.apple.Notes".into()),
         target: Some("Notes".into()),
         max_width: Some(limits::PREVIEW_FRAME_MAX_WIDTH),
@@ -43,6 +44,7 @@ fn subscribe_preview_frames_round_trips_and_rejects_null_optionals() {
         ClientFrame::SubscribePreviewFrames {
             sub_id: "pf-min".into(),
             thread_id: ThreadId::new("t-1"),
+            machine: None,
             bundle_id: None,
             target: None,
             max_width: None,
@@ -51,7 +53,13 @@ fn subscribe_preview_frames_round_trips_and_rejects_null_optionals() {
     );
 
     // Absent-only optional fields reject explicit null.
-    for key in ["bundleId", "target", "maxWidth", "frameIntervalMs"] {
+    for key in [
+        "bundleId",
+        "target",
+        "maxWidth",
+        "frameIntervalMs",
+        "machine",
+    ] {
         let mut bad = json!({
             "type": "subscribe_preview_frames",
             "subId": "pf-bad",

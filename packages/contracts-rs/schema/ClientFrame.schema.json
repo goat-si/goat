@@ -4000,6 +4000,10 @@
           "minimum": 500,
           "type": "integer"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host subscribes there and relays\nits frames (host status `remotePreview`), latest-only, with that machine's Pause,\nPrivate and Stop applied before any queued picture. A host before it refuses the field."
+        },
         "maxWidth": {
           "format": "uint32",
           "maximum": 480,
