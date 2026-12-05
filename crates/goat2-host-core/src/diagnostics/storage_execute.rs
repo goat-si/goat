@@ -79,7 +79,7 @@ pub(crate) async fn pending_approval(
     let environment =
         environment.trim_matches(goat2_contracts::serde_util::is_ecmascript_whitespace);
     let (thread, request_id, items, saved_hash, expires_at_ms) =
-        file_store::transact::<ConsentLedger, _, _>(&host.inner.opts.data_dir, |ledger| {
+        file_store::inspect::<ConsentLedger, _, _>(&host.inner.opts.data_dir, |ledger| {
             let view = ledger
                 .lookup_token(
                     token,
@@ -171,7 +171,7 @@ pub(crate) async fn pending_approval(
         return Err(stale());
     }
     // Ensure expiry and claim state did not change during the scan and log lookup.
-    file_store::transact::<ConsentLedger, _, _>(&host.inner.opts.data_dir, |ledger| {
+    file_store::inspect::<ConsentLedger, _, _>(&host.inner.opts.data_dir, |ledger| {
         let view = ledger
             .lookup_token(token, environment, Some(thread.as_str()), now_ms()?)
             .map_err(|_| stale())?;
@@ -248,7 +248,7 @@ pub(crate) async fn claim(
         .trim_matches(goat2_contracts::serde_util::is_ecmascript_whitespace)
         .to_owned();
     let admitted =
-        file_store::transact::<ConsentLedger, _, _>(&host.inner.opts.data_dir, |ledger| {
+        file_store::inspect::<ConsentLedger, _, _>(&host.inner.opts.data_dir, |ledger| {
             let plan = ledger
                 .lookup_token(
                     token,
@@ -790,6 +790,8 @@ mod tests {
             .unwrap();
         let declined =
             super::super::storage_request::open(&host, &owner, "declined", &items).unwrap();
+        let ledger_path = data.join("runtime/storage-approvals.json");
+        let ledger_before = std::fs::metadata(&ledger_path).unwrap();
         let pending = pending_approval(&host, &declined.token, Some(&owner))
             .await
             .unwrap()
@@ -797,6 +799,12 @@ mod tests {
         assert_eq!(pending.thread, owner);
         assert_eq!(pending.request_id, declined.request_id.as_str());
         assert_eq!(pending.expires_at_ms, declined.expires_at_ms);
+        let ledger_after = std::fs::metadata(&ledger_path).unwrap();
+        assert_eq!(
+            std::os::unix::fs::MetadataExt::ino(&ledger_before),
+            std::os::unix::fs::MetadataExt::ino(&ledger_after),
+            "pending lookup rewrote the ledger"
+        );
         assert!(
             pending_approval(&host, &declined.token, Some(&ThreadId::new("wrong")))
                 .await
