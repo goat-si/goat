@@ -142,12 +142,11 @@ async fn revocation_blocks_agent_target_and_reconciles_per_project_configs() {
 }
 
 #[tokio::test]
-async fn bearer_media_stop_watch_stays_open_until_shutdown_and_android_is_fenced() {
+async fn bearer_media_stop_watch_stays_open_until_shutdown() {
     let tmp = tempfile::tempdir().unwrap();
     let svc = DeviceService::new(tmp.path().to_path_buf(), "tok".to_owned());
     let rx = svc.media_stop_watch();
     assert!(!*rx.borrow());
-    assert!(!toolchain::platform_availability(DevicePlatform::Android).available);
     svc.shutdown_all().await;
     assert!(*rx.borrow());
 }
@@ -404,4 +403,29 @@ async fn real_agent_cli_drives_only_its_own_session_through_the_proxy() {
     );
     assert!(stdout.contains("not open for this project"), "{stdout}");
     svc.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn physical_android_shutdown_is_rejected_before_hub_access() {
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::new(tmp.path().to_path_buf(), "tok".to_owned());
+    svc.inner.lock().unwrap().state.devices.push(DeviceSummary {
+        host_id: "local".into(),
+        id: "physical-serial".into(),
+        platform: DevicePlatform::Android,
+        name: "phone".into(),
+        version: String::new(),
+        booted: true,
+        physical: true,
+    });
+    let a = svc
+        .shutdown_device(None, "physical-serial")
+        .await
+        .unwrap_err();
+    let b = svc
+        .shutdown_device_explicit(None, "physical-serial")
+        .await
+        .unwrap_err();
+    assert_eq!(a.code, b.code);
+    assert_ne!(a.code, "invalid_input");
 }

@@ -1,0 +1,567 @@
+//! Android actions and settings, ported from GOAT 1 DeviceActions.ts.
+use super::actions::{
+    ACTION_TIMEOUT, check_command_ok, run_direct_command, validate_app_id, validate_open_url,
+};
+use super::operations::is_android_emulator_serial;
+use super::{
+    DeviceActionInput, DeviceAppearance, DeviceError, DeviceForegroundApp, DeviceOrientation,
+    DevicePermission, DevicePermissionDecision, DevicePlatform, DeviceSettings, DeviceTextSize,
+    DeviceToggleSetting,
+};
+use regex::Regex;
+use std::sync::LazyLock;
+
+pub(crate) fn android_shell_word(value: &str) -> String {
+    if !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(&b))
+    {
+        value.to_owned()
+    } else {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
+}
+fn is_landscape_native(size: &str) -> bool {
+    static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"size: (\d+)x(\d+)").unwrap());
+    RE.captures_iter(size)
+        .last()
+        .and_then(|c| Some((c[1].parse::<u64>().ok()?, c[2].parse::<u64>().ok()?)))
+        .is_some_and(|(w, h)| w > h)
+}
+fn landscape_rotation(o: DeviceOrientation) -> DeviceOrientation {
+    match o {
+        DeviceOrientation::Portrait => DeviceOrientation::LandscapeRight,
+        DeviceOrientation::LandscapeLeft => DeviceOrientation::Portrait,
+        DeviceOrientation::PortraitUpsideDown => DeviceOrientation::LandscapeLeft,
+        DeviceOrientation::LandscapeRight => DeviceOrientation::PortraitUpsideDown,
+    }
+}
+fn gravity_for(o: DeviceOrientation) -> &'static str {
+    match o {
+        DeviceOrientation::Portrait => "0:9.81:0",
+        DeviceOrientation::LandscapeLeft => "9.81:0:0",
+        DeviceOrientation::PortraitUpsideDown => "0:-9.81:0",
+        DeviceOrientation::LandscapeRight => "-9.81:0:0",
+    }
+}
+fn rotation_code(o: DeviceOrientation) -> &'static str {
+    match o {
+        DeviceOrientation::Portrait => "0",
+        DeviceOrientation::LandscapeLeft => "1",
+        DeviceOrientation::PortraitUpsideDown => "2",
+        DeviceOrientation::LandscapeRight => "3",
+    }
+}
+fn text_size_to_android(s: DeviceTextSize) -> &'static str {
+    match s {
+        DeviceTextSize::Small => "0.85",
+        DeviceTextSize::Default => "1.0",
+        DeviceTextSize::Large => "1.15",
+        DeviceTextSize::ExtraLarge => "1.3",
+    }
+}
+fn text_size_from_android(s: f64) -> DeviceTextSize {
+    if s <= 0.9 {
+        DeviceTextSize::Small
+    } else if s >= 1.25 {
+        DeviceTextSize::ExtraLarge
+    } else if s >= 1.1 {
+        DeviceTextSize::Large
+    } else {
+        DeviceTextSize::Default
+    }
+}
+fn android_permissions(p: DevicePermission) -> Option<&'static [&'static str]> {
+    Some(match p {
+        DevicePermission::Camera => &["android.permission.CAMERA"],
+        DevicePermission::Microphone => &["android.permission.RECORD_AUDIO"],
+        DevicePermission::Photos => &[
+            "android.permission.READ_MEDIA_IMAGES",
+            "android.permission.READ_EXTERNAL_STORAGE",
+        ],
+        DevicePermission::Contacts => &[
+            "android.permission.READ_CONTACTS",
+            "android.permission.WRITE_CONTACTS",
+        ],
+        DevicePermission::Calendar => &[
+            "android.permission.READ_CALENDAR",
+            "android.permission.WRITE_CALENDAR",
+        ],
+        DevicePermission::Location => &[
+            "android.permission.ACCESS_FINE_LOCATION",
+            "android.permission.ACCESS_COARSE_LOCATION",
+        ],
+        DevicePermission::Notifications => &["android.permission.POST_NOTIFICATIONS"],
+        DevicePermission::Motion => &["android.permission.ACTIVITY_RECOGNITION"],
+        DevicePermission::Reminders | DevicePermission::MediaLibrary | DevicePermission::FaceId => {
+            return None;
+        }
+    })
+}
+fn unsupported(op: &str) -> DeviceError {
+    DeviceError::action_unavailable(op, DevicePlatform::Android, "unsupported")
+}
+async fn adb(serial: &str, args: &[&str], op: &str) -> Result<std::process::Output, DeviceError> {
+    let mut full = vec!["-s", serial];
+    full.extend_from_slice(args);
+    run_direct_command("adb", &full, None, ACTION_TIMEOUT)
+        .await
+        .map_err(|e| DeviceError::operation_failed(op, "command_failed", e, true))
+}
+async fn shell_output(
+    serial: &str,
+    args: &[&str],
+    op: &str,
+) -> Result<std::process::Output, DeviceError> {
+    let words: Vec<String> = args.iter().map(|s| android_shell_word(s)).collect();
+    let mut full = vec!["shell"];
+    full.extend(words.iter().map(String::as_str));
+    adb(serial, &full, op).await
+}
+async fn shell(serial: &str, args: &[&str], op: &str) -> Result<(), DeviceError> {
+    check_command_ok(op, shell_output(serial, args, op).await?)
+}
+async fn read_shell(serial: &str, args: &[&str]) -> Option<String> {
+    let out = shell_output(serial, args, "read").await.ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+pub(crate) async fn run_android_action(input: &DeviceActionInput) -> Result<(), DeviceError> {
+    let serial = input.device_id();
+    match input {
+        DeviceActionInput::SetAppearance { value, .. } => {
+            shell(
+                serial,
+                &[
+                    "cmd",
+                    "uimode",
+                    "night",
+                    if *value == DeviceAppearance::Dark {
+                        "yes"
+                    } else {
+                        "no"
+                    },
+                ],
+                "appearance",
+            )
+            .await
+        }
+        DeviceActionInput::SetTextSize { value, .. } => {
+            shell(
+                serial,
+                &[
+                    "settings",
+                    "put",
+                    "system",
+                    "font_scale",
+                    text_size_to_android(*value),
+                ],
+                "text size",
+            )
+            .await
+        }
+        DeviceActionInput::SetToggle { setting, value, .. } => match setting {
+            DeviceToggleSetting::NetworkEnabled => {
+                let state = if *value { "enable" } else { "disable" };
+                shell(serial, &["svc", "wifi", state], "network").await?;
+                shell(serial, &["svc", "data", state], "network").await
+            }
+            DeviceToggleSetting::ReduceMotion => {
+                let scale = if *value { "0" } else { "1" };
+                for key in [
+                    "animator_duration_scale",
+                    "transition_animation_scale",
+                    "window_animation_scale",
+                ] {
+                    shell(
+                        serial,
+                        &["settings", "put", "global", key, scale],
+                        "reduce motion",
+                    )
+                    .await?;
+                }
+                Ok(())
+            }
+            _ => Err(unsupported("setToggle")),
+        },
+        DeviceActionInput::SetOrientation { value, .. } => {
+            let wm = read_shell(serial, &["wm", "size"]).await;
+            let rotation = if wm.as_deref().is_some_and(is_landscape_native) {
+                landscape_rotation(*value)
+            } else {
+                *value
+            };
+            if is_android_emulator_serial(serial) {
+                shell(
+                    serial,
+                    &["settings", "put", "system", "accelerometer_rotation", "1"],
+                    "orientation",
+                )
+                .await?;
+                shell(
+                    serial,
+                    &["cmd", "window", "user-rotation", "free"],
+                    "orientation",
+                )
+                .await?;
+                check_command_ok(
+                    "orientation",
+                    adb(
+                        serial,
+                        &[
+                            "emu",
+                            "sensor",
+                            "set",
+                            "acceleration",
+                            gravity_for(rotation),
+                        ],
+                        "orientation",
+                    )
+                    .await?,
+                )
+            } else {
+                shell(
+                    serial,
+                    &[
+                        "cmd",
+                        "window",
+                        "user-rotation",
+                        "lock",
+                        rotation_code(rotation),
+                    ],
+                    "orientation",
+                )
+                .await
+            }
+        }
+        DeviceActionInput::SetLocation {
+            latitude,
+            longitude,
+            ..
+        } => {
+            if !latitude.is_finite()
+                || !longitude.is_finite()
+                || !(-90.0..=90.0).contains(latitude)
+                || !(-180.0..=180.0).contains(longitude)
+            {
+                return Err(DeviceError::invalid_input(
+                    "Latitude must be in [-90, 90] and longitude in [-180, 180].",
+                ));
+            }
+            if !is_android_emulator_serial(serial) {
+                return Err(unsupported("setLocation"));
+            }
+            check_command_ok(
+                "location",
+                adb(
+                    serial,
+                    &[
+                        "emu",
+                        "geo",
+                        "fix",
+                        &longitude.to_string(),
+                        &latitude.to_string(),
+                    ],
+                    "location",
+                )
+                .await?,
+            )
+        }
+        DeviceActionInput::ClearLocation { .. } => {
+            if is_android_emulator_serial(serial) {
+                Ok(())
+            } else {
+                Err(unsupported("clearLocation"))
+            }
+        }
+        DeviceActionInput::SetPermission {
+            app_id,
+            permission,
+            decision,
+            ..
+        } => {
+            validate_app_id(app_id)?;
+            let permissions =
+                android_permissions(*permission).ok_or_else(|| unsupported("permission"))?;
+            let verb = match decision {
+                DevicePermissionDecision::Grant => "grant",
+                DevicePermissionDecision::Revoke => "revoke",
+                DevicePermissionDecision::Reset => return Err(unsupported("permission")),
+            };
+            let mut first_error = None;
+            let mut succeeded = false;
+            for p in permissions {
+                match shell(serial, &["pm", verb, app_id, p], "permission").await {
+                    Ok(()) => succeeded = true,
+                    Err(e) => {
+                        if first_error.is_none() {
+                            first_error = Some(e)
+                        }
+                    }
+                }
+            }
+            if succeeded {
+                Ok(())
+            } else {
+                Err(first_error.expect("permission list is nonempty"))
+            }
+        }
+        DeviceActionInput::OpenUrl { url, .. } => {
+            validate_open_url(url)?;
+            shell(
+                serial,
+                &["am", "start", "-a", "android.intent.action.VIEW", "-d", url],
+                "open url",
+            )
+            .await
+        }
+        DeviceActionInput::LaunchApp { app_id, .. } => {
+            validate_app_id(app_id)?;
+            shell(
+                serial,
+                &[
+                    "monkey",
+                    "-p",
+                    app_id,
+                    "-c",
+                    "android.intent.category.LAUNCHER",
+                    "1",
+                ],
+                "launch",
+            )
+            .await
+        }
+        DeviceActionInput::TerminateApp { app_id, .. } => {
+            validate_app_id(app_id)?;
+            shell(serial, &["am", "force-stop", app_id], "terminate").await
+        }
+        DeviceActionInput::SetLiquidGlass { .. }
+        | DeviceActionInput::SetColorFilter { .. }
+        | DeviceActionInput::Shake { .. }
+        | DeviceActionInput::SendPush { .. } => Err(unsupported(input.action_type())),
+    }
+}
+pub(crate) fn parse_foreground_app(raw: &str) -> Option<DeviceForegroundApp> {
+    static RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"m(?:CurrentFocus|FocusedApp)=\w+\{[^ ]+ u\d+ ([^/ ]+)/").unwrap()
+    });
+    Some(DeviceForegroundApp {
+        id: RE.captures(raw)?.get(1)?.as_str().to_owned(),
+        name: None,
+        version: None,
+    })
+}
+pub(crate) fn parse_android_detail(
+    night: Option<&str>,
+    font_scale: Option<&str>,
+    animator: Option<&str>,
+    wifi: Option<&str>,
+    focus: Option<&str>,
+) -> (DeviceSettings, Option<DeviceForegroundApp>) {
+    let number = |s: Option<&str>| {
+        s.and_then(|x| x.trim().parse::<f64>().ok())
+            .filter(|x| x.is_finite())
+    };
+    let appearance = night.and_then(|s| {
+        if s.contains("yes") {
+            Some(DeviceAppearance::Dark)
+        } else if s.contains("no") {
+            Some(DeviceAppearance::Light)
+        } else {
+            None
+        }
+    });
+    let settings = DeviceSettings {
+        appearance,
+        text_size: number(font_scale).map(text_size_from_android),
+        reduce_motion: number(animator).map(|v| v == 0.0),
+        network_enabled: wifi.and_then(|v| match v.trim() {
+            "1" => Some(true),
+            "0" => Some(false),
+            _ => None,
+        }),
+        ..Default::default()
+    };
+    (settings, focus.and_then(parse_foreground_app))
+}
+pub(crate) async fn read_android_detail(
+    serial: &str,
+) -> (DeviceSettings, Option<DeviceForegroundApp>) {
+    let (night, font, animator, wifi, focus) = tokio::join!(
+        read_shell(serial, &["cmd", "uimode", "night"]),
+        read_shell(serial, &["settings", "get", "system", "font_scale"]),
+        read_shell(
+            serial,
+            &["settings", "get", "global", "animator_duration_scale"]
+        ),
+        read_shell(serial, &["settings", "get", "global", "wifi_on"]),
+        read_shell(serial, &["dumpsys", "window"])
+    );
+    parse_android_detail(
+        night.as_deref(),
+        font.as_deref(),
+        animator.as_deref(),
+        wifi.as_deref(),
+        focus.as_deref(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{DeviceColorFilter, DeviceLiquidGlass};
+    use super::*;
+    #[test]
+    fn quoting_rotation_and_sizes() {
+        for (input, expected) in [
+            ("abc_@%+=:,./-", "abc_@%+=:,./-"),
+            ("", "''"),
+            ("https://a/?x=1&y=2", "'https://a/?x=1&y=2'"),
+            ("a'b", "'a'\\''b'"),
+            ("a\"$; b", "'a\"$; b'"),
+        ] {
+            assert_eq!(android_shell_word(input), expected);
+        }
+        assert!(is_landscape_native(
+            "Physical size: 100x200\nOverride size: 300x200"
+        ));
+        assert!(!is_landscape_native(
+            "Physical size: 300x200\nOverride size: 100x200"
+        ));
+        let orientations = [
+            DeviceOrientation::Portrait,
+            DeviceOrientation::LandscapeLeft,
+            DeviceOrientation::PortraitUpsideDown,
+            DeviceOrientation::LandscapeRight,
+        ];
+        let mapped = [
+            DeviceOrientation::LandscapeRight,
+            DeviceOrientation::Portrait,
+            DeviceOrientation::LandscapeLeft,
+            DeviceOrientation::PortraitUpsideDown,
+        ];
+        for (i, o) in orientations.into_iter().enumerate() {
+            assert_eq!(landscape_rotation(o), mapped[i]);
+            assert_eq!(rotation_code(o), ["0", "1", "2", "3"][i]);
+            assert_eq!(
+                gravity_for(o),
+                ["0:9.81:0", "9.81:0:0", "0:-9.81:0", "-9.81:0:0"][i]
+            );
+        }
+        for (s, want) in [
+            (0.9, DeviceTextSize::Small),
+            (1.0, DeviceTextSize::Default),
+            (1.1, DeviceTextSize::Large),
+            (1.25, DeviceTextSize::ExtraLarge),
+        ] {
+            assert_eq!(text_size_from_android(s), want);
+        }
+    }
+    #[test]
+    fn detail_reads_only_valid_values() {
+        for prefix in ["mCurrentFocus=Window", "mFocusedApp=ActivityRecord"] {
+            let s = format!("{prefix}{{123 u0 com.example/.Main}}");
+            assert_eq!(parse_foreground_app(&s).unwrap().id, "com.example");
+        }
+        assert!(parse_foreground_app("mCurrentFocus=null").is_none());
+        let (s, app) = parse_android_detail(
+            Some("Night mode: yes"),
+            Some("1.15"),
+            Some("0.0"),
+            Some("1"),
+            Some("mCurrentFocus=Window{123 u0 com.example/.Main}"),
+        );
+        assert_eq!(s.appearance, Some(DeviceAppearance::Dark));
+        assert_eq!(s.text_size, Some(DeviceTextSize::Large));
+        assert_eq!(s.reduce_motion, Some(true));
+        assert_eq!(s.network_enabled, Some(true));
+        assert!(app.is_some());
+        let (s, _) =
+            parse_android_detail(Some("no"), Some("null"), Some("invalid"), Some("0"), None);
+        assert_eq!(s.appearance, Some(DeviceAppearance::Light));
+        assert_eq!(s.text_size, None);
+        assert_eq!(s.reduce_motion, None);
+        assert_eq!(s.network_enabled, Some(false));
+        assert_eq!(
+            parse_android_detail(None, None, None, None, None).0,
+            DeviceSettings::default()
+        );
+    }
+    #[tokio::test]
+    async fn rejects_unsupported_and_invalid_before_spawning() {
+        let physical = "physical".to_owned();
+        let emulator = "emulator-5554".to_owned();
+        let location = |device_id: String, latitude, longitude| DeviceActionInput::SetLocation {
+            host_id: None,
+            device_id,
+            latitude,
+            longitude,
+        };
+        for input in [
+            location(physical.clone(), 0.0, 0.0),
+            DeviceActionInput::ClearLocation {
+                host_id: None,
+                device_id: physical.clone(),
+            },
+            DeviceActionInput::SetToggle {
+                host_id: None,
+                device_id: physical.clone(),
+                setting: DeviceToggleSetting::IncreaseContrast,
+                value: true,
+            },
+            DeviceActionInput::SetLiquidGlass {
+                host_id: None,
+                device_id: physical.clone(),
+                value: DeviceLiquidGlass::Clear,
+            },
+            DeviceActionInput::SetColorFilter {
+                host_id: None,
+                device_id: physical.clone(),
+                value: DeviceColorFilter::None,
+            },
+            DeviceActionInput::Shake {
+                host_id: None,
+                device_id: physical.clone(),
+            },
+            DeviceActionInput::SendPush {
+                host_id: None,
+                device_id: physical.clone(),
+                app_id: "com.example".into(),
+                payload: serde_json::json!({}),
+            },
+        ] {
+            assert_eq!(
+                run_android_action(&input).await.unwrap_err().reason,
+                "unsupported"
+            );
+        }
+        for (lat, lon) in [(91.0, 0.0), (0.0, 181.0), (f64::NAN, 0.0), (0.0, f64::NAN)] {
+            assert_eq!(
+                run_android_action(&location(emulator.clone(), lat, lon))
+                    .await
+                    .unwrap_err()
+                    .code,
+                "invalid_input"
+            );
+        }
+        for (permission, decision) in [
+            (DevicePermission::FaceId, DevicePermissionDecision::Grant),
+            (DevicePermission::Reminders, DevicePermissionDecision::Grant),
+            (DevicePermission::Camera, DevicePermissionDecision::Reset),
+        ] {
+            let input = DeviceActionInput::SetPermission {
+                host_id: None,
+                device_id: physical.clone(),
+                app_id: "com.example".into(),
+                permission,
+                decision,
+            };
+            assert_eq!(
+                run_android_action(&input).await.unwrap_err().reason,
+                "unsupported"
+            );
+        }
+    }
+}

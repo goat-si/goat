@@ -332,8 +332,70 @@ impl LocalDeviceHost {
 
         let mut cmd = Command::new(node_path);
         cmd.args(&args)
-            .envs(device_host_env_overrides())
-            .stdout(Stdio::piped())
+            .envs(super::android_env::device_host_env_overrides_os());
+        if let Some(sdk) = super::android_env::find_android_sdk()
+            && let Some(emulator) = sdk.emulator
+        {
+            let mut cameras = Vec::new();
+            let emulated = regex::Regex::new(r"\bemulated\b").expect("valid regex");
+            let imagefile = regex::Regex::new(r"\bimagefile\b").expect("valid regex");
+            for (facing, value) in [
+                ("front", "-camera-front emulated"),
+                ("back", "-camera-back emulated"),
+            ] {
+                if let Some(output) =
+                    emulator_probe(&emulator, &format!("-help-camera-{facing}")).await
+                {
+                    let help = format!(
+                        "{} {}",
+                        String::from_utf8_lossy(&output.stdout),
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                    if output.status.success()
+                        && emulated.is_match(&help)
+                        && !imagefile.is_match(&help)
+                    {
+                        cameras.push(value);
+                    }
+                }
+            }
+            let headless = cfg!(target_os = "linux")
+                && std::env::var_os("DISPLAY").is_none()
+                && std::env::var_os("WAYLAND_DISPLAY").is_none()
+                && !Path::new("/dev/dri").exists();
+            let version = if headless {
+                emulator_probe(&emulator, "-version").await.and_then(|o| {
+                    super::android_env::parse_emulator_version(&format!(
+                        "{} {}",
+                        String::from_utf8_lossy(&o.stdout),
+                        String::from_utf8_lossy(&o.stderr)
+                    ))
+                })
+            } else {
+                None
+            };
+            let existing = std::env::var("EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS").ok();
+            cmd.env(
+                "EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS",
+                super::android_env::build_emulator_extra_args(
+                    existing.as_deref(),
+                    cfg!(any(target_os = "macos", windows)),
+                    headless,
+                    version,
+                    &cameras,
+                ),
+            );
+        }
+        #[cfg(target_os = "linux")]
+        if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
+            use std::os::unix::fs::MetadataExt;
+            let uid = unsafe { libc::geteuid() };
+            let dir = format!("/run/user/{uid}");
+            if std::fs::metadata(&dir).is_ok_and(|m| m.is_dir() && m.uid() == uid) {
+                cmd.env("XDG_RUNTIME_DIR", dir);
+            }
+        }
+        cmd.stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .stdin(Stdio::null())
             .kill_on_drop(true);
@@ -610,6 +672,20 @@ async fn run_daemon_stop(
         tokio::time::timeout(DAEMON_STOP_TIMEOUT, status).await,
         Ok(Ok(status)) if status.success()
     )
+}
+
+async fn emulator_probe(emulator: &Path, arg: &str) -> Option<std::process::Output> {
+    let mut cmd = Command::new(emulator);
+    cmd.arg(arg)
+        .envs(super::android_env::device_host_env_overrides_os())
+        .kill_on_drop(true);
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        goat2_engine_api::spawn_guard::tokio_output(&mut cmd),
+    )
+    .await
+    .ok()?
+    .ok()
 }
 
 #[cfg(test)]

@@ -586,37 +586,13 @@ pub fn resolve_node_executable() -> Option<PathBuf> {
     find_command_on_path("node")
 }
 
-/// Probe Android SDK root using v1 `LocalDeviceHost.ts` discovery order.
+pub use super::android_env::{
+    AndroidSdkInfo, android_avds_available, device_host_env_overrides_os, find_android_java_home,
+    find_android_sdk,
+};
+
 pub fn find_android_sdk_root() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from);
-    let adb_name = if cfg!(windows) { "adb.exe" } else { "adb" };
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(v) = std::env::var_os("ANDROID_HOME").filter(|v| !v.is_empty()) {
-        candidates.push(PathBuf::from(v));
-    }
-    if let Some(v) = std::env::var_os("ANDROID_SDK_ROOT").filter(|v| !v.is_empty()) {
-        candidates.push(PathBuf::from(v));
-    }
-    if let Some(ref h) = home {
-        candidates.push(h.join("Library").join("Android").join("sdk"));
-        candidates.push(h.join("Android").join("Sdk"));
-    }
-    for root in candidates {
-        if root.join("platform-tools").join(adb_name).is_file() {
-            return Some(root);
-        }
-    }
-    if let Some(adb) = find_command_on_path("adb") {
-        let resolved = std::fs::canonicalize(&adb).unwrap_or(adb);
-        if let Some(sdk_root) = resolved.parent().and_then(Path::parent)
-            && sdk_root.join("platform-tools").join(adb_name).is_file()
-        {
-            return Some(sdk_root.to_path_buf());
-        }
-    }
-    None
+    find_android_sdk().map(|s| s.root)
 }
 
 /// Evaluate platform availability matching v1 `LocalDeviceHost.ts:108-122`.
@@ -643,11 +619,10 @@ pub fn platform_availability(platform: DevicePlatform) -> DevicePlatformAvailabi
                 reason: None,
             }
         }
-        DevicePlatform::Android => DevicePlatformAvailability {
-            platform,
-            available: false,
-            reason: Some("Android emulator support is planned for a later stage.".to_owned()),
-        },
+        DevicePlatform::Android => {
+            let available = find_android_sdk().is_some();
+            DevicePlatformAvailability { platform, available, reason: (!available).then(|| "Android SDK Platform-Tools were not found. Install them with Android Studio or set ANDROID_HOME to your SDK directory.".to_owned()) }
+        }
     }
 }
 
@@ -678,16 +653,10 @@ pub fn diagnose_local_host() -> DeviceHostDiagnostics {
 
 /// Environment overrides for child commands targeting local device tools.
 pub fn device_host_env_overrides() -> HashMap<String, String> {
-    let mut overrides = HashMap::new();
-    overrides.insert("FORCE_COLOR".to_owned(), "0".to_owned());
-    overrides.insert("NO_COLOR".to_owned(), "1".to_owned());
-    if let Some(sdk_root) = find_android_sdk_root() {
-        overrides.insert(
-            "ANDROID_HOME".to_owned(),
-            sdk_root.to_string_lossy().into_owned(),
-        );
-    }
-    overrides
+    device_host_env_overrides_os()
+        .into_iter()
+        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+        .collect()
 }
 
 #[cfg(test)]

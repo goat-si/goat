@@ -48,6 +48,7 @@ pub(super) fn proxy_state(
     peers: &WebRtcPeerRegistry,
 ) -> ProxyState {
     ProxyState {
+        serve_emu_idle: Default::default(),
         service: svc.clone(),
         http_guard: test_guard(),
         tickets: tickets.clone(),
@@ -55,6 +56,7 @@ pub(super) fn proxy_state(
         http: super::proxy::build_hub_http_client(),
         ws_ping_interval: super::proxy::DEFAULT_WS_PING_INTERVAL,
         ws_pong_timeout: super::proxy::DEFAULT_WS_PONG_TIMEOUT,
+        adb_rate_limiter: Default::default(),
     }
 }
 
@@ -233,6 +235,7 @@ async fn control_plane_auth_cors_and_sse_events() {
     let svc = DeviceService::new(tmp.path().to_path_buf(), "secret-ui-token".to_owned());
     let tickets = MediaTicketStore::default();
     let state = ProxyState {
+        serve_emu_idle: Default::default(),
         service: svc.clone(),
         http_guard: test_guard(),
         tickets: tickets.clone(),
@@ -240,6 +243,7 @@ async fn control_plane_auth_cors_and_sse_events() {
         http: super::proxy::build_hub_http_client(),
         ws_ping_interval: super::proxy::DEFAULT_WS_PING_INTERVAL,
         ws_pong_timeout: super::proxy::DEFAULT_WS_PONG_TIMEOUT,
+        adb_rate_limiter: Default::default(),
     };
     let (addr, server) = spawn_router(router_with_state(state)).await;
     let client = reqwest::Client::new();
@@ -967,6 +971,50 @@ async fn ws_proxy_is_full_duplex_handles_bursts_ping_pong_close_and_revocation()
 }
 
 #[tokio::test]
+async fn android_offer_waits_for_forward_baseline() {
+    let fake = FakeDeviceHost::new(vec![
+        FakeHubDevice::android("emulator-5554", "Pixel").booted(),
+    ]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "test".into(), fake.clone());
+    enable_device_support(&svc, false).await;
+    let tickets = MediaTicketStore::default();
+    let peers = WebRtcPeerRegistry::new();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let mut state = proxy_state(&svc, &tickets, &peers);
+    state.serve_emu_idle =
+        super::serve_emu_idle::ServeEmuViewerTracker::with_snapshot_hook(Arc::new({
+            let entered = entered.clone();
+            let release = release.clone();
+            move |_| {
+                let entered = entered.clone();
+                let release = release.clone();
+                Box::pin(async move {
+                    entered.notify_one();
+                    release.notified().await;
+                    Default::default()
+                })
+            }
+        }));
+    let (addr, server) = spawn_router(router_with_state(state)).await;
+    let ticket = tickets.mint(None).unwrap().ticket;
+    let offer = tokio::spawn(async move {
+        super::proxy::build_hub_http_client().post(format!("http://{addr}/api/device-hub/vendor/serve-emu/webrtc/offer?device=emulator-5554&wsTicket={ticket}"))
+            .json(&json!({"sessionId":"ordering"})).send().await.unwrap().status()
+    });
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+    assert!(fake.hub().log().webrtc_offers.is_empty());
+    release.notify_one();
+    assert_eq!(offer.await.unwrap(), StatusCode::OK);
+    assert_eq!(fake.hub().log().webrtc_offers.len(), 1);
+    server.abort();
+    svc.shutdown_all().await;
+}
+
+#[tokio::test]
 async fn android_serve_emu_proxy_routes_methods_and_webrtc_ticket_ownership() {
     let emu_id = "emulator-5554";
     let fake = FakeDeviceHost::new(vec![FakeHubDevice::android(emu_id, "Pixel 9").booted()]);
@@ -1198,6 +1246,140 @@ async fn ws_idle_ping_reclaims_unresponsive_client_and_keeps_live_client_alive()
     assert_eq!(reply.to_text().unwrap(), "echo:still-here");
     let _ = live_ws.close(None).await;
 
+    server.abort();
+    svc.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn android_agent_session_close_archive_and_idle_ttl_reclaim_daemon_without_stopping_emulator()
+{
+    let id = "emulator-5554";
+    let fake = FakeDeviceHost::with_android(vec![FakeHubDevice::android(id, "Pixel").booted()]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host_and_idle_config(
+        tmp.path().to_path_buf(),
+        "ui".into(),
+        fake.clone(),
+        super::DeviceIdleConfig {
+            agent_idle_timeout: Duration::from_millis(60),
+            hub_idle_timeout: Duration::from_secs(60),
+        },
+    );
+    enable_device_support(&svc, true).await;
+    svc.open(super::DeviceOpenInput {
+        thread_id: "t-android".into(),
+        host_id: None,
+        device_id: id.into(),
+        platform: super::DevicePlatform::Android,
+        boot: Some(true),
+    })
+    .await
+    .unwrap();
+    svc.agent_target(
+        "t-android",
+        "local",
+        id,
+        super::DevicePlatform::Android,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(fake.agent_running().await);
+    let stops_before_release = fake.agent_stops();
+    svc.release_thread_if("t-android", || true).await;
+    assert!(svc.sessions_for_thread("t-android").await.is_empty());
+    assert!(!fake.agent().closed_sessions().is_empty());
+    assert!(wait_until_cond(|| fake.agent_stops() > stops_before_release).await);
+    assert!(!fake.agent_running().await);
+    assert!(fake.hub().log().shutdowns.is_empty());
+    svc.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn android_shutdown_refuses_physical_and_external_emulators_unless_explicit_stop() {
+    let fake = FakeDeviceHost::with_android(vec![
+        FakeHubDevice::android("R5CT12345AB", "phone")
+            .booted()
+            .physical(),
+        FakeHubDevice::android("emulator-5554", "external").booted(),
+        FakeHubDevice::android("Pixel_8_API_35", "Pixel_8_API_35"),
+    ]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui-secret".into(), fake.clone());
+    enable_device_support(&svc, false).await;
+    let (addr, server) = spawn_router(router_with_state(proxy_state(
+        &svc,
+        &MediaTicketStore::default(),
+        &WebRtcPeerRegistry::new(),
+    )))
+    .await;
+    let client = reqwest::Client::new();
+    let url = format!("http://{addr}/api/device/shutdown");
+    let err = svc.shutdown_device(None, "R5CT12345AB").await.unwrap_err();
+    assert_eq!(err.code, "device_action_unavailable");
+    assert_eq!(err.reason, "unsupported");
+    let response = client
+        .post(&url)
+        .header(AUTHORIZATION, "Bearer ui-secret")
+        .json(&json!({"deviceId":"R5CT12345AB"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(fake.hub().log().shutdowns.is_empty());
+    svc.open(super::DeviceOpenInput {
+        thread_id: "external".into(),
+        host_id: None,
+        device_id: "emulator-5554".into(),
+        platform: super::DevicePlatform::Android,
+        boot: Some(true),
+    })
+    .await
+    .unwrap();
+    let err = svc
+        .shutdown_device(None, "emulator-5554")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (err.code, err.reason.as_str()),
+        ("device_action_unavailable", "unsupported")
+    );
+    let err = svc
+        .close(super::DeviceCloseInput {
+            thread_id: "external".into(),
+            host_id: None,
+            device_id: Some("emulator-5554".into()),
+            shutdown: Some(true),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (err.code, err.reason.as_str()),
+        ("device_action_unavailable", "unsupported")
+    );
+    assert!(fake.hub().log().shutdowns.is_empty());
+    let response = client
+        .post(&url)
+        .header(AUTHORIZATION, "Bearer ui-secret")
+        .json(&json!({"deviceId":"emulator-5554"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    svc.open(super::DeviceOpenInput {
+        thread_id: "owned".into(),
+        host_id: None,
+        device_id: "Pixel_8_API_35".into(),
+        platform: super::DevicePlatform::Android,
+        boot: Some(true),
+    })
+    .await
+    .unwrap();
+    svc.shutdown_device(None, "emulator-5556").await.unwrap();
+    assert_eq!(
+        fake.hub().log().shutdowns,
+        vec!["emulator-5554", "emulator-5556"]
+    );
     server.abort();
     svc.shutdown_all().await;
 }

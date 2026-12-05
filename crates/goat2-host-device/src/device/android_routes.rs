@@ -1,0 +1,361 @@
+//! Authenticated, rate-limited wireless ADB operations.
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant};
+
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode, header::ORIGIN};
+use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
+use serde_json::json;
+
+use super::android_adb;
+use super::proxy::{
+    ProxyState, attach_no_store, attach_origin_cors, device_error_response, is_bearer_authorized,
+    json_ok, unauthorized_response,
+};
+
+#[derive(Clone)]
+pub(crate) struct AdbRateLimiter {
+    requests: Arc<StdMutex<VecDeque<Instant>>>,
+    max_requests: usize,
+    window: Duration,
+}
+
+impl AdbRateLimiter {
+    pub(crate) fn new(max_requests: usize, window: Duration) -> Self {
+        Self {
+            requests: Arc::new(StdMutex::new(VecDeque::new())),
+            max_requests,
+            window,
+        }
+    }
+
+    pub(crate) fn check_and_record(&self) -> bool {
+        let mut requests = self.requests.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        while requests
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= self.window)
+        {
+            requests.pop_front();
+        }
+        if requests.len() >= self.max_requests {
+            return false;
+        }
+        requests.push_back(now);
+        true
+    }
+}
+impl Default for AdbRateLimiter {
+    fn default() -> Self {
+        Self::new(12, Duration::from_secs(60))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AdbPairRequest {
+    address: String,
+    pairing_code: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AdbAddressRequest {
+    address: String,
+}
+
+fn error(
+    state: &ProxyState,
+    headers: &HeaderMap,
+    status: StatusCode,
+    code: &str,
+    message: &str,
+) -> Response {
+    let mut response = (
+        status,
+        Json(json!({"ok": false, "code": code, "message": message})),
+    )
+        .into_response();
+    attach_no_store(response.headers_mut());
+    attach_origin_cors(&state.http_guard, headers, &mut response);
+    response
+}
+fn guard(state: &ProxyState, headers: &HeaderMap) -> Result<(), Box<Response>> {
+    if !is_bearer_authorized(&state.service, headers) {
+        return Err(Box::new(unauthorized_response(&state.http_guard, headers)));
+    }
+    if headers.contains_key(ORIGIN) && state.http_guard.allowed_origin_header(headers).is_none() {
+        return Err(Box::new(error(
+            state,
+            headers,
+            StatusCode::FORBIDDEN,
+            "forbidden_origin",
+            "Forbidden origin",
+        )));
+    }
+    if !state.adb_rate_limiter.check_and_record() {
+        return Err(Box::new(error(
+            state,
+            headers,
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
+            "Too many ADB pairing or connection requests. Try again shortly.",
+        )));
+    }
+    Ok(())
+}
+fn parse<T: serde::de::DeserializeOwned>(
+    state: &ProxyState,
+    headers: &HeaderMap,
+    body: &Bytes,
+    message: &'static str,
+) -> Result<T, Box<Response>> {
+    serde_json::from_slice(body).map_err(|_| {
+        Box::new(error(
+            state,
+            headers,
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            message,
+        ))
+    })
+}
+
+pub(crate) async fn post_adb_pair(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(response) = guard(&state, &headers) {
+        return *response;
+    }
+    let req: AdbPairRequest =
+        match parse(&state, &headers, &body, "Invalid ADB pair request payload.") {
+            Ok(req) => req,
+            Err(response) => return *response,
+        };
+    if let Err(err) = android_adb::validate_adb_address(&req.address)
+        .and_then(|_| android_adb::validate_pairing_code(&req.pairing_code))
+    {
+        return device_error_response(&state.http_guard, &headers, err);
+    }
+    match android_adb::adb_pair(&req.address, &req.pairing_code).await {
+        Ok(res) => json_ok(
+            &state.http_guard,
+            &headers,
+            json!({"ok": true, "address": res.address, "hint": res.hint}),
+        ),
+        Err(err) => device_error_response(&state.http_guard, &headers, err),
+    }
+}
+
+pub(crate) async fn post_adb_connect(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(response) = guard(&state, &headers) {
+        return *response;
+    }
+    let req: AdbAddressRequest = match parse(
+        &state,
+        &headers,
+        &body,
+        "Invalid ADB connect request payload.",
+    ) {
+        Ok(req) => req,
+        Err(response) => return *response,
+    };
+    if let Err(err) = android_adb::validate_adb_address(&req.address) {
+        return device_error_response(&state.http_guard, &headers, err);
+    }
+    match android_adb::adb_connect(&req.address).await {
+        Ok(res) => {
+            let _ = state.service.list(false, None).await;
+            json_ok(
+                &state.http_guard,
+                &headers,
+                json!({"ok": true, "address": res.address, "duplicateTransport": res.duplicate_transport}),
+            )
+        }
+        Err(err) => device_error_response(&state.http_guard, &headers, err),
+    }
+}
+
+pub(crate) async fn post_adb_disconnect(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(response) = guard(&state, &headers) {
+        return *response;
+    }
+    let req: AdbAddressRequest = match parse(
+        &state,
+        &headers,
+        &body,
+        "Invalid ADB disconnect request payload.",
+    ) {
+        Ok(req) => req,
+        Err(response) => return *response,
+    };
+    let address = match android_adb::validate_adb_address(&req.address) {
+        Ok(address) => address,
+        Err(err) => return device_error_response(&state.http_guard, &headers, err),
+    };
+    match android_adb::adb_disconnect(&address).await {
+        Ok(()) => {
+            let _ = state.service.list(false, None).await;
+            json_ok(
+                &state.http_guard,
+                &headers,
+                json!({"ok": true, "address": address}),
+            )
+        }
+        Err(err) => device_error_response(&state.http_guard, &headers, err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device::{
+        DeviceService,
+        mjpeg::WebRtcPeerRegistry,
+        proxy::{MediaTicketStore, router_with_state},
+        proxy_tests::{proxy_state, spawn_router},
+    };
+    use axum::http::header::{ACCESS_CONTROL_ALLOW_ORIGIN, CACHE_CONTROL};
+
+    #[tokio::test]
+    async fn routes_enforce_auth_origin_validation_size_and_rate_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = DeviceService::new(tmp.path().to_path_buf(), "test-token".into());
+        let mut state = proxy_state(
+            &svc,
+            &MediaTicketStore::default(),
+            &WebRtcPeerRegistry::new(),
+        );
+        state.adb_rate_limiter = AdbRateLimiter::new(2, Duration::from_secs(60));
+        let (addr, server) = spawn_router(router_with_state(state)).await;
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}/api/device/adb");
+        for path in ["pair", "connect", "disconnect"] {
+            for token in [None, Some("wrong")] {
+                let mut request = client.post(format!("{base}/{path}")).body("{}");
+                if let Some(token) = token {
+                    request = request.bearer_auth(token);
+                }
+                let response = request.send().await.unwrap();
+                assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+                assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
+            }
+            let response = client
+                .post(format!("{base}/{path}"))
+                .bearer_auth("test-token")
+                .header(ORIGIN, "https://evil.example")
+                .body("{}")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
+            let response = client
+                .request(reqwest::Method::OPTIONS, format!("{base}/{path}"))
+                .header(ORIGIN, "goat2://app")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NO_CONTENT);
+            assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
+            assert_eq!(
+                response.headers()[ACCESS_CONTROL_ALLOW_ORIGIN],
+                "goat2://app"
+            );
+            let response = client
+                .request(reqwest::Method::OPTIONS, format!("{base}/{path}"))
+                .header(ORIGIN, "https://evil.example")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        }
+        let response = client
+            .post(format!("{base}/pair"))
+            .bearer_auth("test-token")
+            .body("x".repeat(4097))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        for i in 0..3 {
+            let response = client
+                .post(format!("{base}/connect"))
+                .bearer_auth("test-token")
+                .header(ORIGIN, "goat2://app")
+                .body(r#"{"address":"-flag:5555"}"#)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                if i == 2 {
+                    StatusCode::TOO_MANY_REQUESTS
+                } else {
+                    StatusCode::BAD_REQUEST
+                }
+            );
+            assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
+            assert_eq!(
+                response.headers()[ACCESS_CONTROL_ALLOW_ORIGIN],
+                "goat2://app"
+            );
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn invalid_inputs_never_echo_pairing_secrets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = DeviceService::new(tmp.path().to_path_buf(), "test-token".into());
+        let state = proxy_state(
+            &svc,
+            &MediaTicketStore::default(),
+            &WebRtcPeerRegistry::new(),
+        );
+        let (addr, server) = spawn_router(router_with_state(state)).await;
+        let client = reqwest::Client::new();
+        for (path, body) in [
+            ("connect", r#"{"address":"127.0.0.1:0"}"#),
+            ("disconnect", r#"{"address":"bad;cmd:5555"}"#),
+            (
+                "pair",
+                r#"{"address":"localhost:5555","pairingCode":"abc"}"#,
+            ),
+            ("pair", r#"{"address":"localhost:5555","pairingCode":"12"}"#),
+            (
+                "pair",
+                r#"{"address":"localhost:5555","pairingCode":"987654","#,
+            ),
+            (
+                "pair",
+                r#"{"address":"localhost:5555","pairingCode":"987654","extra":true}"#,
+            ),
+        ] {
+            let response = client
+                .post(format!("http://{addr}/api/device/adb/{path}"))
+                .bearer_auth("test-token")
+                .body(body)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
+            assert!(!response.text().await.unwrap().contains("987654"));
+        }
+        server.abort();
+    }
+}

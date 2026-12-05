@@ -3,7 +3,6 @@
 //!
 //! Port of GOAT 1 `DeviceHubOperations.ts` and `packages/shared/src/png.ts` (`916b5ccc1b2`).
 //! Re-exports `read_detail` and `run_action` from `actions.rs`.
-
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -17,14 +16,12 @@ pub use super::actions::{read_detail, run_action};
 
 use super::actions::{ACTION_TIMEOUT, run_direct_command};
 use super::{DeviceError, DevicePlatform, DeviceScreenshot, DeviceSummary};
-
 const BOOT_TIMEOUT: Duration = Duration::from_secs(180);
 const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(20);
 const HUB_JSON_TIMEOUT: Duration = Duration::from_secs(15);
 const ANDROID_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(45);
 const LIST_TIMEOUT: Duration = Duration::from_secs(40);
 const ERASE_TIMEOUT: Duration = Duration::from_secs(60);
-
 const PNG_SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
 const AVDMANAGER_LIST_FAILED: &str = "[android-utils] Failed to run `avdmanager list avd`";
 
@@ -67,18 +64,29 @@ fn timeout_re() -> &'static Regex {
 
 /// Strictly validate a simulator UDID or device identifier (never shell-injectable or flag-like).
 pub fn validate_udid(udid: &str) -> Result<(), DeviceError> {
+    if udid.starts_with('[') {
+        return super::android_adb::validate_adb_address(udid).map(|_| ());
+    }
     if udid.is_empty()
         || udid.len() > 256
-        || udid.starts_with('-')
+        || !udid.as_bytes()[0].is_ascii_alphanumeric()
+        || udid.contains("..")
+        || udid.contains("::")
+        || udid.ends_with(':')
         || !udid
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
     {
         return Err(DeviceError::invalid_input(format!(
             "Invalid device identifier: {udid}"
         )));
     }
     Ok(())
+}
+
+pub fn is_android_emulator_serial(id: &str) -> bool {
+    id.strip_prefix("emulator-")
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Strictly validate an iOS Simulator RFC-4122 UUID (`8-4-4-4-12` hex digits) so bulk `simctl`
@@ -170,7 +178,6 @@ fn error_head(error: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
-
 #[derive(Debug, Deserialize)]
 struct HubDevice {
     id: String,
@@ -180,7 +187,6 @@ struct HubDevice {
     booted: bool,
     physical: bool,
 }
-
 #[derive(Debug, Deserialize)]
 struct HubErrorEntry {
     message: String,
@@ -227,6 +233,25 @@ pub async fn list_devices(
     host_id: &str,
     ios_available: bool,
     android_available: bool,
+) -> Result<ListedDevices, DeviceError> {
+    list_devices_with_avds(
+        http,
+        origin,
+        host_id,
+        ios_available,
+        android_available,
+        android_available && super::toolchain::android_avds_available(),
+    )
+    .await
+}
+
+pub async fn list_devices_with_avds(
+    http: &reqwest::Client,
+    origin: &str,
+    host_id: &str,
+    ios_available: bool,
+    android_available: bool,
+    avds_available: bool,
 ) -> Result<ListedDevices, DeviceError> {
     let url = format!("{origin}/api/devices");
     let response = match tokio::time::timeout(LIST_TIMEOUT, http.get(&url).send()).await {
@@ -278,7 +303,7 @@ pub async fn list_devices(
         )
     })?;
 
-    let devices: Vec<DeviceSummary> = hub_list
+    let mut devices: Vec<DeviceSummary> = hub_list
         .simulators
         .iter()
         .chain(hub_list.emulators.iter())
@@ -295,6 +320,9 @@ pub async fn list_devices(
 
     let mut details = Vec::new();
     for entry in &hub_list.errors {
+        if !avds_available && entry.message.starts_with(AVDMANAGER_LIST_FAILED) {
+            continue;
+        }
         if !android_available
             && (entry.message.starts_with("[android-utils] ")
                 || entry.message.starts_with(AVDMANAGER_LIST_FAILED))
@@ -318,6 +346,53 @@ pub async fn list_devices(
         details.push(bound_diagnostics(&msg));
     }
 
+    let mut android_discovery_incomplete = false;
+    if android_available
+        && hub_list
+            .errors
+            .iter()
+            .any(|e| e.message.starts_with(AVDMANAGER_LIST_FAILED))
+    {
+        if let Some((found, notes)) = super::android_adb::list_adb_devices(host_id).await {
+            for device in found {
+                if !devices.iter().any(|d| d.id == device.id) {
+                    devices.push(device);
+                }
+            }
+            details.extend(notes);
+        } else {
+            android_discovery_incomplete = true;
+            details.push("Could not list Android devices (adb devices -l).".into());
+        }
+    }
+    if avds_available {
+        match super::android_adb::list_avds().await {
+            Ok(names) => {
+                for name in names {
+                    if !devices
+                        .iter()
+                        .any(|d| d.platform == DevicePlatform::Android && d.name == name)
+                    {
+                        devices.push(DeviceSummary {
+                            host_id: host_id.into(),
+                            id: name.clone(),
+                            name,
+                            platform: DevicePlatform::Android,
+                            version: "Android".into(),
+                            booted: false,
+                            physical: false,
+                        });
+                    }
+                }
+            }
+            Err((code, error)) => {
+                android_discovery_incomplete = true;
+                details.push(bound_diagnostics(&format!(
+                    "Could not list Android virtual devices (exit {code:?}): {error}"
+                )));
+            }
+        }
+    }
     let simulators_unlisted = hub_list.simulators.is_empty()
         && hub_list
             .errors
@@ -326,7 +401,7 @@ pub async fn list_devices(
     Ok(ListedDevices {
         devices,
         detail: (!details.is_empty()).then(|| details.join("\n")),
-        android_discovery_incomplete: false,
+        android_discovery_incomplete,
         incomplete_platforms: if simulators_unlisted {
             vec![DevicePlatform::Ios]
         } else {
@@ -481,10 +556,16 @@ pub async fn boot_device(
     if device.platform == DevicePlatform::Ios {
         attach_device(http, origin, device).await?;
     }
-    Ok(result
+    let id = result
         .serial
         .or(result.id)
-        .unwrap_or_else(|| device.id.clone()))
+        .unwrap_or_else(|| device.id.clone());
+    if device.platform == DevicePlatform::Android && !is_android_emulator_serial(&id) {
+        return Ok(super::android_adb::resolve_avd_serial(&id)
+            .await?
+            .unwrap_or(id));
+    }
+    Ok(id)
 }
 
 /// Shut down an iOS simulator (via `serve-sim` so its capture session closes cleanly) or Android device.
@@ -544,18 +625,30 @@ pub async fn shutdown_device(
                 "shutdown",
                 ANDROID_SHUTDOWN_TIMEOUT,
             )
-            .await?;
-            if result.ok {
-                Ok(())
-            } else {
-                Err(DeviceError::operation_failed(
-                    "shutdown",
-                    "hub_rejected",
-                    result
-                        .error
-                        .unwrap_or_else(|| "Android shutdown rejected.".to_owned()),
-                    true,
-                ))
+            .await
+            .and_then(|result| {
+                if result.ok {
+                    Ok(())
+                } else {
+                    Err(DeviceError::operation_failed(
+                        "shutdown",
+                        "hub_rejected",
+                        result
+                            .error
+                            .unwrap_or_else(|| "Android shutdown rejected.".to_owned()),
+                        true,
+                    ))
+                }
+            });
+            match result {
+                Err(err) => {
+                    if super::android_adb::emulator_exited(device_id).await {
+                        Ok(())
+                    } else {
+                        Err(err)
+                    }
+                }
+                ok => ok,
             }
         }
     }
@@ -755,6 +848,7 @@ impl Drop for TempFileGuard {
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_support::fake_png as minimal_png;
     use super::*;
     use axum::extract::Query;
     use axum::http::StatusCode;
@@ -763,56 +857,53 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-
-    fn minimal_png(width: u32, height: u32) -> Vec<u8> {
-        let mut out = Vec::new();
-        out.extend_from_slice(&PNG_SIGNATURE);
-        out.extend_from_slice(&13u32.to_be_bytes());
-        out.extend_from_slice(b"IHDR");
-        out.extend_from_slice(&width.to_be_bytes());
-        out.extend_from_slice(&height.to_be_bytes());
-        out.extend_from_slice(&[8, 6, 0, 0, 0]);
-        out.extend_from_slice(&0u32.to_be_bytes());
-        out.extend_from_slice(&0u32.to_be_bytes());
-        out.extend_from_slice(b"IEND");
-        out.extend_from_slice(&0u32.to_be_bytes());
-        out
-    }
-
     #[test]
     fn validate_udid_enforces_strict_identifier_charset() {
+        assert!(validate_udid("192.168.1.5:4321").is_ok());
+        assert!(validate_udid("[::1]:5555").is_ok());
+        for bad in ["[::1]:0", "[not-ipv6]:5555", "[::1]:5555;sh"] {
+            assert!(validate_udid(bad).is_err());
+        }
+        for bad in [
+            ".hidden",
+            "_hidden",
+            "a..b",
+            "a::b",
+            "a:",
+            "",
+            "-flag",
+            "abc; rm -rf /",
+            "../etc/passwd",
+            "id with space",
+        ] {
+            assert!(validate_udid(bad).is_err(), "{bad}");
+        }
         assert!(validate_udid("A1B2C3D4-E5F6-7890-ABCD-EF1234567890").is_ok());
         assert!(validate_udid("emulator-5554").is_ok());
-        assert!(validate_udid("").is_err());
-        assert!(validate_udid("-flag").is_err());
-        assert!(validate_udid("abc; rm -rf /").is_err());
-        assert!(validate_udid("../etc/passwd").is_err());
-        assert!(validate_udid("id with space").is_err());
     }
-
     #[test]
     fn extract_png_and_dimensions_parse_valid_and_wrapped_payloads() {
         let png = minimal_png(390, 844);
         assert_eq!(extract_png(&png), Some(png.as_slice()));
         assert_eq!(png_dimensions(&png), Some((390, 844)));
-
-        let mut wrapped = b"WARNING: multiple displays\n".to_vec();
-        wrapped.extend_from_slice(&png);
-        wrapped.extend_from_slice(b"trailing noise");
+        let wrapped = [
+            b"WARNING: multiple displays\n".as_slice(),
+            &png,
+            b"trailing noise",
+        ]
+        .concat();
         let extracted = extract_png(&wrapped).expect("extract wrapped png");
         assert_eq!(extracted, png.as_slice());
         assert_eq!(png_dimensions(extracted), Some((390, 844)));
         assert_eq!(extract_png(&png[..png.len() - 2]), None);
         assert_eq!(png_dimensions(&png[..16]), None);
     }
-
     #[tokio::test]
     async fn mock_hub_list_boot_attach_and_screenshot_fallback() {
         let attach_hits = Arc::new(AtomicUsize::new(0));
         let attach_hits_clone = attach_hits.clone();
         let shot_png = minimal_png(120, 240);
         let shot_png_clone = shot_png.clone();
-
         let app = Router::new()
             .route(
                 "/api/devices",
@@ -858,7 +949,6 @@ mod tests {
                     }
                 }),
             );
-
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -866,31 +956,25 @@ mod tests {
         });
         let origin = format!("http://{addr}");
         let http = reqwest::Client::new();
-
         let listed = list_devices(&http, &origin, "local", true, false)
             .await
             .unwrap();
         assert_eq!(listed.devices.len(), 1);
         assert_eq!(listed.devices[0].id, "SIM-1234");
-
         let booted_id = boot_device(&http, &origin, "local", &listed.devices[0])
             .await
             .unwrap();
         assert_eq!(booted_id, "SIM-1234");
         assert_eq!(attach_hits.load(Ordering::SeqCst), 1);
-
         attach_device(&http, &origin, &listed.devices[0])
             .await
             .unwrap();
         assert_eq!(attach_hits.load(Ordering::SeqCst), 2);
-
         let shot = screenshot(&http, &origin, &listed.devices[0])
             .await
             .unwrap();
         assert_eq!(shot.mime_type, "image/png");
-        assert_eq!(shot.width, Some(120));
-        assert_eq!(shot.height, Some(240));
-
+        assert_eq!((shot.width, shot.height), (Some(120), Some(240)));
         let mut fallback_dev = listed.devices[0].clone();
         fallback_dev.id = "FALLBACK-SIM".to_owned();
         let fallback_png = minimal_png(320, 640);
@@ -902,9 +986,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(fallback_shot.width, Some(320));
-        assert_eq!(fallback_shot.height, Some(640));
-
+        assert_eq!(
+            (fallback_shot.width, fallback_shot.height),
+            (Some(320), Some(640))
+        );
         server.abort();
     }
 }

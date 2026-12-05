@@ -497,11 +497,20 @@ pub fn agent_device_quick_start(
         .map(|arg| shell_quote_if_needed(arg))
         .collect::<Vec<_>>()
         .join(" ");
-    let platform_notes = match device.platform {
-        DevicePlatform::Ios => {
-            "First use builds an XCTest runner and can take a couple of minutes; later commands are fast."
+    let platform_notes = match (device.platform, device.physical) {
+        (DevicePlatform::Ios, false) => {
+            "iOS Simulator: First use builds an XCTest runner and can take a couple of minutes; later commands are fast."
         }
-        DevicePlatform::Android => "The Android snapshot helper installs itself on first use.",
+        (DevicePlatform::Ios, true) => {
+            "Physical iOS/iPadOS: First use builds an XCTest runner and can take a couple of minutes; later commands are fast."
+        }
+        (DevicePlatform::Android, physical) => {
+            if physical {
+                "Physical Android (USB or Wi-Fi ADB): The Android snapshot helper installs itself on first use."
+            } else {
+                "Android emulator: The Android snapshot helper installs itself on first use."
+            }
+        }
     };
     [
         format!(
@@ -527,8 +536,17 @@ pub fn agent_device_quick_start(
             .to_owned(),
         "Keep the returned --config and --session flags on every command. Other hosts can be used concurrently; opening one does not switch these commands."
             .to_owned(),
+        "Tier 1 (Default — Hands-Free Execution): Assume the user cannot touch their keyboard, mouse, phone, or iPad. Never punt taps, gestures, typing, navigation, or verification to the user; exhaust permitted tools to execute and visually verify end-to-end.".to_owned(),
+        "Tier 2 (Approval-Gated Actions): For payments, external sends/posts, or irreversible deletes, ask only for a lightweight Yes/No approval using decision.request; once approved, execute every tap and step yourself.".to_owned(),
+        "Tier 3 (Hard OS/Platform Human Boundaries ONLY): Pause with a minimal one-step prompt only for Face ID, Touch ID, device passcode, or CAPTCHA; never bypass these boundaries, and resume automatically once cleared.".to_owned(),
+        if device.platform == DevicePlatform::Android {
+            "Use agent-device snapshot -i for the UIAutomator accessibility tree; if needed, use adb -s <serial> shell uiautomator dump /dev/tty as a structured fallback. Inspect device detail and foreground app with dumpsys window. For Korean, CJK, Unicode, or emoji, adb shell input text is ASCII-only and breaks text: prefer agent-device fill @eN or agent-device type; for ADB fallback use clipboard paste, ADBKeyBoard broadcast, or a base64 IME. Pairing uses a separate ephemeral port: connect using the IP:CONNECT_PORT on the main Wireless debugging screen, never the pairing port. Never run adb kill-server or adb reboot; never shut down physical devices or user-launched emulators. Keep --config and --session consistent per thread/device and let GOAT idle lease and session cleanup release resources.".to_owned()
+        } else { String::new() },
         platform_notes.to_owned(),
     ]
+    .into_iter()
+    .filter(|line| !line.is_empty())
+    .collect::<Vec<_>>()
     .join("\n")
 }
 
@@ -709,6 +727,15 @@ impl AgentSessionReleaser {
             .unwrap_or_else(|poison| poison.into_inner())
             .pending
             .is_empty()
+    }
+
+    pub fn has_pending_for(&self, device_id: &str) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .pending
+            .keys()
+            .any(|target| target.device_id == device_id)
     }
 
     fn retire(&self, target: &AgentSessionTarget, drop_gen: u64) {
