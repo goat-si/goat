@@ -302,7 +302,7 @@ it("keeps an expanded card masked for another window's person hold and unknown o
   await expect.poll(() => maskOf(article())).toBe("unknown");
   expect(middleOfPicture()).not.toBe(frame);
   reportController(runtimeTabId, "human");
-  await expect.poll(() => maskOf(article())).toBe("unknown");
+  await expect.poll(() => maskOf(article())).toBe("person");
   expect(middleOfPicture()).not.toBe(frame);
   reportController(runtimeTabId, "none");
 });

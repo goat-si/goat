@@ -14,7 +14,7 @@ import { TimelineThreadContext } from "../timeline/threadContext.ts";
 import { useComputerUseSessions } from "./useComputerUseSessions.ts";
 import { Placeholder, PreviewSessionPicture } from "./PreviewSessionPicture.tsx";
 import { useGoat2HostedBrowserTab } from "../browser/Goat2BrowserHost.tsx";
-import { useExpandedTabHold, useThreadHold } from "../browser/personHold.ts";
+import { useThreadHold } from "../browser/personHold.ts";
 import { AGENT_CARDS_SCROLL_ATTRIBUTE, NativeBrowserPicture } from "./NativeBrowserPicture.tsx";
 import { useDocumentVisible } from "./livePictureSource.ts";
 
@@ -45,7 +45,8 @@ interface CardsProps {
 /**
  * A card's picture. A browser tab this window hosts shows its own webview over the picture (GOAT 1 AgentScreenCard.tsx
  * :550-563 @916b5ccc1b2); any other session, or a hosted tab the card cannot show, shows PreviewSessionPicture. A card
- * is a passive view and never shows a page a person drives; the large card is their own view (v1 :253-259).
+ * is a passive view and never shows a page a person drives, including when expanded. Unlike v1 :253-259, the
+ * desktop's human-input events have no window identity, so an expanded card cannot identify the person's window.
  * The mask does not depend on the tab being drawn here or the session running (v1 masks on the owner alone): a browser
  * card whose tab this window does not host (a screen_run card with only a screenshot, a hibernated or closed tab) has
  * unknown ownership, so it fails closed while a person holds any browser tab of its thread (personHold.ts).
@@ -55,12 +56,11 @@ function CardPicture({ card, stopped, large, controls }: { readonly card: Previe
   const t = useWebT();
   const browser = card.kind === "browser";
   const hosted = useGoat2HostedBrowserTab(browser ? card.threadId : undefined, browser ? card.tabId : undefined);
-  const expandedHold = useExpandedTabHold(hosted?.runtimeTabId ?? null);
   const threadHold = useThreadHold(browser ? card.threadId : undefined);
   const visible = useDocumentVisible();
   const layoutVersion = useContext(AgentStackLayoutContext);
   const picture = <div className="flex size-full items-center justify-center overflow-hidden text-muted-foreground"><TimelineThreadContext.Provider value={card.threadId ?? null}><PreviewSessionPicture card={card} stopped={stopped} /></TimelineThreadContext.Provider></div>;
-  const mask = !browser ? null : hosted ? (large ? expandedHold : hosted.overlay?.controller === "human" ? "person" : hosted.hold) : card.threadId === undefined ? "unknown" : threadHold;
+  const mask = !browser ? null : hosted ? (hosted.overlay?.controller === "human" ? "person" : hosted.hold) : card.threadId === undefined ? "unknown" : threadHold;
   if (mask) {
     return <><div data-browser-card-mask={mask} className="flex size-full items-center justify-center overflow-hidden"><Placeholder icon={mask === "person" ? "person" : "lock"} text={t(mask === "person" ? "previewSessions.personInControl" : "previewSessions.ownershipUnknown")} /></div>{controls({ overWebview: false })}</>;
   }
