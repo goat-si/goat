@@ -768,7 +768,6 @@ async fn a_silent_codex_times_out() {
 }
 
 /// A fresh empty folder (canonical, so symlink targets compare on macOS).
-#[cfg(unix)]
 fn fresh_dir(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("goat2-probe-home-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -1715,17 +1714,29 @@ async fn unreadable_config_or_no_openai_auth_skips_rate_limits_and_leaves_usage_
             "id": 4,
             "result": {"data": [model("gpt-6-astra", true, json!({}))], "nextCursor": null}
         })));
+        // A ChatGPT login lists again once Codex refreshed models_cache.json (FreshCodexHome's is
+        // fresh; v1 requestCodexChatGptModels), as in the other ChatGPT probes above.
+        e.push(expect(
+            json!({"id": 5, "method": "model/list", "params": {}}),
+        ));
+        e.push(emit(json!({
+            "id": 5,
+            "result": {"data": [model("gpt-6-astra", true, json!({}))], "nextCursor": null}
+        })));
 
-        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut f = factory(e);
-        #[cfg(unix)]
         let root = fresh_dir(name);
-        #[cfg(unix)]
         let record = root.join("stdin.jsonl");
         #[cfg(unix)]
         {
             f.options.program = stdin_recording_codex(name, &record);
         }
+        // No `sh`/`tee` wrapper on Windows: the fake logs every stdin line itself.
+        #[cfg(not(unix))]
+        f.options.env_set.push((
+            "GOAT2_FAKE_CODEX_STDIN_LOG".into(),
+            record.clone().into_os_string(),
+        ));
         let outcome = f
             .probe_instance_full(&default_target("codex"), &ProbeOptions::default())
             .await

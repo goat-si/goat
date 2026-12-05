@@ -663,42 +663,6 @@ mod unix {
     }
 }
 
-#[cfg(test)]
-mod stderr_tail_tests {
-    use super::{STDERR_TAIL_BYTES, StderrTail};
-
-    /// A launch's Debug output shows variable names, never values, arguments or paths.
-    #[test]
-    fn launch_debug_never_prints_values() {
-        let mut launch = super::Launch::new("/private/home/bin/codex")
-            .arg("--token=SECRET-ARG")
-            .arg("app-server");
-        launch.cwd = Some("/private/home/cwd".into());
-        launch
-            .env_set
-            .push(("OPENAI_API_KEY".into(), "sk-test-SECRET-VALUE".into()));
-        let shown = format!("{launch:?}");
-        assert!(shown.contains("OPENAI_API_KEY"), "{shown}");
-        for secret in ["SECRET-VALUE", "SECRET-ARG", "/private/home"] {
-            assert!(!shown.contains(secret), "{shown}");
-        }
-    }
-
-    /// API-key final review: once the kept stderr is cut at its front, its partial first line
-    /// (which could hold the tail of a key) is left out.
-    #[test]
-    fn a_cut_stderr_tail_starts_at_a_whole_line() {
-        let mut tail = StderrTail::default();
-        tail.push(b"one\ntwo\n");
-        assert_eq!(tail.text(), "one\ntwo\n");
-        let mut tail = StderrTail::default();
-        tail.push(b"sk-proj-SECRETPREFIX");
-        tail.push(&vec![b'x'; STDERR_TAIL_BYTES - 10]);
-        tail.push(b"\nlast line\n");
-        assert_eq!(tail.text(), "last line\n");
-    }
-}
-
 /// Pauses before each retry of a spawn that failed with ETXTBSY. [retry_text_busy] makes at most
 /// `TEXT_BUSY_PAUSES.len() + 1` attempts.
 const TEXT_BUSY_PAUSES: [Duration; 2] = [Duration::ZERO, Duration::from_millis(5)];
@@ -957,3 +921,39 @@ mod spawn_safety_tests {
 #[cfg(all(test, unix))]
 #[path = "process_spawn_error_tests.rs"]
 mod spawn_error_detail_tests;
+
+#[cfg(test)]
+mod stderr_tail_tests {
+    use super::{STDERR_TAIL_BYTES, StderrTail};
+
+    /// A launch's Debug output shows variable names, never values, arguments or paths.
+    #[test]
+    fn launch_debug_never_prints_values() {
+        let mut launch = super::Launch::new("/private/home/bin/codex")
+            .arg("--token=SECRET-ARG")
+            .arg("app-server");
+        launch.cwd = Some("/private/home/cwd".into());
+        launch
+            .env_set
+            .push(("OPENAI_API_KEY".into(), "sk-test-SECRET-VALUE".into()));
+        let shown = format!("{launch:?}");
+        assert!(shown.contains("OPENAI_API_KEY"), "{shown}");
+        for secret in ["SECRET-VALUE", "SECRET-ARG", "/private/home"] {
+            assert!(!shown.contains(secret), "{shown}");
+        }
+    }
+
+    /// API-key final review: once the kept stderr is cut at its front, its partial first line
+    /// (which could hold the tail of a key) is left out.
+    #[test]
+    fn a_cut_stderr_tail_starts_at_a_whole_line() {
+        let mut tail = StderrTail::default();
+        tail.push(b"one\ntwo\n");
+        assert_eq!(tail.text(), "one\ntwo\n");
+        let mut tail = StderrTail::default();
+        tail.push(b"sk-proj-SECRETPREFIX");
+        tail.push(&vec![b'x'; STDERR_TAIL_BYTES - 10]);
+        tail.push(b"\nlast line\n");
+        assert_eq!(tail.text(), "last line\n");
+    }
+}

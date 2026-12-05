@@ -43,6 +43,7 @@ impl std::fmt::Debug for HomeLayout {
 }
 
 /// v1 `KNOWN_SHARED_DIRECTORIES`: created in the shared home and always linked.
+#[cfg(unix)]
 const KNOWN_SHARED_DIRECTORIES: [&str; 11] = [
     "sessions",
     "archived_sessions",
@@ -59,6 +60,7 @@ const KNOWN_SHARED_DIRECTORIES: [&str; 11] = [
 /// v1 `PRIVATE_ENTRY_NAMES`: the account's own files (auth.lock guards the private auth.json),
 /// plus auth.json.lock, which codex 0.167.0 keeps beside auth.json (written difference: v1's
 /// list predates it, and sharing it would guard one account's auth.json with another's lock).
+#[cfg(unix)]
 const PRIVATE_ENTRY_NAMES: [&str; 4] = [
     "auth.json",
     "auth.lock",
@@ -66,9 +68,11 @@ const PRIVATE_ENTRY_NAMES: [&str; 4] = [
     "models_cache.json",
 ];
 /// v1 `SHADOW_LOCAL_ENTRY_NAMES` (Finder keeps .DS_Store per folder).
+#[cfg(unix)]
 const SHADOW_LOCAL_ENTRY_NAMES: [&str; 4] = ["log", "memories", "tmp", ".DS_Store"];
 /// v1 `REPLACEABLE_SHARED_RUNTIME_ENTRIES`: Codex may create these locally first; they guard shared
 /// state, so a local one is replaced by the shared link.
+#[cfg(unix)]
 const REPLACEABLE_SHARED_RUNTIME_ENTRIES: [&str; 3] = [
     "mcp-oauth-locks",
     "thread-writer-locks",
