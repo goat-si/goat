@@ -6822,7 +6822,7 @@ pub struct CommandValue {
     )]
     #[ts(optional)]
     #[schemars(with = "crate::GitPreparePullRequestThreadResult")]
-    pub git_prepare_pull_request_thread: Option<crate::GitPreparePullRequestThreadResult>,
+    pub git_prepare_pull_request_thread: Option<Box<crate::GitPreparePullRequestThreadResult>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

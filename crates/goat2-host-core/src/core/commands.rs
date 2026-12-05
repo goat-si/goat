@@ -7337,7 +7337,7 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 .await
             {
                 Ok(result) => Ok(CommandValue {
-                    git_prepare_pull_request_thread: Some(result),
+                    git_prepare_pull_request_thread: Some(Box::new(result)),
                     ..Default::default()
                 }),
                 Err(err) => {
