@@ -31,7 +31,9 @@ crate::open_enum! {
 
 /// Display width mode for an inline HTML widget (`inline` <= 728px desktop / mobile,
 /// `wide` 1024px desktop).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum WidgetDisplayMode {
     #[default]

@@ -2403,6 +2403,7 @@
   "previewSessions.show": "Afficher les agents à l’écran",
   "previewSessions.close": "Fermer",
   "previewSessions.noPreview": "Aucun aperçu",
+  "previewSessions.personInControl": "Une personne a le contrôle",
   "previewSessions.private": "Privé",
   "previewSessions.notUpdating": "Image non actualisée",
   "previewSessions.reason.screenRecordingNotGranted": "Autorisez l’enregistrement de l’écran pour GOAT Computer Use",

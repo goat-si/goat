@@ -829,6 +829,7 @@ interface LiveVisualWebViewSurfaceProps {
 }
 
 function LiveVisualWebViewSurface(props: LiveVisualWebViewSurfaceProps) {
+  const { onReady, onHeightChange, onError, onFollowUp } = props;
   const [bridgeSecret] = useState(generateBridgeSecret);
   const [initialTheme] = useState(() => createGoatVizThemePayload(props.theme));
   const [generation, setGeneration] = useState(0);
@@ -855,12 +856,15 @@ function LiveVisualWebViewSurface(props: LiveVisualWebViewSurfaceProps) {
   }, [themeScript]);
 
   // 1-time static bootstrap shell per (bridgeSecret, generation); streaming chunks NEVER change `source`.
+  // Crash recovery bumps `generation`, which must hand the remounted WebView a fresh `source` object.
   const source = useMemo(
-    () => ({
-      html: buildLiveVisualBootstrapShell(bridgeSecret, initialTheme, props.fullscreen),
-      baseUrl: LIVE_VISUAL_BASE_URL,
-    }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- generation intentionally remounts shell on crash recovery
+    () => {
+      void generation;
+      return {
+        html: buildLiveVisualBootstrapShell(bridgeSecret, initialTheme, props.fullscreen),
+        baseUrl: LIVE_VISUAL_BASE_URL,
+      };
+    },
     [bridgeSecret, initialTheme, props.fullscreen, generation],
   );
 
@@ -927,7 +931,7 @@ function LiveVisualWebViewSurface(props: LiveVisualWebViewSurfaceProps) {
   const handleProcessTerminated = useCallback(() => {
     crashCountRef.current += 1;
     if (crashCountRef.current > LIVE_VISUAL_MAX_CRASH_RECOVERIES) {
-      props.onError?.({
+      onError?.({
         kind: "runtime",
         message: "Visual process terminated repeatedly.",
       });
@@ -938,7 +942,7 @@ function LiveVisualWebViewSurface(props: LiveVisualWebViewSurfaceProps) {
     setReady(false);
     setOverflow({ x: false, y: false });
     setGeneration((value) => value + 1);
-  }, [props.onError]);
+  }, [onError]);
 
   const handleMessage = useCallback(
     (event: WebViewMessageEvent) => {
@@ -947,17 +951,17 @@ function LiveVisualWebViewSurface(props: LiveVisualWebViewSurfaceProps) {
       switch (message.type) {
         case "goat/ready":
           setReady(true);
-          props.onReady?.(message.height);
+          onReady?.(message.height);
           break;
         case "goat/size":
           setReady(true);
-          props.onHeightChange?.(message.height, message.isFinal);
+          onHeightChange?.(message.height, message.isFinal);
           break;
         case "goat/overflow":
           setOverflow({ x: message.x, y: message.y });
           break;
         case "goat/error":
-          props.onError?.({
+          onError?.({
             kind: message.kind,
             message: message.message,
             line: message.line,
@@ -970,12 +974,12 @@ function LiveVisualWebViewSurface(props: LiveVisualWebViewSurfaceProps) {
           break;
         case "goat/follow-up":
           if (isRecentNativeTouch(lastTouchEndAtRef.current)) {
-            props.onFollowUp?.(message.prompt, message.title);
+            onFollowUp?.(message.prompt, message.title);
           }
           break;
       }
     },
-    [bridgeSecret, props.onReady, props.onHeightChange, props.onError, props.onFollowUp],
+    [bridgeSecret, onReady, onHeightChange, onError, onFollowUp],
   );
 
   // Gesture arbitration:

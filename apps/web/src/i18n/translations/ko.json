@@ -2403,6 +2403,7 @@
   "previewSessions.show": "화면의 에이전트 보기",
   "previewSessions.close": "닫기",
   "previewSessions.noPreview": "미리보기가 없어요",
+  "previewSessions.personInControl": "사람이 조작 중입니다",
   "previewSessions.private": "비공개",
   "previewSessions.notUpdating": "화면이 업데이트되지 않아요",
   "previewSessions.reason.screenRecordingNotGranted": "GOAT Computer Use의 화면 기록을 허용하세요",
