@@ -1,0 +1,3 @@
+# Lane goat2_pr_presentation_parity (S3): bot home task rows show their pull requests as GOAT 1's work rows do.
+packages/client-runtime/src/goatBot/pullRequestChips.ts
+apps/web/src/components/goatBot/GoatBotPullRequestChips.tsx

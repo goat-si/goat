@@ -122,7 +122,8 @@ func defaultName() string {
 	return n
 }
 
-func envBool(names ...string) bool {
+// envBool reads the first of names that holds a boolean word; def when none does.
+func envBool(def bool, names ...string) bool {
 	for _, name := range names {
 		v := strings.ToLower(strings.TrimSpace(os.Getenv(name)))
 		switch v {
@@ -132,7 +133,7 @@ func envBool(names ...string) bool {
 			return false
 		}
 	}
-	return false
+	return def
 }
 
 // daemonOptions builds the daemon options from the environment.
@@ -149,9 +150,10 @@ func daemonOptions(st *state.Store) daemon.Options {
 	if d := os.Getenv(state.Env("SSH_DIR")); d != "" {
 		opt.KnownHosts = filepath.Join(d, "known_hosts")
 	}
-	// GOAT2_PEN_ZERO_RELAY_ANONYMOUS (or PEN_ZERO_RELAY_ANONYMOUS) enables the zero-relay boot gate
-	// so anonymous nodes hold zero relay uplinks until signed in.
-	opt.ZeroRelayAnonymous = envBool(state.Env("ZERO_RELAY_ANONYMOUS"), "PEN_ZERO_RELAY_ANONYMOUS")
+	// The zero-relay gate (anonymous nodes nobody is meant to reach hold no relay uplink until signed in, Part 10) is
+	// on unless GOAT2_PEN_ZERO_RELAY_ANONYMOUS (or PEN_ZERO_RELAY_ANONYMOUS) turns it off: the same default as
+	// goat2-pen up's --zero-relay-anonymous and the host's Pen supervisor.
+	opt.ZeroRelayAnonymous = envBool(true, state.Env("ZERO_RELAY_ANONYMOUS"), "PEN_ZERO_RELAY_ANONYMOUS")
 	// GOAT2_PEN_PUSH_URL wires signed remote push device revocation on delete/logout/revoke.
 	if pushURL := strings.TrimSpace(os.Getenv(state.Env("PUSH_URL"))); pushURL != "" && st != nil {
 		if id, err := st.LoadIdentity(); err == nil {
