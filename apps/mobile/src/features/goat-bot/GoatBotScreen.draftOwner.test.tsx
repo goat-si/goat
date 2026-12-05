@@ -103,7 +103,7 @@ async function open(element: ReactNode) {
 
 const main = { environmentId: "env", threadId: "main-thread" };
 
-it("text typed for GOAT Bot is cleared when the same chat moves to member Scout, and Send is not offered", async () => {
+it("text typed for GOAT Bot is cleared when the same chat moves to member Scout, and Send is off", async () => {
   setup(main);
   const chat = await open(<GoatBotScreen visible />);
   try {
@@ -111,7 +111,7 @@ it("text typed for GOAT Bot is cleared when the same chat moves to member Scout,
     move({ environmentId: "env", threadId: "scout-thread" });
     await chat.view.rerender(<GoatBotScreen visible member={scout} />);
     expect(chat.typed()).toBe("");
-    expect(chat.button("Send message")).toBeUndefined();
+    expect(chat.button("Send message")?.disabled).toBe(true);
   } finally {
     await chat.close();
   }

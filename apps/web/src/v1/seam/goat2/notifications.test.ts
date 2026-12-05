@@ -59,7 +59,7 @@ function harness(opts: {
     fromCache: false,
     state: { cards: {} as Record<string, ThreadCard>, bots: opts.bots ?? {}, cardsCaughtUp: true },
   };
-  const shown: Array<{ title: string; body?: string; tag: string; silent?: boolean; click: () => void; closed: boolean }> = [];
+  const shown: Array<{ title: string; body?: string; tag: string; silent?: boolean; click: () => void; closed: boolean; closes: number }> = [];
   const sounds: string[] = [];
   const soundChecks: Array<{ kind: string; shouldPlay: () => boolean }> = [];
   const opened: string[] = [];
@@ -79,9 +79,9 @@ function harness(opts: {
     windows: () => false,
     permission: () => page.permission,
     show: (title, options, onClick) => {
-      const entry = { title, ...options, click: onClick, closed: false };
+      const entry = { title, ...options, click: onClick, closed: false, closes: 0 };
       shown.push(entry);
-      return { close: () => { entry.closed = true; } };
+      return { close: () => { entry.closed = true; entry.closes += 1; } };
     },
     reveal: () => { reveals += 1; },
     onFocus: (listener) => { focusListeners.add(listener); return () => focusListeners.delete(listener); },
@@ -843,5 +843,25 @@ describe("needs-you banners follow the request on every device (PRD part6 done c
     h.push(card("late", { status: "running" }));
     expect(h.shown).toHaveLength(0);
     expect(h.sounds).toHaveLength(0);
+  });
+});
+
+describe("needs-you banners closed some other way are forgotten (light check P2 on b02bc3d7c)", () => {
+  it("a banner closed by focus, a click or a newer banner is not closed again when the ask resolves", () => {
+    const h = harness();
+    h.push(card("a"), card("b"), card("c"));
+    // Focus closes it (v1 clearPending).
+    h.push(card("a", ask("approval", "Run it")));
+    h.focus();
+    h.page.focused = false;
+    // A click closes it.
+    h.push(card("b", ask("approval", "Run it")));
+    h.shown[1]!.click();
+    // A newer banner for the same thread replaces it (one banner per thread tag).
+    h.push(card("c", ask("approval", "Run it", 1)));
+    h.push(card("c", ask("approval", "Run it again", 2)));
+    expect(h.shown.map((n) => n.closes)).toEqual([1, 1, 1, 0]);
+    h.push(card("a", { status: "running" }), card("b", { status: "running" }), card("c", { status: "running" }));
+    expect(h.shown.map((n) => n.closes)).toEqual([1, 1, 1, 1]);
   });
 });

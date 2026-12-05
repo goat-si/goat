@@ -2,7 +2,6 @@ import { Fragment, useRef, useState, type ReactNode } from "react";
 import type { BotRosterEntry } from "@goat/client-runtime/goatBot";
 import {
   FACE_MOTION_RANK,
-  goatBotAvatarEmoji,
   goatBotFaceLabel,
   goatBotFaceSpoken,
   goatBotPreviewText,
@@ -32,6 +31,7 @@ import { useMobileMemberStatus } from "./useMobileMemberStatus";
 import { MobileBotRowSignalMarks } from "./MobileBotRowSignalMarks";
 import { useMobileBotRowSignals } from "./useMobileBotRowSignals";
 import { mobileGoatBotMemberPicture } from "./mobileGoatBotMembers";
+import { goatBotPicture } from "./goatBotAvatarPicture";
 import { MobileNeedsYouStrip } from "./MobileNeedsYouStrip";
 
 /** Servers without member bots keep New bot disabled. */
@@ -142,7 +142,7 @@ export function MobileBotRosterView(props: {
     botId: BotId.make("main"),
   });
   const mainFaceLabel = goatBotFaceLabel(mainFace.state);
-  const mainEmoji = goatBotAvatarEmoji(
+  const mainEmoji = goatBotPicture(
     props.bots.find((bot) => bot.kind === "main")?.profile?.avatar,
   );
   const { scrollRef, rowRef, onScreen, measure, hold, settle, measureUnlessCoasting } =

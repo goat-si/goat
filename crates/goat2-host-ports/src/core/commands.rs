@@ -39,6 +39,9 @@ pub fn require_local_thread_for_command(
         | Command::GitDeleteBranch { thread_id, .. }
         | Command::RemoveWorktree { thread_id, .. }
         | Command::SubscribePullRequest { thread_id, .. }
+        | Command::SubscribeVcsStatus { thread_id, .. }
+        | Command::SubscribeVcsBranch { thread_id, .. }
+        | Command::VcsRefreshUpstream { thread_id, .. }
         | Command::RescanGlobalSkills { thread_id, .. } => thread_id.as_ref(),
         Command::WorkspaceWriteFile { thread_id, .. }
         | Command::TerminalOpen { thread_id, .. }

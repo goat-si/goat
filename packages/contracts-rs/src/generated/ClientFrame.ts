@@ -235,6 +235,11 @@ memoryDreamRequireL1Approval?: boolean,
  */
 memorySemanticEnabled?: boolean,
 /**
+ * Sets [crate::HostSettings::automatic_git_fetch_interval] (milliseconds; 0 = off).
+ * Absent leaves it; null is invalid.
+ */
+automaticGitFetchInterval?: number,
+/**
  * Sets [crate::HostSettings::new_worktrees_start_from_origin]. Absent leaves it as it is;
  * null is invalid.
  */
@@ -432,7 +437,35 @@ machine?: MachineRef, } | { "type": "git_status", reqId: string, clientRequestId
  * When true, also consult the linked/open PR for the current branch (default false: zero
  * forge I/O on passive status reads).
  */
-includePr?: boolean, machine?: MachineRef, } | { "type": "git_pull", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_run_action", reqId: string, clientRequestId: string, cwd: string, action: GitStackedAction, commitMessage?: string, featureBranch?: boolean, branchName?: string, filePaths?: Array<string>, prTitle?: string, prBody?: string, prBaseBranch?: string, prDraft?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_create_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, startPoint?: string, checkout?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_checkout_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "publish_repository", reqId: string, clientRequestId: string, cwd: string, provider: string, repository: string, expectedAccount: string, visibility: PublishVisibility, remoteName: string, protocol: PublishProtocol, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_init", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_delete_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, force?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "forge_providers", reqId: string, clientRequestId: string, cwd?: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_list", reqId: string, clientRequestId: string, cwd: string, host?: string, repository?: string, query?: string, state: PullRequestListState, involvement: PullRequestInvolvement, limit: number, cursor?: PullRequestListCursor, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_get", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, includeDetail?: boolean, refresh?: boolean, threadId?: ThreadId, machine?: MachineRef, } | { "type": "thread_pull_request", reqId: string, clientRequestId: string, threadId: ThreadId, refresh?: boolean, machine?: MachineRef, } | { "type": "link_thread_pull_request", reqId: string, clientRequestId: string, threadId: ThreadId, pullRequest: PullRequestRef, url?: string, machine?: MachineRef, } | { "type": "unlink_thread_pull_request", reqId: string, clientRequestId: string, threadId: ThreadId, pullRequest: PullRequestRef, machine?: MachineRef, } | { "type": "subscribe_pull_request", subId: string, cwd: string, pullRequest: PullRequestRef, threadId?: ThreadId, machine?: MachineRef, } | { "type": "search_threads", reqId: string, clientRequestId: string,
+includePr?: boolean,
+/**
+ * When true, compute branch-vs-base diff totals (`branchChanges`) in addition to
+ * working-tree totals (default false).
+ */
+includeBranchChanges?: boolean,
+/**
+ * When true, run an isolated non-interactive upstream fetch before reading local status
+ * so `behindCount` reflects recent remote pushes (default false).
+ */
+refreshUpstream?: boolean, machine?: MachineRef, } | { "type": "git_pull", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_run_action", reqId: string, clientRequestId: string, cwd: string, action: GitStackedAction, commitMessage?: string, featureBranch?: boolean, branchName?: string, filePaths?: Array<string>, prTitle?: string, prBody?: string, prBaseBranch?: string, prDraft?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_create_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, startPoint?: string, checkout?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_checkout_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "publish_repository", reqId: string, clientRequestId: string, cwd: string, provider: string, repository: string, expectedAccount: string, visibility: PublishVisibility, remoteName: string, protocol: PublishProtocol, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_init", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_delete_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, force?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "forge_providers", reqId: string, clientRequestId: string, cwd?: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_list", reqId: string, clientRequestId: string, cwd: string, host?: string, repository?: string, query?: string, state: PullRequestListState, involvement: PullRequestInvolvement, limit: number, cursor?: PullRequestListCursor, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_get", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, includeDetail?: boolean, refresh?: boolean, threadId?: ThreadId, machine?: MachineRef, } | { "type": "thread_pull_request", reqId: string, clientRequestId: string, threadId: ThreadId, refresh?: boolean, machine?: MachineRef, } | { "type": "link_thread_pull_request", reqId: string, clientRequestId: string, threadId: ThreadId, pullRequest: PullRequestRef, url?: string, machine?: MachineRef, } | { "type": "unlink_thread_pull_request", reqId: string, clientRequestId: string, threadId: ThreadId, pullRequest: PullRequestRef, machine?: MachineRef, } | { "type": "subscribe_pull_request", subId: string, cwd: string, pullRequest: PullRequestRef, threadId?: ThreadId, machine?: MachineRef, } | { "type": "subscribe_vcs_status", subId: string, cwd: string, threadId?: ThreadId,
+/**
+ * When true, also consult the linked/open PR for the current branch (default false: zero
+ * forge I/O on passive status reads).
+ */
+includePr?: boolean,
+/**
+ * When true, compute branch-vs-base diff totals (`branchChanges`) on each update
+ * (default false).
+ */
+includeBranchChanges?: boolean, machine?: MachineRef, } | { "type": "subscribe_vcs_branch", subId: string, cwd: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "vcs_refresh_upstream", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId,
+/**
+ * When true, also consult the linked/open PR for the current branch (default false).
+ */
+includePr?: boolean,
+/**
+ * When true, compute branch-vs-base diff totals (`branchChanges`, default false).
+ */
+includeBranchChanges?: boolean, machine?: MachineRef, } | { "type": "search_threads", reqId: string, clientRequestId: string,
 /**
  * Trimmed, then 2..=200 UTF-16 units (the MCP `thread.search` query type).
  */
@@ -635,4 +668,4 @@ machine?: MachineRef, inputId: InputId, } | { "type": "create_bot", reqId: strin
 /**
  * The `trustToken` of the `needs_trust` result whose key the person approved.
  */
-trustToken?: string, } | { "type": "ssh_forget", reqId: string, clientRequestId: string, alias: string, } | { "type": "fleet_update_check", reqId: string, clientRequestId: string, includeRuntimes?: boolean, force?: boolean, hosts?: Array<string>, } | { "type": "fleet_update_apply", reqId: string, clientRequestId: string, serverIds: Array<string>, runtimeIds: Array<string>, } | { "type": "opencodex_sync", reqId: string, clientRequestId: string, hosts?: Array<string>, } | { "type": "import_from_dev", reqId: string, clientRequestId: string, } | { "type": "dismiss_dev_import_offer", reqId: string, clientRequestId: string, };
+trustToken?: string, } | { "type": "ssh_forget", reqId: string, clientRequestId: string, alias: string, } | { "type": "identity_read", reqId: string, clientRequestId: string, } | { "type": "identity_set", reqId: string, clientRequestId: string, ownerName?: string, machineName?: string, } | { "type": "fleet_update_check", reqId: string, clientRequestId: string, includeRuntimes?: boolean, force?: boolean, hosts?: Array<string>, } | { "type": "fleet_update_apply", reqId: string, clientRequestId: string, serverIds: Array<string>, runtimeIds: Array<string>, } | { "type": "opencodex_sync", reqId: string, clientRequestId: string, hosts?: Array<string>, } | { "type": "import_from_dev", reqId: string, clientRequestId: string, } | { "type": "dismiss_dev_import_offer", reqId: string, clientRequestId: string, };

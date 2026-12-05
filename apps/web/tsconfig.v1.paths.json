@@ -653,6 +653,9 @@
       "@goat/source-control-gitlab/shared/definition": [
         "./src/v1/packages/source-control-gitlab/src/shared/definition.ts"
       ],
+      "@noble/hashes/sha2": [
+        "./src/v1/seam/npm/noble-hashes-sha2.ts"
+      ],
       "@tanstack/react-router": [
         "./src/v1/seam/npm/tanstack-react-router.tsx"
       ],

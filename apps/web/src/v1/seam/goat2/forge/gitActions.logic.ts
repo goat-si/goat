@@ -34,6 +34,15 @@ export const COMMIT_DIALOG_TITLE = "Commit changes";
 export const COMMIT_DIALOG_DESCRIPTION =
   "Review and confirm your commit. Leave the message blank to auto-generate one.";
 
+export function resolveChangeRequestHost(status: GitStatusResult | null | undefined): string | null {
+  return (
+    status?.pr?.host ??
+    status?.sourceControlProvider?.kind ??
+    status?.sourceControlProvider?.baseUrl ??
+    null
+  );
+}
+
 export function changeRequestShortLabel(host?: string | null): string {
   return host?.toLowerCase().includes("gitlab") ? "MR" : "PR";
 }
@@ -49,7 +58,7 @@ export function buildGitActionMenuItems(
   hasPrimaryRemote = true,
 ): GitActionMenuItem[] {
   if (!gitStatus) return [];
-  const shortLabel = changeRequestShortLabel(gitStatus.pr?.host);
+  const shortLabel = changeRequestShortLabel(resolveChangeRequestHost(gitStatus));
 
   const hasBranch = gitStatus.refName !== null;
   const hasChanges = gitStatus.hasWorkingTreeChanges;
@@ -140,8 +149,8 @@ export function resolveGitQuickAction(
   const hasDefaultBranchDelta = Math.max(gitStatus.aheadOfDefaultCount, gitStatus.aheadCount) > 0;
   const isBehind = gitStatus.behindCount > 0;
   const isDiverged = isAhead && isBehind;
-  const shortLabel = changeRequestShortLabel(gitStatus.pr?.host);
-  const singular = changeRequestSingular(gitStatus.pr?.host);
+  const shortLabel = changeRequestShortLabel(resolveChangeRequestHost(gitStatus));
+  const singular = changeRequestSingular(resolveChangeRequestHost(gitStatus));
 
   if (!hasBranch) {
     return {
@@ -341,7 +350,7 @@ export function getGitMenuActionDisabledReason(input: {
   const hasChanges = gitStatus.hasWorkingTreeChanges;
   const isAhead = gitStatus.aheadCount > 0;
   const isBehind = gitStatus.behindCount > 0;
-  const singular = changeRequestSingular(gitStatus.pr?.host);
+  const singular = changeRequestSingular(resolveChangeRequestHost(gitStatus));
 
   if (item.id === "commit") {
     if (!hasChanges) {
@@ -369,4 +378,60 @@ export function getGitMenuActionDisabledReason(input: {
   }
   if (isBehind) return `Branch is behind upstream. Pull/rebase before creating a ${singular}.`;
   return `Create ${singular} is currently unavailable.`;
+}
+
+/** v1 GitActionsControl.logic.ts:54-58,65,76-121 @ 9a305e95e5b */
+export interface GitActionProgressPresentation {
+  readonly status: string;
+  readonly output: string | null;
+  readonly startedAtMs: number | null;
+}
+
+export const GIT_ACTION_SUCCESS_VISIBLE_MS = 10_000;
+
+export function resolveGitActionProgressPresentation(input: {
+  readonly isRunning: boolean;
+  readonly operation: "run_change_request" | "pull" | null;
+  readonly currentLabel: string | null;
+  readonly lastOutputLine: string | null;
+  readonly phaseStartedAtMs: number | null;
+  readonly hookStartedAtMs: number | null;
+}): GitActionProgressPresentation | null {
+  if (
+    !input.isRunning ||
+    (input.operation !== "run_change_request" && input.operation !== "pull")
+  ) {
+    return null;
+  }
+
+  const currentLabel = input.currentLabel?.trim();
+  const output = input.lastOutputLine?.trim();
+  const isPull = input.operation === "pull";
+  return {
+    status:
+      currentLabel && currentLabel !== "Running source control action"
+        ? currentLabel
+        : isPull
+          ? "Pulling latest changes..."
+          : "Starting source control action...",
+    output: !isPull && output ? output : null,
+    startedAtMs: isPull
+      ? input.phaseStartedAtMs
+      : (input.hookStartedAtMs ?? input.phaseStartedAtMs),
+  };
+}
+
+export function formatGitActionElapsed(startedAtMs: number | null, nowMs: number): string | null {
+  if (startedAtMs === null) {
+    return null;
+  }
+
+  const elapsedSeconds = Math.max(0, Math.floor((nowMs - startedAtMs) / 1_000));
+  if (elapsedSeconds < 60) {
+    return `${elapsedSeconds}s`;
+  }
+
+  const minutes = Math.floor(elapsedSeconds / 60);
+  const seconds = elapsedSeconds % 60;
+  return `${minutes}m ${seconds}s`;
 }

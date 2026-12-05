@@ -76,9 +76,10 @@ import {
 } from "./thread-outbox-model";
 import { environmentThreadShells, threadEnvironment, threadFamilies } from "./threads";
 import { composerDraftsAtom } from "./use-composer-drafts";
+import { providerOffersPlan } from "./legacy-plan-mode";
 import { editingQueuedMessageIdsAtom, retryingQueuedMessageIdsAtom } from "./use-thread-outbox";
 import { clearAllUncertainQueuedMessages, pruneUncertainQueuedMessages, uncertainQueuedMessageIdsAtom } from "./threadOutboxUncertain";
-import { queuedMessageWaitReasonsAtom, setQueuedMessageWaitReason, settingsRefusalReason } from "./threadOutboxWaitReasons";
+import { interactionModeRefusalReason, queuedMessageWaitReasonsAtom, setQueuedMessageWaitReason, settingsRefusalReason } from "./threadOutboxWaitReasons";
 
 // Five failed uploads bound repeated network transfers while allowing brief disconnects to recover.
 const MAX_QUEUED_UPLOAD_ATTEMPTS = 5;
@@ -268,7 +269,13 @@ export function createThreadOutboxDelivery(): {
       }
     }
 
-    if (settings.interactionMode !== thread.interactionMode) {
+    if (
+      queuedMessage.interactionMode !== undefined &&
+      providerOffersPlan(
+        serverConfig.providers.find((provider) => provider.instanceId === settings.modelSelection.instanceId),
+      ) &&
+      settings.interactionMode !== thread.interactionMode
+    ) {
       if (!hasAccess()) return true;
       const interactionResult = await runDeliveryCommand(threadEnvironment.setInteractionMode, {
         environmentId: queuedMessage.environmentId,
@@ -283,7 +290,11 @@ export function createThreadOutboxDelivery(): {
         reportCommandFailure(queuedMessage, interactionResult, "settings-sync");
         setQueuedMessageWaitReason(
           queuedMessage.messageId,
-          settingsRefusalReason(interactionResult),
+          interactionModeRefusalReason(
+            interactionResult,
+            serverConfig.environment?.label ?? queuedMessage.environmentId,
+            settings.interactionMode,
+          ),
         );
         return false;
       }

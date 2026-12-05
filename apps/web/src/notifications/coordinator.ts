@@ -160,6 +160,9 @@ const sameForNotifications = (a: ThreadCard, b: ThreadCard) =>
   a.sideChatOf === b.sideChatOf &&
   a.parent?.threadId === b.parent?.threadId;
 
+/** The most needs-you banners one thread keeps to close when its asks close (bot asks each get their own banner). */
+const ASK_BANNERS_PER_THREAD = 8;
+
 const sameRoute = (a: NotificationRoute, b: NotificationRoute) =>
   a.kind === "thread" ? b.kind === "thread" : b.kind === "bot" && a.botId === b.botId && a.botName === b.botName && a.own === b.own;
 
@@ -168,32 +171,54 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
   // v1 trackNotification (:124-133): one system notification per tag; all close when the window gains focus.
   const pending = new Map<string, NotificationHandle>();
   const track = (tag: string, handle: NotificationHandle) => {
-    pending.get(tag)?.close();
+    const replaced = pending.get(tag);
+    if (replaced) {
+      replaced.close();
+      dropAsk(replaced);
+    }
     pending.set(tag, handle);
   };
   const clearPending = () => {
-    for (const handle of pending.values()) handle.close();
+    for (const handle of pending.values()) {
+      handle.close();
+      dropAsk(handle);
+    }
     pending.clear();
   };
   // The needs-you banners each thread has up (its thread banner and its bot ask banners). They close once the thread's
   // card says no ask is open: answered here, on another device or by the agent, the host's card reaches every device
   // (this machine's cards and the cards relayed from other machines), so the banner goes everywhere (PRD part6 done
   // condition 8). v1 left a banner until focus or a mode change. A card carries ask counts, not request ids, so a banner
-  // stays while any ask of its thread is open.
-  const askBanners = new Map<string, NotificationHandle[]>();
-  const rememberAsk = (threadId: string, handle: NotificationHandle | null) => {
+  // stays while any ask of its thread is open. Only banners still up are kept: one closed by focus, a mode change, a
+  // click or a newer banner with its tag is forgotten (light check P2 on b02bc3d7c), and a thread keeps at most
+  // ASK_BANNERS_PER_THREAD (its newest).
+  const askBanners = new Map<string, Set<NotificationHandle>>();
+  const askOwner = new Map<NotificationHandle, { readonly threadId: string; readonly tag: string }>();
+  const dropAsk = (handle: NotificationHandle) => {
+    const owner = askOwner.get(handle);
+    if (!owner) return;
+    askOwner.delete(handle);
+    const set = askBanners.get(owner.threadId);
+    set?.delete(handle);
+    if (set?.size === 0) askBanners.delete(owner.threadId);
+  };
+  const rememberAsk = (threadId: string, tag: string, handle: NotificationHandle | null) => {
     if (!handle) return;
-    const list = askBanners.get(threadId);
-    if (list) list.push(handle);
-    else askBanners.set(threadId, [handle]);
+    let set = askBanners.get(threadId);
+    if (!set) askBanners.set(threadId, (set = new Set()));
+    set.add(handle);
+    askOwner.set(handle, { threadId, tag });
+    if (set.size > ASK_BANNERS_PER_THREAD) dropAsk(set.values().next().value!);
   };
   const closeAsks = (threadId: string) => {
-    const list = askBanners.get(threadId);
-    if (!list) return;
+    const set = askBanners.get(threadId);
+    if (!set) return;
     askBanners.delete(threadId);
-    for (const handle of list) {
+    for (const handle of set) {
+      const tag = askOwner.get(handle)?.tag;
+      askOwner.delete(handle);
       handle.close();
-      for (const [tag, tracked] of pending) if (tracked === handle) pending.delete(tag);
+      if (tag !== undefined && pending.get(tag) === handle) pending.delete(tag);
     }
   };
   const asking = (state: State) => state.status === "approval" || state.status === "input";
@@ -225,6 +250,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     const handle = env.show(title, options, () => {
       handle?.close();
       pending.delete(options.tag);
+      if (handle) dropAsk(handle);
       env.reveal();
       deps.open(threadId);
     });
@@ -268,18 +294,19 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     const { card, status } = state;
     // A usage limit shown as the newest request is not the ask this alert is about: its text is left out.
     const summary = (status === "approval" || status === "input") && card.needsYou?.kind !== "usage_limit" ? card.needsYou?.summary : undefined;
+    const tag = kit.tag(card.id);
     const handle = show(
       threadNotificationTitle(kind, status),
       {
         body: summary ? summary + " · " + card.title : card.title,
-        tag: kit.tag(card.id),
+        tag,
         silent: true,
         requireInteraction: kind === "completion" && env.windows(),
       },
       card.id,
       true,
     );
-    if (kind === "input" && asking(state)) rememberAsk(card.id, handle);
+    if (kind === "input" && asking(state)) rememberAsk(card.id, tag, handle);
   };
 
   // v1 createGoatBotAttentionPresenter (GoatBotAttentionNotifier.tsx:23-58): no sound setting, shown unless the person is
@@ -297,8 +324,9 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     const event = botAttentionKind(route, card, kind, status);
     if (event === null) return;
     const identity = kind === "completion" ? String(state.completedAt) : (state.attention ?? "");
-    const handle = show(botAttentionTitle(route.botName, event), { tag: "goat2:" + card.id + ":" + event + ":" + identity }, card.id, false);
-    if (kind === "input" && asking(state)) rememberAsk(card.id, handle);
+    const tag = "goat2:" + card.id + ":" + event + ":" + identity;
+    const handle = show(botAttentionTitle(route.botName, event), { tag }, card.id, false);
+    if (kind === "input" && asking(state)) rememberAsk(card.id, tag, handle);
   };
 
   // Results (finished, failed, usage limit; a bot's finished or failed) the first pass after an outage finds are held

@@ -21,6 +21,7 @@ import {
 import { MACOS_SERVER_NODE_MAX_MINOS_VERSION, auditLinuxTreeElfFloors, auditMacTreeMachOFloors } from "./verify-abi-floor.ts";
 import { checkServerPieces } from "./verify-server-archive.ts";
 import { removeTempTree } from "./temp-cleanup.ts";
+import { checkDesktopFuses } from "./desktop-fuses.ts";
 
 export { parseXmlPlist } from "./release-types.ts";
 export { checkEntitlementsProblems, checkInfoPlistProblems } from "./verify-binary-format.ts";
@@ -529,6 +530,8 @@ export async function verifyPlatformArtifacts(
               extractRoot: tempDesktop, appRoot, label: desktopName, channel: options.channel, arch, problems, checks,
             });
             bundledPublicKeySha256 = tree.bundledPublicKeySha256;
+            const exeName = options.channel === "nightly" ? "goat2-desktop-nightly" : "goat2-desktop"; // archived exe: macOS fuse policy
+            await checkDesktopFuses({ platform: "linux", appDir: appRoot, exeName, label: desktopName, problems, checks });
             if (tree.smokeReady) {
               const resBin = join(appRoot, "resources", "bin");
               const hostVer = await runner(join(resBin, "goat2-host"), ["version"]);
@@ -556,9 +559,12 @@ export async function verifyPlatformArtifacts(
       if (!nsis.ok) problems.push(`${desktopName}: ${nsis.error}`);
       else checks.push(`${desktopName}: NSIS PE installer (${nsis.machine}, ${nsis.size} bytes)`);
       if (options.stagedAppDir !== undefined) {
+        const stagedAppDir = resolve(options.stagedAppDir);
         bundledPublicKeySha256 = await inspectWindowsStagedAppDir({
-          stagedAppDir: resolve(options.stagedAppDir), channel: options.channel, arch, problems, checks,
+          stagedAppDir, channel: options.channel, arch, problems, checks,
         });
+        const exeName = `${options.channel === "nightly" ? "GOAT 2 (Nightly)" : "GOAT 2"}.exe`; // installed exe: fuses + integrity
+        await checkDesktopFuses({ platform: "windows", appDir: stagedAppDir, exeName, label: `${desktopName} installed ${exeName}`, problems, checks });
       }
     }
   }
