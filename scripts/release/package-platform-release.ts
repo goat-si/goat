@@ -340,7 +340,7 @@ async function stageServerPieces(
   stageDir: string,
   options: { readonly platform: CrossPlatform; readonly arch: CrossArch; readonly repoRoot: string; readonly serverRuntimeDir: string },
 ): Promise<void> {
-  for (const helper of rt.GOAT2_SERVER_HELPERS) {
+  for (const helper of rt.serverHelpersForTarget(options.platform, options.arch)) {
     await copyHelperDeploy(join(options.repoRoot, "build", `${helper}-deploy`), join(stageDir, helper), helper, true);
   }
   const runtimeDir = resolve(options.serverRuntimeDir);
@@ -617,7 +617,7 @@ export async function packagePlatformRelease(
       await copyLinkFreeHelperTree(join(runtimeDir, "conpty"), join(resBinDir, "conpty"), runtimeDir, "desktop conpty");
     }
 
-    for (const helper of rt.GOAT2_SERVER_HELPERS) {
+    for (const helper of rt.serverHelpersForTarget(platform, arch)) {
       await copyHelperDeploy(
         join(repoRoot, "build", `${helper}-deploy`),
         join(resourcesDir, helper),

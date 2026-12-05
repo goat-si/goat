@@ -772,6 +772,8 @@ describe("packagePlatformRelease", () => {
         if (program === "pwsh") {
           zipCalled = true;
           const dst = options?.env?.["GOAT2_ZIP_DST"] ?? "";
+          const src = options?.env?.["GOAT2_ZIP_SRC"] ?? "";
+          await assert.rejects(() => lstat(join(src, "speech-helper")), { code: "ENOENT" });
           await writeFile(dst, "PK-zip");
           return { exitCode: 0, stdout: "", stderr: "" };
         }
@@ -779,6 +781,7 @@ describe("packagePlatformRelease", () => {
           nsiScript = await readFile(args[0] ?? "", "utf8");
           const stageDir = /File \/r "([^"]+)\\\*\.\*"/u.exec(nsiScript)?.[1] ?? "";
           stagedFuseIssues = (await verifyDesktopFuses("windows", stageDir, join(stageDir, "GOAT 2.exe"))).issues;
+          await assert.rejects(() => lstat(join(stageDir, "resources", "speech-helper")), { code: "ENOENT" });
           const outMatch = /OutFile "([^"]+)"/u.exec(nsiScript);
           if (outMatch?.[1]) await writeFile(outMatch[1], buildMinimalNsisPeBuffer("x86"));
           return { exitCode: 0, stdout: "", stderr: "" };
