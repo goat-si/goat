@@ -1088,6 +1088,82 @@ mod removal_tests {
     use super::*;
 
     #[cfg(unix)]
+    async fn peer_rejects_branch_flag(delete_branch: bool, delete_unsaved_branch: bool) {
+        use crate::worktree::{
+            managed_record,
+            remove_host::{
+                Receipt, RemoveRefusal, RemoveRequest, find_receipt,
+                host_remove_worktree_peer_keyed, record_receipt,
+            },
+        };
+        let f = fixture().await;
+        let wt = worktree(&f, "peer-no-branch-deletion").await;
+        seed_adoption_cards(
+            &f,
+            &[("peer-no-branch-thread", &wt, "peer-no-branch-deletion")],
+        );
+        let host = empty_host(&f).await;
+        wait_for_adoption(&f.data).await;
+        managed_record::insert(&f.data, &wt, &f.root, "peer-no-branch-thread").unwrap();
+        let records = std::fs::read(f.data.join("worktrees/managed.json")).unwrap();
+        let head = sh(&wt, &["rev-parse", "HEAD"]);
+        let branch = sh(&f.root, &["rev-parse", "peer-no-branch-deletion"]);
+        let request = RemoveRequest {
+            thread_id: Some("peer-no-branch-thread".into()),
+            delete_branch,
+            delete_unsaved_branch,
+            ..Default::default()
+        };
+        assert!(matches!(
+            host_remove_worktree_peer_keyed(&host, "branch-refused", "args", &request).await,
+            Err(RemoveRefusal::RemoteBranchDeletionUnsupported)
+        ));
+        assert!(wt.exists());
+        assert_eq!(sh(&wt, &["rev-parse", "HEAD"]), head);
+        assert_eq!(
+            sh(&f.root, &["rev-parse", "peer-no-branch-deletion"]),
+            branch
+        );
+        assert_eq!(
+            std::fs::read(f.data.join("worktrees/managed.json")).unwrap(),
+            records
+        );
+        assert!(find_receipt(&f.data, "branch-refused").unwrap().is_none());
+        record_receipt(
+            &f.data,
+            Receipt {
+                key: "existing".into(),
+                args: "different".into(),
+                at_ms: crate::worktree::snapshot::now_ms(),
+                removal: None,
+                unknown: Some("pending".into()),
+            },
+        )
+        .unwrap();
+        let receipts = std::fs::read(f.data.join("worktree-removals.json")).unwrap();
+        assert!(matches!(
+            host_remove_worktree_peer_keyed(&host, "existing", "args", &request).await,
+            Err(RemoveRefusal::RemoteBranchDeletionUnsupported)
+        ));
+        assert_eq!(
+            std::fs::read(f.data.join("worktree-removals.json")).unwrap(),
+            receipts
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn peer_rejects_delete_branch_flag() {
+        peer_rejects_branch_flag(true, false).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn peer_rejects_delete_unsaved_branch_flag() {
+        peer_rejects_branch_flag(false, true).await;
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn removal_refuses_dirty_after_probe() {
         use crate::worktree::{
@@ -1116,95 +1192,6 @@ mod removal_tests {
                 .is_err()
         );
         assert_eq!(std::fs::read(wt.join("new-file")).unwrap(), b"unsaved");
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn removal_keeps_branch_advanced_before_deletion() {
-        use crate::worktree::{
-            managed_record,
-            remove_host::{RemoveRequest, host_remove_worktree_peer_keyed, test_hooks},
-        };
-        let f = fixture().await;
-        let wt = worktree(&f, "late-branch").await;
-        seed_adoption_cards(&f, &[("late-branch-thread", &wt, "late-branch")]);
-        let host = empty_host(&f).await;
-        wait_for_adoption(&f.data).await;
-        managed_record::insert(&f.data, &wt, &f.root, "late-branch-thread").unwrap();
-        let root = f.root.clone();
-        test_hooks::install(
-            &wt,
-            "before_branch_delete",
-            Box::new(move || {
-                let tree = sh(&root, &["rev-parse", "main^{tree}"]);
-                let commit = sh(
-                    &root,
-                    &["commit-tree", &tree, "-p", "main", "-m", "new commit"],
-                );
-                sh(&root, &["update-ref", "refs/heads/late-branch", &commit]);
-            }),
-        );
-        let request = RemoveRequest {
-            thread_id: Some("late-branch-thread".into()),
-            delete_branch: true,
-            ..Default::default()
-        };
-        let result = host_remove_worktree_peer_keyed(&host, "late-branch-key", "args", &request)
-            .await
-            .unwrap();
-        assert!(!result.branch_deleted);
-        assert_ne!(
-            sh(&f.root, &["rev-parse", "late-branch"]),
-            sh(&f.root, &["rev-parse", "main"])
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn removal_keeps_branch_checked_out_before_deletion() {
-        use crate::worktree::{
-            managed_record,
-            remove_host::{RemoveRequest, host_remove_worktree_peer_keyed, test_hooks},
-        };
-        let f = fixture().await;
-        let wt = worktree(&f, "late-checkout").await;
-        seed_adoption_cards(&f, &[("late-checkout-thread", &wt, "late-checkout")]);
-        let host = empty_host(&f).await;
-        wait_for_adoption(&f.data).await;
-        managed_record::insert(&f.data, &wt, &f.root, "late-checkout-thread").unwrap();
-        let root = f.root.clone();
-        let other = f._dir.path().join("other-checkout");
-        let other_for_hook = other.clone();
-        test_hooks::install(
-            &wt,
-            "before_branch_delete",
-            Box::new(move || {
-                sh(
-                    &root,
-                    &[
-                        "worktree",
-                        "add",
-                        other_for_hook.to_str().unwrap(),
-                        "late-checkout",
-                    ],
-                );
-            }),
-        );
-        let request = RemoveRequest {
-            thread_id: Some("late-checkout-thread".into()),
-            delete_branch: true,
-            ..Default::default()
-        };
-        let result = host_remove_worktree_peer_keyed(&host, "late-checkout-key", "args", &request)
-            .await
-            .unwrap();
-        assert!(!result.branch_deleted);
-        assert!(other.exists());
-        assert_eq!(
-            sh(&other, &["symbolic-ref", "--short", "HEAD"]),
-            "late-checkout"
-        );
-        assert!(!sh(&f.root, &["rev-parse", "late-checkout"]).is_empty());
     }
 
     #[cfg(unix)]

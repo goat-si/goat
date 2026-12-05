@@ -6432,6 +6432,11 @@ async fn remove_worktree_command(host: &Host, frame: Command, peer_key: Option<&
             worktree_removal: Some(Box::new(removal)),
             ..CommandValue::default()
         }),
+        Err(e @ RemoveRefusal::RemoteBranchDeletionUnsupported) => Err(refuse(
+            Code::FailedPrecondition,
+            "remote_branch_delete_unsupported",
+            e.message().to_owned(),
+        )),
         Err(RemoveRefusal::Conflict(m)) => {
             Err(command_error(Reason::IdempotencyConflict, m).into())
         }

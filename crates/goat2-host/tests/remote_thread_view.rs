@@ -1178,6 +1178,21 @@ async fn remote_remove_worktree_requires_trust_and_removes_only_owned_checkout()
     assert_eq!(outside["ok"], false, "{outside}");
     assert_eq!(outside["error"]["reason"], "not_a_worktree", "{outside}");
     assert!(lookalike.is_dir());
+    // Branch deletion is local-only. The owner rejects both options before removing
+    // even a clean, GOAT-owned checkout for a fully trusted peer.
+    for option in ["deleteBranch", "deleteUnsavedBranch"] {
+        let frame = json!({"type":"remove_worktree","reqId":option,"clientRequestId":option,
+            "threadId":id,"machine":remote(), (option):true});
+        send(&mut ws, frame).await;
+        let answer = command_result(&mut ws, option).await;
+        assert_eq!(answer["error"]["code"], "failed_precondition", "{answer}");
+        assert_eq!(
+            answer["error"]["reason"], "remote_branch_delete_unsupported",
+            "{answer}"
+        );
+        assert!(path.join("README").is_file());
+        git(&["show-ref", "--verify", "refs/heads/feature/remove"]);
+    }
     send(&mut ws, json!({"type":"remove_worktree","reqId":"trusted-rm","clientRequestId":"trusted-rm","threadId":id,"machine":remote()})).await;
     let removed = command_result(&mut ws, "trusted-rm").await;
     assert_eq!(removed["ok"], true, "{removed}");

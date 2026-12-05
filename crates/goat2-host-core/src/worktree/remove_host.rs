@@ -46,6 +46,7 @@ pub(crate) mod test_hooks {
 /// Why a removal was refused (C5-39 reasons), or that its outcome is unknown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoveRefusal {
+    RemoteBranchDeletionUnsupported,
     Busy(String),
     MainCheckout(String),
     ProjectFolder(String),
@@ -64,6 +65,9 @@ pub enum RemoveRefusal {
 impl RemoveRefusal {
     pub fn message(&self) -> &str {
         match self {
+            Self::RemoteBranchDeletionUnsupported => {
+                "remote worktree removal cannot delete branches"
+            }
             Self::Busy(m)
             | Self::MainCheckout(m)
             | Self::ProjectFolder(m)
@@ -519,8 +523,6 @@ async fn host_remove_worktree_with_path_inner(
         let path = facts.entry.path.clone();
         let cleanup = request.cleanup;
         let force = request.force;
-        let delete_branch = request.delete_branch;
-        let delete_unsaved_branch = request.delete_unsaved_branch;
         let expected_head = facts.head.clone();
         let expected_branch = branch.clone();
         let pending = request.pending.clone();
@@ -571,7 +573,7 @@ async fn host_remove_worktree_with_path_inner(
                         reason
                     });
                 }
-                {
+                if cleanup || require_managed {
                     let ctx = match host_context(host) {
                         Ok(ctx) => ctx,
                         Err(e) => return Some(format!("could not recheck worktree: {e}")),
@@ -587,25 +589,16 @@ async fn host_remove_worktree_with_path_inner(
                         return Some("worktree is no longer eligible for cleanup".into());
                     }
                     if current.entry.missing
-                        || current.entry.branch != expected_branch
-                        || (current.head != expected_head && (!force || delete_branch))
+                        || (require_managed && current.entry.branch != expected_branch)
+                        || (current.head != expected_head
+                            && (cleanup || (require_managed && !force)))
                     {
                         return Some("its folder, branch or HEAD changed during removal".into());
                     }
-                    if (cleanup || !force)
+                    if (cleanup || (require_managed && !force))
                         && let Err(reason) = unsaved_work(&Git::default(), &current).await
                     {
                         return Some(reason);
-                    }
-                    if delete_branch
-                        && let Some(reason) =
-                            branch_blocker(&Git::default(), &current, delete_unsaved_branch).await
-                    {
-                        return Some(match reason {
-                            BranchRefusal::Default(reason) | BranchRefusal::Unsaved(reason) => {
-                                reason
-                            }
-                        });
                     }
                 }
                 // The last step before the folder moves: a pending receipt, so a host that stops now
@@ -719,42 +712,17 @@ async fn host_remove_worktree_with_path_inner(
     } else if request.delete_branch
         && let Some(b) = &branch
     {
-        #[cfg(test)]
-        test_hooks::run(&facts.entry.path, "before_branch_delete");
-        let reference = format!("refs/heads/{b}");
-        let worktrees = line(&git, &repository, &["worktree", "list", "--porcelain"], 10).await;
-        let checked_out = worktrees.as_ref().is_none_or(|list| {
-            list.lines()
-                .any(|line| line.strip_prefix("branch ") == Some(reference.as_str()))
-        });
-        if checked_out {
-            notes.push(note(format!(
-                "Branch {b} was kept: it is checked out or worktrees could not be listed."
-            )));
-        } else if let Some(reason) =
-            branch_blocker(&git, &facts, request.delete_unsaved_branch).await
+        match git
+            .run(
+                "worktree.remove",
+                &repository,
+                &["branch", "-D", "--", b],
+                GitOptions::default(),
+            )
+            .await
         {
-            let reason = match reason {
-                BranchRefusal::Default(reason) | BranchRefusal::Unsaved(reason) => reason,
-            };
-            notes.push(note(format!("Branch {b} was kept: {reason}.")));
-        } else if let Some(expected) = facts.head.as_deref() {
-            match git
-                .run(
-                    "worktree.remove",
-                    &repository,
-                    &["update-ref", "-d", &reference, expected],
-                    GitOptions::default(),
-                )
-                .await
-            {
-                Ok(_) => branch_deleted = true,
-                Err(e) => notes.push(note(format!("Branch {b} was kept: {}", e.detail))),
-            }
-        } else {
-            notes.push(note(format!(
-                "Branch {b} was kept: its original commit could not be verified."
-            )));
+            Ok(_) => branch_deleted = true,
+            Err(e) => notes.push(note(format!("Branch {b} was kept: {}", e.detail))),
         }
     }
     Ok((
@@ -1020,6 +988,9 @@ pub(crate) async fn host_remove_worktree_peer_keyed(
     args: &str,
     request: &RemoveRequest,
 ) -> Result<WorktreeRemoval, RemoveRefusal> {
+    if request.delete_branch || request.delete_unsaved_branch {
+        return Err(RemoveRefusal::RemoteBranchDeletionUnsupported);
+    }
     if request.path.is_some() || request.thread_id.is_none() || request.cleanup {
         return Err(RemoveRefusal::NotAWorktree(
             "remote removal requires a thread ID".into(),

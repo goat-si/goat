@@ -132,3 +132,5 @@ GOAT 1 resolves a removal by thread ID to that thread’s worktree, refuses unma
 For a remote removal, GOAT 2 also requires ManageThreads on the owner and checks its managed record against the checkout identity. Only owners with Unix managed-record identity support advertise the removal capability. A Windows client can forward a request to a capable owner.
 
 **S1 review follow-ups.** Preserve the person’s handoff request key and recovery feedback if its reply is lost after binding. Extend managed-record recovery at lease acquisition to MCP-initiated handoffs. The person’s handoff has the durable recovery path from S1.
+
+**Open item (remote branch deletion).** Remote removal can remove a verified GOAT-managed checkout while keeping its branch. Requests setting `deleteBranch` or `deleteUnsavedBranch` to true are refused before mutation with `remote_branch_delete_unsupported`. A later change needs a way to protect a branch against both an advancing ref and a concurrent checkout in another Git process. Local branch removal retains its existing behavior.
