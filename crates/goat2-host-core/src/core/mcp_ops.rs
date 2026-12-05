@@ -954,8 +954,9 @@ impl Host {
 
     /// Atomically applies an outside client's `pin` / `unpin` / `archive` / `unarchive` action
     /// under the target thread's card write lock (`append_decided`) so a concurrent runtime-mode
-    /// raise can never race past the client's ceiling.
-    fn apply_outside_client_organize(
+    /// raise can never race past the client's ceiling. A peer's `thread.organize` with `host`
+    /// runs here too, under the caller's ceiling (remote_dispatch `handle_remote_organize`).
+    pub(crate) fn apply_outside_client_organize(
         &self,
         id: &ThreadId,
         action: goat2_contracts::ThreadOrganizeInput,
@@ -972,6 +973,37 @@ impl Host {
                 "not_allowed",
                 "restore the bot before unarchiving its session thread",
             );
+        }
+        // An archive or unarchive of a main thread also changes its side chats, which are threads
+        // with their own runtime mode: each one the cascade would change must be within the ceiling
+        // too, or nothing is changed. The cascade checks each again under its own card lock.
+        if matches!(action, In::Archive { .. } | In::Unarchive { .. })
+            && let Some(main) = self.inner.store.card(id)
+            && main.side_chat_of.is_none()
+        {
+            let archiving = matches!(action, In::Archive { .. });
+            if let Some(side) = self.inner.store.cards().into_iter().find(|side| {
+                side.side_chat_of.as_ref() == Some(id)
+                    && if archiving {
+                        side.archived_at.is_none()
+                    } else {
+                        main.archived_at.is_some() && side.archived_at == main.archived_at
+                    }
+                    && crate::bot::routing::exceeds(ceiling, &side.engine.runtime_mode)
+            }) {
+                return SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "runtime_mode_escalation_denied",
+                    format!(
+                        "Side chat {} of thread {} runs in {} mode, above caller ceiling {}; nothing was changed.",
+                        side.id,
+                        id,
+                        side.engine.runtime_mode.as_str(),
+                        ceiling.as_str()
+                    ),
+                    false,
+                );
+            }
         }
         let mut refused: Option<SurfaceResult> = None;
         let mut noop = false;
@@ -1065,6 +1097,12 @@ impl Host {
         if let Err(error) = written {
             return internal(error);
         }
+        // An archive closes the thread's terminals and releases its devices, as a person's archive
+        // does (commands `archive_thread`); a cascade closes its side chats' too.
+        let mut closed: Vec<ThreadId> = Vec::new();
+        if !noop && matches!(action, In::Archive { .. }) {
+            closed.push(id.clone());
+        }
         if !noop && let Some((archived, stamp)) = archive_side_chats {
             let sides: Vec<ThreadCard> = self
                 .inner
@@ -1076,35 +1114,45 @@ impl Host {
             if archived {
                 if let Some(at) = stamp {
                     for side in sides {
-                        if side.archived_at.is_none() {
-                            let _ = self.append(
-                                &side.id,
-                                vec![LogEvent::ThreadChanged(Box::new(
-                                    goat2_contracts::ThreadChanged {
-                                        archived_at: Some(Some(at.clone())),
-                                        ..Default::default()
-                                    },
-                                ))],
-                            );
+                        // A side chat raised above the ceiling since the check is left alone.
+                        let appended = self.append_decided(&side.id, |card| {
+                            if card.archived_at.is_some()
+                                || crate::bot::routing::exceeds(ceiling, &card.engine.runtime_mode)
+                            {
+                                return Vec::new();
+                            }
+                            vec![LogEvent::ThreadChanged(Box::new(
+                                goat2_contracts::ThreadChanged {
+                                    archived_at: Some(Some(at.clone())),
+                                    ..Default::default()
+                                },
+                            ))]
+                        });
+                        if matches!(appended, Ok(Some(_))) {
+                            closed.push(side.id);
                         }
                     }
                 }
             } else if let Some(at) = stamp {
                 for side in sides {
-                    if side.archived_at.as_ref() == Some(&at) {
-                        let _ = self.append(
-                            &side.id,
-                            vec![LogEvent::ThreadChanged(Box::new(
-                                goat2_contracts::ThreadChanged {
-                                    archived_at: Some(None),
-                                    ..Default::default()
-                                },
-                            ))],
-                        );
-                    }
+                    let _ = self.append_decided(&side.id, |card| {
+                        if card.archived_at.as_ref() != Some(&at)
+                            || crate::bot::routing::exceeds(ceiling, &card.engine.runtime_mode)
+                        {
+                            return Vec::new();
+                        }
+                        vec![LogEvent::ThreadChanged(Box::new(
+                            goat2_contracts::ThreadChanged {
+                                archived_at: Some(None),
+                                ..Default::default()
+                            },
+                        ))]
+                    });
                 }
             }
         }
+        super::commands::spawn_release_thread_devices(self, closed.clone());
+        super::commands::spawn_close_thread_terminals(self, closed);
         match self.inner.store.card(id) {
             Some(card) => SurfaceResult::ok(json!({ "sequence": card.applied_seq })),
             None => err(ErrorCode::NotFound, "thread_not_found", "thread not found"),
@@ -1667,6 +1715,7 @@ impl Host {
                     new_id("call")
                 )
             }),
+            model_override: None,
         };
         if crate::bot::registry::bot_of_thread(self, &child.id)
             .is_some_and(|b| b.archived_at.is_some())
@@ -4511,6 +4560,7 @@ impl McpHost for Host {
                     attachments: Vec::new(),
                     mode: None,
                     client_request_id: start_key,
+                    model_override: None,
                 };
                 if let Some(lane) = lane.as_mut() {
                     lane.sending();
@@ -4742,6 +4792,7 @@ impl McpHost for Host {
             attachments: Vec::new(),
             mode: None,
             client_request_id: format!("mcp:{}:start", child.id),
+            model_override: None,
         };
         // Never fires for a child made above: bot_of_thread matches a bot's session thread
         // (bot/registry.rs), and a new Worker child is none. Kept as is (coordinator).
@@ -5062,6 +5113,7 @@ impl McpHost for Host {
                 .or(foreign.then_some(goat2_contracts::InputMode::Steer)),
             client_request_id: key
                 .unwrap_or_else(|| format!("mcp:{}:send:{}", caller.thread_id, new_id("call"))),
+            model_override: None,
         };
         // Every sender carries a ceiling the target actor checks under its own lock: a thread its
         // own runtime mode, an outside client its token's (none for a read-only token).
@@ -6903,6 +6955,24 @@ impl McpHost for Host {
         caller: &Caller,
         args: &goat2_contracts::ThreadOrganizeInput,
     ) -> Result<(), crate::api::SurfaceError> {
+        // A thread on another machine is authorized there (its launch binding, or a full peer),
+        // as for thread.interrupt and thread.send.
+        match crate::mcp::remote_dispatch::resolve_target_host(
+            self,
+            args.host().map(|h| h.as_str()),
+        ) {
+            Ok(Some(_)) => return Ok(()),
+            Ok(None) => {}
+            Err(SurfaceResult::Error { error }) => return Err(error),
+            Err(_) => {
+                return Err(SurfaceError::new(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    "invalid host",
+                    false,
+                ));
+            }
+        }
         self.organize_target(caller, args)
             .map(|_| ())
             .map_err(refusal)
@@ -6919,6 +6989,19 @@ impl McpHost for Host {
     ) -> SurfaceResult {
         use crate::thread_actions::OrganizeOp;
         use goat2_contracts::ThreadOrganizeInput as In;
+        match crate::mcp::remote_dispatch::resolve_target_host(
+            self,
+            args.host().map(|h| h.as_str()),
+        ) {
+            Ok(Some(peer_host)) => {
+                return crate::mcp::remote_dispatch::thread_organize_remote(
+                    self, caller, &peer_host, args,
+                )
+                .await;
+            }
+            Ok(None) => {}
+            Err(e) => return e,
+        }
         let (id, own) = match self.organize_target(caller, &args) {
             Ok(target) => target,
             Err(error) => return *error,
@@ -7593,6 +7676,7 @@ impl McpHost for Host {
             mode: goat2_contracts::InputMode::Steer,
             attachments: Some(args.attachments.into_iter().map(Into::into).collect()),
             workspace_strategy: None,
+            model_override: None,
         };
         let reply = super::commands::handle_merge_back_for(
             self,
@@ -10525,6 +10609,7 @@ mod handoff_tests {
                 stopped_by: None,
                 reason: None,
                 token_usage: None,
+                model_unavailable: None,
             })],
         )
         .unwrap();
@@ -10879,6 +10964,7 @@ mod handoff_tests {
                 stopped_by: None,
                 reason: None,
                 token_usage: None,
+                model_unavailable: None,
             })],
         )
         .unwrap();
@@ -13039,6 +13125,7 @@ mod mcp3b_contract_tests {
                     reason: None,
                     stopped_by: None,
                     token_usage: None,
+                    model_unavailable: None,
                 }),
             ],
         )
@@ -13455,6 +13542,7 @@ mod mcp3b_contract_tests {
             mode: goat2_contracts::InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -13478,6 +13566,7 @@ mod mcp3b_contract_tests {
             mode: goat2_contracts::InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -14360,6 +14449,7 @@ mod mcp3b_contract_tests {
                     attachments: Vec::new(),
                     mode: None,
                     client_request_id: "race-send-1".into(),
+                    model_override: None,
                 },
                 ceiling.clone(),
                 in_tx,
@@ -14414,6 +14504,7 @@ mod mcp3b_contract_tests {
             goat2_contracts::ThreadOrganizeInput::Pin {
                 thread_id: Some(target.id.clone()),
                 client_request_id: None,
+                host: None,
             },
             &ceiling,
         );
@@ -14519,6 +14610,7 @@ mod mcp3b_contract_tests {
                             attachments: Vec::new(),
                             mode: None,
                             client_request_id: req,
+                            model_override: None,
                         },
                         tx,
                     ),

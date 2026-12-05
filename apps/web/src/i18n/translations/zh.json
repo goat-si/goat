@@ -1,4 +1,5 @@
 {
+  "workspace.conversation": "对话",
   "split.resize": "调整线程窗格大小",
   "split.paneWidth": "窗格宽度",
   "split.narrow": "窄",

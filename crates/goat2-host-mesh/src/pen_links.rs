@@ -27,14 +27,17 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
-    ClientFrame, FleetAlert, FleetAlertKind, FleetAlertTone, FleetMachine, HostFrame,
+    ClientFrame, DirectRoute, FleetAlert, FleetAlertKind, FleetAlertTone, FleetMachine, HostFrame,
     MachineInterest, MachinePath, MachineRef, MachineState, MachineStatus, MeshBinding, MeshCache,
 };
 use goat2_fleet::admission::DrainState;
 use goat2_fleet::{FleetMachineTelemetry, RelayTrafficCounters};
 use goat2_mesh::connect::DialRank;
 use goat2_mesh::link::{CardConn, CardSource, LinkError, SourceFrame};
-use goat2_mesh::pen::{PenChannel, PenNode, ServiceTarget, SnapshotMember, open_service};
+use goat2_mesh::pen::{
+    DirectClass, PathWatch, PenChannel, PenNode, PenPath, ServiceTarget, SnapshotMember,
+    open_service,
+};
 use goat2_mesh::remote::AttachError;
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::Message;
@@ -598,8 +601,27 @@ fn home_dir() -> Option<PathBuf> {
 /// Production uses [PenServiceTransport] (`goat2-pen pipe`); tests inject an in-process duplex/loopback peer.
 pub type TransportFuture = Pin<Box<dyn Future<Output = Result<PeerIo, LinkError>> + Send>>;
 
+/// A stream with the path its session won, when the transport can tell (`goat2-pen pipe` from Pen 1.9 on).
+pub type PathTransportFuture =
+    Pin<Box<dyn Future<Output = Result<(PeerIo, Option<PathWatch>), LinkError>> + Send>>;
+
 pub trait PeerTransport: Send + Sync + 'static {
     fn open(&self, target: ServiceTarget) -> TransportFuture;
+
+    /// As [PeerTransport::open], with the path the stream's session won. A transport that cannot tell answers
+    /// `None`, and the link's path stays unknown (never "direct").
+    fn open_with_path(&self, target: ServiceTarget) -> PathTransportFuture {
+        let open = self.open(target);
+        Box::pin(async move { open.await.map(|io| (io, None)) })
+    }
+}
+
+/// `open` with a path known as soon as the stream is (a transport that is not a pipe, or a test's).
+pub fn with_path(open: TransportFuture, path: PenPath) -> PathTransportFuture {
+    Box::pin(async move {
+        let (_, known) = watch::channel(Some(path));
+        Ok((open.await?, Some(known)))
+    })
 }
 
 /// Production Pen 2 service transport (`goat2-pen pipe ... @goat2`).
@@ -616,13 +638,19 @@ impl PenServiceTransport {
 
 impl PeerTransport for PenServiceTransport {
     fn open(&self, target: ServiceTarget) -> TransportFuture {
+        let open = self.open_with_path(target);
+        Box::pin(async move { open.await.map(|(io, _)| io) })
+    }
+
+    fn open_with_path(&self, target: ServiceTarget) -> PathTransportFuture {
         let node = self.node.clone();
         let binary = self.binary.clone();
         Box::pin(async move {
             let stream = open_service(&node, &binary, &target, crate::pen_service::SERVICE)
                 .await
                 .map_err(|_| LinkError::Unreachable)?;
-            Ok(Box::pin(stream) as PeerIo)
+            let path = stream.path();
+            Ok((Box::pin(stream) as PeerIo, Some(path)))
         })
     }
 }
@@ -672,10 +700,15 @@ pub struct PenCardConn {
     pen_node_id: String,
     link_gen: u64,
     conn_gen: u64,
+    /// Records the session's path once the pipe's path line is read; ends with the connection.
+    path_task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Drop for PenCardConn {
     fn drop(&mut self) {
+        if let Some(task) = self.path_task.take() {
+            task.abort();
+        }
         if let Some(links) = self.pen_links.upgrade() {
             links.on_link_disconnected(&self.pen_node_id, self.link_gen, self.conn_gen);
         }
@@ -695,15 +728,20 @@ impl CardSource for PenCardSource {
         &mut self,
         after: Option<(goat2_contracts::Epoch, u64)>,
     ) -> Result<Self::Conn, LinkError> {
-        let mut socket = match dial_path(&self.transport, &self.target, PEER_CARDS_PATH).await {
-            Ok(s) => s,
-            Err(err) => {
-                if let Some(links) = self.pen_links.upgrade() {
-                    links.on_card_unreachable(&self.target.node_id, &self.device, self.link_gen);
+        let (mut socket, path) =
+            match dial_path_with(&self.transport, &self.target, PEER_CARDS_PATH).await {
+                Ok(s) => s,
+                Err(err) => {
+                    if let Some(links) = self.pen_links.upgrade() {
+                        links.on_card_unreachable(
+                            &self.target.node_id,
+                            &self.device,
+                            self.link_gen,
+                        );
+                    }
+                    return Err(err);
                 }
-                return Err(err);
-            }
-        };
+            };
         let check = HelloCheck {
             expect_device: Some(self.device.clone()),
         };
@@ -733,12 +771,29 @@ impl CardSource for PenCardSource {
                 ) else {
                     return Err(LinkError::Refused);
                 };
+                let path_task = path.map(|mut path| {
+                    let weak = self.pen_links.clone();
+                    let node = self.target.node_id.clone();
+                    let link_gen = self.link_gen;
+                    tokio::spawn(async move {
+                        let Ok(seen) = path.wait_for(Option::is_some).await else {
+                            return; // no path line (Pen older than 1.9): the path stays unknown
+                        };
+                        let Some(seen) = seen.clone() else {
+                            return;
+                        };
+                        if let Some(links) = weak.upgrade() {
+                            links.on_link_path(&node, link_gen, conn_gen, &seen);
+                        }
+                    })
+                });
                 Ok(PenCardConn {
                     inner: conn,
                     pen_links: self.pen_links.clone(),
                     pen_node_id: self.target.node_id.clone(),
                     link_gen: self.link_gen,
                     conn_gen,
+                    path_task,
                 })
             }
             Err(HelloError::Identity) => {
@@ -777,6 +832,29 @@ async fn dial_path(
     path: &str,
 ) -> Result<tokio_tungstenite::WebSocketStream<PeerIo>, LinkError> {
     let stream = transport.open(target.clone()).await?;
+    upgrade(stream, path).await
+}
+
+/// As [dial_path], with the path the stream's session won when the transport can tell.
+async fn dial_path_with(
+    transport: &Arc<dyn PeerTransport>,
+    target: &ServiceTarget,
+    path: &str,
+) -> Result<
+    (
+        tokio_tungstenite::WebSocketStream<PeerIo>,
+        Option<PathWatch>,
+    ),
+    LinkError,
+> {
+    let (stream, session_path) = transport.open_with_path(target.clone()).await?;
+    Ok((upgrade(stream, path).await?, session_path))
+}
+
+async fn upgrade(
+    stream: PeerIo,
+    path: &str,
+) -> Result<tokio_tungstenite::WebSocketStream<PeerIo>, LinkError> {
     tokio_tungstenite::client_async_with_config(
         format!("ws://goat2{path}"),
         stream,
@@ -969,6 +1047,8 @@ struct PeerRelayState {
     bytes_out: u64,
     active_path: Option<MachinePath>,
     active_relay_url: Option<String>,
+    /// The address class of a direct active path, when Pen named one.
+    active_direct_route: Option<DirectRoute>,
     reported_relay_url: Option<String>,
 }
 
@@ -1564,6 +1644,34 @@ impl PenLinks {
             entry.active_path = Some(MachinePath::Direct);
             entry.active_relay_url = None;
         }
+        entry.active_direct_route = None;
+    }
+
+    /// Record the path a Pen node's card link session won, as its pipe's path line named it (CONTRACT "Exact dial
+    /// and the ready line"): a relay with its URL, or direct with its address class (`lan` / `tailscale`; `other`
+    /// leaves the route unset).
+    pub fn record_link_path(&self, pen_node_id: &str, path: &PenPath) {
+        let mut map = self
+            .relay_counters
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let entry = map.entry(pen_node_id.to_owned()).or_default();
+        match path {
+            PenPath::Relay(url) => {
+                entry.active_path = Some(MachinePath::Relay);
+                entry.active_relay_url = url.clone().filter(|u| !u.trim().is_empty());
+                entry.active_direct_route = None;
+            }
+            PenPath::Direct(class) => {
+                entry.active_path = Some(MachinePath::Direct);
+                entry.active_relay_url = None;
+                entry.active_direct_route = match class {
+                    DirectClass::Lan => Some(DirectRoute::Lan),
+                    DirectClass::Tailscale => Some(DirectRoute::Tailscale),
+                    DirectClass::Other => None,
+                };
+            }
+        }
     }
 
     /// Clear a Pen node's active transport path and active relay URL on disconnect while keeping
@@ -1576,6 +1684,7 @@ impl PenLinks {
         if let Some(entry) = map.get_mut(pen_node_id) {
             entry.active_path = None;
             entry.active_relay_url = None;
+            entry.active_direct_route = None;
         }
     }
 
@@ -1597,6 +1706,24 @@ impl PenLinks {
             .unwrap_or_else(|p| p.into_inner())
             .get(pen_node_id)
             .and_then(|entry| entry.active_path.clone())
+    }
+
+    /// The active path and, for a direct one, its route; both `None` while the path is unknown.
+    pub fn active_route_for_node(
+        &self,
+        pen_node_id: &str,
+    ) -> (Option<MachinePath>, Option<DirectRoute>) {
+        self.relay_counters
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(pen_node_id)
+            .map(|entry| {
+                let route = (entry.active_path == Some(MachinePath::Direct))
+                    .then(|| entry.active_direct_route.clone())
+                    .flatten();
+                (entry.active_path.clone(), route)
+            })
+            .unwrap_or((None, None))
     }
 
     /// Return the last unverified relay URL self-reported by `pen_node_id`, if any.
@@ -3171,16 +3298,19 @@ impl PenLinks {
             let sample = m.last_status.as_ref().and_then(|s| s.sample.clone());
             let work = m.last_status.as_ref().and_then(|s| s.work.clone());
             let cached = (!connected && (sample.is_some() || work.is_some())).then_some(true);
-            let path = connected.then(|| {
-                self.active_path_for_node(node_id)
-                    .unwrap_or(MachinePath::Direct)
-            });
+            // Only a path Pen named counts: a link whose pipe wrote no path line (Pen older than 1.9) shows no path,
+            // never "direct" (GOAT 1 said "route not confirmed", HubLinkLines.tsx:26 @ 916b5ccc1b2).
+            let (path, direct_route) = if connected {
+                self.active_route_for_node(node_id)
+            } else {
+                (None, None)
+            };
             machines.push(FleetMachine {
                 status: MachineStatus {
                     machine,
                     state,
                     path,
-                    direct_route: None,
+                    direct_route,
                     last_seen_at: m.last_seen_at.clone(),
                     version,
                 },
@@ -3682,18 +3812,6 @@ impl PenLinks {
         }
     }
 
-    fn record_direct_if_not_relayed(&self, pen_node_id: &str) {
-        let mut map = self
-            .relay_counters
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let entry = map.entry(pen_node_id.to_owned()).or_default();
-        if entry.active_path != Some(MachinePath::Relay) {
-            entry.active_path = Some(MachinePath::Direct);
-            entry.active_relay_url = None;
-        }
-    }
-
     fn on_link_connected(
         self: &Arc<Self>,
         pen_node_id: &str,
@@ -3729,7 +3847,8 @@ impl PenLinks {
             m.last_activity_at = std::time::Instant::now();
             m.last_activity_seq = seq;
             drop(held);
-            self.record_direct_if_not_relayed(pen_node_id);
+            // A new session: its path is unknown until its pipe's path line is read (on_link_path).
+            self.record_connection_disconnected(pen_node_id);
             conn_gen
         };
         self.notify_change();
@@ -3777,6 +3896,31 @@ impl PenLinks {
         if changed {
             self.notify_change();
         }
+    }
+
+    /// The card link `(link_gen, conn_gen)` of `pen_node_id` learned the path its session won: recorded and published
+    /// while that connection is the current one; a late line from an older connection changes nothing.
+    fn on_link_path(&self, pen_node_id: &str, link_gen: u64, conn_gen: u64, path: &PenPath) {
+        {
+            let _reconcile = self
+                .reconcile_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if self.stopped.load(Ordering::SeqCst) {
+                return;
+            }
+            let current = self
+                .members
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(pen_node_id)
+                .is_some_and(|m| m.link_gen == link_gen && m.conn_gen == conn_gen && m.connected);
+            if !current {
+                return;
+            }
+            self.record_link_path(pen_node_id, path);
+        }
+        self.notify_change();
     }
 
     fn on_card_unreachable(&self, pen_node_id: &str, device_id: &str, link_gen: u64) {
@@ -4025,7 +4169,8 @@ impl PenLinks {
             .contains_key(pen_node_id)
     }
 
-    fn is_member_connected(&self, pen_node_id: &str) -> bool {
+    /// Whether `pen_node_id`'s card link is connected now (its path may still be unknown).
+    pub fn is_member_connected(&self, pen_node_id: &str) -> bool {
         self.members
             .lock()
             .unwrap_or_else(|p| p.into_inner())

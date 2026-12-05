@@ -1122,6 +1122,7 @@ async fn child_report(
         attachments: Vec::new(),
         mode: None,
         client_request_id: key,
+        model_override: None,
     };
     crate::core::commands::ask(host, launcher, |tx| {
         crate::core::actor::Msg::Wake(input, tx)
@@ -1303,6 +1304,7 @@ fn finished(
         stopped_by: by_person.then_some(goat2_contracts::StoppedBy::Person),
         reason: None,
         token_usage: None,
+        model_unavailable: None,
     }
 }
 
@@ -2431,6 +2433,7 @@ async fn a_lane_is_freed_only_once_the_workers_task_can_no_longer_arrive() {
         attachments: Vec::new(),
         mode: None,
         client_request_id: format!("mcp:{}:start", slow.id),
+        model_override: None,
     };
     assert!(host.send(&slow.id, crate::core::actor::Msg::Input(task, tx)));
     drop(hold);

@@ -372,6 +372,54 @@ async fn read_until(ws: &mut UiSocket, pred: impl Fn(&Value) -> bool) -> Value {
     .expect("timed out waiting for frame")
 }
 
+/// Waits (bounded) until the OS watchers behind Host B's live VCS status and branch
+/// subscriptions for `repo` provably deliver events, so the test arms a deadline on a live frame
+/// only after that.
+///
+/// The subscriptions' readiness barrier means the OS watches were installed. On macOS that is not
+/// the same as "delivering": `FSEventStreamStart` returns before fseventsd delivers to the new
+/// stream, and on a loaded Mac edits made in that gap arrive late or never. The wait ends once an
+/// OS event has reached both watcher callbacks after probing starts; the probes (new files under
+/// `.git/`, a new name each so the kernel cannot fold one into the previous) make sure one does.
+/// Probe paths classify as ignored and change neither Git status nor the branch, so the asserted
+/// frames below still have to come from the test's own edits within their own deadlines.
+async fn wait_vcs_watchers_live(forge: &ForgeHost, repo: &Path) {
+    const LIVE_TIMEOUT: Duration = Duration::from_secs(30);
+    let before = forge.vcs_watcher_event_counts(repo);
+    let (status_before, branch_before) = (
+        before.status.expect("live status subscription on Host B"),
+        before.branch.expect("live branch subscription on Host B"),
+    );
+    let live = || {
+        let now = forge.vcs_watcher_event_counts(repo);
+        now.status.is_some_and(|n| n > status_before)
+            && now.branch.is_some_and(|n| n > branch_before)
+    };
+    let deadline = tokio::time::Instant::now() + LIVE_TIMEOUT;
+    for probe in 0u32.. {
+        std::fs::write(
+            repo.join(format!(".git/goat-watch-probe-{probe}")),
+            "probe\n",
+        )
+        .unwrap();
+        let next_probe = tokio::time::Instant::now() + Duration::from_millis(250);
+        while tokio::time::Instant::now() < next_probe {
+            if live() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "Host B's OS VCS watchers delivered no event for {} probe files under .git within \
+             {LIVE_TIMEOUT:?} (counts {:?}): they never became live",
+            probe + 1,
+            forge.vcs_watcher_event_counts(repo)
+        );
+    }
+    unreachable!("probe loop only ends by returning or panicking");
+}
+
 #[tokio::test]
 async fn host_status_advertises_remote_panels_capability() {
     let mesh = Mesh::new(false).await;
@@ -2768,6 +2816,10 @@ async fn remote_subscribe_vcs_status_branch_and_refresh_upstream_stream_live() {
         "{init_branch}"
     );
     assert_eq!(init_branch["refName"], "main", "{init_branch}");
+
+    // Arm the live-frame deadlines below only once Host B's OS watchers provably deliver events.
+    let forge_b = WsHost::forge(&mesh.b.host).expect("Host B has a forge");
+    wait_vcs_watchers_live(&forge_b, &remote_repo).await;
 
     // 3. Edit nested subdir file on Host B -> Host A receives live vcs_status_changed!
     std::fs::write(remote_repo.join("src/sub/app.txt"), "v2\n").unwrap();
