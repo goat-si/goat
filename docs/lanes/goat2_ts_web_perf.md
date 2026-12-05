@@ -348,3 +348,88 @@ In Chromium the old inactive find rule still computed the configured highlight c
 | Scroll style ms | 1,559 (1,549–1,590) | 731 (725–734) |
 
 Each revision finished the scroll at offset 161,111 and height 307,670. On lidge the frame median stayed at the display interval and p95 increased 1 ms; style work fell by 828 ms. In the real mesh run, return/focus first interaction was 2.8/0.2 ms, visible long tasks were 1/0/1/0/2, and reset took 809 ms (677 ms to caught-up, 132 ms to paint). The 50 ms reset budget remains open.
+
+### Q21 slice 9 — local computer-use session selection
+
+On the slice 8 squash, the production churn profile attributed 746 ms to the computer-use session selectors. A single unrelated replacement enumerated the card map four times in the hook regression. The selector now maintains ordered local active-run membership across direct replacement publications. Missing history, structural changes and newly eligible keys rebuild the order. The emergency control still observes cursor and thread-view changes. Behavioral tests compare 400 membership steps and 240 session/control steps against full collection, and a forced-GC test checks that previous maps and projections can be collected. Terra xhigh approved fba8000465 against 59fe9a30874.
+
+| Production mesh-scale on lidge, median of three (min–max) | 59fe9a30874 | fba8000465 |
+|---|---:|---:|
+| Churn main-thread ms | 3,646 (3,606–3,666) | 3,014 (3,009–3,039) |
+| Churn React commits | 147 | 147 |
+| Reset main-thread ms | 183 (181–205) | 179 (176–179) |
+| Reset React commits | 12 | 12 |
+
+The replacement test observed zero enumerations after the change. Inclusive profile time fell to 4 ms. The preview-session unit suite passed 51 tests. The targeted Chromium desktop Escape case passed, with two other cases excluded by its name filter. The real mesh run passed 30 of 35 gates. Return/focus interactions took 1.4/5.4 ms, visible long tasks numbered 1/0/1/0/4, hidden CPU measured 6.36%, and all 10,000 cards rendered in 727.8 ms. A separate experimental stream receiver in the real app took 678.4 ms for the reset and also passed 30 of 35 gates. That receiver was confined to the measurement.
+
+Slice 9 landed as `62b69c0538d`. The post-push compile check passed.
+
+The four-core verification of the actual slice 8 implementation also finished on cc-15. The production owner-load harness ran control/treatment/treatment/control/control/treatment. Median scroll p50/p95 improved from 22/28 to 17/20 ms, scroll task time from 5,413 to 3,925 ms, and style time from 2,398 to 1,090 ms. All six runs covered 240 frames and ended at offset 161,111 and height 307,670. First timeline paint improved from 492 to 426 ms and warm paint from 251 to 193 ms. The six selected tests passed in each run.
+
+### Q21 slice 10 — project activity and the closed project filter
+
+At 62b69c0538d, project selection took 399 ms of sampled CPU in Q5 churn. With 30 project records matching the mesh fixture's 30 machine folders, the same code took 747 ms. The header sorts raw cards and the visible list sorts its own filtered cards. Candidate 3c583b9a38 indexes timestamp contributions separately for both. A direct change updates the contributing group, including a decreased maximum or a tie. Unknown history rebuilds from the current cards. Terra xhigh reviewed the projection at 3c583b9a38.
+
+The production-entry regression enumerated two successor maps on the parent and zero on the candidate. Four focused files passed 31 cases, including forked history, ties, removals and forced collection of superseded maps and cards. A separate comparison with the actual sorter from 62b69c0538d matched the complete project-key order over 1,500 seeded steps for all three sort settings. Chromium showed the open filter reorder as activity moved from oak to elm, then applied the selected scope.
+
+| Production median of three on lidge | 62b69c0538d | 3c583b9a38 |
+|---|---:|---:|
+| Q5 churn main-thread ms / commits | 2,989 / 147 | 2,633 / 147 |
+| Q5 reset main-thread ms / commits | 178 / 12 | 177 / 12 |
+| 30 matching projects, churn main-thread ms / commits | 3,676 / 648 | 3,204 / 685 |
+| 30 matching projects, reset main-thread ms / commits | 260 / 17 | 249 / 17 |
+
+Sampled project selection fell to 59 ms in Q5 and 104 ms with matching projects. The matching-project commit ranges were 648–649 and 677–689. Each delivered reordering woke the header and the combobox trigger even when the filter was closed. The faster candidate processed 254 → 273 publications at the median. The commit regression held up publication of the candidate. Its separate real mesh run had 3.1/0.1 ms first interactions, 0/0/1/0/2 visible long tasks and a 744.6 ms reset, including 655.4 ms to caught-up and 89.2 ms to paint.
+
+#### Project filter commit and snapshot repairs
+
+The filter now reads live project activity when its menu is open or when two or more selected project icons can change order. In production Chromium an activity reorder caused one closed header render before the change. The repaired closed header and trigger each rendered zero times. The open menu followed updates, a keyboard reopen picked up intervening activity, and the multi-selected label reordered while the picker was closed. Terra xhigh reviewed 12653cb6a1. Its retention finding reproduced after the last consumer closed. The project group cache kept the last raw map and its card alive while the project definitions remained reachable. With a weak reference to that map, both were collected and a subsequent call without cards returned project-only ordering.
+
+| Production median of three on lidge, main-thread ms / React commits | 62b69c0538d | f9c914eafa |
+|---|---:|---:|
+| Q5 churn | 2,986 / 147 | 2,641 / 147 |
+| Q5 reset | 178 / 12 | 172 / 12 |
+| 30 matching projects churn | 3,722 / 649 | 3,022 / 147 |
+| 30 matching projects reset | 252 / 17 | 233 / 17 |
+
+The focused unit run passed 42 tests and the project-scope Playwright run passed both cases. In the real mesh run the return/focus interactions took 1.6/0.1 ms and the visible phases recorded 0/0/1/0/4 long tasks. All 10,000 cards rendered in 709.1 ms. The host logged its final socket flush 169.8 ms after the page received the reset marker. The page received caught-up 429.8 ms after that flush and painted the complete list 109.5 ms later. Both clocks ran on lidge. These intervals include scheduling and socket backpressure.
+
+Slice 10 landed as `07b59580bbd`. On that squash the default churn profile attributed 381 ms to cardSelectors.ts (including the worker index built for bot rows), 366 ms to the store's writeCard and 339 ms to partitionDelta. They are separate call paths. The entire sidebarPartitionCache module accounted for 526 ms including partitionDelta and shell derivation. A second run stored and retained 589 remote read positions. The remote-read sync path then took 292 ms during churn and 3 ms during reset.
+
+### Q21 slice 11 — bot rows on card publications
+
+The app previously rebuilt an index of bots, workers and remote parent nodes to read the bot rows. Now the bot selector owns its ordered membership, and the worker selector builds its index when queried. Unrelated direct replacements reuse membership. Replacing an existing bot rebuilds winners from the ordered bot keys, so a later duplicate still wins. Structural or unknown changes rebuild from the current record. Each revision reads a bot's configured session card from that revision, including profiles that point to a plain thread.
+
+The parent enumerated the map twice for one unrelated replacement. The new selector enumerated it zero times for that change and for an existing bot replacement. A 1,600-step comparison with the code from 07b59580bbd matched row values and order. Forced collection covered the previous raw maps, the last closed consumer, a replaced bot and a replaced preferred session card while current rows were held. Terra xhigh approved 4a9d524b54. A separate structural test verified deletion and reinsertion of a duplicate winner and immutability of the earlier rows.
+
+| Production Q5 mesh-scale, median of three (min–max) | 07b59580bbd | 4a9d524b54 |
+|---|---:|---:|
+| Churn main-thread ms | 2,684 (2,637–2,692) | 2,343 (2,287–2,355) |
+| Churn React commits | 147 | 147 |
+| Reset main-thread ms | 175 (168–177) | 174 (173–176) |
+| Reset React commits | 12 | 12 |
+
+Inclusive churn CPU in cardSelectors.ts fell from 381 to 1 ms. Chromium passed worker-panel navigation and the bot chat/worker separation case. A third existing board case expected three entries in the removed Now strip and failed on both revisions. The current BotSidebar and BotsRail unit suites explicitly assert its absence and passed all 13 cases. The worker navigation test now matches the exact Tasks heading. The selector/host/UI unit run passed 79 tests, the structural selector suite passed seven, and the dedicated store streaming performance case passed. Real mesh passed 30 of 35 gates, with 1.5/0.1 ms first interactions, 1/0/1/0/2 visible long tasks, 7.65% hidden CPU, and a 633.9 ms reset (530.7 ms through caught-up and 103.2 ms through paint).
+
+Slice 11 landed as `d8028563576`. The next profile attributed 382 ms to writeCard. An isolated Chromium control performed 60 copies of a 10,000-key record, three runs per method. Median times were 80 ms for spread, 80 ms for Object.assign, 22 ms for an assignment loop with cached keys, and 12 ms for cached keys copied into a null-prototype dictionary with the ordinary prototype restored afterward. All copies retained the earlier values and key count. A separate Q5 app diagnostic wrapped each copied record in an empty-handler Proxy and copied its underlying plain target on the next write. Churn rose from 2,282 to 3,080 ms at 147 commits and reset from 172 to 230 ms at 12 commits. The diagnostic measures the cost of proxy reads and enumeration with the existing consumers.
+
+### Q21 slice 12 experiment — materializing a shared card record
+
+The shared card record is an ordinary JavaScript object. The client mutates an unobserved private draft in place and materializes a new record on its first write after a shared read. Caching its keys across publications is only valid while every reader honors the store's key set. Existing getSnapshot callers can take the mutable record, and arbitrary useHostSelector callbacks can return it. A diagnostic recorded more than 16,000 selector snapshot reads during churn, alongside direct feed and sidebar readers. Leaving the legacy readers on the compatible path makes a narrow read-only opt-in miss on each observed publication. The transparent-Proxy control above also cost more than the entire copy.
+
+On d8028563576, the fresh spread baseline was 2,282 ms of churn. Three fresh-enumeration variants that retained property descriptor checks took 2,278, 2,265 and 2,290 ms. Copying from fresh enumerable string keys took 2,199 ms but lost spread's symbol and dynamic descriptor behavior. Copying entries and handling symbols separately took 2,370 ms. These are single exploratory Q5 runs; none established a compatible per-card replacement for the materialization. The normal write path remains in use. A broader card representation would need separate treatment for retained plain-record readers.
+
+### Q21 slice 13 — remote read synchronization
+
+The read synchronizer maintains the remote unread candidates in card-store enumeration order. Direct replacements update membership by key. Unknown order, missed history and in-place invalidation rebuild from the current map. Each send pass still reads current positions, capacity, confirmations, failures and retry time. A host capability change or a finished send can start a pass without a new card. The three focused unit suites passed 19 cases. A mounted Chromium App with local and remote twins sent the stored sequence to the remote machine when its card turned unread. A timer test with two owners of the same thread ID retried only the offline owner at the deadline.
+
+The old hook enumerated two successor maps where the new hook enumerates zero. The 1,200-step oracle used the original full helper (identical source on both revisions), including a comparison with free send slots on each step. GC collected prior maps and the last map after the consumer was released. Terra xhigh reviewed 0f3f74217a.
+
+| Production median of three on lidge, main-thread ms / commits | d8028563576 | 0f3f74217a |
+|---|---:|---:|
+| Q5 churn | 2,340 / 147 | 2,348 / 147 |
+| Q5 reset | 174 / 12 | 174 / 12 |
+| Churn with 589 saved remote read positions | 2,964 / 147 | 2,307 / 147 |
+| Reset with 589 saved remote read positions | 184 / 12 | 176 / 12 |
+
+All six populated runs retained all 589 positions. The remote-read churn profile attributed 271 → 5 ms to read synchronization. The default fixture has no saved reads and exits the effect before creating the index. Its eight-ms median churn increase was smaller than the observed baseline spread (2,305–2,344 ms; candidate 2,319–2,366 ms). Real mesh passed 30 of 35 gates. First interactions took 1.5/0.1 ms and visible long tasks numbered 1/0/1/0/4. The 10,000-card reset took 658.6 ms with 553.4 ms through caught-up and 105.2 ms through paint.

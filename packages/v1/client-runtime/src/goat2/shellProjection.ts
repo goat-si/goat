@@ -101,7 +101,7 @@ function reportSkipped(card: ThreadCard) {
 
 const FAILED_START_SUMMARY = "The engine could not start. Retry or drop?";
 
-function isFailedStartHold(card: ThreadCard): boolean {
+export function isFailedStartHold(card: ThreadCard): boolean {
   return (
     card.needsYou?.kind === "resend" &&
     card.needsYou.summary === FAILED_START_SUMMARY &&

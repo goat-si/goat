@@ -651,7 +651,7 @@ function ThreadWorkGroupList(props: {
     return unsubscribe;
   }, []);
   const getFixedItemSize = (row: ThreadFeedActivity, index: number) =>
-    props.expandedRows[row.id] || props.rowSizing.fixedRowHeight === undefined
+    props.expandedRows[row.id] || row.prominent || props.rowSizing.fixedRowHeight === undefined
       ? undefined
       : props.rowSizing.fixedRowHeight + (index < props.activities.length - 1 ? WORK_ROW_GAP : 0);
   const renderItem = ({ item, index }: { item: ThreadFeedActivity; index: number }) => (
@@ -968,8 +968,10 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
       : undefined;
   const hasHistory = hasComputerUseHistory(row.projectedItem.item);
   const screenCell = parseScreenCellEntry(row.projectedItem.item, row.workEntry.toolLifecycleStatus);
+  const inlineScreenCell = screenCell !== null && screenCell.images.length > 0;
   const canExpand =
-    (row.canExpand || hasHistory || screenCell !== null) && notifiedSubagentThreadId === undefined;
+    (inlineScreenCell ? false : row.canExpand || hasHistory || screenCell !== null) &&
+    notifiedSubagentThreadId === undefined;
   const reasoning = row.projectedItem.item.type === "reasoning" ? row.projectedItem.item : null;
   const fetchedItem = fetchedDetail.data?.item ?? null;
   const isRead = toolGroupAction(row.workEntry) === "read";
@@ -1214,14 +1216,16 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
         </View>
       </WorkLogPressable>
 
-      {threadComputerUseEntry(
-        props.environmentId,
-        row.projectedItem,
-        computerUse,
-        row.workEntry.toolLifecycleStatus,
-        expanded && (hasHistory || screenCell !== null),
-        props.onPressPreview,
-      )}
+      {hasHistory || screenCell !== null
+        ? threadComputerUseEntry(
+            props.environmentId,
+            row.projectedItem,
+            computerUse,
+            row.workEntry.toolLifecycleStatus,
+            expanded,
+            props.onPressPreview,
+          )
+        : null}
       {expanded &&
       (reasoning ||
         inlineDiff ||

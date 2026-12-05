@@ -35,6 +35,7 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   attention: true,
   bot_changed: true,
   bot_removed: true,
+  bot_work_changed: true,
   card_changed: true,
   card_removed: true,
   cards_caught_up: true,
@@ -83,6 +84,7 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   thread_usage: true,
   usage: true,
   vcs_branch_changed: true,
+  vcs_commits: true,
   vcs_diff: true,
   vcs_diff_file_contents: true,
   vcs_patch: true,
@@ -110,7 +112,11 @@ const uuid = () => {
 // 3x (90s) before dropping a silent peer; match that 90s ceiling here so cellular handovers do
 // not tear down healthy Pen sockets (unanswered requests still trigger the 2.5s watchdog).
 export const HOST_SILENCE_TIMEOUT_MS = 90_000;
-export const exceedsHostFrameLimit = (data: string) => data.length > HOST_FRAME_MAX_BYTES || utf8ByteLength(data, HOST_FRAME_MAX_BYTES) > HOST_FRAME_MAX_BYTES;
+// Every UTF-16 code unit encodes to at most 3 UTF-8 bytes, so data.length * 3 <= limit
+// proves the frame fits in O(1) without scanning every character on Hermes.
+export const exceedsHostFrameLimit = (data: string) =>
+  data.length * 3 > HOST_FRAME_MAX_BYTES &&
+  (data.length > HOST_FRAME_MAX_BYTES || utf8ByteLength(data, HOST_FRAME_MAX_BYTES) > HOST_FRAME_MAX_BYTES);
 export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly newId?: () => string; readonly silenceTimeoutMs?: number; readonly hostNodeId?: string } = {}) => Effect.acquireRelease(Effect.sync(() => {
   // This wire, once built: remote machine names are remembered per wire (remoteThreadIdentity.ts rememberRemoteMachine).
   let self: object | null = null;
@@ -201,7 +207,10 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     if (closedError) return closedError;
     let data: string;
     try { data = JSON.stringify(frame); } catch { return new Goat2WireError({ message: "Cannot serialize frame" }); }
-    if (utf8ByteLength(data, CLIENT_FRAME_MAX_BYTES) > CLIENT_FRAME_MAX_BYTES) return new Goat2WireError({ message: "Outbound frame exceeds 8 MiB" });
+    if (
+      data.length * 3 > CLIENT_FRAME_MAX_BYTES &&
+      (data.length > CLIENT_FRAME_MAX_BYTES || utf8ByteLength(data, CLIENT_FRAME_MAX_BYTES) > CLIENT_FRAME_MAX_BYTES)
+    ) return new Goat2WireError({ message: "Outbound frame exceeds 8 MiB" });
     if (socket.readyState !== 1) return new Goat2WireError({ message: "Socket is not open" });
     try { socket.send(data); } catch { return new Goat2WireError({ message: "Socket send failed" }); }
   };
@@ -451,7 +460,7 @@ const REMOTE_PANEL_TYPES = new Set([
   "workspace_list_entries", "workspace_read_file", "workspace_write_file", "workspace_git_status",
   "workspace_search_entries", "workspace_search_contents", "subscribe_workspace", "terminal_open",
   "terminal_list", "terminal_close", "terminal_clear", "terminal_restart", "terminal_input", "terminal_resize",
-  "subscribe_terminal", "vcs_diff", "vcs_patch", "list_refs", "git_status", "git_run_action", "git_pull",
+  "subscribe_terminal", "vcs_commits", "vcs_diff", "vcs_patch", "list_refs", "git_status", "git_run_action", "git_pull",
   "git_create_branch", "git_checkout_branch", "git_delete_branch", "forge_providers", "pull_request_list",
   "pull_request_run_action",
   "pull_request_update",

@@ -530,11 +530,15 @@ pub(super) async fn forward_unary(
     machine: MachineRef,
     frame: Box<ClientFrame>,
 ) {
+    let is_vcs_commits = matches!(*frame, ClientFrame::VcsCommits { .. });
     let is_vcs_diff = matches!(*frame, ClientFrame::VcsDiff { .. });
+    let is_commit_diff =
+        matches!(&*frame, ClientFrame::VcsDiff { scope, .. } if scope.as_str() == "commit");
     let is_vcs_patch = matches!(*frame, ClientFrame::VcsPatch { .. });
     let is_vcs_file_contents = matches!(*frame, ClientFrame::VcsDiffFileContents { .. });
     let req_id = match &*frame {
-        ClientFrame::VcsDiff { req_id, .. }
+        ClientFrame::VcsCommits { req_id, .. }
+        | ClientFrame::VcsDiff { req_id, .. }
         | ClientFrame::VcsPatch { req_id, .. }
         | ClientFrame::VcsDiffFileContents { req_id, .. } => req_id.clone(),
         _ => match serde_json::to_value(&*frame)
@@ -555,7 +559,7 @@ pub(super) async fn forward_unary(
                 Reason::InvalidRequest,
                 "remote panel request requires threadId",
             );
-            if is_vcs_diff || is_vcs_patch || is_vcs_file_contents {
+            if is_vcs_commits || is_vcs_diff || is_vcs_patch || is_vcs_file_contents {
                 error(&tx, None, Some(req_id), &err.reason, &err.message);
             } else {
                 send(&tx, HostFrame::command_err(req_id, err));
@@ -564,10 +568,54 @@ pub(super) async fn forward_unary(
         }
     };
 
+    if let ClientFrame::VcsDiff {
+        scope, commit_sha, ..
+    } = &*frame
+        && let Err((code, message)) =
+            crate::checkpoint::validate_commit_selector(scope, commit_sha.as_deref())
+    {
+        error(&tx, None, Some(req_id), code, message);
+        return;
+    }
     match Box::pin(host.remote_panel_rpc(&machine, *frame)).await {
         Ok((value, actual_machine)) => {
-            if is_vcs_diff {
+            if is_vcs_commits {
                 match serde_json::from_value(value) {
+                    Ok(list) => send(
+                        &tx,
+                        HostFrame::VcsCommits {
+                            machine: Some(actual_machine),
+                            req_id,
+                            thread_id,
+                            list,
+                        },
+                    ),
+                    Err(_) => error(
+                        &tx,
+                        None,
+                        Some(req_id),
+                        "remote_error",
+                        format!(
+                            "{} returned an invalid commits response",
+                            machine_label(&machine)
+                        ),
+                    ),
+                }
+            } else if is_vcs_diff {
+                match serde_json::from_value::<goat2_contracts::DiffList>(value) {
+                    Ok(diff)
+                        if is_commit_diff
+                            && diff.message.as_deref()
+                                == Some("The commit scope is not available yet.") =>
+                    {
+                        error(
+                            &tx,
+                            None,
+                            Some(req_id),
+                            "unsupported",
+                            "The remote host does not support commit diffs; update it to use this feature.",
+                        )
+                    }
                     Ok(diff) => send(
                         &tx,
                         HostFrame::VcsDiff {
@@ -652,7 +700,7 @@ pub(super) async fn forward_unary(
             }
         }
         Err(err) => {
-            if is_vcs_diff || is_vcs_patch || is_vcs_file_contents {
+            if is_vcs_commits || is_vcs_diff || is_vcs_patch || is_vcs_file_contents {
                 error(&tx, None, Some(req_id), &err.reason, &err.message);
             } else {
                 send(&tx, HostFrame::command_err(req_id, err));

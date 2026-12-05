@@ -1994,13 +1994,58 @@ async fn phone_orchestration_read_allows_live_vcs_subscriptions_and_refresh_upst
     let rev1 = init_status["revision"].as_u64().unwrap();
     assert_eq!(init_status["status"]["refName"], "main", "{init_status}");
 
-    std::fs::write(repo.path().join("README.md"), "updated\n").unwrap();
-    let (live_status, _) = until(&mut ws, |f| {
-        f["type"] == "vcs_status_changed"
-            && f["subId"] == "sub-vcs-phone"
-            && f["revision"].as_u64().unwrap_or(0) > rev1
+    // An installed watch may not deliver immediately. Retry a sacrificial edit until the
+    // phone socket receives its dirty status, then restore and observe the clean state.
+    let dirty = tokio::time::timeout(Duration::from_secs(30), async {
+        let mut interval = tokio::time::interval(Duration::from_millis(250));
+        let mut probe = 0u32;
+        loop {
+            tokio::select! {
+                _ = interval.tick() => {
+                    std::fs::write(repo.path().join("README.md"), format!("probe {probe}\n")).unwrap();
+                    probe += 1;
+                }
+                frame = next_json(&mut ws) => {
+                    let frame = frame.expect("phone socket closed while waiting for watcher");
+                    if frame["type"] == "vcs_status_changed"
+                        && frame["subId"] == "sub-vcs-phone"
+                        && frame["revision"].as_u64().unwrap_or(0) > rev1
+                        && frame["status"]["hasWorkingTreeChanges"] == true
+                    {
+                        break frame;
+                    }
+                }
+            }
+        }
     })
-    .await;
+    .await
+    .expect("phone received a dirty watcher update within 30s");
+    std::fs::write(repo.path().join("README.md"), "hello\n").unwrap();
+    let (clean, _) = tokio::time::timeout(
+        Duration::from_secs(30),
+        until(&mut ws, |f| {
+            f["type"] == "vcs_status_changed"
+                && f["subId"] == "sub-vcs-phone"
+                && f["revision"].as_u64().unwrap_or(0) > dirty["revision"].as_u64().unwrap()
+                && f["status"]["hasWorkingTreeChanges"] == false
+        }),
+    )
+    .await
+    .expect("phone received the restored clean status within 30s");
+    let clean_revision = clean["revision"].as_u64().unwrap();
+
+    std::fs::write(repo.path().join("README.md"), "updated\n").unwrap();
+    let (live_status, _) = tokio::time::timeout(
+        Duration::from_secs(30),
+        until(&mut ws, |f| {
+            f["type"] == "vcs_status_changed"
+                && f["subId"] == "sub-vcs-phone"
+                && f["revision"].as_u64().unwrap_or(0) > clean_revision
+                && f["status"]["hasWorkingTreeChanges"] == true
+        }),
+    )
+    .await
+    .expect("phone received the measured live edit within 30s");
     assert_eq!(
         live_status["status"]["hasWorkingTreeChanges"], true,
         "{live_status}"

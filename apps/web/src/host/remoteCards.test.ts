@@ -223,3 +223,21 @@ describe("notification readers while a machine replays (R-D review round 2)", ()
     stop();
   });
 });
+
+it("subtracts remote asks from the badge when only their machine-qualified card changes", () => {
+  const remote = remoteKey("same", "m2");
+  const cards: Record<string, ThreadCard> = {
+    same: { ...card("same", 1), openAsks: 1 },
+    [remote]: { ...card("same", 7, "m2"), openAsks: 2, openResends: 1 },
+  };
+  const published: number[] = [];
+  let change!: (c: { all: boolean; ids: Set<string> }) => void;
+  watchNeedsYouCount({
+    getSnapshot: () => ({ connection: "open", state: { cards, cardsCaughtUp: true } }),
+    watchCards: (listener) => { change = listener; return () => {}; },
+  }, (count) => published.push(count));
+  change({ all: true, ids: new Set() });
+  delete cards[remote];
+  change({ all: false, ids: new Set([remote]) });
+  expect(published).toEqual([4, 1]);
+});

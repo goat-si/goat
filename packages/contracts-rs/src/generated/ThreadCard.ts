@@ -250,6 +250,11 @@ latestRunCompletedAt?: string | null,
  */
 latestRunOutcome?: LatestRunOutcome | null,
 /**
+ * The last finished run's `run.finished` reason, at most [LATEST_RUN_REASON_MAX_CHARS]
+ * characters; absent when it had none (or on cards folded before this field).
+ */
+latestRunReason?: string,
+/**
  * Last snooze wake time, host-written through thread.changed. The host stamps it on unsnooze,
  * pinning a snoozed thread, mark-unread clearing an expired snooze, and when the snooze timer
  * fires; a timer wake writes the expired snoozedUntil, keeping v1's inactivity math unchanged.

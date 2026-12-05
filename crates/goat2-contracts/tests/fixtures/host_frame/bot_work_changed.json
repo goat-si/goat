@@ -1,0 +1,21 @@
+{
+  "botId": "example",
+  "rows": [
+    {
+      "machine": "mac-studio",
+      "since": "2027-01-15T08:20:00.000Z",
+      "state": "no_progress",
+      "threadId": "thr-worker",
+      "title": "Build Release",
+      "workKey": "build release"
+    },
+    {
+      "since": "2027-01-15T08:00:00.000Z",
+      "state": "queued",
+      "title": "Docs",
+      "workKey": "docs"
+    }
+  ],
+  "subId": "example",
+  "type": "bot_work_changed"
+}
