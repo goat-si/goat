@@ -19,6 +19,7 @@ use rmcp::{RoleClient, ServiceExt};
 use serde_json::Value;
 use tokio::io::AsyncBufReadExt;
 
+use super::cursor_sync::{FrameOutcome, HOST_CURSOR_SESSION, HostCursorFrame};
 use super::{manifest, pin};
 
 /// Environment variable naming the driver executable, for a host that ships none beside itself
@@ -71,7 +72,101 @@ const PASSED_ENV: &[&str] = &[
     "DESKTOP_SESSION",
     "NO_AT_BRIDGE",
     "XAUTHORITY",
+    "XDG_DATA_HOME",
+    "SWAYSOCK",
+    "HYPRLAND_INSTANCE_SIGNATURE",
+    "KDE_FULL_SESSION",
+    "GNOME_SHELL_SESSION_MODE",
+    "AT_SPI_BUS_ADDRESS",
+    "NIRI_SOCKET",
+    "QT_ACCESSIBILITY",
+    "GTK_MODULES",
 ];
+
+/// Allowlisted Linux display/session/a11y variables hydrated from `systemctl --user
+/// show-environment` when running under SSH or a `systemd --user` service without `DISPLAY` or
+/// `WAYLAND_DISPLAY`. Never includes credentials or arbitrary environment variables.
+#[cfg(any(target_os = "linux", test))]
+const LINUX_SYSTEMD_HYDRATED_ENV: &[&str] = &[
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XAUTHORITY",
+    "XDG_RUNTIME_DIR",
+    "XDG_SESSION_TYPE",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_DESKTOP",
+    "DESKTOP_SESSION",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_DATA_HOME",
+    "SWAYSOCK",
+    "HYPRLAND_INSTANCE_SIGNATURE",
+    "NIRI_SOCKET",
+    "KDE_FULL_SESSION",
+    "GNOME_SHELL_SESSION_MODE",
+    "AT_SPI_BUS_ADDRESS",
+    "QT_ACCESSIBILITY",
+    "GTK_MODULES",
+];
+
+/// Parses `KEY=VALUE` lines from `systemctl --user show-environment` and fills ONLY missing
+/// allowlisted display/session/a11y keys into `env` when both `WAYLAND_DISPLAY` and `DISPLAY` are
+/// absent. Existing keys in `env` are never overwritten.
+#[cfg(any(target_os = "linux", test))]
+fn merge_linux_systemd_display_env(env: &mut Vec<(String, String)>, systemd_output: &str) {
+    let has_display = env
+        .iter()
+        .any(|(k, v)| (k == "WAYLAND_DISPLAY" || k == "DISPLAY") && !v.trim().is_empty());
+    if has_display {
+        return;
+    }
+    for line in systemd_output.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if value.is_empty() || !LINUX_SYSTEMD_HYDRATED_ENV.contains(&key) {
+            continue;
+        }
+        if env
+            .iter()
+            .any(|(existing, val)| existing == key && !val.is_empty())
+        {
+            continue;
+        }
+        env.retain(|(existing, _)| existing != key);
+        env.push((key.to_owned(), value.to_owned()));
+    }
+}
+
+/// Bounded (<= 500 ms), read-only `systemctl --user show-environment` probe used on Linux when
+/// `WAYLAND_DISPLAY` and `DISPLAY` are both unset (e.g. SSH or `systemd --user` service shells).
+#[cfg(target_os = "linux")]
+async fn hydrate_linux_display_env_if_needed(env: &mut Vec<(String, String)>) {
+    let has_display = env
+        .iter()
+        .any(|(k, v)| (k == "WAYLAND_DISPLAY" || k == "DISPLAY") && !v.trim().is_empty());
+    if has_display {
+        return;
+    }
+    let mut cmd = tokio::process::Command::new("systemctl");
+    cmd.args(["--user", "show-environment"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let Ok(child) = spawn_locked(|| cmd.spawn()) else {
+        return;
+    };
+    let Ok(Ok(output)) =
+        tokio::time::timeout(Duration::from_millis(500), child.wait_with_output()).await
+    else {
+        return;
+    };
+    if !output.status.success() {
+        return;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    merge_linux_systemd_display_env(env, &text);
+}
 
 /// Environment variable naming a computer use helper app (`.app`), for a host outside an app
 /// bundle (cargo runs, the live tests). A packaged host uses only the helper in its own bundle.
@@ -98,17 +193,50 @@ pub const HELPER_BUNDLE_IDS: &[&str] = &[
     "si.goat.goat2.computer-use",
 ];
 
-/// Bundle ids of existing installed signed computer use helpers eligible for read-only
-/// zero-regrant adoption (only accepted after Developer ID team `U9ATA49N28` + strict deep
-/// signature + pinned driver + protocol 1 greeting verification).
-pub const SHARED_HELPER_BUNDLE_IDS: &[&str] = &[
-    "si.goat.desktop.nightly.computer-use",
-    "si.goat.desktop.computer-use",
-];
-
-/// True when `bundle_id` is either a GOAT 2 helper or an eligible shared signed helper.
+/// True when `bundle_id` is accepted by legacy `permissions.rs` compatibility checks.
+///
+/// `HelperApp::at_with_mode` strictly accepts only [HELPER_BUNDLE_IDS]; this temporary shim
+/// remains only until `permissions.rs` migrates directly to [HELPER_BUNDLE_IDS].
+#[doc(hidden)]
 pub fn is_accepted_helper_bundle_id(bundle_id: &str) -> bool {
-    HELPER_BUNDLE_IDS.contains(&bundle_id) || SHARED_HELPER_BUNDLE_IDS.contains(&bundle_id)
+    HELPER_BUNDLE_IDS.contains(&bundle_id)
+        || matches!(
+            bundle_id,
+            "si.goat.desktop.nightly.computer-use" | "si.goat.desktop.computer-use"
+        )
+}
+
+/// Wire transport used to speak to a running `cua-driver` process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DriverTransport {
+    /// JSON-RPC MCP over child stdio (used by the macOS `.app` helper and legacy direct MCP tests).
+    McpStdio,
+    /// Embedded daemon mode (`cua-driver serve --embedded --socket <endpoint> --parent-liveness-stdio`)
+    /// using newline-delimited `DaemonRequest`/`DaemonResponse` frames over a private Unix socket
+    /// or Windows Named Pipe while holding stdin open for parent-liveness teardown.
+    EmbeddedDaemon,
+}
+
+/// Turn-end lifecycle reason forwarded to `cua-driver`'s `turn_ended` daemon RPC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnEndReason {
+    Stop,
+    Interrupt,
+    SubagentStop,
+}
+
+/// Deterministic cleanup summary returned by the embedded daemon's `turn_ended` RPC.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TurnEndedOutcome {
+    pub session_id: String,
+    pub turn_id: String,
+    pub reason: TurnEndReason,
+    pub idempotent_replay: bool,
+    pub released_held_inputs: usize,
+    pub released_leases: usize,
+    pub cursor_parked: bool,
+    pub handles_closed: bool,
 }
 
 /// The helper app that holds computer use's TCC grants and runs the driver as its own child:
@@ -164,22 +292,6 @@ impl HelperApp {
     /// The person-facing name of the app the grants belong to.
     pub fn display_name(&self) -> &'static str {
         helper_display_name(&self.bundle_id)
-    }
-
-    /// True when this helper bundle should receive the explicit `--overlay-fd` CLI flag.
-    ///
-    /// GOAT 2 helpers (`HELPER_BUNDLE_IDS`, `Bundled` / `Installed`) parse `--overlay-fd <n>` via
-    /// `OverlayChannelFd.resolve` (and older installed GOAT 2 generations retained across
-    /// busy/deferred/rejected updates or grant-loss rollback ignore unknown flags and still attach
-    /// to fd 3, which `posix_spawn_file_actions_adddup2` binds atomically in the child). Adopted
-    /// GOAT 1 signed helpers (`SHARED_HELPER_BUNDLE_IDS`, `SharedNightly` / `SharedStable`) omit
-    /// `--overlay-fd` and attach directly to fd 3 — on macOS also via direct `posix_spawn` with
-    /// zero `pre_exec`.
-    pub fn supports_explicit_overlay_fd(&self) -> bool {
-        matches!(
-            self.source,
-            super::helper::HelperSource::Bundled | super::helper::HelperSource::Installed
-        ) && HELPER_BUNDLE_IDS.contains(&self.bundle_id.as_str())
     }
 }
 
@@ -367,6 +479,16 @@ impl DriverLaunch {
 
     pub fn manifest_path(&self) -> PathBuf {
         self.state_dir.join(MANIFEST_FILE)
+    }
+
+    /// Recommended transport for this launch: macOS `.app` helpers run over `McpStdio` with their
+    /// fd-3 overlay channel; direct launches (Windows, Linux, unpackaged macOS) use `EmbeddedDaemon`.
+    pub fn default_transport(&self) -> DriverTransport {
+        if self.helper.is_some() {
+            DriverTransport::McpStdio
+        } else {
+            DriverTransport::EmbeddedDaemon
+        }
     }
 
     /// The exact environment the driver gets, from `host_env`.
@@ -661,13 +783,559 @@ impl Drop for PendingOverlayWait {
     }
 }
 
-/// Grace window between `SIGTERM` (letting `cua-driver`'s `HeldJournal::drop` release modifiers)
-/// and forceful `SIGKILL` escalation.
-#[cfg(unix)]
+/// Grace window between graceful shutdown (`SIGTERM` on Unix; `shutdown` RPC + stdin liveness EOF
+/// on Windows) and forceful process-tree termination (`SIGKILL` / `TerminateJobObject`).
 const SIGTERM_GRACE: Duration = Duration::from_millis(200);
 
-#[cfg(unix)]
 const SIGTERM_POLL: Duration = Duration::from_millis(10);
+
+/// Maximum time to wait for a newly spawned embedded daemon to pass its `metadata` handshake.
+const DAEMON_START_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Bounded timeout for fast best-effort cursor/shutdown daemon RPCs.
+const DAEMON_CONTROL_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Socket file name inside the verified `0700` Unix `state_dir`.
+#[cfg(unix)]
+const DAEMON_SOCKET_FILE: &str = "cua-driver.sock";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum DaemonObservationOrigin {
+    Direct,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct DaemonRequest {
+    method: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    args: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observation_origin: Option<DaemonObservationOrigin>,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct DaemonResponse {
+    ok: bool,
+    #[serde(default)]
+    result: Option<Value>,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    exit_code: Option<i32>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct DaemonMetadata {
+    driver_version: String,
+    embedded: bool,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pid: u32,
+}
+
+#[cfg(unix)]
+fn verify_private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true).mode(0o700);
+    builder.create(dir)?;
+    let meta = std::fs::symlink_metadata(dir)?;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let me = unsafe { libc::geteuid() };
+    if !meta.file_type().is_dir() || meta.uid() != me {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("{} is not a directory this user owns", dir.display()),
+        ));
+    }
+    if meta.mode() & 0o077 != 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn remove_socket_if_socket(path: &Path) {
+    use std::os::unix::fs::FileTypeExt as _;
+    if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_socket()) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Computes and prepares the private embedded daemon IPC endpoint for `state_dir`.
+///
+/// - Unix: `<state_dir>/cua-driver.sock` inside a verified `0700` user-owned non-symlink directory
+///   (removing any stale socket file only if it is actually a Unix socket).
+/// - Windows: unique named pipe `\\.\pipe\cua-driver-host-<pid>-<nonce>`.
+fn prepare_daemon_endpoint(state_dir: &Path) -> std::io::Result<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::FileTypeExt as _;
+        verify_private_dir(state_dir)?;
+        let sock_path = state_dir.join(DAEMON_SOCKET_FILE);
+        if sock_path.as_os_str().as_bytes().len() >= 104 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "embedded daemon socket path exceeds Unix sun_path limit: {}",
+                    sock_path.display()
+                ),
+            ));
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(&sock_path) {
+            if meta.file_type().is_socket() {
+                std::fs::remove_file(&sock_path)?;
+            } else {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!(
+                        "refusing to overwrite non-socket at {}",
+                        sock_path.display()
+                    ),
+                ));
+            }
+        }
+        sock_path.into_os_string().into_string().map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "embedded daemon socket path is not valid UTF-8",
+            )
+        })
+    }
+    #[cfg(windows)]
+    {
+        std::fs::create_dir_all(state_dir)?;
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        Ok(format!(
+            r"\\.\pipe\cua-driver-host-{}-{}",
+            std::process::id(),
+            &nonce[..8]
+        ))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = state_dir;
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "embedded daemon transport is not supported on this platform",
+        ))
+    }
+}
+
+#[derive(Debug)]
+enum DaemonExchangeError {
+    Transport(String),
+    Protocol(String),
+    TimedOut,
+    Aborted,
+}
+
+async fn daemon_exchange_raw(
+    endpoint: &str,
+    request: &DaemonRequest,
+    deadline: tokio::time::Instant,
+) -> Result<DaemonResponse, DaemonExchangeError> {
+    use tokio::io::AsyncWriteExt as _;
+
+    let payload = serde_json::to_string(request)
+        .map_err(|e| DaemonExchangeError::Protocol(format!("serialize daemon request: {e}")))?
+        + "\n";
+
+    // Strict pre-delivery vs post-delivery boundary: connect retries (Windows ERROR_PIPE_BUSY)
+    // occur strictly BEFORE any request bytes are written. Once bytes are written to the
+    // socket/pipe, any read EOF/error/timeout returns immediately with ZERO auto-retry or
+    // relaunch so side-effecting calls can never double-actuate.
+    let exchange_fut = async {
+        #[cfg(unix)]
+        {
+            let stream = tokio::net::UnixStream::connect(endpoint)
+                .await
+                .map_err(|e| DaemonExchangeError::Transport(format!("connect {endpoint}: {e}")))?;
+            let (read_half, mut write_half) = stream.into_split();
+            write_half
+                .write_all(payload.as_bytes())
+                .await
+                .map_err(|e| DaemonExchangeError::Transport(format!("write request: {e}")))?;
+            write_half
+                .flush()
+                .await
+                .map_err(|e| DaemonExchangeError::Transport(format!("flush request: {e}")))?;
+            let mut reader = tokio::io::BufReader::new(read_half);
+            let mut line = String::new();
+            let n = reader
+                .read_line(&mut line)
+                .await
+                .map_err(|e| DaemonExchangeError::Transport(format!("read response: {e}")))?;
+            if n == 0 {
+                return Err(DaemonExchangeError::Transport(
+                    "daemon closed connection without response".into(),
+                ));
+            }
+            serde_json::from_str::<DaemonResponse>(line.trim_end())
+                .map_err(|e| DaemonExchangeError::Protocol(format!("parse daemon response: {e}")))
+        }
+        #[cfg(windows)]
+        {
+            const ERROR_PIPE_BUSY: i32 = 231;
+            let pipe = loop {
+                match tokio::net::windows::named_pipe::ClientOptions::new().open(endpoint) {
+                    Ok(pipe) => break pipe,
+                    Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
+                        if tokio::time::Instant::now() >= deadline {
+                            return Err(DaemonExchangeError::TimedOut);
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    Err(e) => {
+                        return Err(DaemonExchangeError::Transport(format!(
+                            "connect {endpoint}: {e}"
+                        )));
+                    }
+                }
+            };
+            let mut pipe = tokio::io::BufReader::new(pipe);
+            pipe.get_mut()
+                .write_all(payload.as_bytes())
+                .await
+                .map_err(|e| DaemonExchangeError::Transport(format!("write request: {e}")))?;
+            pipe.get_mut()
+                .flush()
+                .await
+                .map_err(|e| DaemonExchangeError::Transport(format!("flush request: {e}")))?;
+            let mut line = String::new();
+            let n = pipe
+                .read_line(&mut line)
+                .await
+                .map_err(|e| DaemonExchangeError::Transport(format!("read response: {e}")))?;
+            if n == 0 {
+                return Err(DaemonExchangeError::Transport(
+                    "daemon closed connection without response".into(),
+                ));
+            }
+            serde_json::from_str::<DaemonResponse>(line.trim_end())
+                .map_err(|e| DaemonExchangeError::Protocol(format!("parse daemon response: {e}")))
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (endpoint, payload);
+            Err(DaemonExchangeError::Transport(
+                "embedded daemon transport is unsupported on this platform".into(),
+            ))
+        }
+    };
+
+    tokio::time::timeout_at(deadline, exchange_fut)
+        .await
+        .map_err(|_| DaemonExchangeError::TimedOut)?
+}
+
+async fn daemon_exchange_cancellable(
+    endpoint: &str,
+    request: &DaemonRequest,
+    deadline: tokio::time::Instant,
+    abort_rx: &mut tokio::sync::watch::Receiver<bool>,
+    eof_rx: &mut tokio::sync::watch::Receiver<bool>,
+) -> Result<DaemonResponse, DaemonExchangeError> {
+    if *abort_rx.borrow() {
+        return Err(DaemonExchangeError::Aborted);
+    }
+    if *eof_rx.borrow() {
+        return Err(DaemonExchangeError::Transport(
+            "embedded daemon closed".into(),
+        ));
+    }
+    tokio::select! {
+        biased;
+        _ = abort_rx.wait_for(|stopped| *stopped) => Err(DaemonExchangeError::Aborted),
+        _ = eof_rx.wait_for(|closed| *closed) => Err(DaemonExchangeError::Transport(
+            "embedded daemon closed".into(),
+        )),
+        res = daemon_exchange_raw(endpoint, request, deadline) => res,
+    }
+}
+
+async fn send_daemon_shutdown(endpoint: &str, timeout: Duration) {
+    let req = DaemonRequest {
+        method: "shutdown".into(),
+        name: None,
+        args: None,
+        session_id: None,
+        observation_origin: Some(DaemonObservationOrigin::Direct),
+    };
+    let _ = daemon_exchange_raw(endpoint, &req, tokio::time::Instant::now() + timeout).await;
+}
+
+/// Orphan-free Windows process tree lifecycle backed by an anonymous Win32 Job Object
+/// (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) and a duplicated process handle for `GetExitCodeProcess`.
+#[cfg(windows)]
+mod win_process {
+    use std::ffi::c_void;
+    use std::io;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    type Handle = *mut c_void;
+
+    const STILL_ACTIVE: u32 = 259;
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+    const DUPLICATE_SAME_ACCESS: u32 = 0x0000_0002;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const PROCESS_TERMINATE: u32 = 0x0001;
+    const PROCESS_SET_QUOTA: u32 = 0x0100;
+
+    #[repr(C)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    struct JobObjectBasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    struct JobObjectExtendedLimitInformation {
+        basic_limit_information: JobObjectBasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(lp_job_attributes: *mut c_void, lp_name: *const u16) -> Handle;
+        fn SetInformationJobObject(
+            h_job: Handle,
+            job_object_information_class: u32,
+            lp_job_object_information: *const c_void,
+            cb_job_object_information_length: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(h_job: Handle, h_process: Handle) -> i32;
+        fn TerminateJobObject(h_job: Handle, u_exit_code: u32) -> i32;
+        fn GetExitCodeProcess(h_process: Handle, lp_exit_code: *mut u32) -> i32;
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32)
+        -> Handle;
+        fn GetCurrentProcess() -> Handle;
+        fn DuplicateHandle(
+            h_source_process_handle: Handle,
+            h_source_handle: Handle,
+            h_target_process_handle: Handle,
+            lp_target_handle: *mut Handle,
+            dw_desired_access: u32,
+            b_inherit_handle: i32,
+            dw_options: u32,
+        ) -> i32;
+        fn CloseHandle(h_object: Handle) -> i32;
+    }
+
+    struct OwnedWinHandle(Handle);
+
+    // SAFETY: Windows kernel process and job handles are process-global and thread-safe.
+    unsafe impl Send for OwnedWinHandle {}
+    unsafe impl Sync for OwnedWinHandle {}
+
+    impl Drop for OwnedWinHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` is a live kernel handle uniquely owned by this guard.
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    fn create_kill_on_close_job() -> io::Result<OwnedWinHandle> {
+        // SAFETY: anonymous Job Object with default security attributes.
+        let raw = unsafe { CreateJobObjectW(std::ptr::null_mut(), std::ptr::null()) };
+        if raw.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let job = OwnedWinHandle(raw);
+        let mut info: JobObjectExtendedLimitInformation = unsafe { std::mem::zeroed() };
+        info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: `job.0` is an open Job Object and `info` has exact Win32 ABI size.
+        let ok = unsafe {
+            SetInformationJobObject(
+                job.0,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                (&info as *const JobObjectExtendedLimitInformation).cast::<c_void>(),
+                std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(job)
+    }
+
+    pub(super) struct WinChildLifecycle {
+        job: OwnedWinHandle,
+        process: OwnedWinHandle,
+        liveness_stdin: Arc<Mutex<Option<tokio::process::ChildStdin>>>,
+        endpoint: Option<String>,
+    }
+
+    impl WinChildLifecycle {
+        pub(super) fn attach_raw_handle(
+            raw_process: Handle,
+            liveness_stdin: Arc<Mutex<Option<tokio::process::ChildStdin>>>,
+            endpoint: Option<String>,
+        ) -> io::Result<Arc<Self>> {
+            if raw_process.is_null() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "null Windows process handle",
+                ));
+            }
+            let mut dup: Handle = std::ptr::null_mut();
+            // SAFETY: duplicates our child process handle in the current process.
+            let ok = unsafe {
+                let current = GetCurrentProcess();
+                DuplicateHandle(
+                    current,
+                    raw_process,
+                    current,
+                    &mut dup,
+                    0,
+                    0,
+                    DUPLICATE_SAME_ACCESS,
+                )
+            };
+            if ok == 0 || dup.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let process = OwnedWinHandle(dup);
+            let job = create_kill_on_close_job()?;
+            // SAFETY: `job.0` and `process.0` are valid owned kernel handles.
+            if unsafe { AssignProcessToJobObject(job.0, process.0) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Arc::new(Self {
+                job,
+                process,
+                liveness_stdin,
+                endpoint,
+            }))
+        }
+
+        pub(super) fn attach_pid(
+            pid: u32,
+            liveness_stdin: Arc<Mutex<Option<tokio::process::ChildStdin>>>,
+            endpoint: Option<String>,
+        ) -> io::Result<Arc<Self>> {
+            // SAFETY: opens our own direct child process for job assignment and exit-code polling.
+            let raw = unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SET_QUOTA,
+                    0,
+                    pid,
+                )
+            };
+            if raw.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let process = OwnedWinHandle(raw);
+            let job = create_kill_on_close_job()?;
+            // SAFETY: `job.0` and `process.0` are valid owned kernel handles.
+            if unsafe { AssignProcessToJobObject(job.0, process.0) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Arc::new(Self {
+                job,
+                process,
+                liveness_stdin,
+                endpoint,
+            }))
+        }
+
+        pub(super) fn is_alive(&self) -> bool {
+            let mut exit_code: u32 = 0;
+            // SAFETY: `self.process.0` is an open owned process handle.
+            unsafe { GetExitCodeProcess(self.process.0, &mut exit_code) != 0 }
+            &&exit_code == STILL_ACTIVE
+        }
+
+        pub(super) fn close_liveness_stdin(&self) {
+            let _ = self
+                .liveness_stdin
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+        }
+
+        pub(super) fn terminate_job(&self) {
+            // SAFETY: `self.job.0` is an owned Job Object handle containing only our driver tree.
+            unsafe {
+                let _ = TerminateJobObject(self.job.0, 1);
+            }
+        }
+
+        pub(super) fn kill_with_grace(self: &Arc<Self>, grace: Duration) {
+            self.close_liveness_stdin();
+            if !self.is_alive() {
+                return;
+            }
+            let lifecycle = Arc::clone(self);
+            let endpoint = self.endpoint.clone();
+            if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                rt.spawn(async move {
+                    if let Some(ep) = endpoint.as_deref() {
+                        super::send_daemon_shutdown(ep, grace.min(Duration::from_millis(100)))
+                            .await;
+                    }
+                    let deadline = tokio::time::Instant::now() + grace;
+                    while tokio::time::Instant::now() < deadline {
+                        if !lifecycle.is_alive() {
+                            return;
+                        }
+                        tokio::time::sleep(super::SIGTERM_POLL).await;
+                    }
+                    if lifecycle.is_alive() {
+                        lifecycle.terminate_job();
+                    }
+                });
+            } else {
+                let _ = std::thread::Builder::new()
+                    .name("cua-win-job-terminate".into())
+                    .spawn(move || {
+                        let deadline = std::time::Instant::now() + grace;
+                        while std::time::Instant::now() < deadline {
+                            if !lifecycle.is_alive() {
+                                return;
+                            }
+                            std::thread::sleep(super::SIGTERM_POLL);
+                        }
+                        if lifecycle.is_alive() {
+                            lifecycle.terminate_job();
+                        }
+                    });
+            }
+        }
+    }
+}
 
 #[cfg(unix)]
 fn is_child_pid_running(pid: u32) -> bool {
@@ -2004,6 +2672,11 @@ pub struct DriverKillHandle {
     is_process_group: bool,
     #[cfg(target_os = "macos")]
     lifecycle: Option<std::sync::Arc<macos_spawn::ChildLifecycle>>,
+    #[cfg(windows)]
+    win_lifecycle: Option<std::sync::Arc<win_process::WinChildLifecycle>>,
+    daemon_liveness_stdin:
+        Option<std::sync::Arc<std::sync::Mutex<Option<tokio::process::ChildStdin>>>>,
+    daemon_endpoint: Option<String>,
     abort_tx: tokio::sync::watch::Sender<bool>,
     overlay_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
 }
@@ -2049,6 +2722,10 @@ impl DriverKillHandle {
         if let Some(lifecycle) = self.lifecycle.as_ref() {
             return lifecycle.is_alive(self.is_process_group);
         }
+        #[cfg(windows)]
+        if let Some(win_lifecycle) = self.win_lifecycle.as_ref() {
+            return win_lifecycle.is_alive();
+        }
         #[cfg(unix)]
         if let Some(pid) = self.pid {
             if !is_child_leader_unreaped(pid) {
@@ -2064,18 +2741,14 @@ impl DriverKillHandle {
     }
 
     /// Immediately hides any active native overlay, aborts all in-flight calls on this driver,
-    /// cancels the MCP client service, and terminates the child process/group (`SIGTERM` first
-    /// so `cua-driver`'s `HeldJournal` can release held modifiers/buttons, escalating to `SIGKILL`
-    /// after a 200 ms grace window if the child/group is still alive and unreaped).
+    /// cancels the client service, and terminates the child process/group (`SIGTERM` on Unix or
+    /// graceful `shutdown` + stdin liveness EOF on Windows, escalating to `SIGKILL` /
+    /// `TerminateJobObject` after a 200 ms grace window if still alive).
     pub fn kill_now(&mut self) {
-        #[cfg(unix)]
-        let grace = SIGTERM_GRACE;
-        #[cfg(not(unix))]
-        let grace = Duration::from_millis(200);
-        self.kill_now_with_grace(grace);
+        self.kill_now_with_grace(SIGTERM_GRACE);
     }
 
-    /// Like [DriverKillHandle::kill_now], with a configurable `SIGTERM` -> `SIGKILL` grace window.
+    /// Like [DriverKillHandle::kill_now], with a configurable graceful-to-forceful grace window.
     pub fn kill_now_with_grace(&mut self, grace: Duration) {
         if let Some(tx) = self.overlay_tx.take() {
             let _ = tx.send("{\"seq\":0,\"command\":{\"op\":\"hide\"}}\n".to_owned());
@@ -2084,7 +2757,15 @@ impl DriverKillHandle {
         if let Some(token) = self.cancel_token.take() {
             token.cancel();
         }
-        #[cfg(not(unix))]
+        if let Some(stdin) = self.daemon_liveness_stdin.as_ref() {
+            let _ = stdin.lock().unwrap_or_else(|e| e.into_inner()).take();
+        }
+        #[cfg(windows)]
+        if let Some(win_lifecycle) = self.win_lifecycle.as_ref() {
+            win_lifecycle.kill_with_grace(grace);
+            return;
+        }
+        #[cfg(not(any(unix, windows)))]
         let _ = grace;
         #[cfg(target_os = "macos")]
         if let Some(lifecycle) = self.lifecycle.as_ref() {
@@ -2128,6 +2809,7 @@ impl DriverKillHandle {
             && is_child_leader_unreaped(pid)
         {
             let is_group = self.is_process_group;
+            let endpoint = self.daemon_endpoint.clone();
             let still_alive = |pid: u32, is_group: bool| -> bool {
                 if !is_child_leader_unreaped(pid) {
                     return false;
@@ -2141,6 +2823,9 @@ impl DriverKillHandle {
             signal_child(pid, is_group, libc::SIGTERM);
             if let Ok(rt) = tokio::runtime::Handle::try_current() {
                 rt.spawn(async move {
+                    if let Some(ep) = endpoint.as_deref() {
+                        send_daemon_shutdown(ep, grace.min(Duration::from_millis(50))).await;
+                    }
                     let deadline = tokio::time::Instant::now() + grace;
                     while tokio::time::Instant::now() < deadline {
                         if !still_alive(pid, is_group) {
@@ -2172,9 +2857,37 @@ impl DriverKillHandle {
     }
 }
 
+struct EmbeddedDaemonClient {
+    endpoint: String,
+    liveness_stdin: std::sync::Arc<std::sync::Mutex<Option<tokio::process::ChildStdin>>>,
+    child: std::sync::Arc<tokio::sync::Mutex<Option<tokio::process::Child>>>,
+    closed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    eof_tx: tokio::sync::watch::Sender<bool>,
+    eof_rx: tokio::sync::watch::Receiver<bool>,
+}
+
+impl Drop for EmbeddedDaemonClient {
+    fn drop(&mut self) {
+        self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = self.eof_tx.send_replace(true);
+        let _ = self
+            .liveness_stdin
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        #[cfg(unix)]
+        remove_socket_if_socket(Path::new(&self.endpoint));
+    }
+}
+
+enum DriverBackend {
+    McpStdio(RunningService<RoleClient, ()>),
+    EmbeddedDaemon(EmbeddedDaemonClient),
+}
+
 /// A running driver. Dropping it kills the child; [CuaDriver::shutdown] closes it cleanly.
 pub struct CuaDriver {
-    client: RunningService<RoleClient, ()>,
+    backend: DriverBackend,
     manifest: String,
     pid: Option<u32>,
     version: String,
@@ -2182,17 +2895,19 @@ pub struct CuaDriver {
     abort_tx: tokio::sync::watch::Sender<bool>,
     abort_rx: tokio::sync::watch::Receiver<bool>,
     #[cfg(not(target_os = "macos"))]
-    transport_eof: tokio::sync::watch::Receiver<bool>,
+    transport_eof: Option<tokio::sync::watch::Receiver<bool>>,
     overlay_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
     overlay_seq: std::sync::atomic::AtomicU64,
     overlay_acks: PendingOverlayAcks,
     _overlay_tasks: OverlayTaskGuard,
-    /// The helper's process group, ended with the driver (used on non-`macos_spawn` paths;
+    /// The child's process group, ended with the driver (used on non-`macos_spawn` Unix paths;
     /// macOS `posix_spawn` helpers coordinate group kill + reaping exclusively through
     /// `child_lifecycle`).
     _group: Option<ProcessGroup>,
     #[cfg(target_os = "macos")]
     child_lifecycle: Option<std::sync::Arc<macos_spawn::ChildLifecycle>>,
+    #[cfg(windows)]
+    win_lifecycle: Option<std::sync::Arc<win_process::WinChildLifecycle>>,
     _active_helper: Option<ActiveHelperGuard>,
 }
 
@@ -2264,6 +2979,14 @@ impl Drop for ProcessGroup {
 }
 
 impl CuaDriver {
+    /// The wire transport backing this running driver.
+    pub fn transport(&self) -> DriverTransport {
+        match &self.backend {
+            DriverBackend::McpStdio(_) => DriverTransport::McpStdio,
+            DriverBackend::EmbeddedDaemon(_) => DriverTransport::EmbeddedDaemon,
+        }
+    }
+
     /// The macOS helper owns the native cursor when this driver was launched through it.
     pub fn helper_owns_overlay(&self) -> bool {
         self.helper.is_some()
@@ -2324,7 +3047,289 @@ impl CuaDriver {
 
     /// Start the driver with fd 3 overlay/safety callbacks and allowlisted display-mask
     /// environment entries (`CUA_DRIVER_ALLOWED_PIDS`, `CUA_DRIVER_EXCLUDED_BUNDLES`).
+    ///
+    /// Keeps `DriverTransport::McpStdio` by default for compatibility with existing engine callers;
+    /// callers opting into direct embedded daemon transport pass [DriverTransport::EmbeddedDaemon]
+    /// (or [DriverLaunch::default_transport]) to [CuaDriver::start_with_transport].
     pub async fn start_with_driver_callbacks_and_options(
+        launch: &DriverLaunch,
+        manifest_text: &str,
+        callbacks: DriverCallbacks,
+        extra_env: &[(String, String)],
+    ) -> Result<Self, CuaError> {
+        Self::start_with_transport(
+            launch,
+            DriverTransport::McpStdio,
+            manifest_text,
+            callbacks,
+            extra_env,
+        )
+        .await
+    }
+
+    /// Start the driver over an explicit [DriverTransport] (`McpStdio` for macOS `.app` helpers or
+    /// `EmbeddedDaemon` for direct Windows/Linux/unpackaged macOS launches).
+    pub async fn start_with_transport(
+        launch: &DriverLaunch,
+        transport: DriverTransport,
+        manifest_text: &str,
+        callbacks: DriverCallbacks,
+        extra_env: &[(String, String)],
+    ) -> Result<Self, CuaError> {
+        match transport {
+            DriverTransport::McpStdio => {
+                Self::start_mcp_stdio(launch, manifest_text, callbacks, extra_env).await
+            }
+            DriverTransport::EmbeddedDaemon => {
+                Self::start_embedded_daemon(launch, manifest_text, extra_env).await
+            }
+        }
+    }
+
+    async fn start_embedded_daemon(
+        launch: &DriverLaunch,
+        manifest_text: &str,
+        extra_env: &[(String, String)],
+    ) -> Result<Self, CuaError> {
+        if launch.helper.is_some() {
+            return Err(CuaError::Start(
+                "embedded daemon transport is only supported for direct driver launches".into(),
+            ));
+        }
+        write_private(&launch.state_dir, MANIFEST_FILE, manifest_text)
+            .map_err(|e| CuaError::Start(format!("writing the capability manifest: {e}")))?;
+        let endpoint = prepare_daemon_endpoint(&launch.state_dir)
+            .map_err(|e| CuaError::Start(format!("preparing embedded daemon endpoint: {e}")))?;
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+        let mut env = launch.environment_with_extra(std::env::vars(), extra_env);
+        #[cfg(target_os = "linux")]
+        hydrate_linux_display_env_if_needed(&mut env).await;
+
+        let mut command = tokio::process::Command::new(&launch.executable);
+        command
+            .args([
+                "serve",
+                "--embedded",
+                "--socket",
+                &endpoint,
+                "--parent-liveness-stdio",
+            ])
+            .env_clear()
+            .envs(env)
+            .current_dir(&launch.state_dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        command.process_group(0);
+
+        let mut child = spawn_locked(|| command.spawn())
+            .map_err(|e| CuaError::Start(format!("{}: {e}", launch.executable.display())))?;
+        let pid = child.id();
+        let liveness_stdin = std::sync::Arc::new(std::sync::Mutex::new(child.stdin.take()));
+        let hello: std::sync::Arc<std::sync::Mutex<Option<HelperHello>>> = Default::default();
+        if let Some(stderr) = child.stderr.take() {
+            spawn_stderr_reader(stderr, hello);
+        }
+
+        #[cfg(windows)]
+        let win_lifecycle = {
+            let raw = child.raw_handle().ok_or_else(|| {
+                let _ = child.start_kill();
+                CuaError::Start("spawned Windows driver has no process handle".into())
+            })?;
+            match win_process::WinChildLifecycle::attach_raw_handle(
+                raw,
+                liveness_stdin.clone(),
+                Some(endpoint.clone()),
+            ) {
+                Ok(lc) => Some(lc),
+                Err(e) => {
+                    let _ = child.start_kill();
+                    return Err(CuaError::Start(format!(
+                        "assigning Windows driver to Job Object: {e}"
+                    )));
+                }
+            }
+        };
+
+        let group = {
+            #[cfg(unix)]
+            {
+                pid.map(ProcessGroup)
+            }
+            #[cfg(not(unix))]
+            {
+                None
+            }
+        };
+
+        let (abort_tx, abort_rx) = tokio::sync::watch::channel(false);
+        let (eof_tx, eof_rx) = tokio::sync::watch::channel(false);
+        let child_slot = std::sync::Arc::new(tokio::sync::Mutex::new(Some(child)));
+
+        // Fail-closed metadata handshake before any tool call is allowed.
+        let handshake_deadline = tokio::time::Instant::now() + DAEMON_START_TIMEOUT;
+        let metadata_req = DaemonRequest {
+            method: "metadata".into(),
+            name: None,
+            args: None,
+            session_id: None,
+            observation_origin: Some(DaemonObservationOrigin::Direct),
+        };
+        let metadata = loop {
+            {
+                let mut guard = child_slot.lock().await;
+                if let Some(c) = guard.as_mut()
+                    && let Ok(Some(status)) = c.try_wait()
+                {
+                    let _ = eof_tx.send_replace(true);
+                    #[cfg(unix)]
+                    remove_socket_if_socket(Path::new(&endpoint));
+                    return Err(CuaError::Start(format!(
+                        "embedded daemon exited before metadata handshake ({status})"
+                    )));
+                }
+            }
+            let remaining =
+                handshake_deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                drop(liveness_stdin);
+                drop(group);
+                #[cfg(windows)]
+                if let Some(lc) = win_lifecycle.as_ref() {
+                    lc.terminate_job();
+                }
+                #[cfg(unix)]
+                remove_socket_if_socket(Path::new(&endpoint));
+                return Err(CuaError::Start(format!(
+                    "embedded daemon did not answer metadata within {}s",
+                    DAEMON_START_TIMEOUT.as_secs()
+                )));
+            }
+            let attempt_deadline =
+                tokio::time::Instant::now() + remaining.min(Duration::from_millis(250));
+            match daemon_exchange_raw(&endpoint, &metadata_req, attempt_deadline).await {
+                Ok(resp) if resp.ok => {
+                    let Some(result) = resp.result else {
+                        drop(liveness_stdin);
+                        drop(group);
+                        #[cfg(windows)]
+                        if let Some(lc) = win_lifecycle.as_ref() {
+                            lc.terminate_job();
+                        }
+                        #[cfg(unix)]
+                        remove_socket_if_socket(Path::new(&endpoint));
+                        return Err(CuaError::Start(
+                            "embedded daemon metadata response omitted result".into(),
+                        ));
+                    };
+                    match serde_json::from_value::<DaemonMetadata>(result) {
+                        Ok(meta) => break meta,
+                        Err(e) => {
+                            drop(liveness_stdin);
+                            drop(group);
+                            #[cfg(windows)]
+                            if let Some(lc) = win_lifecycle.as_ref() {
+                                lc.terminate_job();
+                            }
+                            #[cfg(unix)]
+                            remove_socket_if_socket(Path::new(&endpoint));
+                            return Err(CuaError::Start(format!(
+                                "invalid embedded daemon metadata payload: {e}"
+                            )));
+                        }
+                    }
+                }
+                Ok(resp) => {
+                    drop(liveness_stdin);
+                    drop(group);
+                    #[cfg(windows)]
+                    if let Some(lc) = win_lifecycle.as_ref() {
+                        lc.terminate_job();
+                    }
+                    #[cfg(unix)]
+                    remove_socket_if_socket(Path::new(&endpoint));
+                    return Err(CuaError::Start(format!(
+                        "embedded daemon metadata request failed: {}",
+                        resp.error.unwrap_or_else(|| "unknown error".into())
+                    )));
+                }
+                Err(DaemonExchangeError::Transport(_) | DaemonExchangeError::TimedOut) => {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                Err(DaemonExchangeError::Protocol(reason)) => {
+                    drop(liveness_stdin);
+                    drop(group);
+                    #[cfg(windows)]
+                    if let Some(lc) = win_lifecycle.as_ref() {
+                        lc.terminate_job();
+                    }
+                    #[cfg(unix)]
+                    remove_socket_if_socket(Path::new(&endpoint));
+                    return Err(CuaError::Start(format!(
+                        "embedded daemon metadata protocol error: {reason}"
+                    )));
+                }
+                Err(DaemonExchangeError::Aborted) => {
+                    drop(liveness_stdin);
+                    drop(group);
+                    #[cfg(windows)]
+                    if let Some(lc) = win_lifecycle.as_ref() {
+                        lc.terminate_job();
+                    }
+                    #[cfg(unix)]
+                    remove_socket_if_socket(Path::new(&endpoint));
+                    return Err(CuaError::Start("embedded daemon startup aborted".into()));
+                }
+            }
+        };
+
+        let driver = Self {
+            backend: DriverBackend::EmbeddedDaemon(EmbeddedDaemonClient {
+                endpoint,
+                liveness_stdin,
+                child: child_slot,
+                closed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                eof_tx,
+                eof_rx,
+            }),
+            manifest: manifest_text.to_owned(),
+            pid,
+            version: metadata.driver_version.clone(),
+            helper: None,
+            abort_tx,
+            abort_rx,
+            #[cfg(not(target_os = "macos"))]
+            transport_eof: None,
+            overlay_tx: None,
+            overlay_seq: std::sync::atomic::AtomicU64::new(0),
+            overlay_acks: Default::default(),
+            _overlay_tasks: OverlayTaskGuard(Vec::new()),
+            _group: group,
+            #[cfg(target_os = "macos")]
+            child_lifecycle: None,
+            #[cfg(windows)]
+            win_lifecycle,
+            _active_helper: None,
+        };
+
+        if !metadata.embedded {
+            driver.shutdown().await;
+            return Err(CuaError::Start(
+                "computer use daemon reported embedded=false; refusing non-embedded daemon".into(),
+            ));
+        }
+        if metadata.driver_version != pin::DRIVER_VERSION {
+            let got = metadata.driver_version;
+            driver.shutdown().await;
+            return Err(CuaError::Version { got });
+        }
+        Ok(driver)
+    }
+
+    async fn start_mcp_stdio(
         launch: &DriverLaunch,
         manifest_text: &str,
         callbacks: DriverCallbacks,
@@ -2336,26 +3341,25 @@ impl CuaDriver {
         } = callbacks;
         write_private(&launch.state_dir, MANIFEST_FILE, manifest_text)
             .map_err(|e| CuaError::Start(format!("writing the capability manifest: {e}")))?;
-        let env = launch.environment_with_extra(std::env::vars(), extra_env);
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+        let mut env = launch.environment_with_extra(std::env::vars(), extra_env);
+        #[cfg(target_os = "linux")]
+        hydrate_linux_display_env_if_needed(&mut env).await;
         let _active_helper = launch.helper.is_some().then(ActiveHelperGuard::acquire);
         let hello: std::sync::Arc<std::sync::Mutex<Option<HelperHello>>> = Default::default();
         let overlay_acks: PendingOverlayAcks = Default::default();
 
         #[cfg(target_os = "macos")]
-        let (pid, child_lifecycle, overlay_tx, overlay_tasks, client) = if let Some(helper) =
-            launch.helper.as_ref()
-        {
+        let (pid, child_lifecycle, overlay_tx, overlay_tasks, client) = if launch.helper.is_some() {
             let manifest_path = launch.manifest_path();
             let fd_arg = OVERLAY_CHILD_FD.to_string();
-            let mut args: Vec<&std::ffi::OsStr> = vec![
+            let args: Vec<&std::ffi::OsStr> = vec![
                 std::ffi::OsStr::new("--mcp"),
                 std::ffi::OsStr::new("--capability-manifest"),
                 manifest_path.as_os_str(),
+                std::ffi::OsStr::new(OVERLAY_FD_ARG),
+                std::ffi::OsStr::new(&fd_arg),
             ];
-            if helper.supports_explicit_overlay_fd() {
-                args.push(std::ffi::OsStr::new(OVERLAY_FD_ARG));
-                args.push(std::ffi::OsStr::new(&fd_arg));
-            }
             let spawned =
                 macos_spawn::spawn_helper(&launch.executable, &args, &env, &launch.state_dir)
                     .map_err(|e| {
@@ -2382,7 +3386,8 @@ impl CuaDriver {
                 .env_clear()
                 .envs(env)
                 .current_dir(&launch.state_dir)
-                .kill_on_drop(true);
+                .kill_on_drop(true)
+                .process_group(0);
             let builder = TokioChildProcess::builder(command).stderr(Stdio::piped());
             let (transport, stderr) = spawn_locked(|| builder.spawn())
                 .map_err(|e| CuaError::Start(format!("{}: {e}", launch.executable.display())))?;
@@ -2400,19 +3405,15 @@ impl CuaDriver {
         #[cfg(not(target_os = "macos"))]
         let (pid, overlay_tx, overlay_tasks, client, transport_eof) = {
             let mut command = tokio::process::Command::new(&launch.executable);
-            if let Some(helper) = launch.helper.as_ref() {
+            if launch.helper.is_some() {
                 command
                     .arg("--mcp")
                     .arg("--capability-manifest")
                     .arg(launch.manifest_path());
                 #[cfg(unix)]
-                if helper.supports_explicit_overlay_fd() {
-                    command
-                        .arg(OVERLAY_FD_ARG)
-                        .arg(OVERLAY_CHILD_FD.to_string());
-                }
-                #[cfg(not(unix))]
-                let _ = helper;
+                command
+                    .arg(OVERLAY_FD_ARG)
+                    .arg(OVERLAY_CHILD_FD.to_string());
             } else {
                 command.args(["mcp", "--direct", "--embedded"]);
             }
@@ -2421,6 +3422,8 @@ impl CuaDriver {
                 .envs(env)
                 .current_dir(&launch.state_dir)
                 .kill_on_drop(true);
+            #[cfg(unix)]
+            command.process_group(0);
 
             #[cfg(unix)]
             let mut overlay_host: Option<std::os::unix::net::UnixStream> = None;
@@ -2428,7 +3431,6 @@ impl CuaDriver {
             let mut overlay_child: Option<std::os::unix::net::UnixStream> = None;
             #[cfg(unix)]
             if launch.helper.is_some() {
-                command.process_group(0);
                 let (host_stream, child_stream) = overlay_channel_pair()
                     .map_err(|e| CuaError::Start(format!("overlay channel socketpair: {e}")))?;
                 host_stream
@@ -2499,14 +3501,35 @@ impl CuaDriver {
             (pid, overlay_tx, overlay_tasks, client, transport_eof)
         };
 
+        #[cfg(windows)]
+        let win_lifecycle = match pid {
+            Some(child_pid) => match win_process::WinChildLifecycle::attach_pid(
+                child_pid,
+                std::sync::Arc::new(std::sync::Mutex::new(None)),
+                None,
+            ) {
+                Ok(lc) => Some(lc),
+                Err(e) => {
+                    let _ = client.cancel().await;
+                    return Err(CuaError::Start(format!(
+                        "assigning Windows driver to Job Object: {e}"
+                    )));
+                }
+            },
+            None => None,
+        };
+
         #[cfg(target_os = "macos")]
         let group = if child_lifecycle.is_some() {
             None
         } else {
-            launch.helper.as_ref().and(pid).map(ProcessGroup)
+            pid.map(ProcessGroup)
         };
-        #[cfg(not(target_os = "macos"))]
-        let group = launch.helper.as_ref().and(pid).map(ProcessGroup);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let group = pid.map(ProcessGroup);
+        #[cfg(not(unix))]
+        let group: Option<ProcessGroup> = None;
+
         let version = client
             .peer_info()
             .and_then(|info| info.server_info.as_ref().map(|i| i.version.clone()))
@@ -2547,7 +3570,7 @@ impl CuaDriver {
         };
         let (abort_tx, abort_rx) = tokio::sync::watch::channel(false);
         let driver = Self {
-            client,
+            backend: DriverBackend::McpStdio(client),
             manifest: manifest_text.to_owned(),
             pid,
             version,
@@ -2555,7 +3578,7 @@ impl CuaDriver {
             abort_tx,
             abort_rx,
             #[cfg(not(target_os = "macos"))]
-            transport_eof,
+            transport_eof: Some(transport_eof),
             overlay_tx,
             overlay_seq: std::sync::atomic::AtomicU64::new(0),
             overlay_acks,
@@ -2563,6 +3586,8 @@ impl CuaDriver {
             _group: group,
             #[cfg(target_os = "macos")]
             child_lifecycle,
+            #[cfg(windows)]
+            win_lifecycle,
             _active_helper,
         };
         if driver.version != pin::DRIVER_VERSION {
@@ -2579,12 +3604,24 @@ impl CuaDriver {
         let is_process_group = self.child_lifecycle.is_some() || self._group.is_some();
         #[cfg(not(target_os = "macos"))]
         let is_process_group = self._group.is_some();
+        let (cancel_token, daemon_liveness_stdin, daemon_endpoint) = match &self.backend {
+            DriverBackend::McpStdio(client) => (Some(client.cancellation_token()), None, None),
+            DriverBackend::EmbeddedDaemon(daemon) => (
+                None,
+                Some(daemon.liveness_stdin.clone()),
+                Some(daemon.endpoint.clone()),
+            ),
+        };
         DriverKillHandle {
-            cancel_token: Some(self.client.cancellation_token()),
+            cancel_token,
             pid: self.pid,
             is_process_group,
             #[cfg(target_os = "macos")]
             lifecycle: self.child_lifecycle.clone(),
+            #[cfg(windows)]
+            win_lifecycle: self.win_lifecycle.clone(),
+            daemon_liveness_stdin,
+            daemon_endpoint,
             abort_tx: self.abort_tx.clone(),
             overlay_tx: self.overlay_tx.clone(),
         }
@@ -2675,11 +3712,15 @@ impl CuaDriver {
         if let Some(lifecycle) = self.child_lifecycle.as_ref() {
             return lifecycle.is_running();
         }
+        #[cfg(windows)]
+        if let Some(win_lifecycle) = self.win_lifecycle.as_ref() {
+            return win_lifecycle.is_alive();
+        }
         #[cfg(unix)]
         {
             self.pid.is_some_and(is_child_pid_running)
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         {
             self.pid.is_some()
         }
@@ -2688,7 +3729,7 @@ impl CuaDriver {
     /// True when the driver transport or child process is dead/closed/aborted.
     pub fn is_connection_lost(&self) -> bool {
         #[cfg(not(target_os = "macos"))]
-        if *self.transport_eof.borrow() {
+        if self.transport_eof.as_ref().is_some_and(|rx| *rx.borrow()) {
             return true;
         }
         #[cfg(target_os = "macos")]
@@ -2699,10 +3740,152 @@ impl CuaDriver {
         {
             return true;
         }
-        self.client.is_transport_closed()
-            || self.client.is_closed()
-            || *self.abort_rx.borrow()
-            || !self.is_child_running()
+        let backend_closed = match &self.backend {
+            DriverBackend::McpStdio(client) => client.is_transport_closed() || client.is_closed(),
+            DriverBackend::EmbeddedDaemon(daemon) => {
+                daemon.closed.load(std::sync::atomic::Ordering::Acquire) || *daemon.eof_rx.borrow()
+            }
+        };
+        backend_closed || *self.abort_rx.borrow() || !self.is_child_running()
+    }
+
+    /// Sends the embedded daemon's `turn_ended` lifecycle RPC (`stop` | `interrupt` |
+    /// `subagent_stop`) to release held inputs, focus leases, and cursor overlays deterministically.
+    ///
+    /// On `DriverTransport::McpStdio`, returns `Ok(None)` as a clean no-op.
+    pub async fn send_turn_ended(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+        reason: TurnEndReason,
+        timeout: Duration,
+    ) -> Result<Option<TurnEndedOutcome>, CuaError> {
+        let DriverBackend::EmbeddedDaemon(daemon) = &self.backend else {
+            return Ok(None);
+        };
+        if session_id.trim().is_empty() || turn_id.trim().is_empty() {
+            return Err(CuaError::Invalid {
+                tool: "turn_ended".into(),
+                reason: "session_id and turn_id must be non-empty".into(),
+            });
+        }
+        let req = DaemonRequest {
+            method: "turn_ended".into(),
+            name: None,
+            args: Some(serde_json::json!({
+                "session_id": session_id,
+                "turn_id": turn_id,
+                "reason": reason,
+            })),
+            session_id: Some(session_id.to_owned()),
+            observation_origin: Some(DaemonObservationOrigin::Direct),
+        };
+        let deadline = tokio::time::Instant::now() + timeout;
+        let mut abort_rx = self.abort_rx.clone();
+        let mut eof_rx = daemon.eof_rx.clone();
+        let resp = daemon_exchange_cancellable(
+            &daemon.endpoint,
+            &req,
+            deadline,
+            &mut abort_rx,
+            &mut eof_rx,
+        )
+        .await
+        .map_err(|err| CuaError::Unverifiable {
+            tool: "turn_ended".into(),
+            reason: format!("{err:?}"),
+        })?;
+        if !resp.ok {
+            return Err(CuaError::Tool {
+                tool: "turn_ended".into(),
+                code: None,
+                message: resp.error.unwrap_or_else(|| "turn_ended failed".into()),
+                structured: None,
+            });
+        }
+        let result = resp.result.ok_or_else(|| CuaError::Protocol {
+            tool: "turn_ended".into(),
+            reason: "turn_ended response omitted result".into(),
+        })?;
+        let outcome =
+            serde_json::from_value::<TurnEndedOutcome>(result).map_err(|e| CuaError::Protocol {
+                tool: "turn_ended".into(),
+                reason: e.to_string(),
+            })?;
+        Ok(Some(outcome))
+    }
+
+    /// Streams one monotonic [HostCursorFrame] over `host_cursor_frame` on `EmbeddedDaemon`.
+    ///
+    /// On `McpStdio` (macOS `.app` helper, which uses fd-3 overlay commands), or on invalid
+    /// non-finite coordinates / transport failure, returns [FrameOutcome::NotDelivered].
+    pub async fn send_host_cursor_frame(&self, frame: &HostCursorFrame) -> FrameOutcome {
+        let DriverBackend::EmbeddedDaemon(daemon) = &self.backend else {
+            return FrameOutcome::NotDelivered;
+        };
+        if !frame.is_valid() {
+            return FrameOutcome::NotDelivered;
+        }
+        let Ok(args) = serde_json::to_value(frame) else {
+            return FrameOutcome::NotDelivered;
+        };
+        let req = DaemonRequest {
+            method: "host_cursor_frame".into(),
+            name: None,
+            args: Some(args),
+            session_id: Some(frame.key.clone()),
+            observation_origin: Some(DaemonObservationOrigin::Direct),
+        };
+        let deadline = tokio::time::Instant::now() + DAEMON_CONTROL_TIMEOUT;
+        let mut abort_rx = self.abort_rx.clone();
+        let mut eof_rx = daemon.eof_rx.clone();
+        let Ok(resp) = daemon_exchange_cancellable(
+            &daemon.endpoint,
+            &req,
+            deadline,
+            &mut abort_rx,
+            &mut eof_rx,
+        )
+        .await
+        else {
+            return FrameOutcome::NotDelivered;
+        };
+        if !resp.ok {
+            return FrameOutcome::NotDelivered;
+        }
+        let Some(result) = resp.result else {
+            return FrameOutcome::Applied;
+        };
+        match result.get("outcome").and_then(Value::as_str) {
+            Some("applied") | None => FrameOutcome::Applied,
+            Some("stale") => FrameOutcome::Stale,
+            Some("not_delivered") | Some(_) => FrameOutcome::NotDelivered,
+        }
+    }
+
+    /// Releases host-driven cursor tracking for `key` over `host_cursor_forget` on
+    /// `EmbeddedDaemon`. Clean no-op (`false`) on `McpStdio`.
+    pub async fn send_host_cursor_forget(&self, key: &str) -> bool {
+        let DriverBackend::EmbeddedDaemon(daemon) = &self.backend else {
+            return false;
+        };
+        let trimmed = key.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let req = DaemonRequest {
+            method: "host_cursor_forget".into(),
+            name: None,
+            args: Some(serde_json::json!({ "key": trimmed })),
+            session_id: Some(trimmed.to_owned()),
+            observation_origin: Some(DaemonObservationOrigin::Direct),
+        };
+        let deadline = tokio::time::Instant::now() + DAEMON_CONTROL_TIMEOUT;
+        let mut abort_rx = self.abort_rx.clone();
+        let mut eof_rx = daemon.eof_rx.clone();
+        daemon_exchange_cancellable(&daemon.endpoint, &req, deadline, &mut abort_rx, &mut eof_rx)
+            .await
+            .is_ok_and(|resp| resp.ok)
     }
 
     pub fn pid(&self) -> Option<u32> {
@@ -2765,40 +3948,91 @@ impl CuaDriver {
                 reason: "arguments must be a JSON object".into(),
             });
         };
-        let params = CallToolRequestParams::new(tool.to_owned()).with_arguments(arguments);
-        let result = match tokio::time::timeout(CALL_TIMEOUT, self.client.call_tool(params)).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(e)) => {
-                return Err(CuaError::Unverifiable {
-                    tool: tool.into(),
-                    reason: e.to_string(),
-                });
+        match &self.backend {
+            DriverBackend::McpStdio(client) => {
+                let params = CallToolRequestParams::new(tool.to_owned()).with_arguments(arguments);
+                let result =
+                    match tokio::time::timeout(CALL_TIMEOUT, client.call_tool(params)).await {
+                        Ok(Ok(result)) => result,
+                        Ok(Err(e)) => {
+                            return Err(CuaError::Unverifiable {
+                                tool: tool.into(),
+                                reason: e.to_string(),
+                            });
+                        }
+                        Err(_) => {
+                            return Err(CuaError::Unverifiable {
+                                tool: tool.into(),
+                                reason: format!("no answer within {}s", CALL_TIMEOUT.as_secs()),
+                            });
+                        }
+                    };
+                let content = serde_json::to_value(&result.content).unwrap_or(Value::Null);
+                reply_from_parts(
+                    tool,
+                    content,
+                    result.structured_content,
+                    result.is_error == Some(true),
+                )
             }
-            Err(_) => {
-                return Err(CuaError::Unverifiable {
-                    tool: tool.into(),
-                    reason: format!("no answer within {}s", CALL_TIMEOUT.as_secs()),
-                });
+            DriverBackend::EmbeddedDaemon(daemon) => {
+                let req = DaemonRequest {
+                    method: "call".into(),
+                    name: Some(tool.to_owned()),
+                    args: Some(Value::Object(arguments)),
+                    session_id: Some(HOST_CURSOR_SESSION.to_owned()),
+                    observation_origin: Some(DaemonObservationOrigin::Direct),
+                };
+                let deadline = tokio::time::Instant::now() + CALL_TIMEOUT;
+                let mut abort_rx = self.abort_rx.clone();
+                let mut eof_rx = daemon.eof_rx.clone();
+                let resp = daemon_exchange_cancellable(
+                    &daemon.endpoint,
+                    &req,
+                    deadline,
+                    &mut abort_rx,
+                    &mut eof_rx,
+                )
+                .await
+                .map_err(|err| match err {
+                    DaemonExchangeError::TimedOut => CuaError::Unverifiable {
+                        tool: tool.into(),
+                        reason: format!("no answer within {}s", CALL_TIMEOUT.as_secs()),
+                    },
+                    DaemonExchangeError::Aborted => CuaError::Unverifiable {
+                        tool: tool.into(),
+                        reason: "driver stopped".into(),
+                    },
+                    DaemonExchangeError::Transport(reason)
+                    | DaemonExchangeError::Protocol(reason) => CuaError::Unverifiable {
+                        tool: tool.into(),
+                        reason,
+                    },
+                })?;
+                if !resp.ok {
+                    return Err(CuaError::Tool {
+                        tool: tool.into(),
+                        code: None,
+                        message: resp.error.unwrap_or_else(|| "daemon call failed".into()),
+                        structured: None,
+                    });
+                }
+                let result = resp.result.unwrap_or(Value::Null);
+                let content = result.get("content").cloned().unwrap_or(Value::Null);
+                let structured = result.get("structuredContent").cloned();
+                let is_error = result.get("isError").and_then(Value::as_bool) == Some(true);
+                reply_from_parts(tool, content, structured, is_error)
             }
-        };
-        let content = serde_json::to_value(&result.content).unwrap_or(Value::Null);
-        let reply = reply_from_parts(
-            tool,
-            content,
-            result.structured_content,
-            result.is_error == Some(true),
-        )?;
-        Ok(reply)
+        }
     }
 
-    /// Close the driver's stdin and wait for it to exit. If `kill_now()` already sent `SIGTERM`,
-    /// wait up to the `SIGTERM` grace window for the child to exit cleanly (`HeldJournal::drop`)
-    /// before cancelling the transport / dropping `ProcessGroup`.
+    /// Close the driver cleanly and wait for it to exit. If `kill_now()` already triggered
+    /// graceful shutdown, wait up to the grace window for the child to exit cleanly
+    /// (`HeldJournal::drop`) before forcing termination.
     ///
-    /// Returns `true` ONLY when transport cancellation succeeded AND the child process/group is
+    /// Returns `true` ONLY when transport shutdown succeeded AND the child process/group is
     /// positively confirmed not alive.
     pub async fn shutdown(self) -> bool {
-        #[cfg(unix)]
         if *self.abort_rx.borrow() && self.is_child_running() {
             let deadline = tokio::time::Instant::now() + SIGTERM_GRACE;
             while tokio::time::Instant::now() < deadline && self.is_child_running() {
@@ -2806,18 +4040,56 @@ impl CuaDriver {
             }
         }
         let kill = self.kill_handle();
-        let cancel_ok = match self.client.cancel().await {
-            Ok(_) => true,
-            Err(e) => {
-                tracing::warn!("cua-driver shutdown: {e}");
-                false
+        let cancel_ok = match self.backend {
+            DriverBackend::McpStdio(client) => match client.cancel().await {
+                Ok(_) => true,
+                Err(e) => {
+                    tracing::warn!("cua-driver shutdown: {e}");
+                    false
+                }
+            },
+            DriverBackend::EmbeddedDaemon(daemon) => {
+                if !*self.abort_rx.borrow() {
+                    send_daemon_shutdown(&daemon.endpoint, DAEMON_CONTROL_TIMEOUT).await;
+                }
+                daemon
+                    .closed
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                let _ = daemon.eof_tx.send_replace(true);
+                let _ = daemon
+                    .liveness_stdin
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take();
+                let wait_deadline = tokio::time::Instant::now() + SIGTERM_GRACE;
+                let mut child_guard = daemon.child.lock().await;
+                if let Some(child) = child_guard.as_mut() {
+                    let _ = tokio::time::timeout_at(wait_deadline, child.wait()).await;
+                    if child.try_wait().ok().flatten().is_none() {
+                        #[cfg(windows)]
+                        if let Some(lc) = self.win_lifecycle.as_ref() {
+                            lc.terminate_job();
+                        }
+                        let _ = child.start_kill();
+                        let _ =
+                            tokio::time::timeout(Duration::from_millis(200), child.wait()).await;
+                    }
+                }
+                drop(child_guard);
+                drop(daemon);
+                true
             }
         };
         drop(self.overlay_tx);
         drop(self._overlay_tasks);
         drop(self._group);
         drop(self._active_helper);
-        #[cfg(unix)]
+        #[cfg(windows)]
+        if kill.is_alive()
+            && let Some(lc) = self.win_lifecycle.as_ref()
+        {
+            lc.terminate_job();
+        }
         {
             let deadline = tokio::time::Instant::now() + SIGTERM_GRACE;
             while tokio::time::Instant::now() < deadline && kill.is_alive() {
@@ -2949,7 +4221,6 @@ impl CuaDriver {
                 format!("{tool} arguments must be a JSON object; nothing was sent."),
             );
         };
-        let params = CallToolRequestParams::new(tool.to_owned()).with_arguments(arguments);
         let lost = |reason: String, transport_lost: bool| EnvelopeReply {
             envelope: serde_json::json!({
                 "status": "unknown_outcome",
@@ -2961,58 +4232,134 @@ impl CuaDriver {
         if *abort_rx.borrow() {
             return lost(format!("{tool}: driver stopped"), true);
         }
-        #[cfg(target_os = "macos")]
-        let mut eof_rx = self
-            .child_lifecycle
-            .as_ref()
-            .map(|lifecycle| lifecycle.subscribe_transport_eof());
-        #[cfg(not(target_os = "macos"))]
-        let mut eof_rx = Some(self.transport_eof.clone());
-        if eof_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
-            return lost(format!("{tool}: driver stdout closed"), true);
-        }
-        let call_fut = self.client.call_tool(params);
-        let wait_eof = async {
-            if let Some(rx) = eof_rx.as_mut() {
-                let _ = rx.wait_for(|closed| *closed).await;
-                return;
-            }
-            std::future::pending::<()>().await;
-        };
-        let result = tokio::select! {
-            biased;
-            _ = abort_rx.wait_for(|stopped| *stopped) => {
-                return lost(format!("{tool}: stopped by person"), true);
-            }
-            _ = wait_eof => {
-                return lost(format!("{tool}: driver stdout closed"), true);
-            }
-            timed = tokio::time::timeout_at(deadline, call_fut) => {
-                match timed {
-                    Ok(Ok(result)) => result,
-                    Ok(Err(e)) => {
-                        let transport_lost = matches!(
-                            &e,
-                            rmcp::ServiceError::TransportClosed
-                                | rmcp::ServiceError::TransportSend(_)
-                                | rmcp::ServiceError::Cancelled { .. }
-                        ) || self.is_connection_lost();
-                        return lost(
-                            format!("{tool}: no answer from the driver ({e})"),
-                            transport_lost,
-                        );
+
+        let (content, structured_content, is_error) = match &self.backend {
+            DriverBackend::McpStdio(client) => {
+                let params = CallToolRequestParams::new(tool.to_owned()).with_arguments(arguments);
+                #[cfg(target_os = "macos")]
+                let mut eof_rx = self
+                    .child_lifecycle
+                    .as_ref()
+                    .map(|lifecycle| lifecycle.subscribe_transport_eof());
+                #[cfg(not(target_os = "macos"))]
+                let mut eof_rx = self.transport_eof.clone();
+                if eof_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+                    return lost(format!("{tool}: driver stdout closed"), true);
+                }
+                let call_fut = client.call_tool(params);
+                let wait_eof = async {
+                    if let Some(rx) = eof_rx.as_mut() {
+                        let _ = rx.wait_for(|closed| *closed).await;
+                        return;
                     }
-                    Err(_) => {
-                        let transport_lost = self.is_connection_lost();
+                    std::future::pending::<()>().await;
+                };
+                let result = tokio::select! {
+                    biased;
+                    _ = abort_rx.wait_for(|stopped| *stopped) => {
+                        return lost(format!("{tool}: stopped by person"), true);
+                    }
+                    _ = wait_eof => {
+                        return lost(format!("{tool}: driver stdout closed"), true);
+                    }
+                    timed = tokio::time::timeout_at(deadline, call_fut) => {
+                        match timed {
+                            Ok(Ok(result)) => result,
+                            Ok(Err(e)) => {
+                                let transport_lost = matches!(
+                                    &e,
+                                    rmcp::ServiceError::TransportClosed
+                                        | rmcp::ServiceError::TransportSend(_)
+                                        | rmcp::ServiceError::Cancelled { .. }
+                                ) || self.is_connection_lost();
+                                return lost(
+                                    format!("{tool}: no answer from the driver ({e})"),
+                                    transport_lost,
+                                );
+                            }
+                            Err(_) => {
+                                let transport_lost = self.is_connection_lost();
+                                return lost(
+                                    format!("{tool}: no answer before the call's deadline"),
+                                    transport_lost,
+                                );
+                            }
+                        }
+                    }
+                };
+                (
+                    serde_json::to_value(&result.content).unwrap_or(Value::Null),
+                    result.structured_content,
+                    result.is_error == Some(true),
+                )
+            }
+            DriverBackend::EmbeddedDaemon(daemon) => {
+                let req = DaemonRequest {
+                    method: "call".into(),
+                    name: Some(tool.to_owned()),
+                    args: Some(Value::Object(arguments)),
+                    session_id: Some(HOST_CURSOR_SESSION.to_owned()),
+                    observation_origin: Some(DaemonObservationOrigin::Direct),
+                };
+                let mut eof_rx = daemon.eof_rx.clone();
+                if *eof_rx.borrow() {
+                    return lost(format!("{tool}: embedded daemon closed"), true);
+                }
+                let resp = match daemon_exchange_cancellable(
+                    &daemon.endpoint,
+                    &req,
+                    deadline,
+                    &mut abort_rx,
+                    &mut eof_rx,
+                )
+                .await
+                {
+                    Ok(resp) => resp,
+                    Err(DaemonExchangeError::Aborted) => {
+                        return lost(format!("{tool}: stopped by person"), true);
+                    }
+                    Err(DaemonExchangeError::TimedOut) => {
                         return lost(
                             format!("{tool}: no answer before the call's deadline"),
-                            transport_lost,
+                            self.is_connection_lost(),
                         );
                     }
+                    Err(DaemonExchangeError::Transport(reason)) => {
+                        return lost(
+                            format!("{tool}: no answer from the driver ({reason})"),
+                            true,
+                        );
+                    }
+                    Err(DaemonExchangeError::Protocol(reason)) => {
+                        return lost(
+                            format!("{tool}: invalid daemon reply ({reason})"),
+                            self.is_connection_lost(),
+                        );
+                    }
+                };
+                if !resp.ok {
+                    let message = resp.error.unwrap_or_else(|| "daemon call failed".into());
+                    let body = serde_json::json!({
+                        "content": [{"type": "text", "text": message}],
+                        "isError": true,
+                    });
+                    return EnvelopeReply {
+                        envelope: super::driver_outcome::mark_unverified(
+                            Some(tool),
+                            serde_json::json!({"status": "settled", "result": body}),
+                            Some(&sent_args),
+                        ),
+                        images: Vec::new(),
+                    };
                 }
+                let result = resp.result.unwrap_or(Value::Null);
+                (
+                    result.get("content").cloned().unwrap_or(Value::Null),
+                    result.get("structuredContent").cloned(),
+                    result.get("isError").and_then(Value::as_bool) == Some(true),
+                )
             }
         };
-        let content = serde_json::to_value(&result.content).unwrap_or(Value::Null);
         let mut texts = Vec::new();
         let mut images = Vec::new();
         for item in content.as_array().into_iter().flatten() {
@@ -3042,10 +4389,10 @@ impl CuaDriver {
         }
         let mut body = serde_json::Map::new();
         body.insert("content".into(), Value::Array(texts));
-        if let Some(structured) = result.structured_content {
+        if let Some(structured) = structured_content {
             body.insert("structuredContent".into(), structured);
         }
-        body.insert("isError".into(), Value::Bool(result.is_error == Some(true)));
+        body.insert("isError".into(), Value::Bool(is_error));
         // Mark unverified replies: an input error that may have acted becomes effect
         // "unverifiable", so it reads back as unknown_outcome.
         EnvelopeReply {
@@ -3791,6 +5138,10 @@ while True:
             is_process_group: true,
             #[cfg(target_os = "macos")]
             lifecycle: None,
+            #[cfg(windows)]
+            win_lifecycle: None,
+            daemon_liveness_stdin: None,
+            daemon_endpoint: None,
             abort_tx: abort_tx1,
             overlay_tx: None,
         };
@@ -3844,6 +5195,10 @@ while True:
             is_process_group: true,
             #[cfg(target_os = "macos")]
             lifecycle: None,
+            #[cfg(windows)]
+            win_lifecycle: None,
+            daemon_liveness_stdin: None,
+            daemon_endpoint: None,
             abort_tx: abort_tx2,
             overlay_tx: None,
         };
@@ -3908,6 +5263,10 @@ while True:
             is_process_group: true,
             #[cfg(target_os = "macos")]
             lifecycle: None,
+            #[cfg(windows)]
+            win_lifecycle: None,
+            daemon_liveness_stdin: None,
+            daemon_endpoint: None,
             abort_tx: abort_tx3,
             overlay_tx: None,
         };
@@ -3961,7 +5320,7 @@ for raw in sys.stdin:
             app: dir.path().join("FakeHelper.app"),
             executable: exe,
             bundle_id: bundle_id.to_owned(),
-            source: super::super::helper::HelperSource::SharedNightly,
+            source: super::super::helper::HelperSource::Installed,
         };
         let launch = DriverLaunch::through(helper, dir.path().join("cua"));
         let manifest_text = manifest::capability_manifest(&[], Some(&["check_permissions"]));
@@ -4172,46 +5531,150 @@ for raw in sys.stdin:
     }
 
     #[test]
-    fn helper_supports_explicit_overlay_fd_classification() {
-        let make = |bundle_id: &str, source: super::super::helper::HelperSource| HelperApp {
-            app: PathBuf::from("/Applications/Helper.app"),
-            executable: PathBuf::from("/Applications/Helper.app/Contents/MacOS/Helper"),
-            bundle_id: bundle_id.to_owned(),
-            source,
-        };
+    fn helper_bundle_ids_only_include_goat2_helpers() {
         for bundle_id in HELPER_BUNDLE_IDS {
             assert!(
-                make(bundle_id, super::super::helper::HelperSource::Bundled)
-                    .supports_explicit_overlay_fd(),
-                "{bundle_id} bundled must use explicit --overlay-fd"
+                bundle_id.starts_with("si.goat.goat2."),
+                "{bundle_id} must be a GOAT 2 helper bundle id"
             );
-            assert!(
-                make(bundle_id, super::super::helper::HelperSource::Installed)
-                    .supports_explicit_overlay_fd(),
-                "{bundle_id} installed must use explicit --overlay-fd"
-            );
-            assert!(
-                !make(bundle_id, super::super::helper::HelperSource::SharedNightly)
-                    .supports_explicit_overlay_fd()
-            );
+            assert!(is_accepted_helper_bundle_id(bundle_id));
         }
-        for bundle_id in SHARED_HELPER_BUNDLE_IDS {
-            assert!(
-                !make(bundle_id, super::super::helper::HelperSource::SharedNightly)
-                    .supports_explicit_overlay_fd(),
-                "{bundle_id} shared nightly must retain legacy fd 3"
-            );
-            assert!(
-                !make(bundle_id, super::super::helper::HelperSource::SharedStable)
-                    .supports_explicit_overlay_fd(),
-                "{bundle_id} shared stable must retain legacy fd 3"
-            );
-            assert!(
-                !make(bundle_id, super::super::helper::HelperSource::Bundled)
-                    .supports_explicit_overlay_fd(),
-                "{bundle_id} must retain legacy fd 3 regardless of source"
-            );
-        }
+        assert!(!HELPER_BUNDLE_IDS.contains(&"si.goat.desktop.nightly.computer-use"));
+        assert!(!HELPER_BUNDLE_IDS.contains(&"si.goat.desktop.computer-use"));
+        assert!(!is_accepted_helper_bundle_id("com.example.other"));
+    }
+
+    #[test]
+    fn passed_env_includes_linux_desktop_session_variables() {
+        let host = [
+            ("XDG_DATA_HOME", "/home/me/.local/share"),
+            ("SWAYSOCK", "/run/user/1000/sway-ipc.sock"),
+            ("HYPRLAND_INSTANCE_SIGNATURE", "sig-123"),
+            ("NIRI_SOCKET", "/run/user/1000/niri.sock"),
+            ("KDE_FULL_SESSION", "true"),
+            ("GNOME_SHELL_SESSION_MODE", "ubuntu"),
+            ("AT_SPI_BUS_ADDRESS", "unix:path=/run/user/1000/at-spi/bus"),
+            ("QT_ACCESSIBILITY", "1"),
+            ("GTK_MODULES", "gail:atk-bridge"),
+            ("UNRELATED_SECRET", "drop-me"),
+        ]
+        .map(|(k, v)| (k.to_owned(), v.to_owned()));
+        let env = launch().environment(host);
+        let get = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
+        assert_eq!(get("XDG_DATA_HOME"), Some("/home/me/.local/share"));
+        assert_eq!(get("SWAYSOCK"), Some("/run/user/1000/sway-ipc.sock"));
+        assert_eq!(get("HYPRLAND_INSTANCE_SIGNATURE"), Some("sig-123"));
+        assert_eq!(get("NIRI_SOCKET"), Some("/run/user/1000/niri.sock"));
+        assert_eq!(get("KDE_FULL_SESSION"), Some("true"));
+        assert_eq!(get("GNOME_SHELL_SESSION_MODE"), Some("ubuntu"));
+        assert_eq!(
+            get("AT_SPI_BUS_ADDRESS"),
+            Some("unix:path=/run/user/1000/at-spi/bus")
+        );
+        assert_eq!(get("QT_ACCESSIBILITY"), Some("1"));
+        assert_eq!(get("GTK_MODULES"), Some("gail:atk-bridge"));
+        assert_eq!(get("UNRELATED_SECRET"), None);
+    }
+
+    #[test]
+    fn linux_systemd_display_hydration_only_fills_missing_allowlisted_keys() {
+        let systemd_out = "\
+WAYLAND_DISPLAY=wayland-0
+DISPLAY=:0
+XAUTHORITY=/run/user/1000/.mutter-Xwaylandauth.ABC
+XDG_CURRENT_DESKTOP=ubuntu:GNOME
+AT_SPI_BUS_ADDRESS=unix:path=/run/user/1000/at-spi/bus
+GOAT2_MCP_TOKEN=must-never-leak
+SSH_AUTH_SOCK=/run/user/1000/ssh
+";
+        // When DISPLAY and WAYLAND_DISPLAY are unset, hydrate allowlisted keys only without
+        // overwriting pre-existing keys or leaking non-allowlisted secrets.
+        let mut env = vec![("XDG_CURRENT_DESKTOP".into(), "existing-desktop".into())];
+        merge_linux_systemd_display_env(&mut env, systemd_out);
+        let get = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
+        assert_eq!(get("WAYLAND_DISPLAY"), Some("wayland-0"));
+        assert_eq!(get("DISPLAY"), Some(":0"));
+        assert_eq!(
+            get("XAUTHORITY"),
+            Some("/run/user/1000/.mutter-Xwaylandauth.ABC")
+        );
+        assert_eq!(get("XDG_CURRENT_DESKTOP"), Some("existing-desktop"));
+        assert_eq!(
+            get("AT_SPI_BUS_ADDRESS"),
+            Some("unix:path=/run/user/1000/at-spi/bus")
+        );
+        assert_eq!(get("GOAT2_MCP_TOKEN"), None);
+        assert_eq!(get("SSH_AUTH_SOCK"), None);
+
+        // When WAYLAND_DISPLAY is already set, hydration is a no-op.
+        let mut already_graphical = vec![("WAYLAND_DISPLAY".into(), "wayland-1".into())];
+        merge_linux_systemd_display_env(&mut already_graphical, systemd_out);
+        assert_eq!(already_graphical.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn embedded_daemon_never_retries_after_request_bytes_written() {
+        use tokio::io::AsyncBufReadExt as _;
+
+        let dir = tempfile::Builder::new()
+            .prefix("cua-no-retry-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let sock = dir.path().join("drop-after-read.sock");
+        let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+        let accepts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let accepts_server = accepts.clone();
+        let server = tokio::spawn(async move {
+            if let Ok((stream, _)) = listener.accept().await {
+                accepts_server.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut reader = tokio::io::BufReader::new(stream);
+                let mut line = String::new();
+                let _ = reader.read_line(&mut line).await;
+                // Close connection immediately after reading request without answering.
+                drop(reader);
+            }
+        });
+
+        let req = DaemonRequest {
+            method: "call".into(),
+            name: Some("click".into()),
+            args: Some(json!({"x": 10, "y": 20})),
+            session_id: Some(HOST_CURSOR_SESSION.into()),
+            observation_origin: Some(DaemonObservationOrigin::Direct),
+        };
+        let err = daemon_exchange_raw(
+            sock.to_str().unwrap(),
+            &req,
+            tokio::time::Instant::now() + Duration::from_secs(2),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, DaemonExchangeError::Transport(_)), "{err:?}");
+        server.await.unwrap();
+        assert_eq!(
+            accepts.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "post-write transport drop must never auto-retry a daemon call"
+        );
+    }
+
+    #[test]
+    fn default_transport_selects_embedded_daemon_for_direct_and_mcp_stdio_for_helper() {
+        assert_eq!(
+            launch().default_transport(),
+            DriverTransport::EmbeddedDaemon
+        );
+        let helper = HelperApp {
+            app: PathBuf::from("/Applications/Helper.app"),
+            executable: PathBuf::from("/Applications/Helper.app/Contents/MacOS/Helper"),
+            bundle_id: "si.goat.goat2.dev.computer-use".into(),
+            source: super::super::helper::HelperSource::Bundled,
+        };
+        assert_eq!(
+            DriverLaunch::through(helper, "/data/cua").default_transport(),
+            DriverTransport::McpStdio
+        );
     }
 
     #[cfg(unix)]
@@ -4369,129 +5832,6 @@ for raw in sys.stdin:
         );
 
         drop(sentinel_file);
-        driver.shutdown().await;
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn adopted_goat1_helper_keeps_legacy_fd3_overlay_channel() {
-        let dir = tempfile::tempdir().unwrap();
-        let ready_file = dir.path().join("adopted-fd3.ready");
-        let meta_file = dir.path().join("adopted-fd3.meta.json");
-        let exe = dir.path().join("fake-adopted-goat1-helper");
-        let bundle_id = "si.goat.desktop.nightly.computer-use";
-        let version = pin::DRIVER_VERSION;
-
-        let script = format!(
-            r#"#!/usr/bin/env python3
-import json, os, stat, sys, threading
-
-sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}, "features": ["watch", "sessions", "overlayAck"]}}) + "\n")
-sys.stderr.flush()
-
-argv = sys.argv[1:]
-st = os.fstat(3)
-assert stat.S_ISSOCK(st.st_mode), "adopted GOAT 1 helper expects overlay socket on fd 3"
-with open({meta_file:?}, "w") as mf:
-    json.dump({{"has_overlay_flag": {overlay_flag:?} in argv, "argv": argv}}, mf)
-    mf.flush()
-
-def fd3_loop():
-    dup_fd = os.dup(3)
-    f_in = os.fdopen(dup_fd, "r", buffering=1)
-    with open({ready_file:?}, "w") as rf:
-        rf.write("ready\n")
-        rf.flush()
-    for line in f_in:
-        msg = json.loads(line)
-        seq = msg.get("seq", 0)
-        cmd = msg.get("command", {{}})
-        if cmd.get("mode") == "person_stop":
-            os.write(3, b'{{"personStop":"person_esc"}}\n')
-            os.write(3, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
-        elif cmd.get("op") == "hide":
-            os.write(3, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
-
-threading.Thread(target=fd3_loop, daemon=True).start()
-
-for raw in sys.stdin:
-    req = json.loads(raw)
-    method = req.get("method")
-    req_id = req.get("id")
-    if method == "initialize":
-        resp = {{
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "result": {{
-                "protocolVersion": req.get("params", {{}}).get("protocolVersion", "2024-11-05"),
-                "capabilities": {{"tools": {{}}}},
-                "serverInfo": {{"name": "cua-driver", "version": {version:?}}},
-            }},
-        }}
-        sys.stdout.write(json.dumps(resp) + "\n")
-        sys.stdout.flush()
-"#,
-            bundle_id = bundle_id,
-            overlay_flag = OVERLAY_FD_ARG,
-            meta_file = meta_file.display().to_string(),
-            ready_file = ready_file.display().to_string(),
-            version = version,
-        );
-        write_fake_executable(&exe, script);
-
-        let helper = HelperApp {
-            app: dir.path().join("GOAT Computer Use.app"),
-            executable: exe,
-            bundle_id: bundle_id.to_owned(),
-            source: super::super::helper::HelperSource::SharedNightly,
-        };
-        let launch = DriverLaunch::through(helper, dir.path().join("cua"));
-        let manifest_text = manifest::capability_manifest(&[], Some(&["check_permissions"]));
-        let stops = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let stops_clone = stops.clone();
-        let driver = CuaDriver::start_with_callbacks(
-            &launch,
-            &manifest_text,
-            Some(std::sync::Arc::new(move |reason| {
-                stops_clone.lock().unwrap().push(reason);
-            })),
-        )
-        .await
-        .expect("start adopted GOAT 1 fake helper");
-
-        let wait_ready = std::time::Instant::now();
-        while !ready_file.exists() {
-            assert!(wait_ready.elapsed() < Duration::from_secs(10));
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-
-        let meta: Value =
-            serde_json::from_str(&std::fs::read_to_string(&meta_file).unwrap()).unwrap();
-        assert_eq!(
-            meta["has_overlay_flag"].as_bool(),
-            Some(false),
-            "adopted GOAT 1 helper must not receive --overlay-fd: {meta}"
-        );
-
-        assert_eq!(
-            driver
-                .send_overlay_and_wait(
-                    json!({"op": "hide", "mode": "person_stop"}),
-                    Duration::from_secs(2)
-                )
-                .await,
-            OverlayHideOutcome::Confirmed
-        );
-        let wait_stop = std::time::Instant::now();
-        while stops.lock().unwrap().is_empty() {
-            assert!(wait_stop.elapsed() < Duration::from_secs(5));
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert_eq!(
-            stops.lock().unwrap().as_slice(),
-            &[super::super::leases::EMERGENCY_STOP_ESC_REASON.to_owned()]
-        );
-
         driver.shutdown().await;
     }
 
@@ -5024,5 +6364,745 @@ os._exit(0)
             desc_check != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH),
             "descendant {desc_pid} must be dead after ownership-safe PGID drain"
         );
+    }
+
+    #[cfg(unix)]
+    fn write_mock_embedded_daemon(
+        script_path: &Path,
+        version: &str,
+        embedded: bool,
+        log_path: &Path,
+        spawn_grandchild_pid_file: Option<&Path>,
+    ) {
+        let gc_block = match spawn_grandchild_pid_file {
+            Some(pid_file) => format!(
+                r#"
+import subprocess
+gc = subprocess.Popen(["/bin/sleep", "30"])
+with open({pid_file:?}, "w") as pf:
+    pf.write(str(gc.pid))
+    pf.flush()
+"#,
+                pid_file = pid_file.display().to_string(),
+            ),
+            None => String::new(),
+        };
+        let embedded_py = if embedded { "True" } else { "False" };
+        write_fake_executable(
+            script_path,
+            format!(
+                r#"#!/usr/bin/env python3
+import json, os, socket, sys, threading
+
+LOG_PATH = {log_path:?}
+
+def log(obj):
+    with open(LOG_PATH, "a") as f:
+        f.write(json.dumps(obj) + "\n")
+        f.flush()
+
+log({{"argv": sys.argv[1:]}})
+if "--socket" not in sys.argv:
+    sys.exit(2)
+sock_path = sys.argv[sys.argv.index("--socket") + 1]
+{gc_block}
+stop_event = threading.Event()
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(sock_path)
+srv.listen(16)
+srv.settimeout(0.05)
+
+def watch_stdin():
+    try:
+        sys.stdin.read()
+    finally:
+        log({{"stdin_eof": True}})
+        stop_event.set()
+
+threading.Thread(target=watch_stdin, daemon=True).start()
+
+seen_turns = set()
+frame_calls = 0
+
+while not stop_event.is_set():
+    try:
+        conn, _ = srv.accept()
+    except socket.timeout:
+        continue
+    except OSError:
+        break
+    with conn:
+        data = b""
+        while b"\n" not in data:
+            chunk = conn.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+        if not data:
+            continue
+        req = json.loads(data.decode("utf-8").strip())
+        log({{"req": req}})
+        method = req.get("method")
+        if method == "metadata":
+            resp = {{
+                "ok": True,
+                "result": {{
+                    "driver_version": {version:?},
+                    "embedded": {embedded_py},
+                    "pid": os.getpid(),
+                }},
+            }}
+        elif method == "call":
+            name = req.get("name")
+            args = req.get("args") or {{}}
+            if name == "list_apps":
+                resp = {{
+                    "ok": True,
+                    "result": {{
+                        "content": [{{"type": "text", "text": "ok"}}],
+                        "structuredContent": {{"apps": [{{"pid": 42, "name": "Demo", "bundle_id": "com.example.demo"}}]}},
+                        "isError": False,
+                    }},
+                }}
+            else:
+                resp = {{
+                    "ok": True,
+                    "result": {{
+                        "content": [{{"type": "text", "text": "ok"}}],
+                        "structuredContent": {{"echo": name, "args": args, "origin": req.get("observation_origin")}},
+                        "isError": False,
+                    }},
+                }}
+        elif method == "turn_ended":
+            args = req.get("args") or {{}}
+            key = (args.get("session_id"), args.get("turn_id"))
+            replay = key in seen_turns
+            seen_turns.add(key)
+            resp = {{
+                "ok": True,
+                "result": {{
+                    "session_id": args.get("session_id"),
+                    "turn_id": args.get("turn_id"),
+                    "reason": args.get("reason"),
+                    "idempotent_replay": replay,
+                    "released_held_inputs": 0 if replay else 1,
+                    "released_leases": 0 if replay else 1,
+                    "cursor_parked": True,
+                    "handles_closed": True,
+                }},
+            }}
+        elif method == "host_cursor_frame":
+            frame_calls += 1
+            args = req.get("args") or {{}}
+            if frame_calls == 2:
+                outcome = "not_delivered"
+            elif args.get("generation") == 0:
+                outcome = "stale"
+            else:
+                outcome = "applied"
+            resp = {{"ok": True, "result": {{"outcome": outcome}}}}
+        elif method == "host_cursor_forget":
+            resp = {{"ok": True, "result": {{"forgotten": True}}}}
+        elif method == "shutdown":
+            resp = {{"ok": True, "result": {{"shutdown": True}}}}
+            conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+            stop_event.set()
+            break
+        else:
+            resp = {{"ok": False, "error": f"Unknown method: {{method}}", "exit_code": 65}}
+        conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+
+srv.close()
+try:
+    os.unlink(sock_path)
+except FileNotFoundError:
+    pass
+"#,
+                log_path = log_path.display().to_string(),
+                version = version,
+                embedded_py = embedded_py,
+                gc_block = gc_block,
+            ),
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn embedded_daemon_verifies_metadata_routes_calls_turn_ended_cursor_frames_and_shuts_down()
+     {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        // Keep tempdir short under /tmp so the Unix sun_path stays well under 104 bytes on macOS.
+        let dir = tempfile::Builder::new()
+            .prefix("cua-emb-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let exe = dir.path().join("mock-daemon.py");
+        let log = dir.path().join("daemon.jsonl");
+        let state_dir = dir.path().join("cua");
+        write_mock_embedded_daemon(&exe, pin::DRIVER_VERSION, true, &log, None);
+
+        let launch = DriverLaunch {
+            executable: exe,
+            state_dir: state_dir.clone(),
+            helper: None,
+        };
+        let manifest_text =
+            manifest::capability_manifest(&[], Some(&["list_apps", "check_permissions"]));
+        let driver = CuaDriver::start_with_transport(
+            &launch,
+            DriverTransport::EmbeddedDaemon,
+            &manifest_text,
+            DriverCallbacks::default(),
+            &[],
+        )
+        .await
+        .expect("embedded daemon starts");
+
+        assert_eq!(driver.transport(), DriverTransport::EmbeddedDaemon);
+        assert_eq!(driver.version(), pin::DRIVER_VERSION);
+        assert!(driver.is_child_running());
+        assert!(!driver.is_connection_lost());
+
+        // Socket parent directory must be strictly 0700.
+        let mode = std::fs::metadata(&state_dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+
+        // Typed/raw call routes with method="call" and observation_origin="direct".
+        let reply = driver
+            .call_raw("check_permissions", json!({"probe": true}))
+            .await
+            .expect("call_raw over embedded daemon");
+        assert_eq!(
+            reply.structured.as_ref().unwrap()["origin"],
+            json!("direct")
+        );
+
+        // Envelope call works identically to MCP.
+        let env_reply = driver
+            .call_envelope(
+                "list_apps",
+                json!({}),
+                tokio::time::Instant::now() + Duration::from_secs(5),
+            )
+            .await;
+        assert_eq!(env_reply.envelope["status"], json!("settled"));
+        assert_eq!(
+            env_reply.envelope["result"]["structuredContent"]["apps"][0]["pid"],
+            json!(42)
+        );
+
+        // turn_ended RPC works and replays idempotently.
+        let t1 = driver
+            .send_turn_ended(
+                HOST_CURSOR_SESSION,
+                "turn-1",
+                TurnEndReason::Stop,
+                Duration::from_secs(2),
+            )
+            .await
+            .expect("turn_ended")
+            .expect("embedded daemon returns outcome");
+        assert!(!t1.idempotent_replay);
+        assert_eq!(t1.released_held_inputs, 1);
+        assert!(t1.cursor_parked);
+
+        let t1_replay = driver
+            .send_turn_ended(
+                HOST_CURSOR_SESSION,
+                "turn-1",
+                TurnEndReason::Stop,
+                Duration::from_secs(2),
+            )
+            .await
+            .expect("turn_ended replay")
+            .expect("outcome");
+        assert!(t1_replay.idempotent_replay);
+        assert_eq!(t1_replay.released_held_inputs, 0);
+
+        // Monotonic cursor frames via HostCursorEmitter + host_cursor_forget.
+        let mut emitter = super::super::cursor_sync::HostCursorEmitter::new();
+        let (f1, o1) = super::super::cursor_sync::emit_host_cursor_frame(
+            &driver,
+            &mut emitter,
+            "t1:win:7",
+            100.0,
+            200.0,
+            true,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!((f1.epoch, f1.generation, o1), (1, 1, FrameOutcome::Applied));
+        assert_eq!(emitter.acked_generation("t1:win:7"), Some((1, 1)));
+
+        // Second call returns NotDelivered from mock -> acked generation must stay (1, 1).
+        let (f2, o2) = super::super::cursor_sync::emit_host_cursor_frame(
+            &driver,
+            &mut emitter,
+            "t1:win:7",
+            110.0,
+            210.0,
+            true,
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (f2.epoch, f2.generation, o2),
+            (1, 2, FrameOutcome::NotDelivered)
+        );
+        assert_eq!(emitter.acked_generation("t1:win:7"), Some((1, 1)));
+
+        // Non-finite coords return NotDelivered without hitting the daemon.
+        assert_eq!(
+            driver
+                .send_host_cursor_frame(&HostCursorFrame {
+                    epoch: 1,
+                    generation: 3,
+                    key: "t1:win:7".into(),
+                    x: f64::NAN,
+                    y: 210.0,
+                    visible: true,
+                    pressed: false,
+                })
+                .await,
+            FrameOutcome::NotDelivered
+        );
+
+        assert!(
+            super::super::cursor_sync::forget_host_cursor(&driver, &mut emitter, "t1:win:7").await
+        );
+        assert_eq!(emitter.acked_generation("t1:win:7"), None);
+
+        assert!(driver.shutdown().await, "clean embedded daemon shutdown");
+        assert!(!state_dir.join(DAEMON_SOCKET_FILE).exists());
+
+        // Verify spawn CLI flags included serve --embedded --socket <path> --parent-liveness-stdio.
+        let logged: Vec<Value> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let argv = logged[0]["argv"].as_array().unwrap();
+        assert_eq!(argv[0], json!("serve"));
+        assert!(argv.contains(&json!("--embedded")));
+        assert!(argv.contains(&json!("--socket")));
+        assert!(argv.contains(&json!("--parent-liveness-stdio")));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn embedded_daemon_fails_closed_on_wrong_version_or_non_embedded_metadata() {
+        let dir = tempfile::Builder::new()
+            .prefix("cua-emb-bad-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let manifest_text = manifest::capability_manifest(&[], Some(&["check_permissions"]));
+
+        // 1. Wrong version -> CuaError::Version.
+        let bad_ver = dir.path().join("bad-ver.py");
+        let log1 = dir.path().join("bad-ver.jsonl");
+        write_mock_embedded_daemon(&bad_ver, "0.0.1-wrong", true, &log1, None);
+        let launch1 = DriverLaunch {
+            executable: bad_ver,
+            state_dir: dir.path().join("s1"),
+            helper: None,
+        };
+        let err1 = CuaDriver::start_with_transport(
+            &launch1,
+            DriverTransport::EmbeddedDaemon,
+            &manifest_text,
+            DriverCallbacks::default(),
+            &[],
+        )
+        .await
+        .err()
+        .expect("wrong version must fail closed");
+        assert!(
+            matches!(err1, CuaError::Version { ref got } if got == "0.0.1-wrong"),
+            "{err1:?}"
+        );
+
+        // 2. embedded == false -> CuaError::Start.
+        let non_emb = dir.path().join("non-emb.py");
+        let log2 = dir.path().join("non-emb.jsonl");
+        write_mock_embedded_daemon(&non_emb, pin::DRIVER_VERSION, false, &log2, None);
+        let launch2 = DriverLaunch {
+            executable: non_emb,
+            state_dir: dir.path().join("s2"),
+            helper: None,
+        };
+        let err2 = CuaDriver::start_with_transport(
+            &launch2,
+            DriverTransport::EmbeddedDaemon,
+            &manifest_text,
+            DriverCallbacks::default(),
+            &[],
+        )
+        .await
+        .err()
+        .expect("non-embedded daemon must fail closed");
+        assert!(matches!(err2, CuaError::Start(_)), "{err2:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn embedded_daemon_exits_on_stdin_liveness_eof_and_tears_down_process_group() {
+        let dir = tempfile::Builder::new()
+            .prefix("cua-emb-eof-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let exe = dir.path().join("liveness-daemon.py");
+        let log = dir.path().join("liveness.jsonl");
+        let gc_pid_file = dir.path().join("gc.pid");
+        write_mock_embedded_daemon(&exe, pin::DRIVER_VERSION, true, &log, Some(&gc_pid_file));
+
+        let launch = DriverLaunch {
+            executable: exe,
+            state_dir: dir.path().join("cua"),
+            helper: None,
+        };
+        let manifest_text = manifest::capability_manifest(&[], Some(&["check_permissions"]));
+        let driver = CuaDriver::start_with_transport(
+            &launch,
+            DriverTransport::EmbeddedDaemon,
+            &manifest_text,
+            DriverCallbacks::default(),
+            &[],
+        )
+        .await
+        .expect("liveness daemon starts");
+
+        let wait_gc = std::time::Instant::now();
+        while !gc_pid_file.exists() {
+            assert!(wait_gc.elapsed() < Duration::from_secs(5));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let gc_pid: libc::pid_t = std::fs::read_to_string(&gc_pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // SAFETY: signal 0 checks grandchild existence.
+        assert_eq!(unsafe { libc::kill(gc_pid, 0) }, 0);
+
+        let mut kill = driver.kill_handle();
+        assert!(kill.is_alive());
+        kill.kill_now_with_grace(Duration::from_millis(150));
+
+        // Dropping/shutting down must confirm both daemon and grandchild are gone.
+        let _ = driver.shutdown().await;
+        let wait_dead = std::time::Instant::now();
+        while unsafe { libc::kill(gc_pid, 0) } == 0 {
+            assert!(
+                wait_dead.elapsed() < Duration::from_secs(5),
+                "grandchild {gc_pid} in direct embedded daemon process group must be terminated"
+            );
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        let contents = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(
+            contents.contains("\"stdin_eof\": true") || !kill.is_alive(),
+            "parent-liveness stdin close or process group kill must stop daemon"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mcp_stdio_driver_falls_back_cleanly_for_turn_ended_and_cursor_rpcs() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("fake-mcp-direct.py");
+        let version = pin::DRIVER_VERSION;
+        write_fake_executable(
+            &exe,
+            format!(
+                r#"#!/usr/bin/env python3
+import json, sys
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    if msg.get("method") == "initialize":
+        sys.stdout.write(json.dumps({{
+            "jsonrpc": "2.0",
+            "id": msg.get("id"),
+            "result": {{
+                "protocolVersion": "2025-03-26",
+                "capabilities": {{"tools": {{}}}},
+                "serverInfo": {{"name": "cua-driver", "version": {version:?}}},
+            }},
+        }}) + "\n")
+        sys.stdout.flush()
+"#
+            ),
+        );
+        let launch = DriverLaunch {
+            executable: exe,
+            state_dir: dir.path().join("cua"),
+            helper: None,
+        };
+        let manifest_text = manifest::capability_manifest(&[], Some(&["check_permissions"]));
+        let driver = CuaDriver::start(&launch, &manifest_text)
+            .await
+            .expect("mcp stdio starts");
+        assert_eq!(driver.transport(), DriverTransport::McpStdio);
+        assert_eq!(
+            driver
+                .send_turn_ended(
+                    HOST_CURSOR_SESSION,
+                    "turn-1",
+                    TurnEndReason::Stop,
+                    Duration::from_secs(1),
+                )
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            driver
+                .send_host_cursor_frame(&HostCursorFrame {
+                    epoch: 1,
+                    generation: 1,
+                    key: "t1:win:7".into(),
+                    x: 10.0,
+                    y: 20.0,
+                    visible: true,
+                    pressed: false,
+                })
+                .await,
+            FrameOutcome::NotDelivered
+        );
+        assert!(!driver.send_host_cursor_forget("t1:win:7").await);
+        driver.shutdown().await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn windows_named_pipe_mock_daemon_handles_metadata_call_turn_ended_and_cursor_frames() {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+        use tokio::net::windows::named_pipe::ServerOptions;
+
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = prepare_daemon_endpoint(dir.path()).unwrap();
+        assert!(endpoint.starts_with(r"\\.\pipe\cua-driver-host-"));
+
+        let server_ep = endpoint.clone();
+        let server_task = tokio::spawn(async move {
+            let mut first = true;
+            for _ in 0..5 {
+                let mut opts = ServerOptions::new();
+                opts.reject_remote_clients(true);
+                if first {
+                    opts.first_pipe_instance(true);
+                    first = false;
+                }
+                let server = opts.create(&server_ep).unwrap();
+                server.connect().await.unwrap();
+                let mut reader = BufReader::new(server);
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                let req: DaemonRequest = serde_json::from_str(line.trim_end()).unwrap();
+                let resp = match req.method.as_str() {
+                    "metadata" => DaemonResponse {
+                        ok: true,
+                        result: Some(json!({
+                            "driver_version": pin::DRIVER_VERSION,
+                            "embedded": true,
+                            "pid": std::process::id(),
+                        })),
+                        error: None,
+                        exit_code: None,
+                    },
+                    "call" => DaemonResponse {
+                        ok: true,
+                        result: Some(json!({
+                            "content": [{"type": "text", "text": "ok"}],
+                            "structuredContent": {"origin": req.observation_origin},
+                            "isError": false,
+                        })),
+                        error: None,
+                        exit_code: None,
+                    },
+                    "turn_ended" => DaemonResponse {
+                        ok: true,
+                        result: Some(json!({
+                            "session_id": HOST_CURSOR_SESSION,
+                            "turn_id": "turn-win",
+                            "reason": "interrupt",
+                            "idempotent_replay": false,
+                            "released_held_inputs": 1,
+                            "released_leases": 0,
+                            "cursor_parked": true,
+                            "handles_closed": true,
+                        })),
+                        error: None,
+                        exit_code: None,
+                    },
+                    "host_cursor_frame" => DaemonResponse {
+                        ok: true,
+                        result: Some(json!({"outcome": "applied"})),
+                        error: None,
+                        exit_code: None,
+                    },
+                    "host_cursor_forget" => DaemonResponse {
+                        ok: true,
+                        result: Some(json!({"forgotten": true})),
+                        error: None,
+                        exit_code: None,
+                    },
+                    other => DaemonResponse {
+                        ok: false,
+                        result: None,
+                        error: Some(format!("unexpected method: {other}")),
+                        exit_code: Some(65),
+                    },
+                };
+                let wire = serde_json::to_string(&resp).unwrap() + "\n";
+                reader.get_mut().write_all(wire.as_bytes()).await.unwrap();
+                reader.get_mut().flush().await.unwrap();
+            }
+        });
+
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let meta = daemon_exchange_raw(
+            &endpoint,
+            &DaemonRequest {
+                method: "metadata".into(),
+                name: None,
+                args: None,
+                session_id: None,
+                observation_origin: Some(DaemonObservationOrigin::Direct),
+            },
+            deadline,
+        )
+        .await
+        .unwrap();
+        assert!(meta.ok);
+        assert_eq!(meta.result.unwrap()["driver_version"], pin::DRIVER_VERSION);
+
+        let call = daemon_exchange_raw(
+            &endpoint,
+            &DaemonRequest {
+                method: "call".into(),
+                name: Some("check_permissions".into()),
+                args: Some(json!({})),
+                session_id: Some(HOST_CURSOR_SESSION.into()),
+                observation_origin: Some(DaemonObservationOrigin::Direct),
+            },
+            deadline,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            call.result.unwrap()["structuredContent"]["origin"],
+            json!("direct")
+        );
+
+        let te = daemon_exchange_raw(
+            &endpoint,
+            &DaemonRequest {
+                method: "turn_ended".into(),
+                name: None,
+                args: Some(json!({
+                    "session_id": HOST_CURSOR_SESSION,
+                    "turn_id": "turn-win",
+                    "reason": "interrupt",
+                })),
+                session_id: Some(HOST_CURSOR_SESSION.into()),
+                observation_origin: Some(DaemonObservationOrigin::Direct),
+            },
+            deadline,
+        )
+        .await
+        .unwrap();
+        assert!(te.ok);
+
+        let cf = daemon_exchange_raw(
+            &endpoint,
+            &DaemonRequest {
+                method: "host_cursor_frame".into(),
+                name: None,
+                args: Some(
+                    serde_json::to_value(HostCursorFrame {
+                        epoch: 1,
+                        generation: 1,
+                        key: "t1:win:1".into(),
+                        x: 50.0,
+                        y: 60.0,
+                        visible: true,
+                        pressed: false,
+                    })
+                    .unwrap(),
+                ),
+                session_id: Some("t1:win:1".into()),
+                observation_origin: Some(DaemonObservationOrigin::Direct),
+            },
+            deadline,
+        )
+        .await
+        .unwrap();
+        assert_eq!(cf.result.unwrap()["outcome"], json!("applied"));
+
+        let forget = daemon_exchange_raw(
+            &endpoint,
+            &DaemonRequest {
+                method: "host_cursor_forget".into(),
+                name: None,
+                args: Some(json!({"key": "t1:win:1"})),
+                session_id: Some("t1:win:1".into()),
+                observation_origin: Some(DaemonObservationOrigin::Direct),
+            },
+            deadline,
+        )
+        .await
+        .unwrap();
+        assert!(forget.ok);
+
+        server_task.await.unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_job_object_terminates_child_and_grandchild_and_tracks_exit_code() {
+        let mut child = tokio::process::Command::new("cmd.exe")
+            .args(["/C", "ping -n 30 127.0.0.1 >NUL"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn Windows child");
+        let liveness = std::sync::Arc::new(std::sync::Mutex::new(child.stdin.take()));
+        let lifecycle = win_process::WinChildLifecycle::attach_raw_handle(
+            child.raw_handle().expect("raw handle"),
+            liveness,
+            None,
+        )
+        .expect("attach to Job Object");
+        assert!(lifecycle.is_alive());
+
+        let (abort_tx, _) = tokio::sync::watch::channel(false);
+        let mut kill = DriverKillHandle {
+            cancel_token: None,
+            pid: child.id(),
+            is_process_group: false,
+            win_lifecycle: Some(lifecycle.clone()),
+            daemon_liveness_stdin: None,
+            daemon_endpoint: None,
+            abort_tx,
+            overlay_tx: None,
+        };
+        assert!(kill.is_alive());
+        kill.kill_now_with_grace(Duration::from_millis(50));
+
+        let status = tokio::time::timeout(Duration::from_secs(5), child.wait())
+            .await
+            .expect("Job Object terminates child and grandchild promptly")
+            .expect("wait status");
+        assert!(!status.success());
+        assert!(!kill.is_alive());
+        assert!(!lifecycle.is_alive());
     }
 }

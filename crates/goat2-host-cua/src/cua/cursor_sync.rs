@@ -12,6 +12,7 @@
 //! `enabled == false`. If hiding fails, times out, or returns an unconfirmed response, capture
 //! fails closed so a screenshot is never taken with an unconfirmed visible agent cursor.
 
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::time::Duration;
 
@@ -23,6 +24,7 @@ use cua_driver_contract::{
     SetAgentCursorThemeInput, StartSessionInput, ToolInput,
 };
 use goat2_contracts::{CursorNameLabel, HostSettings};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::driver::{CuaDriver, EnvelopeReply, is_driver_connection_lost};
@@ -639,6 +641,250 @@ where
             restore_ok,
         }),
     }
+}
+
+/// Maximum number of distinct host-driven cursor keys tracked in one [HostCursorEmitter].
+const MAX_HOST_CURSOR_KEYS: usize = 64;
+
+/// One monotonic host-driven cursor frame streamed over `host_cursor_frame` on daemon-backed
+/// transports (Windows, Linux, and unpackaged macOS embedded daemons).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostCursorFrame {
+    /// Bumped whenever the host reconnects or restarts the driver stream.
+    pub epoch: u64,
+    /// Strictly increasing per-key frame generation within an epoch.
+    pub generation: u64,
+    /// Stable cursor instance key (for example `<thread_id>:<target_id>`).
+    pub key: String,
+    /// Global screen X coordinate (must be finite).
+    pub x: f64,
+    /// Global screen Y coordinate (must be finite).
+    pub y: f64,
+    /// Whether the cursor overlay should be shown.
+    pub visible: bool,
+    /// Whether the primary button/action state is pressed.
+    pub pressed: bool,
+}
+
+impl HostCursorFrame {
+    /// True when the key is non-empty and both coordinates are finite numbers.
+    pub fn is_valid(&self) -> bool {
+        !self.key.trim().is_empty() && self.x.is_finite() && self.y.is_finite()
+    }
+}
+
+/// Outcome reported by the driver's monotonic cursor bridge for one [HostCursorFrame].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameOutcome {
+    /// The frame was accepted and applied to the native cursor overlay.
+    Applied,
+    /// A newer `(epoch, generation)` was already applied for this cursor key.
+    Stale,
+    /// The transport or overlay could not deliver the frame; acked generation must not advance.
+    NotDelivered,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct KeyCursorState {
+    next_generation: u64,
+    acked: Option<(u64, u64)>,
+}
+
+/// Per-key monotonic `(epoch, generation)` emitter for cross-OS daemon cursor frames.
+///
+/// Reconnecting to a new driver bumps `epoch` so the fresh daemon always admits subsequent frames
+/// even if a key's generation restarts at 1. Non-finite coordinates and empty keys are rejected
+/// before emission. `FrameOutcome::NotDelivered` never advances the acknowledged generation.
+#[derive(Debug, Clone)]
+pub struct HostCursorEmitter {
+    epoch: u64,
+    keys: HashMap<String, KeyCursorState>,
+    order: VecDeque<String>,
+}
+
+impl Default for HostCursorEmitter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HostCursorEmitter {
+    pub fn new() -> Self {
+        Self {
+            epoch: 1,
+            keys: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    /// Current stream epoch (starts at 1, incremented on every reconnect).
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// Bumps `epoch` after a driver restart/reconnect and resets per-key generation/ack state.
+    pub fn on_reconnect(&mut self) -> u64 {
+        self.epoch = self.epoch.saturating_add(1).max(1);
+        self.keys.clear();
+        self.order.clear();
+        self.epoch
+    }
+
+    /// Builds the next monotonic [HostCursorFrame] for `key`, rejecting empty keys or non-finite
+    /// coordinates. Does not advance the acknowledged generation until [Self::record_outcome]
+    /// observes [FrameOutcome::Applied].
+    pub fn next_frame(
+        &mut self,
+        key: &str,
+        x: f64,
+        y: f64,
+        visible: bool,
+        pressed: bool,
+    ) -> Option<HostCursorFrame> {
+        let key = key.trim();
+        if key.is_empty() || !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        let key_owned = key.to_owned();
+        self.touch_key(&key_owned);
+        let state = self
+            .keys
+            .entry(key_owned.clone())
+            .or_insert(KeyCursorState {
+                next_generation: 1,
+                acked: None,
+            });
+        let generation = state.next_generation;
+        state.next_generation = state.next_generation.saturating_add(1);
+        Some(HostCursorFrame {
+            epoch: self.epoch,
+            generation,
+            key: key_owned,
+            x,
+            y,
+            visible,
+            pressed,
+        })
+    }
+
+    /// Records the driver's [FrameOutcome] for a previously built frame.
+    ///
+    /// Advances the acknowledged `(epoch, generation)` ONLY on [FrameOutcome::Applied].
+    /// [FrameOutcome::NotDelivered] leaves the acknowledged generation untouched so the caller can
+    /// re-emit or retry without skipping state.
+    pub fn record_outcome(&mut self, frame: &HostCursorFrame, outcome: FrameOutcome) {
+        if outcome != FrameOutcome::Applied {
+            return;
+        }
+        let Some(state) = self.keys.get_mut(&frame.key) else {
+            return;
+        };
+        let candidate = (frame.epoch, frame.generation);
+        if state.acked.is_none_or(|prev| candidate > prev) {
+            state.acked = Some(candidate);
+        }
+    }
+
+    /// Returns the highest acknowledged `(epoch, generation)` for `key`, if any.
+    pub fn acked_generation(&self, key: &str) -> Option<(u64, u64)> {
+        self.keys.get(key.trim()).and_then(|state| state.acked)
+    }
+
+    /// Removes local monotonic tracking for `key` (paired with `host_cursor_forget`).
+    pub fn forget(&mut self, key: &str) -> bool {
+        let key = key.trim();
+        self.order.retain(|existing| existing != key);
+        self.keys.remove(key).is_some()
+    }
+
+    /// Clears all tracked cursor keys and returns them in insertion/LRU order so the caller can
+    /// send `host_cursor_forget` for each one.
+    pub fn forget_all(&mut self) -> Vec<String> {
+        let keys: Vec<String> = self.order.drain(..).collect();
+        self.keys.clear();
+        keys
+    }
+
+    /// Currently tracked cursor keys.
+    pub fn tracked_keys(&self) -> Vec<String> {
+        self.order.iter().cloned().collect()
+    }
+
+    fn touch_key(&mut self, key: &str) {
+        self.order.retain(|existing| existing != key);
+        self.order.push_back(key.to_owned());
+        while self.order.len() > MAX_HOST_CURSOR_KEYS {
+            if let Some(evicted) = self.order.pop_front() {
+                self.keys.remove(&evicted);
+            }
+        }
+    }
+}
+
+/// Minimal async transport for streaming host cursor frames and forget notices to a driver
+/// (implemented by [CuaDriver] and mocked in unit tests).
+#[async_trait]
+pub trait HostCursorTransport: Send + Sync {
+    async fn send_cursor_frame(&self, frame: &HostCursorFrame) -> FrameOutcome;
+    async fn send_cursor_forget(&self, key: &str) -> bool;
+}
+
+#[async_trait]
+impl HostCursorTransport for CuaDriver {
+    async fn send_cursor_frame(&self, frame: &HostCursorFrame) -> FrameOutcome {
+        self.send_host_cursor_frame(frame).await
+    }
+
+    async fn send_cursor_forget(&self, key: &str) -> bool {
+        self.send_host_cursor_forget(key).await
+    }
+}
+
+/// Builds and emits one monotonic [HostCursorFrame] over `transport`, updating `emitter`'s acked
+/// generation only when the driver reports [FrameOutcome::Applied].
+pub async fn emit_host_cursor_frame(
+    transport: &dyn HostCursorTransport,
+    emitter: &mut HostCursorEmitter,
+    key: &str,
+    x: f64,
+    y: f64,
+    visible: bool,
+    pressed: bool,
+) -> Option<(HostCursorFrame, FrameOutcome)> {
+    let frame = emitter.next_frame(key, x, y, visible, pressed)?;
+    let outcome = transport.send_cursor_frame(&frame).await;
+    emitter.record_outcome(&frame, outcome);
+    Some((frame, outcome))
+}
+
+/// Clears `key` from `emitter` and sends `host_cursor_forget` over `transport`.
+pub async fn forget_host_cursor(
+    transport: &dyn HostCursorTransport,
+    emitter: &mut HostCursorEmitter,
+    key: &str,
+) -> bool {
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    emitter.forget(trimmed);
+    transport.send_cursor_forget(trimmed).await
+}
+
+/// Forgets every cursor key currently tracked by `emitter` on `transport`.
+pub async fn forget_all_host_cursors(
+    transport: &dyn HostCursorTransport,
+    emitter: &mut HostCursorEmitter,
+) -> usize {
+    let keys = emitter.forget_all();
+    let mut delivered = 0usize;
+    for key in keys {
+        if transport.send_cursor_forget(&key).await {
+            delivered += 1;
+        }
+    }
+    delivered
 }
 
 #[cfg(test)]
@@ -1353,6 +1599,146 @@ mod tests {
             port.recorded().len(),
             1,
             "must short-circuit after theme refusal instead of sending 3 redundant failing RPCs"
+        );
+    }
+
+    struct FakeHostCursorTransport {
+        outcomes: Mutex<VecDeque<FrameOutcome>>,
+        sent_frames: Mutex<Vec<HostCursorFrame>>,
+        forgotten: Mutex<Vec<String>>,
+    }
+
+    impl FakeHostCursorTransport {
+        fn new(outcomes: Vec<FrameOutcome>) -> Self {
+            Self {
+                outcomes: Mutex::new(outcomes.into()),
+                sent_frames: Mutex::new(Vec::new()),
+                forgotten: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl HostCursorTransport for FakeHostCursorTransport {
+        async fn send_cursor_frame(&self, frame: &HostCursorFrame) -> FrameOutcome {
+            self.sent_frames.lock().unwrap().push(frame.clone());
+            self.outcomes
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(FrameOutcome::Applied)
+        }
+
+        async fn send_cursor_forget(&self, key: &str) -> bool {
+            self.forgotten.lock().unwrap().push(key.to_owned());
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn host_cursor_emitter_enforces_monotonic_generations_reconnect_epoch_and_non_finite_rejection()
+     {
+        let transport = FakeHostCursorTransport::new(vec![
+            FrameOutcome::Applied,
+            FrameOutcome::NotDelivered,
+            FrameOutcome::Applied,
+            FrameOutcome::Applied,
+        ]);
+        let mut emitter = HostCursorEmitter::new();
+        assert_eq!(emitter.epoch(), 1);
+
+        // Non-finite coordinates and empty keys are rejected without touching transport.
+        for (k, x, y) in [
+            ("t1:win:7", f64::NAN, 10.0),
+            ("t1:win:7", 10.0, f64::INFINITY),
+            ("t1:win:7", f64::NEG_INFINITY, 10.0),
+            ("", 10.0, 20.0),
+            ("   ", 10.0, 20.0),
+        ] {
+            assert!(
+                emit_host_cursor_frame(&transport, &mut emitter, k, x, y, true, false)
+                    .await
+                    .is_none(),
+                "invalid frame ({k:?}, {x}, {y}) must be rejected"
+            );
+        }
+        assert!(transport.sent_frames.lock().unwrap().is_empty());
+
+        // First valid frame -> (epoch 1, gen 1) applied -> acked advances.
+        let (f1, o1) = emit_host_cursor_frame(
+            &transport,
+            &mut emitter,
+            "t1:win:7",
+            100.0,
+            200.0,
+            true,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!((f1.epoch, f1.generation, o1), (1, 1, FrameOutcome::Applied));
+        assert_eq!(emitter.acked_generation("t1:win:7"), Some((1, 1)));
+
+        // Second frame returns NotDelivered -> acked generation MUST NOT advance.
+        let (f2, o2) = emit_host_cursor_frame(
+            &transport,
+            &mut emitter,
+            "t1:win:7",
+            120.0,
+            220.0,
+            true,
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (f2.epoch, f2.generation, o2),
+            (1, 2, FrameOutcome::NotDelivered)
+        );
+        assert_eq!(
+            emitter.acked_generation("t1:win:7"),
+            Some((1, 1)),
+            "NotDelivered must never advance acked generation"
+        );
+
+        // Third frame succeeds -> (epoch 1, gen 3) applied -> acked advances to (1, 3).
+        let (f3, o3) = emit_host_cursor_frame(
+            &transport,
+            &mut emitter,
+            "t1:win:7",
+            120.0,
+            220.0,
+            true,
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!((f3.epoch, f3.generation, o3), (1, 3, FrameOutcome::Applied));
+        assert_eq!(emitter.acked_generation("t1:win:7"), Some((1, 3)));
+
+        // Reconnect bumps epoch to 2 and restarts per-key generation at 1.
+        assert_eq!(emitter.on_reconnect(), 2);
+        assert_eq!(emitter.acked_generation("t1:win:7"), None);
+        let (f4, o4) = emit_host_cursor_frame(
+            &transport,
+            &mut emitter,
+            "t1:win:7",
+            150.0,
+            250.0,
+            true,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!((f4.epoch, f4.generation, o4), (2, 1, FrameOutcome::Applied));
+        assert_eq!(emitter.acked_generation("t1:win:7"), Some((2, 1)));
+
+        // Forget clears local tracking and emits host_cursor_forget.
+        assert!(forget_host_cursor(&transport, &mut emitter, "t1:win:7").await);
+        assert_eq!(emitter.acked_generation("t1:win:7"), None);
+        assert_eq!(
+            *transport.forgotten.lock().unwrap(),
+            vec!["t1:win:7".to_owned()]
         );
     }
 }

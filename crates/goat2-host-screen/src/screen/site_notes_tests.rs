@@ -1,6 +1,7 @@
 use super::*;
 use base64::Engine as _;
 
+#[cfg(unix)]
 fn seed_agent_note(store: &SiteNotesStore, origin: &str, text: &str) {
     store.record_visit("seed-thread", origin);
     store.write_agent("seed-thread", origin, text).unwrap();

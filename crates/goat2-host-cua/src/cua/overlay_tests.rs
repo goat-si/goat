@@ -1503,3 +1503,107 @@ fn ending_newer_target_in_same_turn_does_not_reopen_gate_for_older_target() {
     assert_eq!(fresh_a["windowId"], json!(7));
     assert_eq!(fresh_a["identity"]["generation"], json!(3));
 }
+
+#[test]
+fn daemon_cursor_sync_emits_monotonic_frames_and_queues_forgets_on_unbind_end_turn_and_stop() {
+    use super::super::cursor_sync::{FrameOutcome, HostCursorEmitter};
+
+    let mut bridge = NativeOverlayBridge::new();
+    let mut emitter = HostCursorEmitter::new();
+    let cfg = HostCursorConfig::default();
+    let t1 = ThreadId::new("t1");
+    let t2 = ThreadId::new("t2");
+
+    bridge.bind_target(t1.clone(), "win:7", binding(7, "Editor", "Bot"));
+    let _ = bridge.on_cursor_event(
+        &event(
+            "t1",
+            "win:7",
+            1,
+            1,
+            AgentCursorPhase::Acting,
+            Some((0.5, 0.5)),
+        ),
+        &cfg,
+    );
+
+    // Non-finite coords are rejected cleanly.
+    assert!(
+        bridge
+            .build_active_host_cursor_frame(&mut emitter, &cfg, f64::NAN, 100.0)
+            .is_none()
+    );
+
+    // Acting phase -> visible: true, pressed: true, monotonic (epoch 1, gen 1).
+    let f1 = bridge
+        .build_active_host_cursor_frame(&mut emitter, &cfg, 320.0, 240.0)
+        .expect("daemon cursor frame");
+    assert_eq!(f1.key, host_cursor_key(&t1, "win:7"));
+    assert_eq!((f1.epoch, f1.generation), (1, 1));
+    assert!(f1.visible);
+    assert!(f1.pressed);
+    emitter.record_outcome(&f1, FrameOutcome::Applied);
+    assert_eq!(emitter.acked_generation(&f1.key), Some((1, 1)));
+
+    // Capture suppresses visibility without losing target tracking; NotDelivered keeps ack at (1, 1).
+    let _ = bridge.begin_capture();
+    let f2 = bridge
+        .build_active_host_cursor_frame(&mut emitter, &cfg, 320.0, 240.0)
+        .expect("capture hidden frame");
+    assert!(!f2.visible);
+    assert!(!f2.pressed);
+    emitter.record_outcome(&f2, FrameOutcome::NotDelivered);
+    assert_eq!(emitter.acked_generation(&f2.key), Some((1, 1)));
+    let _ = bridge.end_capture(&cfg);
+
+    // unbind_target queues host_cursor_forget for t1:win:7.
+    assert!(bridge.unbind_target(&t1, "win:7").is_some());
+    assert_eq!(
+        bridge.drain_pending_cursor_forgets(),
+        vec![host_cursor_key(&t1, "win:7")]
+    );
+
+    // end_turn hides active target and queues forget.
+    bridge.bind_target(t1.clone(), "win:8", binding(8, "Editor", "Bot"));
+    let _ = bridge.on_cursor_event(
+        &event(
+            "t1",
+            "win:8",
+            2,
+            1,
+            AgentCursorPhase::Moving,
+            Some((0.2, 0.3)),
+        ),
+        &cfg,
+    );
+    assert!(bridge.end_turn(&t1, "turn-1").is_some());
+    let turn_forgets = bridge.drain_pending_cursor_forgets();
+    assert!(
+        turn_forgets.contains(&host_cursor_key(&t1, "win:8")),
+        "end_turn must queue host_cursor_forget for turn's active target: {turn_forgets:?}"
+    );
+
+    // unbind_thread queues forgets for every target on that thread.
+    bridge.bind_target(t2.clone(), "win:9", binding(9, "Notes", "Bot"));
+    bridge.bind_target(t2.clone(), "win:10", binding(10, "Notes", "Bot"));
+    let _ = bridge.unbind_thread(&t2);
+    let mut t2_forgets = bridge.drain_pending_cursor_forgets();
+    t2_forgets.sort();
+    assert_eq!(
+        t2_forgets,
+        vec![
+            host_cursor_key(&t2, "win:10"),
+            host_cursor_key(&t2, "win:9"),
+        ]
+    );
+
+    // Emergency stop queues forgets for all tracked targets.
+    bridge.bind_target(t1.clone(), "win:11", binding(11, "Notes", "Bot"));
+    assert!(
+        bridge
+            .set_suppressed(Some(OverlaySuppression::EmergencyStopped))
+            .is_some()
+    );
+    let stop_forgets = bridge.drain_pending_cursor_forgets();
+    assert!(stop_forgets.contains(&host_cursor_key(&t1, "win:11")));
+}

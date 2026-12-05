@@ -348,15 +348,20 @@ pub struct ProbeRun {
     pub ran: bool,
 }
 
-/// Clears pending when a probe future is dropped before it recorded an outcome.
+/// Clears pending and aborts the spawned probe task when a probe future is dropped before it
+/// recorded an outcome.
 struct PendingGuard<'a> {
     state: &'a SandboxProbeState,
+    abort: Option<tokio::task::AbortHandle>,
     armed: bool,
 }
 
 impl Drop for PendingGuard<'_> {
     fn drop(&mut self) {
         if self.armed {
+            if let Some(abort) = self.abort.take() {
+                abort.abort();
+            }
             self.state.inner.lock().unwrap().pending = false;
             self.state.bump();
         }
@@ -446,12 +451,13 @@ impl SandboxProbeState {
                 ran: false,
             };
         }
-        let mut pending = PendingGuard {
-            state: self,
-            armed: true,
-        };
         let task = tokio::spawn(probe());
         let abort = task.abort_handle();
+        let mut pending = PendingGuard {
+            state: self,
+            abort: Some(abort.clone()),
+            armed: true,
+        };
         let outcome = match tokio::time::timeout(deadline, task).await {
             Ok(Ok(Ok(()))) => SandboxProbeOutcome::Ok,
             Ok(Ok(Err(reason))) => SandboxProbeOutcome::Failed(reason),
@@ -885,7 +891,7 @@ pub mod platform {
         pub(super) fn create_named(name: &str) -> io::Result<Self> {
             retry_pending_deletes();
             // Marked live before it exists, so a concurrent sweep in this process never takes it.
-            live_profiles().insert(name.to_owned());
+            profile_registry().live.insert(name.to_owned());
             let name_w = to_wide_nul(OsStr::new(name));
             let display_w = to_wide_nul(OsStr::new("GOAT screen cell"));
             let mut sid_raw: PSID = ptr::null_mut();
@@ -901,7 +907,7 @@ pub mod platform {
                 )
             };
             if hr < 0 || sid_raw.is_null() {
-                live_profiles().remove(name);
+                profile_registry().live.remove(name);
                 // A random name never exists already; any failure (ERROR_ALREADY_EXISTS included)
                 // is fail-closed, so a cell never joins another cell's profile.
                 return Err(io::Error::other(format!(
@@ -925,11 +931,14 @@ pub mod platform {
         }
 
         /// Leave the profile registered and put it on the retry list with the handle of its cell,
-        /// so it is deleted only after that cell exited.
+        /// so it is deleted only after that cell exited. Transitions out of `live` and into
+        /// `pending`/`overflow` under a single lock so a concurrent sweep sees zero gap.
         fn defer(self, child: Option<OwnedHandle>) {
             let name = self.name();
-            live_profiles().remove(&name);
-            record_pending(name, child);
+            let mut reg = profile_registry();
+            reg.record_pending_locked(name.clone(), child);
+            reg.live.remove(&name);
+            drop(reg);
             std::mem::forget(self);
         }
     }
@@ -943,59 +952,78 @@ pub mod platform {
                     error = %err,
                     "could not delete a cell AppContainer profile; it is retried later"
                 );
-                live_profiles().remove(&name);
                 // The cell is gone by now (the job guard waited for it), so no handle is kept.
-                record_pending(name, None);
+                // Transition atomically under the single registry lock so sweeps see no gap.
+                let mut reg = profile_registry();
+                reg.record_pending_locked(name.clone(), None);
+                reg.live.remove(&name);
                 return;
             }
-            live_profiles().remove(&name);
+            profile_registry().live.remove(&name);
         }
     }
 
-    /// Names of the profiles this process registered and has not deleted yet.
-    fn live_profiles() -> std::sync::MutexGuard<'static, std::collections::HashSet<String>> {
-        static LIVE: std::sync::LazyLock<Mutex<std::collections::HashSet<String>>> =
-            std::sync::LazyLock::new(Mutex::default);
-        LIVE.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
-    /// Profiles of this process whose delete failed or was put off, each with the handle of a
-    /// cell process that had not exited yet (None once the cell is known to be gone). An entry
-    /// is retried before the next profile is created and by every sweep, but only after its cell
-    /// exited. At most [MAX_PENDING_DELETES] entries; past that a profile stays out of this
-    /// process's sweeps and the next host start's sweep deletes it.
-    fn pending_deletes() -> std::sync::MutexGuard<'static, HashMap<String, Option<OwnedHandle>>> {
-        static PENDING: std::sync::LazyLock<Mutex<HashMap<String, Option<OwnedHandle>>>> =
-            std::sync::LazyLock::new(Mutex::default);
-        PENDING.lock().unwrap_or_else(|p| p.into_inner())
+    /// Single-lock registry for live cell profiles, pending retry deletes, and bounded overflow
+    /// entries so sweeps never observe a gap between leaving `live` and entering `pending`.
+    #[derive(Default)]
+    struct ProfileRegistry {
+        live: std::collections::HashSet<String>,
+        pending: HashMap<String, Option<OwnedHandle>>,
+        overflow: std::collections::VecDeque<String>,
     }
 
     /// Bound of the retry list.
     pub const MAX_PENDING_DELETES: usize = 256;
 
-    /// Put a profile on the retry list (see [pending_deletes]).
-    fn record_pending(name: String, child: Option<OwnedHandle>) {
-        let full = {
-            let mut pending = pending_deletes();
-            if pending.len() >= MAX_PENDING_DELETES && !pending.contains_key(&name) {
-                true
+    /// Bound of the overflow set so long-lived hosts never grow unboundedly after retry overflow.
+    pub const MAX_OVERFLOW_PROFILES: usize = MAX_PENDING_DELETES;
+
+    impl ProfileRegistry {
+        fn record_pending_locked(&mut self, name: String, child: Option<OwnedHandle>) {
+            if self.pending.len() >= MAX_PENDING_DELETES && !self.pending.contains_key(&name) {
+                static WARNED: std::sync::atomic::AtomicBool =
+                    std::sync::atomic::AtomicBool::new(false);
+                if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    tracing::warn!(
+                        limit = MAX_PENDING_DELETES,
+                        "the cell profile retry list is full; the next host start's sweep deletes the rest"
+                    );
+                }
+                // Keep overflowed names out of this process's sweeps in a strictly bounded FIFO
+                // set (leaving `live` solely for active `AppContainerProfile` instances).
+                if !self.overflow.iter().any(|existing| existing == &name) {
+                    while self.overflow.len() >= MAX_OVERFLOW_PROFILES {
+                        self.overflow.pop_front();
+                    }
+                    self.overflow.push_back(name);
+                }
             } else {
-                pending.insert(name.clone(), child);
-                false
+                self.pending.insert(name, child);
             }
-        };
-        if full {
-            static WARNED: std::sync::atomic::AtomicBool =
-                std::sync::atomic::AtomicBool::new(false);
-            if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                tracing::warn!(
-                    limit = MAX_PENDING_DELETES,
-                    "the cell profile retry list is full; the next host start's sweep deletes the rest"
-                );
-            }
-            // Never deleted by this process (its cell may still run); the next start sweeps it.
-            live_profiles().insert(name);
         }
+
+        fn protected_snapshot(&self) -> std::collections::HashSet<String> {
+            let mut protected = self.live.clone();
+            protected.extend(self.overflow.iter().cloned());
+            protected.extend(
+                self.pending
+                    .iter()
+                    .filter(|(_, child)| !cell_exited(child))
+                    .map(|(name, _)| name.clone()),
+            );
+            protected
+        }
+    }
+
+    fn profile_registry() -> std::sync::MutexGuard<'static, ProfileRegistry> {
+        static REGISTRY: std::sync::LazyLock<Mutex<ProfileRegistry>> =
+            std::sync::LazyLock::new(Mutex::default);
+        REGISTRY.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Put a profile on the retry list.
+    fn record_pending(name: String, child: Option<OwnedHandle>) {
+        profile_registry().record_pending_locked(name, child);
     }
 
     fn cell_exited(child: &Option<OwnedHandle>) -> bool {
@@ -1005,25 +1033,17 @@ pub mod platform {
             .is_none_or(|h| unsafe { WaitForSingleObject(h.raw(), 0) } == WAIT_OBJECT_0)
     }
 
-    /// Profiles on the retry list whose cell may still run (sweeps of this process skip them).
-    fn pending_with_running_cell() -> Vec<String> {
-        pending_deletes()
-            .iter()
-            .filter(|(_, child)| !cell_exited(child))
-            .map(|(name, _)| name.clone())
-            .collect()
-    }
-
     /// Retry the recorded deletes whose cell exited; what still fails stays on the list.
     pub fn retry_pending_deletes() {
-        let ready: Vec<String> = pending_deletes()
+        let ready: Vec<String> = profile_registry()
+            .pending
             .iter()
             .filter(|(_, child)| cell_exited(child))
             .map(|(name, _)| name.clone())
             .collect();
         for name in ready {
             if delete_profile(&name).is_ok() {
-                pending_deletes().remove(&name);
+                profile_registry().pending.remove(&name);
             }
         }
     }
@@ -1031,7 +1051,7 @@ pub mod platform {
     /// Test support: the names waiting for a retried delete.
     #[doc(hidden)]
     pub fn pending_deletes_for_test() -> Vec<String> {
-        pending_deletes().keys().cloned().collect()
+        profile_registry().pending.keys().cloned().collect()
     }
 
     /// Test support: put a name on the retry list (no registered profile needed).
@@ -1040,16 +1060,26 @@ pub mod platform {
         record_pending(name.to_owned(), None);
     }
 
-    /// Test support: whether this process treats the name as held by a live cell.
+    /// Test support: whether this process treats the name as held by a live cell or bounded
+    /// overflow.
     #[doc(hidden)]
     pub fn is_live_for_test(name: &str) -> bool {
-        live_profiles().contains(name)
+        let reg = profile_registry();
+        reg.live.contains(name) || reg.overflow.iter().any(|existing| existing == name)
     }
 
-    /// Test support: forget a name in the live set.
+    /// Test support: forget a name in the live/overflow sets.
     #[doc(hidden)]
     pub fn forget_live_for_test(name: &str) {
-        live_profiles().remove(name);
+        let mut reg = profile_registry();
+        reg.live.remove(name);
+        reg.overflow.retain(|existing| existing != name);
+    }
+
+    /// Test support: number of names currently tracked in the bounded overflow set.
+    #[doc(hidden)]
+    pub fn overflow_count_for_test() -> usize {
+        profile_registry().overflow.len()
     }
 
     /// Test support: register a profile and put it on the retry list as if its cell (the
@@ -1301,10 +1331,9 @@ pub mod platform {
     /// failure is reported and retried by the next sweep.
     pub fn sweep_stale_profiles() -> io::Result<SweepReport> {
         let names = registered_profile_names()?;
-        // This process's profiles that a cell may still use: registered for a live cell, or on
-        // the retry list with a cell that has not exited.
-        let mut live = live_profiles().clone();
-        live.extend(pending_with_running_cell());
+        // Snapshot live, bounded overflow, and running-cell pending profiles atomically under the
+        // single registry lock so a concurrent `defer()` or `Drop` can never leave a sweep gap.
+        let live = profile_registry().protected_snapshot();
         let report = super::sweep_profiles(
             names.iter().map(String::as_str),
             ProfileOwner::current(),
@@ -1313,9 +1342,9 @@ pub mod platform {
             |name| delete_profile(name).map_err(|e| e.to_string()),
         );
         {
-            let mut pending = pending_deletes();
+            let mut reg = profile_registry();
             for name in &report.deleted {
-                pending.retain(|p, _| !p.eq_ignore_ascii_case(name));
+                reg.pending.retain(|p, _| !p.eq_ignore_ascii_case(name));
             }
         }
         for (name, err) in &report.failed {
@@ -1329,7 +1358,7 @@ pub mod platform {
     #[doc(hidden)]
     pub fn leak_profile_for_test(name: &str) -> io::Result<()> {
         let profile = AppContainerProfile::create_named(name)?;
-        live_profiles().remove(name);
+        profile_registry().live.remove(name);
         std::mem::forget(profile);
         Ok(())
     }
@@ -1503,7 +1532,16 @@ pub mod platform {
     /// Host-side fail-closed pre-flight verification BEFORE sending the first protocol frame (W6).
     /// Verifies `TokenIsAppContainer == 1`, `TokenCapabilities.GroupCount == 0`,
     /// `IsProcessInJob == TRUE`, and Dynamic Code + Child Process mitigation policies.
-    pub fn verify_child_sandbox(process_handle: HANDLE, job_handle: HANDLE) -> io::Result<()> {
+    ///
+    /// # Safety
+    ///
+    /// `process_handle` must be a valid Windows process handle with `PROCESS_QUERY_LIMITED_INFORMATION`
+    /// (or `PROCESS_QUERY_INFORMATION`) access, and `job_handle` must be a valid Windows Job Object
+    /// handle for the duration of this call.
+    pub unsafe fn verify_child_sandbox(
+        process_handle: HANDLE,
+        job_handle: HANDLE,
+    ) -> io::Result<()> {
         let mut token_raw: HANDLE = ptr::null_mut();
         // SAFETY: querying token of child process we just created.
         if unsafe { OpenProcessToken(process_handle, TOKEN_QUERY, &mut token_raw) } == 0 {
@@ -1842,7 +1880,8 @@ pub mod platform {
         }
 
         // 5. Pre-flight verification BEFORE resuming the child or sending any frame (fail-closed).
-        if let Err(err) = verify_child_sandbox(process_handle.raw(), job.raw()) {
+        // SAFETY: `process_handle` and `job` are live owned handles created above.
+        if let Err(err) = unsafe { verify_child_sandbox(process_handle.raw(), job.raw()) } {
             job.terminate();
             return Err(err);
         }
@@ -1977,7 +2016,7 @@ pub mod platform {
         {
             return Err(io::Error::last_os_error());
         }
-        let _sid_guard = LocalMemGuard(aap_sid as *mut core::ffi::c_void);
+        let _sid_guard = LocalMemGuard(aap_sid);
 
         let mut path_w = to_wide_nul(canonical.as_os_str());
         let mut old_dacl: *mut core::ffi::c_void = ptr::null_mut();
@@ -2009,7 +2048,7 @@ pub mod platform {
                 multiple_trustee_operation: 0,
                 trustee_form: TRUSTEE_IS_SID,
                 trustee_type: TRUSTEE_IS_WELL_KNOWN_GROUP,
-                ptstr_name: aap_sid as *mut core::ffi::c_void,
+                ptstr_name: aap_sid,
             },
         };
         let mut new_dacl: *mut core::ffi::c_void = ptr::null_mut();
@@ -2563,10 +2602,24 @@ mod tests {
         let overflow = names.last().unwrap();
         assert!(!has(&platform::pending_deletes_for_test(), overflow));
         assert!(platform::is_live_for_test(overflow));
+        // Overflow tracking itself stays strictly bounded to MAX_OVERFLOW_PROFILES.
+        let extra: Vec<String> = (0..(platform::MAX_OVERFLOW_PROFILES + 8))
+            .map(|_| random_appcontainer_name())
+            .collect();
+        for name in &extra {
+            platform::record_pending_for_test(name);
+        }
+        assert!(
+            platform::overflow_count_for_test() <= platform::MAX_OVERFLOW_PROFILES,
+            "overflow tracking must remain bounded"
+        );
         // None of these names is registered, so the retry clears the list.
         platform::retry_pending_deletes();
         assert!(platform::pending_deletes_for_test().is_empty());
         platform::forget_live_for_test(overflow);
+        for name in &extra {
+            platform::forget_live_for_test(name);
+        }
     }
 
     #[test]
@@ -2736,22 +2789,31 @@ mod tests {
     /// the timed-out reason at the deadline, never pending forever.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_probe_step_blocking_its_thread_still_times_out() {
-        let state = SandboxProbeState::new();
-        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+        let state = std::sync::Arc::new(SandboxProbeState::new());
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-        let run = tokio::time::timeout(
-            Duration::from_secs(60),
-            state.probe_once(Duration::from_millis(300), move || async move {
-                started_tx.send(()).unwrap();
-                // Blocks this worker thread outright (no await point) until released.
-                let _ = release_rx.recv();
-                Ok(())
-            }),
-        )
-        .await
-        .expect("the deadline ends the probe even though its step blocks a thread");
-        // The step did start (and blocked); release its thread.
-        started_rx.try_recv().expect("the blocking step started");
+        let probe_task = tokio::spawn({
+            let state = state.clone();
+            async move {
+                state
+                    .probe_once(Duration::from_millis(300), move || async move {
+                        let _ = started_tx.send(());
+                        // Blocks this worker thread outright (no await point) until released.
+                        let _ = release_rx.recv();
+                        Ok(())
+                    })
+                    .await
+            }
+        });
+        // Prove the blocking step actually started BEFORE checking the deadline outcome.
+        tokio::time::timeout(Duration::from_secs(10), started_rx)
+            .await
+            .expect("the blocking step started in time")
+            .expect("started sender not dropped");
+        let run = tokio::time::timeout(Duration::from_secs(60), probe_task)
+            .await
+            .expect("the deadline ends the probe even though its step blocks a thread")
+            .expect("probe task did not panic");
         release_tx.send(()).ok();
         assert_eq!(
             run.outcome,
@@ -2763,13 +2825,24 @@ mod tests {
 
     #[tokio::test]
     async fn a_dropped_probe_stops_saying_pending() {
+        struct DropSignal(Option<tokio::sync::oneshot::Sender<()>>);
+        impl Drop for DropSignal {
+            fn drop(&mut self) {
+                if let Some(tx) = self.0.take() {
+                    let _ = tx.send(());
+                }
+            }
+        }
+
         let state = std::sync::Arc::new(SandboxProbeState::new());
         let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+        let (aborted_tx, aborted_rx) = tokio::sync::oneshot::channel::<()>();
         let task = tokio::spawn({
             let state = state.clone();
             async move {
                 state
                     .probe_once(Duration::from_secs(3600), move || async move {
+                        let _drop_signal = DropSignal(Some(aborted_tx));
                         let _ = started_tx.send(());
                         std::future::pending::<Result<(), String>>().await
                     })
@@ -2780,6 +2853,11 @@ mod tests {
         assert_eq!(state.gate_reason().as_deref(), Some(PROBE_PENDING_REASON));
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
+        // Cancelling the caller must abort the spawned probe task rather than leaving it detached.
+        tokio::time::timeout(Duration::from_secs(2), aborted_rx)
+            .await
+            .expect("spawned probe task must be aborted on caller cancel")
+            .expect("drop signal fires");
         state.wait_settled().await;
         assert_eq!(state.gate_reason().as_deref(), unverified());
     }
