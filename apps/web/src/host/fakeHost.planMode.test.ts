@@ -38,8 +38,12 @@ it("projects mode from start and change commands and defaults a fresh side chat"
 });
 
 
-it("refuses explicit interaction modes when disabled and accepts omitted values", async () => {
-  const host = new FakeHost(demoWorld(), { planModeEnabled: false });
+it("by default refuses Plan from any client, accepts default or omitted modes and loads a saved plan thread as default", async () => {
+  const world = demoWorld();
+  world.threads["t-copy"]!.card = { ...world.threads["t-copy"]!.card, interactionMode: "plan", engine: { ...world.threads["t-copy"]!.card.engine, interactionMode: "plan" } };
+  const host = new FakeHost(world);
+  expect(host.world.threads["t-copy"]!.card.interactionMode).toBe("default");
+  expect(host.world.threads["t-copy"]!.card.engine.interactionMode).toBe("default");
   const frames: HostFrame[] = [];
   host.onFrame((frame) => frames.push(frame));
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -47,13 +51,17 @@ it("refuses explicit interaction modes when disabled and accepts omitted values"
     { type: "start_thread", kind: "user", modelSelection: { instanceId: "codex", model: "test" }, interactionMode: "default" },
     { type: "change_thread", threadId: "t-copy", interactionMode: "plan" },
     { type: "start_thread", kind: "user", modelSelection: { instanceId: "codex", model: "test" } },
+    { type: "start_thread", kind: "user", modelSelection: { instanceId: "codex", model: "test" }, interactionMode: "plan" },
+    { type: "change_thread", threadId: "t-copy", interactionMode: "default" },
   ].entries()) {
     host.send({ ...body, reqId: `r${i}`, clientRequestId: `c${i}` } as unknown as ClientFrame);
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
   const results = frames.filter((f): f is CommandResult => f.type === "command_result");
-  expect(results.map((r) => r.ok)).toEqual([false, false, true]);
-  expect(results[0]?.error?.reason).toBe("not_allowed");
+  expect(results.map((r) => r.ok)).toEqual([true, false, true, false, true]);
   expect(results[1]?.error?.reason).toBe("not_allowed");
+  expect(results[3]?.error?.reason).toBe("not_allowed");
+  expect(host.world.threads[results[0]!.value!.threadId!]!.card.interactionMode).toBe("default");
+  expect(host.world.threads["t-copy"]!.card.interactionMode).toBe("default");
   host.close();
 });

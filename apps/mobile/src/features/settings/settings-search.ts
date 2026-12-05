@@ -42,7 +42,6 @@ const SETTINGS_SEARCH_TERMS = {
     "snooze",
     "usage limits",
     "auto-resume",
-    "plan mode",
     "working section",
     "use last project",
     "tool calls in chat",

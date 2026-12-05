@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@goat/contracts";
 import type { ModelOption } from "../../lib/modelOptions";
+import { PLAN_MODE_ENABLED } from "../../state/legacy-plan-mode";
 import { buildComposerModelItems } from "./composerModelMentions";
 
 vi.hoisted(() =>
@@ -206,7 +207,38 @@ describe("mobile slash commands", () => {
     },
   );
 
-  it("still applies the GOAT plan command for supported providers", () => {
+  it("offers no GOAT /plan or /default command while Plan mode is off, even for providers that support it", () => {
+    for (const query of ["plan", "default"]) {
+      const items = buildComposerSlashCommandItems({
+        query,
+        atMessageStart: true,
+        hasThread: true,
+        allowInteractionMode: true,
+        selectedProviderStatus: {
+          driver: ProviderDriverKind.make("codex"),
+          slashCommands: [],
+        },
+      });
+      expect(items.some((item) => item.type === "slash-command" && item.command === query)).toBe(false);
+    }
+    const legacyItem = {
+      id: "cmd:plan",
+      type: "slash-command",
+      command: "plan",
+      label: "/plan",
+      description: "Switch to plan mode",
+    } as const;
+    expect(
+      resolveComposerCommandSelection({
+        draftMessage: "/plan",
+        trigger: { rangeStart: 0, rangeEnd: 5 },
+        item: legacyItem,
+        allowInteractionMode: true,
+      }),
+    ).toEqual({ text: "/plan ", cursor: 6, interactionMode: null });
+  });
+
+  it.skipIf(!PLAN_MODE_ENABLED)("still applies the GOAT plan command for supported providers", () => {
     const items = buildComposerSlashCommandItems({
       query: "plan",
       atMessageStart: true,

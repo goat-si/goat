@@ -97,6 +97,7 @@ import {
   timePickerValue,
 } from "./scheduledTaskPresentation";
 import { OperationalRoutinesSection } from "../routines/OperationalRoutinesSection";
+import { PLAN_MODE_ENABLED } from "../../state/legacy-plan-mode";
 import {
   canCreateRoutinesInTargets,
   isGoat2PairedPhonePresentation,
@@ -617,7 +618,8 @@ function TaskForm({
       ...(threadModes ? { threadMode: draft.threadMode } : {}),
       workspaceStrategy: context.workspaceStrategy,
       runtimeMode: draft.runtimeMode,
-      interactionMode: draft.task?.interactionMode ?? "default",
+      // Plan mode is off (owner 2026-12-05): a task saved in plan is saved back as default.
+      interactionMode: PLAN_MODE_ENABLED ? (draft.task?.interactionMode ?? "default") : "default",
       creationSource: draft.task?.creationSource ?? "mobile",
     };
     submissionPending.current = true;

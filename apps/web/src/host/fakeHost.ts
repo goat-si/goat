@@ -89,7 +89,8 @@ export interface FakeOptions {
   startDelayMs?: number;
   now?: () => string;
   fleetUpdates?: FleetUpdateCheckResult;
-  /** Opt into enabled interaction mode admission in focused tests. */
+  /** Opt into Plan interaction mode in focused tests. Off by default as on goat2-host (owner 2026-12-05): Plan is
+   * refused, an explicit default is accepted, and a thread saved in plan mode loads as default. */
   planModeEnabled?: boolean;
 }
 
@@ -403,7 +404,14 @@ export class FakeHost implements Transport {
     if (world.globalSkillsDir !== undefined) this.globalSkillsDir = world.globalSkillsDir;
     if (world.globalSkills !== undefined) this.globalSkills = world.globalSkills.map((s) => ({ ...s }));
     const { fleetUpdates, ...baseOpts } = opts;
-    this.opts = { connect: "open", latency: 0, runStepMs: 400, startDelayMs: 0, planModeEnabled: true, now: () => new Date().toISOString(), ...baseOpts };
+    this.opts = { connect: "open", latency: 0, runStepMs: 400, startDelayMs: 0, planModeEnabled: false, now: () => new Date().toISOString(), ...baseOpts };
+    if (!this.opts.planModeEnabled) {
+      for (const t of Object.values(world.threads)) {
+        if (t.card.interactionMode === "plan" || t.card.engine.interactionMode === "plan") {
+          t.card = { ...t.card, interactionMode: "default", engine: { ...t.card.engine, interactionMode: "default" } };
+        }
+      }
+    }
     this.fleetUpdates = new FakeFleetUpdateController(fleetUpdates);
     if (world.cleanupPreview) {
       this.cleanupServed = true;
@@ -1473,8 +1481,8 @@ export class FakeHost implements Transport {
 
   private run(frame: Exclude<FakeCommandFrame, { type: "terminal_open" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" | "workspace_git_status" }>): Omit<CommandResult, "reqId"> {
     const now = this.opts.now();
-    if ((frame.type === "start_thread" || frame.type === "change_thread") && frame.interactionMode !== undefined && !this.opts.planModeEnabled) {
-      return this.fail("not_allowed", "interaction mode is not enabled");
+    if ((frame.type === "start_thread" || frame.type === "change_thread") && frame.interactionMode === "plan" && !this.opts.planModeEnabled) {
+      return this.fail("not_allowed", "Plan mode is not enabled");
     }
     if (frame.type === "start_thread" && frame.machine && frame.interactionMode !== undefined) {
       return this.fail("not_allowed", "interaction mode is unavailable for remote starts");
@@ -2181,7 +2189,7 @@ export class FakeHost implements Transport {
         const card = blankCard(id, frame.kind, frame.title ?? (main ? `Side chat: ${main.title}` : "New thread"), now, { botId: frame.botId ?? null, parent: frame.parent ? { threadId: frame.parent, byItemId: "user" } : null, model: modelSelection.model, cwd: frame.cwd ?? project?.workspaceRoot ?? main?.engine.cwd ?? "~" });
         if (project) card.projectId = project.id;
         if (main) card.sideChatOf = main.id;
-        const parentMode = frame.kind === "worker" && frame.parent ? this.world.threads[frame.parent]?.card.interactionMode : undefined;
+        const parentMode = this.opts.planModeEnabled && frame.kind === "worker" && frame.parent ? this.world.threads[frame.parent]?.card.interactionMode : undefined;
         if (parentMode === "plan" && frame.interactionMode === "default") return this.fail("not_allowed", "a Plan parent cannot start a Default child");
         const mode = frame.interactionMode ?? (parentMode === "plan" ? "plan" : "default");
         if (mode === "plan") {

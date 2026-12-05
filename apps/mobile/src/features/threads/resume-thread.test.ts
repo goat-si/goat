@@ -114,11 +114,8 @@ describe("resumeThread", () => {
       provider: undefined,
     });
 
-    expect(calls.map((call) => call.command)).toEqual([
-      "setRuntimeMode",
-      "setInteractionMode",
-      "resumeQueue",
-    ]);
+    // Plan mode is off (owner 2026-12-05): a draft saved in plan mode resumes in default, the thread's mode.
+    expect(calls.map((call) => call.command)).toEqual(["setRuntimeMode", "resumeQueue"]);
     expect(calls[0]?.input).toMatchObject({ runtimeMode: "approval-required" });
   });
 

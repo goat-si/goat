@@ -84,8 +84,6 @@ import { interactionModeAvailable } from "./planMode.ts";
 import { forkOperation } from "@v1/surfaces";
 import { selectionForMachine, waitForRemoteThread } from "./newThreadRemote.ts";
 
-const PLAN_MODE_UI_ENABLED: boolean = true;
-
 function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, onOpenThread, onOpenAgent }: {
   threadId: string; client: HostClient; selectedAgentKey: string | undefined;
   selectionRevision: number | undefined; onOpenThread: (threadId: string) => void; onOpenAgent: (agent: AgentEntry) => void;
@@ -1260,7 +1258,6 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     if (interactionPending && (interactionPending.threadId !== card?.id || interactionPending.mode === effectiveCardMode)) setInteractionPending(null);
   }, [interactionPending, card?.id, effectiveCardMode]);
   const planModeEnabled = interactionModeAvailable({
-    enabled: PLAN_MODE_UI_ENABLED,
     bot: card?.kind === "bot",
     remote: Boolean(card ? card.machine : newTarget.machine),
     supported: providerEntries?.find((p) => p.instanceId === displayedSelection.instanceId)?.planMode?.supported === true,

@@ -26,6 +26,7 @@ const EMPTY_THREAD_SHELLS: ReadonlyArray<EnvironmentThreadShell> = [];
 import { COMPOSER_CONTEXT_MAX_RECORDS } from "@goat/contracts";
 import { formatComposerContextReference } from "@goat/shared/composerContextReferences";
 import { pullRequestComposerContext, threadComposerContext } from "../../lib/composerContext";
+import { PLAN_MODE_ENABLED } from "../../state/legacy-plan-mode";
 import { useThreadContextHosts } from "../../lib/useThreadContextHosts";
 import { uuidv4 } from "../../lib/uuid";
 import {
@@ -138,7 +139,9 @@ export function buildComposerSlashCommandItems(input: {
 }): ComposerCommandItem[] {
   const query = input.query.replace(/^\/+/, "").toLowerCase();
   const allowInteractionMode =
-    input.allowInteractionMode && input.selectedProviderStatus?.showInteractionModeToggle !== false;
+    PLAN_MODE_ENABLED &&
+    input.allowInteractionMode &&
+    input.selectedProviderStatus?.showInteractionModeToggle !== false;
   const builtInCandidates: Array<{
     readonly item: ComposerCommandItem;
     readonly name: string;
@@ -302,6 +305,7 @@ export function resolveComposerCommandSelection(input: {
     };
   }
   if (
+    PLAN_MODE_ENABLED &&
     input.allowInteractionMode &&
     item.type === "slash-command" &&
     (item.command === "plan" || item.command === "default")
@@ -532,7 +536,7 @@ export function useComposerCommandMenu({
         parsedMention?.prefix === "capability" ||
         parsedMention?.prefix === "app"),
     turn: {
-      interactionMode: thread?.interactionMode ?? "default",
+      interactionMode: PLAN_MODE_ENABLED ? (thread?.interactionMode ?? "default") : "default",
       providerDrivers: selectedProviderStatus === null ? [] : [selectedProviderStatus.driver],
       mayRunUnattended: composerThreadMayRunUnattended(currentThreadId, currentShell?.source),
     },
