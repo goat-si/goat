@@ -4,6 +4,7 @@ import type { AgentToolListing } from "./AgentToolListing.ts";
 import type { AttachmentUploadRequest } from "./AttachmentUploadRequest.ts";
 import type { BotFace } from "./BotFace.ts";
 import type { BotId } from "./BotId.ts";
+import type { BotTools } from "./BotTools.ts";
 import type { CardCursor } from "./CardCursor.ts";
 import type { CardKey } from "./CardKey.ts";
 import type { CardsOptions } from "./CardsOptions.ts";
@@ -333,7 +334,13 @@ instructions?: string,
  * Bidirectional shared-memory isolation (`BotProfile.exclude_shared_memory`): when true the
  * bot reads and writes only `bots/<botId>/` memory.
  */
-excludeSharedMemory?: boolean, } | { "type": "archive_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "restore_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "delete_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "list_bot_notes", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "work_stall_wait", reqId: string, clientRequestId: string, threadId: ThreadId, runId: RunId,
+excludeSharedMemory?: boolean,
+/**
+ * `BotProfile.tools` (v1 `ChannelUpdateBotInput.tools`): absent leaves them unchanged.
+ * Narrowing them ends the bot's running work (`run.finished` `stoppedBy:
+ * "tools_changed"`) and replaces its session.
+ */
+tools?: BotTools, } | { "type": "archive_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "restore_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "delete_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "list_bot_notes", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "work_stall_wait", reqId: string, clientRequestId: string, threadId: ThreadId, runId: RunId,
 /**
  * The notice's `stall.lastActivityAt`: a Wait from an older quiet stretch of the same run
  * answers `not_found` instead of quieting a newer stall.
