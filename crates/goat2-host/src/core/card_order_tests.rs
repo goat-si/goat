@@ -17,9 +17,9 @@ use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::api::CardUpdate;
-use crate::config::{EngineChoice, HostConfig};
 use crate::core::Host;
 use crate::engine::fake::{FakeEngine, FakeScript};
+use crate::store::LaneAStore;
 
 const THREADS: usize = 8;
 const APPENDS: usize = 50;
@@ -85,7 +85,6 @@ async fn interaction_mode_provider_launch_change_refreshes_legacy_cards() {
     use crate::api::WsHost;
     use crate::core::HostOptions;
     use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
     use goat2_contracts::ProviderConfigPatch;
     use tokio::sync::broadcast::error::TryRecvError;
     let dir = tempfile::tempdir().unwrap();
@@ -164,27 +163,6 @@ fn retitle(title: String) -> Vec<LogEvent> {
     }))]
 }
 
-async fn start(dir: &std::path::Path) -> crate::server::Running {
-    let cfg = HostConfig {
-        data_dir: dir.to_path_buf(),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
-    };
-    let fake = FakeEngine::new(FakeScript::default());
-    crate::server::start_with_engine(cfg, Some(Arc::new(fake)))
-        .await
-        .unwrap()
-}
-
 type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
@@ -208,9 +186,19 @@ async fn next_json(ws: &mut Ws, pings: &mut usize) -> Value {
     }
 }
 
-/// A WS `subscribe_cards` client, caught up; returns it with its cursor.
-async fn subscribe(url: &str) -> (Ws, u64) {
-    let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+/// Serve the real cards router over the fixture's store and ordered relay. The full server also
+/// publishes derived checkout metadata at an unchanged cardSeq, independently of store appends.
+async fn subscribe(
+    host: &Host,
+    options: crate::ws::WsOptions,
+) -> (Ws, u64, tokio::task::JoinHandle<()>) {
+    let listener = crate::ws::test_listener();
+    let addr = listener.local_addr().unwrap();
+    let router = crate::ws::router_with(Arc::new(host.clone()), options);
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token=t"))
+        .await
+        .unwrap();
     ws.send(Message::text(
         json!({"type":"subscribe_cards","subId":"cards"}).to_string(),
     ))
@@ -219,7 +207,7 @@ async fn subscribe(url: &str) -> (Ws, u64) {
     loop {
         let frame = next_json(&mut ws, &mut 0).await;
         if frame["type"] == "cards_caught_up" {
-            return (ws, frame["cursor"]["cardSeq"].as_u64().unwrap());
+            return (ws, frame["cursor"]["cardSeq"].as_u64().unwrap(), server);
         }
     }
 }
@@ -302,15 +290,12 @@ fn assert_every_seq_in_order(who: &str, seqs: &[u64], after: u64, last: u64) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_appends_reach_every_cards_subscriber_in_card_seq_order() {
     let dir = tempfile::tempdir().unwrap();
-    let running = start(dir.path()).await;
-    let host = running.host.clone();
     let ids: Vec<ThreadId> = (0..THREADS)
         .map(|i| ThreadId::from(format!("order-{i}").as_str()))
         .collect();
-    for id in &ids {
-        host.create(id, created(id.as_str())).unwrap();
-    }
-    let (mut ws, ws_after) = subscribe(&format!("{}?token=ui-secret", running.ready.ws_url)).await;
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let host = host_with_cards(dir.path(), &ids, store);
+    let (mut ws, ws_after, server) = subscribe(&host, Default::default()).await;
     let mut raw = host.inner.cards_tx.subscribe();
     let raw_after = max_card_seq(&host);
 
@@ -326,7 +311,9 @@ async fn concurrent_appends_reach_every_cards_subscriber_in_card_seq_order() {
     assert_every_seq_in_order("cards_tx receiver", &raw_seen, raw_after, last);
     let ws_seen = ws_seqs(&mut ws, last, &mut 0).await;
     assert_every_seq_in_order("ws subscribe_cards", &ws_seen, ws_after, last);
-    running.shutdown().await;
+    drop(ws);
+    server.abort();
+    host.shutdown().await;
 }
 
 /// The test above under load (lidge, load 16) ran past the 30 s ping interval and read the host's
@@ -339,25 +326,19 @@ async fn concurrent_appends_reach_every_cards_subscriber_in_card_seq_order() {
 async fn heartbeat_pings_between_live_cards_are_answered_and_skipped() {
     const PING: Duration = Duration::from_secs(1);
     let dir = tempfile::tempdir().unwrap();
-    let running = start(dir.path()).await;
-    let host = running.host.clone();
     let ids: Vec<ThreadId> = (0..2)
         .map(|i| ThreadId::from(format!("ping-{i}").as_str()))
         .collect();
-    for id in &ids {
-        host.create(id, created(id.as_str())).unwrap();
-    }
-    let listener = crate::ws::test_listener();
-    let addr = listener.local_addr().unwrap();
-    let router = crate::ws::router_with(
-        Arc::new(host.clone()),
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let host = host_with_cards(dir.path(), &ids, store);
+    let (mut ws, after, server) = subscribe(
+        &host,
         crate::ws::WsOptions {
             ping_interval: PING,
             ..Default::default()
         },
-    );
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let (mut ws, after) = subscribe(&format!("ws://{addr}/ws?token=ui-secret")).await;
+    )
+    .await;
 
     let deadline = Instant::now() + Duration::from_secs(60);
     let (mut seen, mut pings, mut last, mut round) = (Vec::new(), 0, after, 0);
@@ -385,7 +366,9 @@ async fn heartbeat_pings_between_live_cards_are_answered_and_skipped() {
         tokio::time::sleep(PING / 4).await;
     }
     assert_every_seq_in_order("ws subscribe_cards with pings", &seen, after, last);
-    running.shutdown().await;
+    drop(ws);
+    server.abort();
+    host.shutdown().await;
 }
 
 /// Every update a raw `cards_tx` receiver gets, read on a thread of its own so it keeps up with
@@ -418,10 +401,8 @@ fn next(out: &std::sync::mpsc::Receiver<Result<CardUpdate, u64>>) -> CardUpdate 
 /// More cards than the store's subscriber channel holds (1024), written while the relay is held.
 const PAST_FULL: usize = 1200;
 
-/// A host over a store without fsync (the lag tests write more than a thousand cards) and with
-/// `ids` created.
-fn open_host(dir: &std::path::Path, ids: &[ThreadId]) -> Host {
-    let (store, _) = crate::store::LaneAStore::open_unsynced(dir).unwrap();
+/// Open the store-backed card relay with the given fixture threads.
+fn host_with_cards(dir: &std::path::Path, ids: &[ThreadId], store: LaneAStore) -> Host {
     let host = Host::open(
         crate::core::HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into()),
         Arc::new(store),
@@ -463,7 +444,8 @@ async fn a_relay_the_store_dropped_catches_up_in_card_seq_order() {
     let ids: Vec<ThreadId> = (0..3)
         .map(|i| ThreadId::from(format!("lag-{i}").as_str()))
         .collect();
-    let host = open_host(dir.path(), &ids);
+    let (store, _) = LaneAStore::open_unsynced(dir.path()).unwrap();
+    let host = host_with_cards(dir.path(), &ids, store);
     let after = max_card_seq(&host);
     let out = drain(host.inner.cards_tx.subscribe());
     write_while_held(&host, &ids, PAST_FULL, |_| {}).await;
@@ -507,7 +489,8 @@ async fn a_relay_the_store_dropped_catches_up_in_card_seq_order() {
 async fn a_relay_that_missed_a_deletion_tells_subscribers_to_reset() {
     let dir = tempfile::tempdir().unwrap();
     let (kept, gone) = (ThreadId::from("kept"), ThreadId::from("gone"));
-    let host = open_host(dir.path(), &[kept.clone(), gone.clone()]);
+    let (store, _) = LaneAStore::open_unsynced(dir.path()).unwrap();
+    let host = host_with_cards(dir.path(), &[kept.clone(), gone.clone()], store);
     let out = drain(host.inner.cards_tx.subscribe());
     let deleted = gone.clone();
     write_while_held(&host, std::slice::from_ref(&kept), PAST_FULL, move |host| {

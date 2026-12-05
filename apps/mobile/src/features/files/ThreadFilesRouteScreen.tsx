@@ -1,3 +1,4 @@
+import { formatWorkspaceFileReadError } from "@goat/client-runtime/file-preview";
 import { formatFilePathForClipboard } from "@goat/client-runtime/media-actions";
 import { resolvePathLinkTarget } from "@goat/shared/fileLinks";
 import { resolveFilesystemReadAccess } from "@goat/client-runtime/state/filesystem";
@@ -7,7 +8,12 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Platform, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
-import { EnvironmentId, type ProjectReadFileResult, ThreadId } from "@goat/contracts";
+import {
+  EnvironmentId,
+  ProjectReadFileError,
+  type ProjectReadFileResult,
+  ThreadId,
+} from "@goat/contracts";
 import { videoMimeType } from "@goat/shared/video";
 import {
   isWorkspaceBrowserPreviewPath,
@@ -522,22 +528,16 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
     sessionError: fileAccessSession.error,
   });
   const { canReadFiles } = fileAccess;
+  const isRemoteThread = threadId?.startsWith("goat2-remote:") === true;
   const targetPath =
     cwd !== null && relativePath !== null ? resolveWorkspaceFilePath(cwd, relativePath) : null;
   const metadata = useEnvironmentQuery(
-    canReadFiles && !threadId?.startsWith("goat2-remote:") && environmentId !== null && targetPath !== null
+    canReadFiles && !isRemoteThread && environmentId !== null && targetPath !== null
       ? projectEnvironment.fileMetadata({ environmentId, input: { path: targetPath } })
       : null,
   );
-  const metadataPending = !threadId?.startsWith("goat2-remote:") && !metadata.isSuccess && metadata.error === null;
-  const directoryPath = metadata.data?.kind === "directory" ? targetPath : null;
+  const metadataPending = !isRemoteThread && !metadata.isSuccess && metadata.error === null;
   const [searchQuery, setSearchQuery] = useState("");
-  const entriesQuery = useFileTreeEntries({
-    environmentId,
-    cwd: canReadFiles ? directoryPath : null,
-    searchQuery,
-    threadId,
-  });
   const [modeOverride, setModeOverride] = useState<{
     readonly path: string;
     readonly mode: FileViewMode;
@@ -568,6 +568,46 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
         : defaultViewMode(relativePath);
   const resolvedActiveMode =
     isVideoFile || isAudioFile ? "preview" : canPreview ? activeMode : "source";
+  // Metadata is needed only to distinguish directories; file contents can load concurrently and
+  // also identify directories on GOAT 2 hosts (where `projects.fileMetadata` is absent) via `path_not_file`.
+  const needsFileContents = needsWorkspaceFileContents({
+    relativePath,
+    metadataKind: metadata.data?.kind,
+    activeMode: resolvedActiveMode,
+  });
+  const fileQuery = useEnvironmentQuery(
+    canReadFiles &&
+      environmentId !== null &&
+      cwd !== null &&
+      relativePath !== null &&
+      needsFileContents
+      ? projectEnvironment.readFile({
+          environmentId,
+          input: { cwd, relativePath, ...(isRemoteThread && threadId !== null ? { threadId } : {}) },
+        })
+      : null,
+  );
+  const fileData = fileQuery.data as ProjectReadFileResult | null;
+  const isPathNotFile =
+    fileQuery.cause instanceof ProjectReadFileError && fileQuery.cause.failure === "path_not_file";
+  const directoryPath =
+    metadata.data?.kind === "directory" || isPathNotFile ? targetPath : null;
+  const directoryInsideWorkspace =
+    directoryPath !== null ? resolveWorkspaceRelativeFilePath(cwd, directoryPath) : null;
+  // Local folders (including outside-repo host folders) list with `cwd: directoryPath` and no
+  // `threadId` so worktree threads are not blocked by `check_thread_read_cwd`. Remote threads
+  // keep the thread's workspace `cwd` + `threadId` and pass the folder in `rootDirectoryPath`
+  // so the host routes the listing to the owning machine.
+  const entriesQuery = useFileTreeEntries({
+    environmentId,
+    cwd: canReadFiles && directoryPath !== null ? (isRemoteThread ? cwd : directoryPath) : null,
+    rootDirectoryPath:
+      directoryPath !== null && isRemoteThread
+        ? (directoryInsideWorkspace ?? directoryPath)
+        : "",
+    searchQuery,
+    threadId: isRemoteThread ? threadId : null,
+  });
   const assetPreviewPath =
     !metadataPending &&
     directoryPath === null &&
@@ -623,25 +663,6 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
   const handleRetryPreview = () => {
     void assetPreview.refresh().finally(() => setPreviewRevision((current) => current + 1));
   };
-  // Metadata is needed only to distinguish directories; file contents can load concurrently.
-  const needsFileContents = needsWorkspaceFileContents({
-    relativePath,
-    metadataKind: metadata.data?.kind,
-    activeMode: resolvedActiveMode,
-  });
-  const fileQuery = useEnvironmentQuery(
-    canReadFiles &&
-      environmentId !== null &&
-      cwd !== null &&
-      relativePath !== null &&
-      needsFileContents
-      ? projectEnvironment.readFile({
-          environmentId,
-          input: { cwd, relativePath, ...(threadId?.startsWith("goat2-remote:") ? { threadId } : {}) },
-        })
-      : null,
-  );
-  const fileData = fileQuery.data as ProjectReadFileResult | null;
   // iOS only: Android lays out a whole-file selectable TextView on the UI thread, which stalls.
   const canSelectText =
     Platform.OS === "ios" && resolvedActiveMode === "source" && fileData?.contents != null;
@@ -923,7 +944,11 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
           mediaSource={mediaSource}
           resolveVideoUri={assetPreview.refresh}
           fileContents={fileData?.contents ?? null}
-          fileError={fileQuery.error}
+          fileError={
+            fileQuery.error !== null
+              ? formatWorkspaceFileReadError(fileQuery.cause ?? fileQuery.error)
+              : null
+          }
           initialLine={targetLine}
           relativePath={relativePath}
           threadId={threadId}

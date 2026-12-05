@@ -608,9 +608,19 @@ async fn antigravity_signs_in_from_settings_with_the_cli_code() {
     use goat2_contracts::{ProviderAuthInteraction, ProviderAuthPhase, ProviderAuthResponse};
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("signed-in");
-    // The agy CLI (by its name) signs in with `--login`.
-    let agy = dir.path().join("agy");
-    std::os::unix::fs::symlink(MOCK, &agy).unwrap();
+    // The agy CLI (by its name, `agy.exe` on Windows) signs in with `--login`.
+    #[cfg(unix)]
+    let agy = {
+        let agy = dir.path().join("agy");
+        std::os::unix::fs::symlink(MOCK, &agy).unwrap();
+        agy
+    };
+    #[cfg(windows)]
+    let agy = {
+        let agy = dir.path().join("agy.exe");
+        std::fs::copy(MOCK, &agy).unwrap();
+        agy
+    };
     let (factory, _, heard) = catalog_factory_with(
         agy.to_str().unwrap(),
         dir.path(),

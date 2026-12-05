@@ -1,4 +1,8 @@
 import { useAtomMount, useAtomSubscribe } from "@effect/atom-react";
+import {
+  joinWorkspaceDirectoryPath,
+  stripWorkspaceDirectoryPrefix,
+} from "@goat/client-runtime/file-preview";
 import { executeAtomQuery } from "@goat/client-runtime/state/runtime";
 import { ProjectListEntriesError, type EnvironmentId, type ProjectEntry } from "@goat/contracts";
 import * as Cause from "effect/Cause";
@@ -99,20 +103,39 @@ function getRequests(
 }
 const noSessionGeneration = Atom.make(0);
 
+function normalizeListedEntries(
+  entries: ReadonlyArray<ProjectEntry>,
+  baseDirectory: string,
+): ReadonlyArray<ProjectEntry> {
+  if (baseDirectory.length === 0) return entries;
+  return entries.flatMap((entry) => {
+    const stripped = stripWorkspaceDirectoryPrefix(entry.path, baseDirectory);
+    if (stripped.length === 0 || stripped === entry.path && entry.path.startsWith("/")) {
+      return [];
+    }
+    return stripped === entry.path ? [entry] : [{ ...entry, path: stripped }];
+  });
+}
+
 export function useFileTreeEntries(input: {
   readonly cwd: string | null;
   readonly environmentId: EnvironmentId | null;
   readonly searchQuery: string;
   readonly threadId?: string | null;
+  readonly rootDirectoryPath?: string;
 }) {
   const { cwd, environmentId, threadId } = input;
+  const baseDirectory = input.rootDirectoryPath ?? "";
   const threadScope = threadId?.startsWith("goat2-remote:") ? { threadId } : {};
-  const searching = input.searchQuery.trim().length > 0;
+  const searching = baseDirectory.length === 0 && input.searchQuery.trim().length > 0;
   const query = input.searchQuery.trim().slice(0, 256);
   const debouncedQuery = useDebouncedValue(query, 200);
   const root = useEnvironmentQuery(
     cwd !== null && environmentId !== null
-      ? projectEnvironment.listEntries({ environmentId, input: { cwd, directoryPath: "", ...threadScope } })
+      ? projectEnvironment.listEntries({
+          environmentId,
+          input: { cwd, directoryPath: baseDirectory, ...threadScope },
+        })
       : null,
   );
   const { refresh: refreshRoot } = root;
@@ -124,7 +147,7 @@ export function useFileTreeEntries(input: {
         })
       : null,
   );
-  const workspaceKey = JSON.stringify([environmentId, cwd, threadId ?? null]);
+  const workspaceKey = JSON.stringify([environmentId, cwd, baseDirectory, threadId ?? null]);
   const [cache, setCache] = useState(() => ({
     key: workspaceKey,
     workspaces: new Map([[workspaceKey, createDirectories()]]),
@@ -223,7 +246,11 @@ export function useFileTreeEntries(input: {
       errors.delete(directoryPath);
       return { ...current, errors, loading: new Set(current.loading).add(directoryPath) };
     });
-    const atom = projectEnvironment.listEntries({ environmentId, input: { cwd, directoryPath, ...threadScope } });
+    const wireDirectoryPath = joinWorkspaceDirectoryPath(baseDirectory, directoryPath);
+    const atom = projectEnvironment.listEntries({
+      environmentId,
+      input: { cwd, directoryPath: wireDirectoryPath, ...threadScope },
+    });
     appAtomRegistry.refresh(atom);
     return executeAtomQuery(appAtomRegistry, atom, {
       signal: controller.signal,
@@ -237,11 +264,12 @@ export function useFileTreeEntries(input: {
         const loading = new Set(current.loading);
         loading.delete(directoryPath);
         if (result._tag === "Success") {
+          const normalizedEntries = normalizeListedEntries(result.value.entries, baseDirectory);
           const entries = new Map(current.entries);
           entries.delete(directoryPath);
           entries.set(
             directoryPath,
-            result.value.entries.filter(
+            normalizedEntries.filter(
               (entry) =>
                 entry.path.slice(0, Math.max(0, entry.path.lastIndexOf("/"))) === directoryPath,
             ),
@@ -258,7 +286,7 @@ export function useFileTreeEntries(input: {
               ? current.discoveries
               : new Map(
                   [...current.discoveries].filter(
-                    ([path]) => !contradictsListing(path, directoryPath, result.value.entries),
+                    ([path]) => !contradictsListing(path, directoryPath, normalizedEntries),
                   ),
                 ),
             validatedDirectories,
@@ -284,7 +312,15 @@ export function useFileTreeEntries(input: {
   const missingRoot =
     root.cause instanceof ProjectListEntriesError &&
     root.cause.failure === "workspace_root_not_found";
-  const rootData = missingRoot ? null : root.data;
+  const rootData =
+    missingRoot || root.data === null
+      ? null
+      : baseDirectory.length === 0
+        ? root.data
+        : {
+            ...root.data,
+            entries: normalizeListedEntries(root.data.entries, baseDirectory),
+          };
   const rootListing = root.successResult ?? directories.rootListing;
   if (
     missingRoot &&
@@ -484,7 +520,10 @@ export function useFileTreeEntries(input: {
     const queries =
       cwd !== null && environmentId !== null
         ? [
-            projectEnvironment.listEntries({ environmentId, input: { cwd, directoryPath: "", ...threadScope } }),
+            projectEnvironment.listEntries({
+              environmentId,
+              input: { cwd, directoryPath: baseDirectory, ...threadScope },
+            }),
             ...(searching && !missingRoot
               ? [
                   projectEnvironment.searchEntries({

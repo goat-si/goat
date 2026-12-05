@@ -23,8 +23,17 @@ import {
 } from "@goat/contracts";
 import { HeaderHeightContext } from "@react-navigation/elements";
 import { StackActions, useNavigation } from "@react-navigation/native";
-import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Platform, Pressable, Text, View } from "react-native";
+import { lazy, memo, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { mediaMimeTypeFromExtension } from "@goat/shared/mediaPreview";
+import {
+  Alert,
+  type GestureResponderEvent,
+  Keyboard,
+  Platform,
+  Pressable,
+  Text,
+  View,
+} from "react-native";
 import {
   KeyboardAvoidingView,
   useReanimatedKeyboardAnimation,
@@ -36,7 +45,34 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { IOS_NAV_BAR_HEIGHT } from "../../lib/layoutMetrics";
 import { useReduceMotionEnabled } from "../../lib/appState";
-import { GoatBotAttachButton, goatBotAttachmentPaste } from "./GoatBotComposerAttachments";
+import {
+  GoatBotAttachButton,
+  goatBotAttachmentPaste,
+} from "./GoatBotComposerAttachments";
+import type { FilePreviewSource } from "../../components/FilePreviewModal.types";
+
+const LazyGoatBotUserAttachments = lazy(() =>
+  import("./GoatBotUserAttachments").then((module) => ({
+    default: module.GoatBotUserAttachments,
+  })),
+);
+const LazyGoatBotMediaPreviewModal = lazy(() =>
+  import("./GoatBotUserAttachments").then((module) => ({
+    default: module.GoatBotMediaPreviewModal,
+  })),
+);
+
+function hasGoatBotMediaAttachment(
+  attachments: ReadonlyArray<{ readonly type: string; readonly name: string }>,
+): boolean {
+  return attachments.some((file) => {
+    if (file.type === "image") return true;
+    const dot = file.name.lastIndexOf(".");
+    if (dot < 0) return false;
+    const mime = mediaMimeTypeFromExtension(file.name.slice(dot));
+    return mime !== null && (mime.startsWith("image/") || mime.startsWith("video/"));
+  });
+}
 import { GoatBotComposer } from "./GoatBotComposer";
 import { GoatBotComposerMenu } from "./GoatBotComposerMenu";
 import { GoatBotEmptyChat } from "./GoatBotEmptyChat";
@@ -75,8 +111,6 @@ import {
 import { GoatBotDeferredSwitch } from "./GoatBotDeferredSwitch";
 import { goatBotModelPillMenu } from "./goatBotModelPillMenu";
 import { GoatBotReplyCards } from "./GoatBotReplyCards";
-import { GoatBotDocumentCard } from "./GoatBotDocumentCard";
-import { goatBotDocumentOutline } from "./goatBotDocumentText";
 import { MobileBotLiveStatusFooter } from "./MobileBotLiveStatusFooter";
 import { useMobileBotEditing } from "./MobileNewBotNameRow";
 import { chatFilesScope, GoatBotFilesProvider, GoatBotReplyFiles } from "./GoatBotReplyFiles";
@@ -117,6 +151,14 @@ import type { GoatBotScreenProps, ThreadSelection } from "./goatBotScreenProps";
 const rowKey = (item: GoatBotChatItem) => item.id;
 type TaskRow = Extract<GoatBotRow, { kind: "task" }>;
 type ListMetrics = Parameters<typeof goatBotFooterInView>[0];
+// How far a touch on the chat may move and still count as a tap, as in a coding thread's feed.
+const GOAT_BOT_TAP_SLOP = 8;
+
+/** Puts the keyboard away: the message box is a native editor, so it is blurred by its handle. */
+function dismissGoatBotComposer(editor: ComposerEditorHandle | null) {
+  editor?.blur();
+  Keyboard.dismiss();
+}
 
 export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
   readonly row: GoatBotRow;
@@ -147,6 +189,7 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
   readonly streaming?: boolean | undefined;
   /** S5c-C2: what this reply ran on (confirmed facts only) and the caption's locale. */
   readonly execution?: { readonly text: string; readonly locale: "en" | "ko" } | undefined;
+  readonly onPressMediaPreview?: ((source: FilePreviewSource) => void) | undefined;
 }) {
   const { row } = props;
   const botName = props.botName ?? "GOAT Bot";
@@ -212,16 +255,43 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
                 {row.text}
               </Text>
             ) : null}
-            {row.attachments?.map((file) => (
-              <Text
-                key={file.id}
-                numberOfLines={1}
-                className="text-goat-person-message-foreground"
-                style={{ opacity: 0.85, ...bodyText }}
-              >
-                {(file.type === "image" ? "Photo · " : "File · ") + file.name}
-              </Text>
-            ))}
+            {row.attachments && row.attachments.length > 0 ? (
+              props.environmentId != null &&
+              props.onPressMediaPreview !== undefined &&
+              hasGoatBotMediaAttachment(row.attachments) ? (
+                <Suspense
+                  fallback={row.attachments.map((file) => (
+                    <Text
+                      key={file.id}
+                      numberOfLines={1}
+                      className="text-goat-person-message-foreground"
+                      style={{ opacity: 0.85, ...bodyText }}
+                    >
+                      {(file.type === "image" ? "Photo · " : "File · ") + file.name}
+                    </Text>
+                  ))}
+                >
+                  <LazyGoatBotUserAttachments
+                    environmentId={props.environmentId}
+                    messageId={row.id}
+                    attachments={row.attachments}
+                    bodyTextStyle={bodyText}
+                    onPressPreview={props.onPressMediaPreview}
+                  />
+                </Suspense>
+              ) : (
+                row.attachments.map((file) => (
+                  <Text
+                    key={file.id}
+                    numberOfLines={1}
+                    className="text-goat-person-message-foreground"
+                    style={{ opacity: 0.85, ...bodyText }}
+                  >
+                    {(file.type === "image" ? "Photo · " : "File · ") + file.name}
+                  </Text>
+                ))
+              )
+            ) : null}
           </View>
         </GoatBotPersonPill>
         <GoatBotPersonCaption
@@ -254,7 +324,6 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
       </Text>
     );
   const memory = row.memory ? <MemoryReportLink reference={row.memory} /> : null;
-  const hasDocumentCard = !props.streaming && goatBotDocumentOutline(row.text) !== null;
   return (
     <View className="gap-1.5" style={{ marginTop }}>
       {row.firstInGroup && row.proactive ? (
@@ -309,9 +378,7 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
             groupPosition={row.groupPosition}
             collapsible
             streaming={props.streaming}
-            hasDocumentCard={hasDocumentCard}
           />
-          {props.streaming ? null : <GoatBotDocumentCard text={row.text} renderText={renderText} />}
         </>
       )}
       <GoatBotReplyFiles text={row.text} />
@@ -399,7 +466,20 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   const templateDraft = useMobileBotTemplateDraft(member, taskId);
   const [text, setText] = useState(templateDraft);
   const [homeOpen, setHomeOpen] = useState(false);
-  const openHome = useCallback(() => setHomeOpen(true), []);
+  // Something else hands a question to the message box, which then answers it until sent.
+  const inputRef = useRef<ComposerEditorHandle>(null);
+  // Each time the chat puts the caret in the message box; a tap on the chat that asked for it keeps
+  // the keyboard (see the feed's touch handlers below).
+  const focusRequests = useRef(0);
+  // The home sheet never opens over a keyboard left up behind it.
+  const openHome = useCallback(() => {
+    dismissGoatBotComposer(inputRef.current);
+    setHomeOpen(true);
+  }, []);
+  const changeHomeOpen = useCallback((next: boolean) => {
+    if (next) dismissGoatBotComposer(inputRef.current);
+    setHomeOpen(next);
+  }, []);
   // An event line opens the home on its routine or listed task, or a task that left the list on its
   // own screen; a routine that is gone leaves the line plain.
   const events = useGoatBotEventTargets(member);
@@ -440,6 +520,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     footerHeight: 0,
   });
   const [footerInView, setFooterInView] = useState(false);
+  const [mediaPreview, setMediaPreview] = useState<FilePreviewSource | null>(null);
   const measureList = useCallback((next: Partial<ListMetrics>) => {
     Object.assign(listMetrics.current, next);
     setFooterInView(goatBotFooterInView(listMetrics.current));
@@ -503,8 +584,6 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     },
     [answer, clearUnread],
   );
-  // Something else hands a question to the message box, which then answers it until sent.
-  const inputRef = useRef<ComposerEditorHandle>(null);
   const answering = useGoatBotAnswering(
     session.taskChips,
     JSON.stringify([member?.botId ?? null, taskId ?? null, draftOwner]),
@@ -514,6 +593,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     (target: GoatBotAnswerTarget | null) => {
       // The row used decides: its question, or none for a question no task asked.
       startAnswering(target);
+      focusRequests.current += 1;
       inputRef.current?.focus();
     },
     [startAnswering],
@@ -555,6 +635,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             accent={accent}
             streaming={streaming.has(item.id)}
             execution={modelPolicy.captions.has(item.id) ? { text: modelPolicy.captions.get(item.id) ?? "", locale: modelPolicy.locale } : undefined}
+            onPressMediaPreview={setMediaPreview}
           />
         </GoatBotStepsAbove>
       );
@@ -589,6 +670,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   // so Back returns to the same bot; opening Settings as a tab would leave the chat.
   const settingsOnDismiss = useRef<MobileBotSettingsPage | null>(null);
   const focusInput = (caret: number) => {
+    focusRequests.current += 1;
     inputRef.current?.focus();
     inputRef.current?.setSelection({ start: caret, end: caret });
   };
@@ -676,6 +758,31 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   );
   const ApprovalCards = props.visible && session.homeConnected ? props.approvalCards : undefined;
   const renderApprovals = botApprovalRenderer(ApprovalCards, session, taskId, onSelectThread);
+  // The message box is a native editor, which the list's keyboardShouldPersistTaps never blurs: a
+  // tap anywhere on the chat puts the keyboard away, as in a coding thread, while a scroll (a move
+  // past GOAT_BOT_TAP_SLOP) leaves it up. A row whose press put the caret in the box during the
+  // same touch (Something else, a starter) keeps it: its press may run before or after this end.
+  const feedTouch = useRef<{ pageX: number; pageY: number; focus: number } | null>(null);
+  const onFeedTouchStart = (event: GestureResponderEvent) => {
+    const { pageX, pageY } = event.nativeEvent;
+    feedTouch.current = { pageX, pageY, focus: focusRequests.current };
+  };
+  const onFeedTouchMove = (event: GestureResponderEvent) => {
+    const start = feedTouch.current;
+    if (!start) return;
+    const { pageX, pageY } = event.nativeEvent;
+    if (Math.hypot(pageX - start.pageX, pageY - start.pageY) > GOAT_BOT_TAP_SLOP) {
+      feedTouch.current = null;
+    }
+  };
+  const onFeedTouchEnd = () => {
+    const start = feedTouch.current;
+    feedTouch.current = null;
+    if (start && start.focus === focusRequests.current) dismissGoatBotComposer(inputRef.current);
+  };
+  const onFeedTouchCancel = () => {
+    feedTouch.current = null;
+  };
   return (
     <GoatBotFilesProvider
       environmentId={session.historyEnvironmentId}
@@ -698,7 +805,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           <MobileBotWork
             taskId={taskId}
             open={homeOpen}
-            onOpenChange={setHomeOpen}
+            onOpenChange={changeHomeOpen}
             focus={homeFocus}
             // iOS reports the sheet's dismissal; Android is handled once the closed sheet commits.
             onDismissed={sheetGone}
@@ -833,7 +940,14 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           botId={member?.botId}
           taskId={taskId}
         />
-        <View style={{ flex: 1 }}>
+        <View
+          testID="goat-bot-feed"
+          style={{ flex: 1 }}
+          onTouchStart={onFeedTouchStart}
+          onTouchMove={onFeedTouchMove}
+          onTouchEnd={onFeedTouchEnd}
+          onTouchCancel={onFeedTouchCancel}
+        >
           <LegendList
             renderScrollComponent={NativeScrollView}
             style={{ flex: 1 }}
@@ -853,6 +967,8 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             maintainScrollAtEndThreshold={GOAT_BOT_AT_END_FRACTION}
             alignItemsAtEnd
             keyboardShouldPersistTaps="handled"
+            // A downward drag takes the keyboard with it on iOS; Android puts it away on any drag.
+            keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
             // A manual contentInset would zero UIKit's header inset and its scroll-edge region.
             contentInsetAdjustmentBehavior="automatic"
             contentInsetStartAdjustment={0}
@@ -1026,6 +1142,14 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             />
           ) : null}
         </GoatBotComposer>
+        {mediaPreview !== null ? (
+          <Suspense fallback={null}>
+            <LazyGoatBotMediaPreviewModal
+              source={mediaPreview}
+              onRequestClose={() => setMediaPreview(null)}
+            />
+          </Suspense>
+        ) : null}
       </KeyboardAvoidingView>
     </GoatBotFilesProvider>
   );

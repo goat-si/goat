@@ -52,7 +52,7 @@ impl AuditDirLock {
         }
         #[cfg(not(unix))]
         {
-            let _ = path;
+            let _ = (&self.0, path);
             false
         }
     }

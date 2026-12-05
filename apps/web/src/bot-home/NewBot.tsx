@@ -1,5 +1,5 @@
 // New bot (2PU-1, S2e one-step): live through create_bot (docs/structure/30_wire.md). Name and face come first; Purpose and
-// Model sit folded under More options, already filled with their defaults (empty purpose, the catalog's default model),
+// Model sit folded under More options, already filled with their defaults (empty purpose, the saved default model),
 // so a bot takes one step to make. The previews are GOAT 1's face engine (@v1/surfaces V1BotFaceAt, idle); a member bot
 // never wears horns (owner FACE FINAL, PRD b794ff3).
 import { useId, useState, type ReactNode } from "react";
@@ -10,8 +10,10 @@ import * as P from "../paper/parts.tsx";
 import { hiddenProps } from "../planned/Planned.tsx";
 import { useClient } from "../host/HostProvider.tsx";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
-import { DEFAULT_SELECTION, ModelChip, defaultSelection, selectionToSend, startableSelection, type Selection } from "../providers/ModelChip.tsx";
+import { ModelChip, selectionToSend, startableSelection, type Selection } from "../providers/ModelChip.tsx";
 import { Chevron } from "../providers/ui.tsx";
+import { webT } from "../i18n/index.ts";
+import { useWelcomeDefault } from "../onboarding/useWelcomeDefault.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 
 const FONT = '"Inter", system-ui, sans-serif';
@@ -41,11 +43,12 @@ export function NewBotDialog({ onClose, onCreated, initial }: { onClose: () => v
   const [moreOpen, setMoreOpen] = useState(Boolean(initial?.purpose));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // Follow the catalog's default until the user picks a provider/model explicitly.
-  const selection = pickedSelection ?? defaultSelection(providerEntries);
+  // A saved default applies until the user picks a provider/model explicitly.
+  const savedDefault = useWelcomeDefault();
+  const selection = pickedSelection ?? savedDefault;
   const modelName = selection
     ? providerEntries?.find((e) => e.instanceId === selection.instanceId)?.probe.models.find((m) => m.slug === selection.model)?.name ?? selection.model
-    : "No model available";
+    : webT("welcome.defaults.chooseModel");
   const shapes = Object.keys(SHAPES);
   const colors = Object.keys(COLORS) as Array<keyof typeof COLORS>;
   const shuffle = () => setFace((f) => ({ ...f, shape: shapes[Math.floor(Math.random() * shapes.length)]!, color: colors[Math.floor(Math.random() * colors.length)]! }));
@@ -128,7 +131,7 @@ export function NewBotDialog({ onClose, onCreated, initial }: { onClose: () => v
                 </div>
                 <div style={{ display: "flex", flexDirection: "column", gap: 6, minWidth: 0 }}>
                   <div style={label}>Model</div>
-                  <ModelChip variant="field" selection={selection ?? DEFAULT_SELECTION} onChange={(next) => { setPickedSelection(next); setError(null); }} label={name.trim() || "New bot"} locked={null} />
+                  <ModelChip variant="field" selection={selection} onChange={(next) => { setPickedSelection(next); setError(null); }} label={name.trim() || "New bot"} locked={null} />
                 </div>
               </div>
             ) : null}

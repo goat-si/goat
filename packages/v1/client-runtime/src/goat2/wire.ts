@@ -112,7 +112,11 @@ const uuid = () => {
 // 3x (90s) before dropping a silent peer; match that 90s ceiling here so cellular handovers do
 // not tear down healthy Pen sockets (unanswered requests still trigger the 2.5s watchdog).
 export const HOST_SILENCE_TIMEOUT_MS = 90_000;
-export const exceedsHostFrameLimit = (data: string) => data.length > HOST_FRAME_MAX_BYTES || utf8ByteLength(data, HOST_FRAME_MAX_BYTES) > HOST_FRAME_MAX_BYTES;
+// Every UTF-16 code unit encodes to at most 3 UTF-8 bytes, so data.length * 3 <= limit
+// proves the frame fits in O(1) without scanning every character on Hermes.
+export const exceedsHostFrameLimit = (data: string) =>
+  data.length * 3 > HOST_FRAME_MAX_BYTES &&
+  (data.length > HOST_FRAME_MAX_BYTES || utf8ByteLength(data, HOST_FRAME_MAX_BYTES) > HOST_FRAME_MAX_BYTES);
 export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly newId?: () => string; readonly silenceTimeoutMs?: number; readonly hostNodeId?: string } = {}) => Effect.acquireRelease(Effect.sync(() => {
   // This wire, once built: remote machine names are remembered per wire (remoteThreadIdentity.ts rememberRemoteMachine).
   let self: object | null = null;
@@ -203,7 +207,10 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     if (closedError) return closedError;
     let data: string;
     try { data = JSON.stringify(frame); } catch { return new Goat2WireError({ message: "Cannot serialize frame" }); }
-    if (utf8ByteLength(data, CLIENT_FRAME_MAX_BYTES) > CLIENT_FRAME_MAX_BYTES) return new Goat2WireError({ message: "Outbound frame exceeds 8 MiB" });
+    if (
+      data.length * 3 > CLIENT_FRAME_MAX_BYTES &&
+      (data.length > CLIENT_FRAME_MAX_BYTES || utf8ByteLength(data, CLIENT_FRAME_MAX_BYTES) > CLIENT_FRAME_MAX_BYTES)
+    ) return new Goat2WireError({ message: "Outbound frame exceeds 8 MiB" });
     if (socket.readyState !== 1) return new Goat2WireError({ message: "Socket is not open" });
     try { socket.send(data); } catch { return new Goat2WireError({ message: "Socket send failed" }); }
   };

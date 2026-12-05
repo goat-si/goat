@@ -29,14 +29,14 @@ import {
   deriveLatestThreadRun,
   deriveRunlessWorkStartedAt,
   deriveThreadActivityRun,
-  deriveThreadRuntime,
+  deriveThreadStructureRuntime,
   threadRuntimeHasInterruptibleRun,
 } from "@goat/client-runtime/state/thread-execution";
 import {
   announcedRun,
   isDetailBehindShell,
 } from "@goat/client-runtime/state/thread-activity-announcement";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   CommandId,
@@ -236,7 +236,7 @@ export function useThreadComposerState() {
   const selectedThreadAttempts = selectedThreadProjection?.projection.attempts;
   const selectedThreadNodes = selectedThreadProjection?.projection.nodes;
   const selectedThreadSequence = useAtomValue(
-    selectedThreadDetailRef === null
+    selectedThreadDetailRef === null || acknowledgedMessages.length === 0
       ? EMPTY_THREAD_SEQUENCE_ATOM
       : environmentThreadDetails.sequenceAtom(selectedThreadDetailRef),
   );
@@ -341,7 +341,7 @@ export function useThreadComposerState() {
     capabilities: serverConfig?.environment.capabilities,
   });
   const selectedThreadRuntime = selectedThreadProjection
-    ? deriveThreadRuntime(selectedThreadProjection.projection, serverConfig?.providers)
+    ? deriveThreadStructureRuntime(selectedThreadProjection.projection, serverConfig?.providers)
     : (selectedThreadShell?.runtime ?? null);
   const selectedThreadActivityRun = selectedThreadProjection
     ? deriveThreadActivityRun(selectedThreadProjection.projection, serverConfig?.providers)
@@ -807,14 +807,22 @@ export function useThreadComposerState() {
     return messageId;
   };
 
-  const onChangeDraftMessage = (value: string) => {
-    if (!selectedThreadShell) {
-      return;
-    }
+  const selectedThreadEnvironmentId = selectedThreadShell?.environmentId ?? null;
+  const selectedThreadId = selectedThreadShell?.id ?? null;
+  const onChangeDraftMessage = useCallback(
+    (value: string) => {
+      if (selectedThreadEnvironmentId === null || selectedThreadId === null) {
+        return;
+      }
 
-    const threadKey = activeComposerDraftKey(selectedThreadShell);
-    setComposerDraftText(threadKey, value);
-  };
+      const threadKey = activeComposerDraftKey({
+        environmentId: selectedThreadEnvironmentId,
+        id: selectedThreadId,
+      });
+      setComposerDraftText(threadKey, value);
+    },
+    [selectedThreadEnvironmentId, selectedThreadId],
+  );
 
   const { onPickDraftMedia, onPickDraftFiles, onNativePasteImages, onNativePasteText } =
     useComposerAttachmentActions({

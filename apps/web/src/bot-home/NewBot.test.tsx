@@ -105,6 +105,7 @@ function makeClient(commandImpl = vi.fn().mockResolvedValue({ ok: true, value: {
   return {
     client: {
       command: commandImpl,
+      clientSettingsCommand: vi.fn().mockResolvedValue({ ok: true, value: {} }),
       getSnapshot: () => ({ state: { cards: {}, bots: {} }, connection: "open" }),
       subscribe: () => () => {},
       setDocumentHidden: vi.fn(),
@@ -164,7 +165,7 @@ describe("NewBotDialog multi-provider model picker", () => {
     expect(upload?.hasAttribute("aria-disabled")).toBe(false);
   });
 
-  it("renders ModelChip with the default model and updates when providerEntries arrives after mount", () => {
+  it("leaves the model empty when providerEntries arrives after mount", () => {
     const entries = multiProviderEntries().map((e) =>
       e.instanceId === "codex"
         ? {
@@ -193,14 +194,14 @@ describe("NewBotDialog multi-provider model picker", () => {
 
     const trigger = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]');
     expect(trigger).not.toBeNull();
-    expect(trigger?.getAttribute("aria-label")).toBe("New bot model: gpt-6.1-sol");
+    expect(trigger?.getAttribute("aria-label")).toBe("New bot model: Choose a model");
 
-    // Once providerEntries arrives while the user has not picked yet, selection follows catalog default.
+    // Catalog arrival alone is not a model choice.
     act(() => {
       push(entries);
     });
-    expect(trigger?.getAttribute("aria-label")).toBe("New bot model: gpt-6.2-astra");
-    expect(trigger?.textContent).toContain("6.2 Astra");
+    expect(trigger?.getAttribute("aria-label")).toBe("New bot model: Choose a model");
+    expect(trigger?.textContent).toContain("Choose a model");
   });
 
   it("allows picking any enabled non-Codex provider/model (Claude, Antigravity, Grok) and submits it in create_bot", async () => {
@@ -370,7 +371,7 @@ describe("NewBotDialog one-step creation (S2e)", () => {
     const host = render(
       <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
         <ProvidersProvider port={port}>
-          <NewBotDialog onClose={vi.fn()} onCreated={onCreated} />
+          <NewBotDialog onClose={vi.fn()} onCreated={onCreated} initial={{ modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" } }} />
         </ProvidersProvider>
       </HostProvider>,
     );
