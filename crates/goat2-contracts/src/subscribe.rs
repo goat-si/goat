@@ -1193,6 +1193,10 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         workspace_root: crate::ProjectText,
+        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "closed_optional_machine_ref")]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Subscribe to whole live host pressure, disk and admission snapshots on subscribe and change.
     /// This feed is never stored; unsubscribe ends it. A queued thread in waitingThreadIds shows
@@ -3546,6 +3550,10 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "String", length(min = 1, max = 512), regex(pattern = r"\S"))]
         cwd: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "closed_optional_machine_ref")]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Read a file of a workspace (lane P3-F; v1 `projects.readFile`, `ProjectReadFileInput`
     /// project.ts:454-460 @ 916b5ccc1b2). `relativePath` is relative to `cwd`, or an absolute host
@@ -10050,9 +10058,10 @@ closed_frame!(closed_merge_back, (String, String, ThreadId, ThreadId, Option<Run
     #[serde(deserialize_with = "merge_thread_id")] target_thread_id: ThreadId,
     #[serde(default, deserialize_with = "merge_run_id")] run_id: Option<RunId>
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.target_thread_id, r.run_id));
-closed_frame!(closed_open_project_folder, (String, String, crate::ProjectText), {
-    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, workspace_root: crate::ProjectText
-}, |r: Raw| (r.req_id, r.client_request_id, r.workspace_root));
+closed_frame!(closed_open_project_folder, (String, String, crate::ProjectText, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, workspace_root: crate::ProjectText,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.workspace_root, r.machine));
 
 /// A JSON object that refuses a repeated key, as a struct decoder does.
 struct UniqueObject(serde_json::Map<String, serde_json::Value>);
@@ -11507,7 +11516,7 @@ fn browse_path(raw: String) -> Option<String> {
 /// `browse_directory` is closed; both paths are trimmed and bounded (no value is echoed on refusal).
 fn closed_browse_directory<'de, D: serde::Deserializer<'de>>(
     d: D,
-) -> Result<(String, String, String, Option<String>), D::Error> {
+) -> Result<(String, String, String, Option<String>, Option<crate::MachineRef>), D::Error> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Raw {
@@ -11518,6 +11527,8 @@ fn closed_browse_directory<'de, D: serde::Deserializer<'de>>(
         partial_path: String,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         cwd: Option<String>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
     }
     let invalid = || serde::de::Error::custom("invalid client frame");
     let r = Raw::deserialize(d).map_err(|_| invalid())?;
@@ -11526,7 +11537,7 @@ fn closed_browse_directory<'de, D: serde::Deserializer<'de>>(
         Some(cwd) => Some(browse_path(cwd).ok_or_else(invalid)?),
         None => None,
     };
-    Ok((r.req_id, r.client_request_id, partial_path, cwd))
+    Ok((r.req_id, r.client_request_id, partial_path, cwd, r.machine))
 }
 
 closed_frame!(closed_workspace_list_entries, (String, String, String, String, Option<ThreadId>, Option<crate::MachineRef>), {

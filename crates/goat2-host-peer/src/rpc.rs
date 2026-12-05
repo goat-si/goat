@@ -75,6 +75,11 @@ pub enum PeerRpcBody {
         #[serde(deserialize_with = "crate::ws::remote_settings::deserialize_ui_settings")]
         frame: Box<goat2_contracts::ClientFrame>,
     },
+    /// Project add on the receiving host. The sender must clear `machine` first.
+    UiProjectAdd {
+        #[serde(deserialize_with = "deserialize_ui_project_add")]
+        frame: goat2_contracts::ClientFrame,
+    },
     /// Target-side partial patch of an existing provider instance (`enabled` and/or `codeMode`),
     /// preserving authoritative `driver`, `acpAgentId`, `displayName`, secrets, and other config
     /// keys on the target host without round-tripping sanitized snapshots. Requires
@@ -310,6 +315,38 @@ pub struct UiStartRequest {
 
 // The UI operation is closed independently of ClientFrame, whose other variants are not
 // authorized on the peer surface. The target is always local at the receiving host.
+/// Decode a cleared project-add frame using the peer-only operation and key allowlist.
+pub fn deserialize_ui_project_add<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<goat2_contracts::ClientFrame, D::Error> {
+    use serde::de::Error;
+    let value = Value::deserialize(d)?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| D::Error::custom("expected project add request"))?;
+    let allowed: &[&str] = match object.get("type").and_then(Value::as_str) {
+        Some("browse_directory") => &["type", "reqId", "clientRequestId", "partialPath", "cwd"],
+        Some("open_project_folder") => &["type", "reqId", "clientRequestId", "workspaceRoot"],
+        Some("clone_project") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "remoteUrl",
+            "destinationPath",
+            "title",
+            "protocol",
+        ],
+        Some("cancel_project_clone") | Some("get_project_clone") => {
+            &["type", "reqId", "clientRequestId", "cloneId"]
+        }
+        _ => return Err(D::Error::custom("unsupported project add request")),
+    };
+    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return Err(D::Error::custom("unknown project add request field"));
+    }
+    serde_json::from_value(value).map_err(D::Error::custom)
+}
+
 fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<goat2_contracts::ClientFrame, D::Error> {
