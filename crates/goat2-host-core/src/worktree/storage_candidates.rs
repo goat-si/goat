@@ -1,7 +1,7 @@
 //! Read-only storage candidates derived from host cards and Part 5 worktree facts.
 //!
-//! The listing is intentionally partial: cards cannot enumerate ownerless worktrees. Consumers
-//! must display that limitation and re-resolve immediately before any subsequent operation.
+//! Ownerless entries under the managed root are protected. The listing is partial because
+//! bounded discovery and registered-project inventory cannot establish that all trees were seen.
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -25,7 +25,7 @@ use super::{
 pub struct Candidate {
     pub id: String,
     pub path: PathBuf,
-    pub thread_id: String,
+    pub thread_id: Option<String>,
     pub reason: String,
     pub metadata: Option<CandidateMeasurement>,
 }
@@ -33,7 +33,7 @@ pub struct Candidate {
 #[derive(Debug)]
 pub struct Candidates {
     pub rows: Vec<Candidate>,
-    /// Card enumeration cannot establish that ownerless or unregistered trees do not exist.
+    /// Bounded enumeration cannot establish that every worktree was seen.
     pub partial: bool,
 }
 
@@ -51,6 +51,147 @@ fn inside_root(data: &Path, path: &Path) -> bool {
         (Ok(root), Ok(path)) => path != root && path.starts_with(root),
         _ => false,
     }
+}
+
+fn measure(
+    data: &Path,
+    path: &Path,
+    identity: DirectoryIdentity,
+    limits: ScanLimits,
+) -> std::io::Result<CandidateMeasurement> {
+    let worktrees = data.join("worktrees").canonicalize()?;
+    let target = path.canonicalize()?;
+    let relative = target
+        .strip_prefix(worktrees)
+        .map_err(std::io::Error::other)?;
+    let parts: Vec<_> = relative.components().map(|c| c.as_os_str()).collect();
+    #[cfg(unix)]
+    let root = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+            .open(data)?
+    };
+    #[cfg(not(unix))]
+    let root = std::fs::File::open(data)?;
+    storage_measure::measure_candidate(&root, &parts, Some(identity), limits)
+}
+
+/// Directory entries are read through no-follow descriptors; they are never removal candidates.
+#[cfg(unix)]
+fn ownerless(
+    data: &Path,
+    ctx: &InventoryContext,
+    row_limit: usize,
+    limits: ScanLimits,
+) -> Vec<Candidate> {
+    use std::{
+        ffi::{CStr, CString, OsString},
+        os::{
+            fd::{AsRawFd, FromRawFd, IntoRawFd},
+            unix::{
+                ffi::{OsStrExt, OsStringExt},
+                fs::OpenOptionsExt,
+            },
+        },
+    };
+    struct Dir(*mut libc::DIR);
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            unsafe {
+                libc::closedir(self.0);
+            }
+        }
+    }
+    fn open_child(parent: &std::fs::File, name: &std::ffi::OsStr) -> Option<std::fs::File> {
+        let name = CString::new(name.as_bytes()).ok()?;
+        let fd = unsafe {
+            libc::openat(
+                parent.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        (fd >= 0).then(|| unsafe { std::fs::File::from_raw_fd(fd) })
+    }
+    fn names(
+        dir: std::fs::File,
+        budget: &mut usize,
+        deadline: std::time::Instant,
+    ) -> Vec<OsString> {
+        let fd = dir.into_raw_fd();
+        let raw = unsafe { libc::fdopendir(fd) };
+        if raw.is_null() {
+            unsafe {
+                libc::close(fd);
+            }
+            return Vec::new();
+        }
+        let stream = Dir(raw);
+        let mut names = Vec::new();
+        while *budget > 0 && std::time::Instant::now() < deadline {
+            let entry = unsafe { libc::readdir(stream.0) };
+            if entry.is_null() {
+                break;
+            }
+            *budget -= 1;
+            let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) }.to_bytes();
+            if name != b"." && name != b".." {
+                names.push(OsString::from_vec(name.to_vec()));
+            }
+        }
+        names
+    }
+    let Ok(data_fd) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .open(data)
+    else {
+        return Vec::new();
+    };
+    let Some(worktrees) = open_child(&data_fd, std::ffi::OsStr::new("worktrees")) else {
+        return Vec::new();
+    };
+    let Ok(copy) = worktrees.try_clone() else {
+        return Vec::new();
+    };
+    let mut budget = limits.max_entries;
+    let projects = names(copy, &mut budget, limits.deadline);
+    let mut rows = Vec::new();
+    for project in projects {
+        if rows.len() >= row_limit || budget == 0 || std::time::Instant::now() >= limits.deadline {
+            break;
+        }
+        let Some(dir) = open_child(&worktrees, &project) else {
+            continue;
+        };
+        for name in names(dir, &mut budget, limits.deadline) {
+            if rows.len() >= row_limit {
+                break;
+            }
+            let path = data.join("worktrees").join(&project).join(&name);
+            if !inventory::threads_within(&ctx.threads, &path).is_empty() {
+                continue;
+            }
+            let mut hash = Sha256::new();
+            hash.update(b"goat2-storage-ownerless-v1\0");
+            hash.update(path.as_os_str().as_bytes());
+            rows.push(Candidate {
+                id: format!("{:x}", hash.finalize()),
+                path,
+                thread_id: None,
+                reason: "no thread record; ownership and eligibility are unknown".into(),
+                metadata: None,
+            });
+        }
+    }
+    rows
+}
+
+#[cfg(not(unix))]
+fn ownerless(_: &Path, _: &InventoryContext, _: usize, _: ScanLimits) -> Vec<Candidate> {
+    Vec::new()
 }
 
 async fn ignored_files(git: &Git, path: &Path) -> Result<bool, ()> {
@@ -111,7 +252,7 @@ async fn evaluate(
     let mut row = Candidate {
         id: candidate_id(card, &path),
         path,
-        thread_id: card.id.as_str().to_owned(),
+        thread_id: Some(card.id.as_str().to_owned()),
         reason: String::new(),
         metadata: None,
     };
@@ -203,14 +344,7 @@ async fn evaluate(
         Ok(true) => protect!("submodule contents are not covered by a snapshot"),
         Err(()) => protect!("submodule contents could not be checked"),
     }
-    let measured = (|| -> std::io::Result<CandidateMeasurement> {
-        let root = host.inner.opts.data_dir.join("worktrees").canonicalize()?;
-        let target = row.path.canonicalize()?;
-        let relative = target.strip_prefix(&root).map_err(std::io::Error::other)?;
-        let parts: Vec<_> = relative.components().map(|c| c.as_os_str()).collect();
-        let root = std::fs::File::open(root)?;
-        storage_measure::measure_candidate(&root, &parts, Some(identity), limits)
-    })();
+    let measured = measure(&host.inner.opts.data_dir, &row.path, identity, limits);
     match measured {
         Ok(value) => {
             #[cfg(unix)]
@@ -262,7 +396,7 @@ pub async fn list(
                 rows.push(Candidate {
                     id: candidate_id(card, &path),
                     path,
-                    thread_id: card.id.as_str().to_owned(),
+                    thread_id: Some(card.id.as_str().to_owned()),
                     reason: "deadline expired before verification".into(),
                     metadata: None,
                 });
@@ -270,6 +404,13 @@ pub async fn list(
             }
         }
     }
+    let remaining = limit.saturating_sub(rows.len());
+    rows.extend(ownerless(
+        &host.inner.opts.data_dir,
+        &ctx,
+        remaining,
+        limits,
+    ));
     Ok(Candidates {
         rows,
         partial: true,
@@ -298,7 +439,9 @@ pub async fn resolve(
         .take(limit)
         .find(|(card, path)| candidate_id(card, path) == id);
     let Some((card, path)) = selected else {
-        return Ok(None);
+        return Ok(ownerless(&host.inner.opts.data_dir, &ctx, limit, limits)
+            .into_iter()
+            .find(|row| row.id == id));
     };
     let result =
         tokio::time::timeout(deadline, evaluate(host, &ctx, card, path.clone(), limits)).await;
@@ -307,7 +450,7 @@ pub async fn resolve(
         Err(_) => Candidate {
             id: candidate_id(card, &path),
             path,
-            thread_id: card.id.as_str().to_owned(),
+            thread_id: Some(card.id.as_str().to_owned()),
             reason: "deadline expired before verification".into(),
             metadata: None,
         },
@@ -317,6 +460,65 @@ pub async fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn ownerless_rows_are_protected_and_bounded() {
+        let data = tempfile::tempdir().unwrap();
+        let root = data.path().join("worktrees/project");
+        std::fs::create_dir_all(root.join("one")).unwrap();
+        std::fs::create_dir_all(root.join("two")).unwrap();
+        let limits = ScanLimits {
+            max_entries: 100,
+            max_depth: 10,
+            deadline: std::time::Instant::now() + Duration::from_secs(10),
+        };
+        let rows = ownerless(data.path(), &InventoryContext::default(), 1, limits);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].thread_id.is_none());
+        assert!(rows[0].metadata.is_none());
+        assert!(rows[0].reason.contains("unknown"));
+        let expired = ScanLimits {
+            deadline: std::time::Instant::now(),
+            ..limits
+        };
+        assert!(ownerless(data.path(), &InventoryContext::default(), 10, expired).is_empty());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn measures_nested_candidate_from_data_root() {
+        use std::os::unix::fs::MetadataExt;
+        let data = tempfile::tempdir().unwrap();
+        let candidate = data.path().join("worktrees/project/checkout");
+        std::fs::create_dir_all(&candidate).unwrap();
+        std::fs::write(candidate.join("file"), b"fixture").unwrap();
+        let stat = std::fs::metadata(&candidate).unwrap();
+        let identity = DirectoryIdentity {
+            device: stat.dev(),
+            inode: stat.ino(),
+        };
+        let limits = ScanLimits {
+            max_entries: 100,
+            max_depth: 10,
+            deadline: std::time::Instant::now() + Duration::from_secs(10),
+        };
+        assert!(
+            measure(data.path(), &candidate, identity, limits)
+                .unwrap()
+                .logical_bytes
+                >= 7
+        );
+        let wrong = DirectoryIdentity {
+            inode: identity.inode.wrapping_add(1),
+            ..identity
+        };
+        assert!(measure(data.path(), &candidate, wrong, limits).is_err());
+        let outer = tempfile::tempdir().unwrap();
+        let link = outer.path().join("data-link");
+        std::os::unix::fs::symlink(data.path(), &link).unwrap();
+        assert!(measure(&link, &candidate, identity, limits).is_err());
+    }
 
     #[tokio::test]
     async fn ignored_files_are_detected() {
