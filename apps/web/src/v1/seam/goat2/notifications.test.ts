@@ -42,7 +42,8 @@ it("routes a remote child through its remote parent when ids collide", () => {
   const local = card("parent", { kind: "user" });
   const remote = card("parent", { kind: "bot", botId: "remote-bot", title: "Remote bot", machine });
   const child = card("child", { kind: "worker", machine, parent: { threadId: "parent" } as ThreadCard["parent"] });
-  expect(notificationRoute(child, { parent: local, [threadKey(remote.id, machine)]: remote }, {}))
+  const localBots = { "remote-bot": { botId: "remote-bot", name: "Local bot", sessionThreadId: "parent" } as BotProfile };
+  expect(notificationRoute(child, { parent: local, [threadKey(remote.id, machine)]: remote }, localBots))
     .toEqual({ kind: "bot", botId: "remote-bot", botName: "Remote bot", own: false });
 });
 
@@ -107,7 +108,7 @@ function harness(opts: {
   });
   const push = (...cards: ThreadCard[]) => {
     const next = { ...snapshot.state.cards };
-    for (const c of cards) next[c.id] = c;
+    for (const c of cards) next[threadKey(c.id, c.machine)] = c;
     snapshot = { ...snapshot, state: { ...snapshot.state, cards: next } };
     for (const l of listeners) l();
   };
@@ -731,11 +732,15 @@ describe("thread notifications (P5-N)", () => {
 describe("where a notification opens (P5-N)", () => {
   it("a bot's own thread opens bot home, work under a bot opens in its right panel, any other thread in thread mode", () => {
     const bots = { builder: { botId: "builder", name: "Builder", sessionThreadId: "bot" } as BotProfile };
+    const machine = { nodeId: "peer", name: "Peer" };
+    const remote = threadKey("bot", machine);
     const cards = {
+      [remote]: card("bot", { kind: "bot", botId: "builder", machine }),
       bot: card("bot", { kind: "bot", botId: "builder" }),
       w: card("w", { kind: "worker", parent: { threadId: "bot" } as ThreadCard["parent"] }),
       u: card("u"),
     };
+    expect(openThreadPatch(remote, { cards, bots })).toEqual({ mode: "threads", threadId: remote });
     expect(openThreadPatch("bot", { cards, bots })).toEqual({ mode: "bots", botId: "builder", panelThreadId: null });
     expect(openThreadPatch("w", { cards, bots })).toEqual({ mode: "bots", botId: "builder", panelThreadId: "w", panelOpen: true });
     expect(openThreadPatch("u", { cards, bots })).toEqual({ mode: "threads", threadId: "u" });
@@ -864,4 +869,18 @@ describe("needs-you banners closed some other way are forgotten (light check P2 
     h.push(card("a", { status: "running" }), card("b", { status: "running" }), card("c", { status: "running" }));
     expect(h.shown.map((n) => n.closes)).toEqual([1, 1, 1, 1]);
   });
+});
+
+it("keeps the remote approval banner and its click target on the owning machine", () => {
+  const h = harness();
+  const machine = { nodeId: "peer", name: "Peer" };
+  h.push(card("shared"), card("shared", { machine }));
+  h.push(card("shared", { ...ask("approval", "Remote approval"), machine }));
+  expect(h.shown).toHaveLength(1);
+  h.push(card("shared", ask("question", "Local question")));
+  expect(h.shown).toHaveLength(2);
+  expect(h.shown[0]!.closed).toBe(false);
+  h.shown[0]!.click();
+  expect(h.opened).toEqual([threadKey("shared", machine)]);
+  h.stop();
 });

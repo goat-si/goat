@@ -18,10 +18,9 @@ export interface Goat2InboxSource {
   readonly connected: boolean;
   /** The waiting threads the bridge watches (oldest first, up to its limit); each has an entry in threads once loaded. */
   readonly waiting: ReadonlyArray<string>;
-  /** Every other thread waiting on the person, oldest first: local ones past the watch limit and every remote one (a
-   * remote thread is never watched from here). The inbox lists each as a card row that opens the thread, and counts
-   * it, so nothing waiting is dropped at 100 machines (docs/lanes/goat2_fleet_scale_100.md W2). Keys are threadKey. */
+  /** Waiting threads beyond the watch limits or unavailable on older peers, keyed by threadKey. */
   readonly unwatched?: ReadonlyArray<string>;
+  readonly outdated?: ReadonlyArray<string>;
   readonly cards: Readonly<Record<string, ThreadCard>>;
   readonly threads: Readonly<Record<string, Goat2InboxThread>>;
 }

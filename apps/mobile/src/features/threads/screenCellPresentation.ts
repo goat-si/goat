@@ -539,3 +539,12 @@ export function parseScreenCellEntry(
     diagnosticIsCustom: diagnostic.isCustom,
   };
 }
+
+/** Returns true when a turn item is a ScreenCell carrying at least one stored screenshot ref. */
+export function hasScreenCellImages(
+  item: OrchestrationV2ProjectedTurnItem["item"] | undefined,
+): boolean {
+  if (item?.type !== "dynamic_tool") return false;
+  const parsed = parseScreenCellEntry(item);
+  return parsed !== null && parsed.images.length > 0;
+}

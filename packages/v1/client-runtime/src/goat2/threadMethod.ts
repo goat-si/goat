@@ -15,6 +15,7 @@ import {
   type LogLine,
   type ThreadCard,
   type ThreadCursor,
+  type TurnItem,
 } from "@goat2/contracts-rs";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -562,21 +563,30 @@ export function subscribeGoat2Thread(
         const dirtyTextItemIds = new Set<string>();
         let textFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
+        const recordTurnItemAttachments = (item: TurnItem) => {
+          if (!isKnownTurnItem(item)) return;
+          if (
+            (item.type === "user_message" || item.type === "assistant_message") &&
+            item.attachments !== undefined
+          ) {
+            for (const att of item.attachments) {
+              recordGoat2AttachmentThread(wire, att.id, input.threadId);
+            }
+          } else if (item.type === "screen_cell") {
+            for (const img of item.images) {
+              recordGoat2AttachmentThread(wire, img.attachmentId, input.threadId);
+            }
+          }
+        };
+
         const syncStateAttachments = (nextState: Goat2ThreadState) => {
           for (const line of nextState.lines) {
             if (line.type === "input.accepted" && line.attachments !== undefined) {
               for (const att of line.attachments) {
                 recordGoat2AttachmentThread(wire, att.id, input.threadId);
               }
-            } else if (
-              line.type === "item.completed" &&
-              isKnownTurnItem(line.item) &&
-              (line.item.type === "user_message" || line.item.type === "assistant_message") &&
-              line.item.attachments !== undefined
-            ) {
-              for (const att of line.item.attachments) {
-                recordGoat2AttachmentThread(wire, att.id, input.threadId);
-              }
+            } else if (line.type === "item.completed") {
+              recordTurnItemAttachments(line.item);
             }
           }
         };
@@ -689,6 +699,7 @@ export function subscribeGoat2Thread(
             } else if (line.type === "request.resolved") {
               clearGoat2OpenRequest(wire, input.threadId, line.requestId);
             } else if (line.type === "item.completed" && isKnownTurnItem(line.item)) {
+              recordTurnItemAttachments(line.item);
               if (line.item.type === "subagent") {
                 recordGoat2Subagent(wire, input.threadId, {
                   subagentId: line.item.subagentId,
@@ -1000,7 +1011,10 @@ export function subscribeGoat2Thread(
                   if (resumed) replayChanged = true;
                   return;
                 }
-                if (isKnownTurnItem(frame.item) && frame.item.type === "subagent") {
+                if (
+                  isKnownTurnItem(frame.item) &&
+                  (frame.item.type === "subagent" || frame.item.type === "screen_cell")
+                ) {
                   emit(emitSnapshot());
                   saveCursor();
                   return;
@@ -1071,18 +1085,19 @@ export function subscribeGoat2Thread(
                 if (line.type === "item.completed") {
                   if (
                     !isKnownTurnItem(line.item) ||
-                    line.item.type === "screen_cell" ||
                     line.item.type === "workspace_preparation"
                   ) {
                     streamCache.deleteItem(line.item.id);
                     saveCursor();
                     return;
                   }
+                  recordTurnItemAttachments(line.item);
                   if (
                     line.item.type === "user_message" ||
                     line.item.type === "approval_request" ||
                     line.item.type === "user_input_request" ||
-                    line.item.type === "subagent"
+                    line.item.type === "subagent" ||
+                    line.item.type === "screen_cell"
                   ) {
                     emit(emitSnapshot());
                     saveCursor();

@@ -32,6 +32,7 @@ import {
 } from "../../state/use-remote-environment-registry";
 import { useWorkspaceState } from "../../state/workspace";
 import { DecisionDurableCard } from "../decisions/DecisionDurableCard";
+import { RemoteInboxThreadRow } from "../decisions/RemoteInboxThreadRow";
 import { useDecisionInboxSideChat } from "../decisions/decisionInboxSideChat";
 import { inboxQueueWaitingCount, liveInboxBadgeCount } from "../decisions/inboxBadge";
 import { useDecisionInbox, useDecisionInboxSessionState } from "../decisions/useDecisionInbox";
@@ -548,7 +549,10 @@ function FocusedInboxContent(props: {
   };
 
   // Build machine list for the Inbox MachinePill + FleetSwitcherSheet with real waiting/running counts
-  const offlineEnvironmentIds = new Set(state.errors.map((err) => String(err.ref.environmentId)));
+  const unreachableErrors = state.errors.filter((entry) => entry.code !== "remote_outdated");
+  const offlineEnvironmentIds = new Set(unreachableErrors.map(({ ref }) =>
+    threadMachineKey({ environmentId: ref.environmentId, id: ref.threadId }),
+  ));
   const fleetMachines = useFleetMachines({
     environments: mergeFleetEnvironmentInputs([
       workspace.environments.map((env) => ({
@@ -577,7 +581,7 @@ function FocusedInboxContent(props: {
         label: resolveMachineLabel(item.ref.environmentId),
         connectionState: "connected",
       })),
-      state.errors.map((err) => ({
+      unreachableErrors.filter(({ ref }) => threadMachineKey({ environmentId: ref.environmentId, id: ref.threadId }) === ref.environmentId).map((err) => ({
         environmentId: err.ref.environmentId,
         label: resolveMachineLabel(err.ref.environmentId),
         connectionState: "offline",
@@ -630,7 +634,7 @@ function FocusedInboxContent(props: {
   const groupedByMachine = [...groupedMachineMap.values()];
 
   const userInput = current?.kind === "user_input" ? current.request : null;
-  const partial = state.loadingRefs.length > 0 || state.errors.length > 0;
+  const partial = state.loadingRefs.length > 0 || state.errors.length > 0 || Boolean(state.overflowRefs?.length);
   const unlistedApprovals = state.unlistedApprovals ?? 0;
   const liveCount = liveInboxBadgeCount({
     demoEnabled: props.demo.enabled,
@@ -658,12 +662,11 @@ function FocusedInboxContent(props: {
           ? gt("{count} with agents", { count: queue.length })
           : null;
 
-  const uniqueErrorEnvCount = new Set(state.errors.map((entry) => String(entry.ref.environmentId)))
-    .size;
+  const uniqueErrorEnvCount = offlineEnvironmentIds.size;
   // Collapse unreachable machines into 1 banner when multiple machines fail or items are waiting;
   // expand automatically only when a single error is the sole item on screen.
   const showUnreachableDetails =
-    unreachableExpanded || (queue.length === 0 && state.errors.length === 1);
+    unreachableExpanded || (queue.length === 0 && unreachableErrors.length === 1);
 
   const kindChips: ReadonlyArray<{
     readonly id: InboxKindFilter;
@@ -906,8 +909,15 @@ function FocusedInboxContent(props: {
                 </Text>
               ) : null}
 
+              {state.overflowRefs?.filter((ref) => machineFilterId === null || threadMachineKey({ environmentId: ref.environmentId, id: ref.threadId }) === machineFilterId).map((ref) => (
+                <RemoteInboxThreadRow key={JSON.stringify([ref.environmentId, ref.threadId])} threadRef={ref}
+                  onOpen={() => selectDetail({ name: "Thread", params: ref })} />
+              ))}
+              {state.errors.filter(({ code, ref }) => code === "remote_outdated" && (machineFilterId === null || threadMachineKey({ environmentId: ref.environmentId, id: ref.threadId }) === machineFilterId)).map(({ ref }) => (
+                <RemoteInboxThreadRow key={JSON.stringify([ref.environmentId, ref.threadId])} threadRef={ref} />
+              ))}
               {/* Collapsed 1-banner summary for unreachable machines */}
-              {state.errors.length > 0 ? (
+              {unreachableErrors.length > 0 ? (
                 <View
                   testID="inbox-unreachable-banner"
                   className="gap-3 rounded-[20px] border border-border bg-card p-3.5"
@@ -945,7 +955,7 @@ function FocusedInboxContent(props: {
                       <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
                         {gt("Some machines could not be reached.")}
                       </Text>
-                      {state.errors.map(({ ref, message }) => (
+                      {unreachableErrors.map(({ ref, message }) => (
                         <View
                           key={JSON.stringify([ref.environmentId, ref.threadId])}
                           className="gap-2"

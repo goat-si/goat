@@ -720,7 +720,7 @@ test("25D-0 worker thread in the right panel: open, go to thread, back", async (
   await expect(page.locator("[data-worker-panel=t-review-7712]")).toContainText("81 passed");
   await sideBySide(page, "25D-0");
   await page.getByLabel("Back to Overview").click();
-  await expect(page.getByText("Tasks")).toBeVisible();
+  await expect(page.getByText("Tasks", { exact: true })).toBeVisible();
   await page.locator("[data-task=t-review-7712]").click();
   await page.getByRole("button", { name: "Open in Threads" }).click();
   await expect(page.locator("[data-timeline=t-review-7712]")).toBeVisible();

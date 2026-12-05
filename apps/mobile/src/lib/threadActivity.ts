@@ -99,6 +99,7 @@ import {
 } from "./threadActivity.toolCallVisibility";
 export type { ThreadFeedDisplay } from "./threadActivity.toolCallVisibility";
 import { IDLE_COMPACTION_TITLES, IDLE_COMPACTING_LABELS } from "@goat/client-runtime/user-message";
+import { hasScreenCellImages } from "../features/threads/screenCellPresentation";
 
 export type { PendingUserInputDraftAnswer } from "@goat/client-runtime/state/user-input-draft";
 export {
@@ -256,7 +257,8 @@ function itemIsProminent(item: OrchestrationV2TurnItem): boolean {
     (item.type === "system_notice" && item.severity !== "info") ||
     item.type === "human_handoff" ||
     item.type === "proposed_plan" ||
-    item.type === "secret_request"
+    item.type === "secret_request" ||
+    hasScreenCellImages(item)
   );
 }
 
