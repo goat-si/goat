@@ -2404,6 +2404,7 @@
   "previewSessions.close": "Fechar",
   "previewSessions.noPreview": "Sem prévia",
   "previewSessions.personInControl": "Uma pessoa está no controle",
+  "previewSessions.ownershipUnknown": "Oculto até o agente agir aqui de novo: o GOAT ainda não sabe quem está usando esta página",
   "previewSessions.private": "Privado",
   "previewSessions.notUpdating": "Imagem sem atualização",
   "previewSessions.reason.screenRecordingNotGranted": "Permita a Gravação de Tela para o GOAT Computer Use",

@@ -2404,6 +2404,7 @@
   "previewSessions.close": "关闭",
   "previewSessions.noPreview": "无预览",
   "previewSessions.personInControl": "有人正在操作",
+  "previewSessions.ownershipUnknown": "已隐藏，直到智能体再次在此操作：GOAT 还无法确定是谁在使用此页面",
   "previewSessions.private": "私密",
   "previewSessions.notUpdating": "画面未更新",
   "previewSessions.reason.screenRecordingNotGranted": "请为 GOAT Computer Use 允许屏幕录制",

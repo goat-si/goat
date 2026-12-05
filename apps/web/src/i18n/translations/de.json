@@ -2404,6 +2404,7 @@
   "previewSessions.close": "Schließen",
   "previewSessions.noPreview": "Keine Vorschau",
   "previewSessions.personInControl": "Eine Person hat die Steuerung",
+  "previewSessions.ownershipUnknown": "Ausgeblendet, bis der Agent hier wieder handelt: GOAT weiß noch nicht, wer diese Seite benutzt",
   "previewSessions.private": "Privat",
   "previewSessions.notUpdating": "Bild wird nicht aktualisiert",
   "previewSessions.reason.screenRecordingNotGranted": "Bildschirmaufnahme für GOAT Computer Use erlauben",
