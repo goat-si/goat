@@ -1185,3 +1185,141 @@ async fn orphaned_branch_configuration_is_a_collision_and_survives_later_failure
         }
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn moving_upstream_between_staged_fetches_refuses_before_mutation() {
+    use std::os::unix::fs::PermissionsExt;
+    for worktree in [false, true] {
+        let (root, mut info) = unpublished_head(&format!("moving_upstream_{worktree}"));
+        let fork = root.join("fork.git");
+        std::fs::create_dir(&fork).unwrap();
+        git(&fork, &["init", "--bare", "-q"]);
+        git(
+            &root,
+            &[
+                "push",
+                "-q",
+                fork.to_str().unwrap(),
+                "source:refs/heads/pr-head",
+            ],
+        );
+        git(&root, &["switch", "-q", "source"]);
+        std::fs::write(root.join("tracked"), "new head").unwrap();
+        git(&root, &["commit", "-qam", "new head"]);
+        let new_head = git(&root, &["rev-parse", "HEAD"]).trim().to_owned();
+        git(
+            &root,
+            &[
+                "push",
+                "-q",
+                fork.to_str().unwrap(),
+                "source:refs/heads/next",
+            ],
+        );
+        git(&root, &["switch", "-q", "-"]);
+        info.is_cross_repository = true;
+        info.head_repository_name_with_owner = Some("fork/repo".into());
+        git(
+            &root,
+            &[
+                "remote",
+                "add",
+                "fork",
+                "https://example.test/fork/repo.git",
+            ],
+        );
+        git(
+            &root,
+            &[
+                "config",
+                &format!("url.file://{}.insteadOf", fork.display()),
+                "https://example.test/fork/repo.git",
+            ],
+        );
+        let flag = root.join("upstream-fetch-started");
+        let wrapper = root.join("upload-pack-wrapper");
+        std::fs::write(
+            &wrapper,
+            format!(
+                r#"#!/bin/sh
+git --git-dir="$1" update-ref refs/heads/pr-head '{}' || exit 1
+: > '{}'
+exec git-upload-pack "$@"
+"#,
+                new_head,
+                flag.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        git(
+            &root,
+            &[
+                "config",
+                "remote.fork.uploadpack",
+                wrapper.to_str().unwrap(),
+            ],
+        );
+        let refs = git(&root, &["for-each-ref"]);
+        let config = git(&root, &["config", "--local", "--list"]);
+        let head = git(&root, &["rev-parse", "HEAD"]);
+        let result = if worktree {
+            let managed = root.join("managed");
+            std::fs::create_dir(&managed).unwrap();
+            checkout_worktree(
+                &Git::default(),
+                &root,
+                &info,
+                &managed,
+                std::sync::Arc::new(|_| true),
+            )
+            .await
+            .map(|_| ())
+        } else {
+            checkout_local(&Git::default(), &root, &info)
+                .await
+                .map(|_| ())
+        };
+        assert!(flag.exists(), "upstream fetch must run");
+        assert_eq!(
+            git(&fork, &["rev-parse", "refs/heads/pr-head"]).trim(),
+            new_head
+        );
+        let error = result.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "The pull request head moved while checking out; try again."
+        );
+        assert_eq!(git(&root, &["for-each-ref"]), refs);
+        assert_eq!(git(&root, &["config", "--local", "--list"]), config);
+        assert_eq!(git(&root, &["rev-parse", "HEAD"]), head);
+    }
+}
+
+#[tokio::test]
+async fn provenance_marker_with_extra_empty_value_is_not_an_exact_match() {
+    let (root, info) = unpublished_head("provenance_extra_empty_marker");
+    publish_upstream(&root);
+    git(&root, &["branch", "pr-head"]);
+    git(&root, &["config", "branch.pr-head.remote", "origin"]);
+    git(
+        &root,
+        &["config", "branch.pr-head.merge", "refs/heads/pr-head"],
+    );
+    git(
+        &root,
+        &[
+            "config",
+            "--add",
+            "branch.pr-head.goatPullRequest",
+            "example.test/team/repo#7",
+        ],
+    );
+    git(
+        &root,
+        &["config", "--add", "branch.pr-head.goatPullRequest", ""],
+    );
+    let (branch, _) = checkout_local(&Git::default(), &root, &info).await.unwrap();
+    assert_ne!(branch, "pr-head");
+}

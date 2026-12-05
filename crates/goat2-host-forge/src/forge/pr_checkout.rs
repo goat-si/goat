@@ -460,7 +460,7 @@ async fn checkout_local(
                 });
             }
             undo.created_branch = Some((branch.clone(), heads.target.clone()));
-            transaction::mark_branch(git, cwd, &branch, info, &mut undo).await?;
+            transaction::mark_branch(git, cwd, branch, info, &mut undo).await?;
         }
         if undo.original_branch.as_deref() != Some(branch) {
             undo.switched_to = Some(branch.clone());
@@ -638,11 +638,7 @@ async fn branch_matches_pr(
     let values =
         transaction::optional_output(git, cwd, &["config", "--null", "--get-all", &key]).await?;
     let marker = pr_marker(info)?;
-    let mut values = values
-        .as_deref()
-        .unwrap_or("")
-        .split('\0')
-        .filter(|s| !s.is_empty());
+    let mut values = values.as_deref().unwrap_or("").split_terminator('\0');
     Ok(values.next() == Some(marker.as_str()) && values.next().is_none())
 }
 

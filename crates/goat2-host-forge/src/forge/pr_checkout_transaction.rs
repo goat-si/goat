@@ -276,6 +276,11 @@ pub(super) async fn stage_heads(
         )
         .await?;
         ref_state.lock().expect("temporary refs")[1].1 = Some(upstream.clone());
+        if target != upstream {
+            return Err(ForgeHostError::RetryablePrecondition(
+                "The pull request head moved while checking out; try again.".into(),
+            ));
+        }
         if let Some(head) = &info.head_sha
             && (head.len() < 7
                 || !head.bytes().all(|b| b.is_ascii_hexdigit())

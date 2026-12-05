@@ -413,6 +413,8 @@ pub enum ForgeHostError {
     #[error("{0}")]
     Precondition(String),
     #[error("{0}")]
+    RetryablePrecondition(String),
+    #[error("{0}")]
     NotFound(String),
     #[error("{0}")]
     Unavailable(String),

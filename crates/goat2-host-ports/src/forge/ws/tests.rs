@@ -45,3 +45,13 @@ fn pr_read_frames_are_taken_for_dispatch() {
         assert!(take_read_frame(frame).is_ok(), "{kind}");
     }
 }
+
+#[test]
+fn moved_pull_request_head_is_retryable_failed_precondition() {
+    let message = "The pull request head moved while checking out; try again.";
+    let error = map_forge_error(ForgeHostError::RetryablePrecondition(message.into()));
+    assert_eq!(error.code, AgentSurfaceErrorCode::FailedPrecondition);
+    assert_eq!(error.reason, "failed_precondition");
+    assert_eq!(error.message, message);
+    assert!(error.retryable);
+}

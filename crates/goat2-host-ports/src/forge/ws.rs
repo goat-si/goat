@@ -33,6 +33,13 @@ pub fn map_forge_error(err: ForgeHostError) -> CommandError {
             retryable: false,
             details: None,
         },
+        ForgeHostError::RetryablePrecondition(msg) => CommandError {
+            code: AgentSurfaceErrorCode::FailedPrecondition,
+            reason: "failed_precondition".to_owned(),
+            message: msg,
+            retryable: true,
+            details: None,
+        },
         ForgeHostError::NotFound(msg) => CommandError {
             code: AgentSurfaceErrorCode::NotFound,
             reason: "not_found".to_owned(),

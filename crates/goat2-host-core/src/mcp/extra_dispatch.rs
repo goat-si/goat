@@ -833,6 +833,12 @@ fn forge_error_to_surface(err: ForgeHostError) -> SurfaceResult {
             msg,
             false,
         ),
+        ForgeHostError::RetryablePrecondition(msg) => SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "precondition_failed",
+            msg,
+            true,
+        ),
         ForgeHostError::NotFound(msg) => {
             SurfaceResult::err(ErrorCode::NotFound, "pull_request_not_found", msg, false)
         }
