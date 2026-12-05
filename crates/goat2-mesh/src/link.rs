@@ -262,7 +262,7 @@ pub async fn run_link_with_retry<S: CardSource>(
             tokio::select! {
                 _ = tokio::time::sleep(wait) => {}
                 _ = wake.notified() => { failures = 0; }
-                _ = requested => {}
+                _ = requested => { failures = 0; }
             }
         }
         if !initial {

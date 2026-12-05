@@ -2472,6 +2472,126 @@ async fn retry_unlinked_coalesces_while_probe_is_running() {
 }
 
 #[tokio::test]
+async fn identity_alert_cancels_worker_probe_and_settles_status() {
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = PenLinks::with_transport(
+        Arc::new(NeverConnectTransport),
+        "self".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&[member(A)]);
+    pen.retry_machine("device-a").unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while pen.fleet_machines()[0].status.link.as_ref().unwrap().phase
+            != goat2_contracts::MachineLinkPhase::Connecting
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let generation = pen.members.lock().unwrap().get(A).unwrap().member_gen;
+    pen.on_rpc_identity_refused(A, "device-a", generation, "test refusal");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while pen.active_rechecks.lock().unwrap().contains_key(A) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        pen.fleet_machines()[0].status.link,
+        Some(idle_link_status())
+    );
+    assert!(pen.alerts.claimed(A).is_some());
+    pen.stop();
+}
+
+#[tokio::test]
+async fn restarting_probe_worker_releases_aborted_reservations() {
+    let bindings = Arc::new(Bindings::in_memory());
+    let mut members = Vec::new();
+    for i in 0..8 {
+        let node: String = std::iter::repeat_n((b'a' + i) as char, 26).collect();
+        bindings
+            .check_and_bind(&format!("device-{i}"), &node, T)
+            .unwrap();
+        members.push(SnapshotMember {
+            node_id: node,
+            noise_pub: "k".into(),
+            name: format!("peer-{i}"),
+            online: true,
+        });
+    }
+    let pen = PenLinks::with_transport(
+        Arc::new(NeverConnectTransport),
+        "self".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&members);
+    pen.set_unlinked_probe_interval(Duration::from_millis(10));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while pen.active_rechecks.lock().unwrap().len() != 8 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    pen.set_unlinked_probe_interval(Duration::from_secs(60));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !pen.active_rechecks.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("aborted worker must release its reservations");
+    pen.retry_machine("device-0").unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !pen
+            .active_rechecks
+            .lock()
+            .unwrap()
+            .contains_key(&members[0].node_id)
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("replacement worker must reserve again");
+    pen.stop();
+}
+
+#[tokio::test]
+async fn stale_sweep_cleanup_preserves_replacement_reservations() {
+    let pen = links(
+        Arc::new(Bindings::in_memory()),
+        Arc::new(IdentityAlerts::default()),
+    );
+    let old = ProbeReservations {
+        links: Arc::downgrade(&pen),
+        generation: 1,
+    };
+    {
+        let mut active = pen.active_rechecks.lock().unwrap();
+        active.insert(A.into(), 2);
+        active.insert(B.into(), 1);
+    }
+    drop(old);
+    let active = pen.active_rechecks.lock().unwrap();
+    assert_eq!(active.get(A), Some(&2));
+    assert!(!active.contains_key(B));
+    drop(active);
+    pen.stop();
+}
+
+#[tokio::test]
 async fn card_link_status_ignores_stale_generation() {
     let bindings = Arc::new(Bindings::in_memory());
     bindings.check_and_bind("device-a", A, T).unwrap();

@@ -1425,7 +1425,7 @@ pub struct PenLinks {
     reaper_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     unlinked_probe_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pending_rechecks: Mutex<HashMap<String, String>>,
-    active_rechecks: Mutex<HashSet<String>>,
+    active_rechecks: Mutex<HashMap<String, u64>>,
     probe_wake: Arc<tokio::sync::Notify>,
     /// Serializes link lifecycle transitions (`sync`, `reconcile_links`, `evict_idle_links`,
     /// `forget`, `trust`, `stop`) so `has_link` checks, `wanted_tx` updates, detaches, and
@@ -1567,7 +1567,7 @@ impl PenLinks {
             reaper_task: Mutex::new(None),
             unlinked_probe_task: Mutex::new(None),
             pending_rechecks: Mutex::new(HashMap::new()),
-            active_rechecks: Mutex::new(HashSet::new()),
+            active_rechecks: Mutex::new(HashMap::new()),
             probe_wake: Arc::new(tokio::sync::Notify::new()),
             work_wake: Arc::new(tokio::sync::Notify::new()),
             last_working: Mutex::new(HashSet::new()),
@@ -2344,7 +2344,7 @@ impl PenLinks {
                 .active_rechecks
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            if !active.contains(&node) {
+            if !active.contains_key(&node) {
                 self.pending_rechecks
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
@@ -4834,6 +4834,25 @@ async fn status_monitor(links: Weak<PenLinks>, pen_node_id: String, device_id: S
     }
 }
 
+// A sweep can be aborted while its queued probes have not started. Only remove
+// reservations owned by this sweep, including when its future is dropped.
+struct ProbeReservations {
+    links: Weak<PenLinks>,
+    generation: u64,
+}
+
+impl Drop for ProbeReservations {
+    fn drop(&mut self) {
+        if let Some(links) = self.links.upgrade() {
+            links
+                .active_rechecks
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .retain(|_, owner| *owner != self.generation);
+        }
+    }
+}
+
 /// Periodically probes bound, Pen-online, unlinked peers via one-shot `/mesh/host_status` so:
 /// 1. A Summary or LRU-evicted peer whose GOAT host is down (at startup or later) flips to `GoatOff`
 ///    automatically without waiting for an explicit status query.
@@ -4861,6 +4880,7 @@ async fn unlinked_probe_loop(
         if links.stopped.load(Ordering::SeqCst) {
             return;
         }
+        let reservation_gen = links.next_gen();
         let targets: Vec<(String, String)> = {
             let mut active = links
                 .active_rechecks
@@ -4897,19 +4917,30 @@ async fn unlinked_probe_loop(
             };
             targets
                 .into_iter()
-                .filter(|(node, _)| active.insert(node.clone()))
+                .filter(|(node, _)| {
+                    if active.contains_key(node) {
+                        false
+                    } else {
+                        active.insert(node.clone(), reservation_gen);
+                        true
+                    }
+                })
                 .collect()
         };
         if targets.is_empty() {
             continue;
         }
+        let _reservations = ProbeReservations {
+            links: Arc::downgrade(&links),
+            generation: reservation_gen,
+        };
         futures_util::stream::iter(targets)
             .for_each_concurrent(4, |(nid, did)| {
                 let links = links.clone();
                 async move {
                     let mut changed = links.state_tx.subscribe();
-                    let generation = links.members.lock().unwrap_or_else(|p| p.into_inner()).get(&nid).map(|m| m.member_gen);
-                    if let Some(generation) = generation {
+                    let generation = links.members.lock().unwrap_or_else(|p| p.into_inner()).get(&nid).map(|m| (m.member_gen, m.link_gen));
+                    if let Some((generation, link_gen)) = generation {
                         if links.is_valid_rpc_incarnation(&nid, &did, generation) {
                             let probe = links.probe_unlinked_host_status(&nid, &did);
                             tokio::pin!(probe);
@@ -4919,9 +4950,13 @@ async fn unlinked_probe_loop(
                                     result = changed.changed() => if result.is_err() || !links.is_valid_rpc_incarnation(&nid, &did, generation) { break; },
                                 }
                             }
+                            if links.alerts.claimed(&nid).is_some() {
+                                links.set_probe_link_status(&nid, &did, generation, link_gen, idle_link_status());
+                            }
                         }
                     }
-                    links.active_rechecks.lock().unwrap_or_else(|p| p.into_inner()).remove(&nid);
+                    let mut active = links.active_rechecks.lock().unwrap_or_else(|p| p.into_inner());
+                    if active.get(&nid) == Some(&reservation_gen) { active.remove(&nid); }
                 }
             })
             .await;

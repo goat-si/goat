@@ -147,6 +147,52 @@ async fn retry_wakes_only_the_current_backoff_and_reports_its_deadline() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn explicit_retry_resets_escalated_backoff() {
+    let hub = RemoteCards::new(NonZeroUsize::new(10).unwrap());
+    let (inner, _) = fake(true, Duration::ZERO);
+    let (tx, mut statuses) = mpsc::unbounded_channel();
+    let retry = RetryWake::default();
+    let task = tokio::spawn(run_link_with_retry(
+        hub.attach(machine("m")).unwrap(),
+        ObservedSource {
+            inner,
+            statuses: tx,
+        },
+        DialGate::default(),
+        DialRank::Direct,
+        Arc::new(Mutex::new(LinkStats::default())),
+        Arc::new(tokio::sync::Notify::new()),
+        retry.clone(),
+    ));
+    statuses.recv().await.unwrap();
+    for _ in 0..3 {
+        assert!(statuses.recv().await.unwrap().retry_at.is_some());
+        assert!(statuses.recv().await.unwrap().retry_at.is_none());
+    }
+    let escalated = statuses
+        .recv()
+        .await
+        .unwrap()
+        .retry_at
+        .unwrap()
+        .saturating_sub(now_ms());
+    assert!(escalated >= 8000, "{escalated}");
+    let before = tokio::time::Instant::now();
+    assert!(retry.request());
+    assert!(statuses.recv().await.unwrap().retry_at.is_none());
+    assert_eq!(before.elapsed(), Duration::ZERO);
+    let next = statuses
+        .recv()
+        .await
+        .unwrap()
+        .retry_at
+        .unwrap()
+        .saturating_sub(now_ms());
+    assert!((999..=2000).contains(&next), "{next}");
+    task.abort();
+}
+
+#[tokio::test(start_paused = true)]
 async fn reported_deadline_tracks_the_timer_that_actually_fires() {
     let hub = RemoteCards::new(NonZeroUsize::new(10).unwrap());
     let (inner, _) = fake(true, Duration::ZERO);
