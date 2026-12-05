@@ -1,6 +1,6 @@
 # Lane goat2_fleet_macos_memory_pressure
 
-Owner request 2026-12-05: GOAT 2's host pressure and fleet readings over-report memory trouble on Macs, because
+Owner request 2026-12-05 (widened the same day to Linux and Windows): GOAT 2's host pressure and fleet readings over-report memory trouble on Macs, because
 macOS uses memory aggressively (file cache, compressed memory, swap). This lane researches how macOS and good
 monitors measure memory trouble, audits every place GOAT 2 reads memory, and moves macOS onto the kernel's own
 pressure level and swap traffic, with Activity Monitor's available memory where the UI shows memory.
@@ -116,14 +116,75 @@ checked against system_cmds `vm_stat.c` by hand.
   ([lmkd.cpp](https://android.googlesource.com/platform/system/memory/lmkd/+/767ae2336a12f0c474b19dbd86d5bd5164dbf912/lmkd.cpp#135)).
   GOAT holding new runs must come well before a killer acts.
 
+### 3a. Linux inside cgroups, containers and VMs
+
+- A process finds its cgroup in `/proc/self/cgroup` (`0::/path`). `memory.max` is the hard limit (`max` = none at that
+  level), `memory.current` what the cgroup holds, `memory.stat` splits it (`anon`, `file`, `inactive_file`,
+  `active_file`), and `memory.pressure` is PSI for that cgroup alone.
+  [cgroup v2 memory](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory-interface-files),
+  [PSI interface](https://docs.kernel.org/accounting/psi.html#pressure-interface)
+- `/proc/pressure/memory` is the whole kernel's (the host's inside a plain container, the guest's in a VM); a cgroup
+  near its own limit stalls in its `memory.pressure` while the machine's PSI stays quiet.
+  [psi.c](https://github.com/torvalds/linux/blob/e5f0a698b34ed76002dc5cff3804a61c80233a7a/kernel/sched/psi.c#L1507-L1519)
+- "Available" inside a cgroup is an estimate, not a kernel number: Docker stats, cAdvisor's working set and the
+  kubelet all use usage - inactive_file, so available = `memory.max - (memory.current - inactive_file)`, the tightest
+  limited level winning (GOAT 1 read only its own level, `HostResources.ts:184-200`).
+  [Docker stats](https://docs.docker.com/reference/cli/docker/container/stats/),
+  [cAdvisor](https://github.com/google/cadvisor/blob/85d18c6139a3f1fd48120c49ae44eac5aa352d86/container/libcontainer/handler.go#L831-L854),
+  [kubelet signals](https://kubernetes.io/docs/concepts/scheduling-eviction/node-pressure-eviction/#memory-signals)
+- That estimate counts active file cache as used. On pen-cc-03 (Cursor Cloud KVM VM, the GOAT host in a 15.7 GB
+  cgroup) it left 4.7 GB while MemAvailable said 12.4 GB, because 7.4 GB of the cgroup was active file cache. So the
+  lane shows the capped number (what Docker and the kubelet show) and judges pressure by the machine's MemAvailable
+  plus the worse of the machine's and the tightest cgroup's PSI: a cgroup really short of memory stalls on its
+  limit, and that is what raises the level.
+- In a VM, guest MemAvailable and PSI describe the guest only; host-side reclaim of the VM's memory or a balloon
+  can slow it without guest PSI moving.
+  [virtio balloon](https://github.com/torvalds/linux/blob/adc218676eef25575469234709c2d87185ca223a/drivers/virtio/virtio_balloon.c#L242-L306)
+
+### 3b. Windows
+
+Sources: Aside research run 2026-12-05.
+
+- **`GlobalMemoryStatusEx`**: `ullAvailPhys` is standby + free + zeroed pages (Task Manager's Available); `ullTotalPageFile`
+  is the commit limit (RAM plus paging files) and `ullTotalPageFile - ullAvailPageFile` the commit charge; they are
+  not paging-file figures. [MEMORYSTATUSEX](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/ns-sysinfoapi-memorystatusex#members),
+  [PERFORMANCE_INFORMATION](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-performance_information#members)
+- **Commit** is a promise: allocations fail when the charge reaches the limit even with RAM left; Windows grows a
+  system-managed paging file past 90%.
+  [page-file sizing](https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/how-to-determine-the-appropriate-page-file-size-for-64-bit-versions-of-windows#system-managed-page-files)
+- **Windows' own signal**: `CreateMemoryResourceNotification(LowMemoryResourceNotification)` stays signalled while
+  available RAM is under the kernel's low threshold (historically about 32 MB per 4 GB, at most 64 MB);
+  `QueryMemoryResourceNotification` reads it without blocking.
+  [create](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-creatememoryresourcenotification),
+  [query](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-querymemoryresourcenotification),
+  [threshold text](https://github.com/microsoft/referencesource/blob/ec9fa9ae770d522a5b5f0607898044b7478574a3/System.Runtime.Caching/System/Caching/PhysicalMemoryMonitor.cs#L41-L77)
+- **Paging counters**: `Memory\Page Reads/sec` and `Pages Input/sec` count hard faults, which include reading DLLs and
+  mapped files, so Microsoft does not treat them as a shortage by themselves; `Paging File\% Usage` is occupancy.
+  Microsoft's troubleshooting table: Available under 10% warning, under 1% or 500 MB critical; commit 80-100%
+  critical. [counters](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2003/cc778082(v=ws.10)),
+  [thresholds](https://learn.microsoft.com/en-us/troubleshoot/windows-server/performance/troubleshoot-performance-problems-in-windows#memory)
+- **Task Manager**: In use, Modified, Standby, Free; Available = standby + free + zeroed; Committed x/y = charge /
+  limit; Compressed is inside In use. [Windows support](https://jpwinsup.github.io/blog/2021/05/10/Performance/SystemResource/TaskManagerMemory/)
+- **Tools**: psutil, Rust sysinfo and btop4win read `ullAvailPhys` as available; windows_exporter exports available,
+  commit, standby and pages/sec; Chromium calls 1000/400 MiB available moderate/critical; Firefox acts on the
+  low-memory notification only when under 200 MiB of commit remains.
+  [psutil](https://github.com/giampaolo/psutil/blob/9eea97dd6f1d16ea33f5144c8925f1ce7a0688e1/psutil/arch/windows/mem.c#L23-L46),
+  [sysinfo](https://github.com/GuillaumeGomez/sysinfo/blob/b5a31ced3386ad54f89c79236420b6fa00f1c73a/src/windows/system.rs#L161-L190),
+  [windows_exporter](https://github.com/prometheus-community/windows_exporter/blob/0e5e39ee01d484b18bde48be84511f4d9ff15fc3/internal/collector/memory/memory.go#L322-L399),
+  [Chromium](https://github.com/chromium/chromium/blob/24389bd776ca380bdef779d39231912b0e30486f/components/memory_pressure/threshold_memory_pressure_evaluator.h#L47-L56),
+  [Firefox](https://github.com/mozilla-firefox/firefox/blob/4158417dea796e9d702a01e278d551921d77e9a8/xpcom/base/AvailableMemoryWatcherWin.cpp#L298-L315)
+- **GOAT before this lane**: v1 read Node's `os.freemem()` on Windows (the same `ullAvailPhys`,
+  `HostResources.ts:169-170`). GOAT 2 read nothing on Windows: no CPU, memory or disk, so `host.status` on
+  DESKTOP-7ITA50E showed no CPU or memory and disk 0 of 0, and the Machines card showed dashes.
+
 ## 4. Recommended model (what this lane builds)
 
-| | macOS | Linux |
-|---|---|---|
-| available memory shown | physical - (App Memory + Wired + Compressed), as Activity Monitor | MemAvailable (unchanged) |
-| elevated | kernel level warn, or swap traffic >= 16 MiB/s | MemAvailable <= 10% (v1), or PSI some avg60 >= 10% |
-| critical | kernel level critical, or swap traffic >= 128 MiB/s | MemAvailable <= 5% (v1), or PSI full avg10 >= 20% |
-| never a signal | free pages, inactive pages, file cache, swap file size | |
+| | macOS | Linux | Windows |
+|---|---|---|---|
+| available memory shown | physical - (App Memory + Wired + Compressed), as Activity Monitor | MemAvailable, capped by a limited cgroup (limit - (usage - inactive_file)) | ullAvailPhys, Task Manager's Available |
+| elevated | kernel level warn, or swap traffic >= 16 MiB/s | MemAvailable <= 10% (v1), or PSI some avg60 >= 10% | Available <= 10% (v1), or commit >= 90% of its limit |
+| critical | kernel level critical, or swap traffic >= 128 MiB/s | MemAvailable <= 5% (v1), or PSI full avg10 >= 20% (the machine's or the tightest cgroup's) | Available <= 5% (v1), commit >= 97%, or Windows' low-memory event |
+| never a signal | free pages, inactive pages, file cache, swap file size | the cgroup estimate (it counts active cache as used) | hard faults alone, paging file size |
 
 Every reading still has to hold for v1's sustain time (3 minutes) before the level rises, and everything has to
 stay 20% clear for v1's recovery time (5 minutes) before it falls, so a short burst never flips admission. Swap
@@ -148,7 +209,7 @@ slice (section 7).
 
 | Reading | Where | Formula before | Threshold | macOS cache / compressed counted as | GOAT 1 |
 |---|---|---|---|---|---|
-| available memory (probe) | `crates/goat2-fleet/src/probe.rs:196-222` | macOS free + inactive + speculative pages; Linux MemAvailable | none (feeds the rest) | active file cache = used; inactive app memory = free; compressed = used | `HostResources.ts:68-77,168-183` (vm_stat parse, same formula; Linux MemAvailable, plus cgroup memory.max at :184-200, which GOAT 2 does not lift) |
+| available memory (probe) | `crates/goat2-fleet/src/probe.rs:196-222` | macOS free + inactive + speculative pages; Linux MemAvailable (no cgroup cap); Windows nothing (the non-unix probe returned None for CPU, memory and disk) | none (feeds the rest) | active file cache = used; inactive app memory = free; compressed = used | `HostResources.ts:68-77,168-183` (vm_stat parse, same formula; Linux MemAvailable, plus cgroup memory.max at :184-200, which GOAT 2 does not lift) |
 | host pressure, memory signal | `crates/goat2-host-kit/src/pressure.rs:215-232` | available / total | elevated <= 10%, critical <= 5% | as above; the kernel level, swap and PSI unread | `pressureModel.ts:99-100,232-241`, defaults `hostPressure.ts:116-117` |
 | sustain / recovery | `pressure.rs:89-90` | 3 min up, 5 min down, exit at 80% of a threshold | | | `hostPressure.ts:122-123`, `pressureModel.ts:365-408` |
 | run admission | `crates/goat2-host-core/src/core/sched.rs:429-440,512-520` | the pressure level | critical holds new runs (one slot while starting) | inherits the memory signal | `EffectOutbox.ts:215-219` (start lane drops to one slot) |
@@ -180,6 +241,22 @@ Mobile reads the same `HostSample` and pressure frames, so it follows the host.
 Nothing changes in the wire contract: `HostSample.memoryUsedBytes` now means Activity Monitor's Memory Used on Macs,
 and pressure reasons keep `signal: "memory"`.
 
+## 6b. What changed (slice 2, Rust: Linux cgroups and Windows, stacked on slice 1)
+
+- `crates/goat2-fleet/src/probe.rs` Linux: walks every cgroup v2 level from the host's own up to the root and caps
+  available and total memory by the tightest limited level (`memory::CgroupLevel`, `cgroup_memory`); PSI is the worse
+  of `/proc/pressure/memory` and that level's `memory.pressure`; the machine's own MemAvailable/MemTotal ride along
+  as `Reading::machine_memory`, and pressure judges those (plus PSI), never the cache-counting estimate.
+- `crates/goat2-fleet/src/probe.rs` Windows (new `cfg(windows)` module, `windows-sys` for goat2-fleet with the
+  FileSystem, Memory and SystemInformation features): Available and the commit charge/limit from
+  `GlobalMemoryStatusEx`, the `LowMemoryResourceNotification` state, CPU from `GetSystemTimes`, disk from
+  `GetDiskFreeSpaceExW`. Windows hosts now produce a HostSample, so the Machines card, Fleet table and placement see
+  them for the first time.
+- `crates/goat2-host-kit/src/pressure.rs`: Windows' low-memory event is critical ("Windows reports low memory"); the
+  commit charge is elevated at 90% and critical at 97% of its limit ("memory commit 92% of its limit (threshold
+  90%)"); both `Settings` fields, 0 turns the check off. Review r1 P2s are fixed in slice 1 (a Mac whose sysctl
+  cannot be read is still judged by swap traffic; the admission test waits past the sustain).
+
 ## 7. Evidence
 
 Fixtures (`crates/goat2-fleet/src/memory/fixtures/`), all recorded 2026-12-05 on macmini-ts (32 GB, 16 KB pages),
@@ -210,6 +287,24 @@ Before and after on real Macs (`memory_probe`, two readings 30 s apart, 2026-12-
 
 On a Mac with idle app memory (juns-MacBook-Pro) the number shown drops, because Activity Monitor counts idle app
 memory as used; on a Mac whose cache sits on the active list (macmini-ts) it rises. Neither moves the level any more.
+
+Windows and Linux fixtures (also in `crates/goat2-fleet/src/memory/fixtures/`):
+
+| Fixture | How | Before (GOAT 2) | After |
+|---|---|---|---|
+| windows-idle (DESKTOP-7ITA50E, 31 GiB) | at rest | no memory reading at all | Available 18.4 GB (55%), commit 51%: ok |
+| windows-commit | 16 GiB committed, untouched | no reading | commit 92%: elevated |
+| windows-low-available | 16 GiB written | no reading | Available 2.6 GB (8%): elevated (v1 threshold) |
+| linux-cgroup-limited (pen-cc-03) | GOAT host's cgroup, 15.7 GB limit, 7.4 GB active file cache | MemAvailable 12.4 GB shown and judged | 4.7 GB shown (as Docker/kubelet), judged by MemAvailable 76% + PSI: ok |
+| linux-host (lidge) | no cgroup limit | MemAvailable | unchanged |
+
+Red first for slice 2: with the cgroup cap, the commit and low-memory checks and the machine-memory split stubbed
+out, 3 of the new tests fail (`goat2-fleet` cgroup cap; `goat2-host-kit` Windows and cgroup judging); with the change
+all pass. Linux (lidge, review worktree): `cargo check/clippy -p goat2-fleet -p goat2-host-kit --all-targets` clean,
+`cargo test -p goat2-fleet -p goat2-host-kit` 63 + 60 passed. Windows (DESKTOP-7ITA50E, GOAT task in a managed
+worktree at `519928fe562`): `cargo test -p goat2-fleet` 63 passed, `-p goat2-host-kit` 57 passed, clippy clean, and
+`memory_probe` read 19.6 GiB available of 31.1 GiB while Windows' own counter read 19.59 GiB right after (8 MiB
+apart). Before this slice the same PC's `host.status` carried no CPU or memory and disk 0 of 0.
 
 Host logs, pressure episodes since 2026-12-03 (`~/.goat2/logs/host.log`, `stalls.ndjson`): juns-MacBook-Pro 19, all
 "load N per core" and/or "CPU N%"; mac-studio 21, macbookpro2 5, macmini-ts 4 pressure notes, none with a memory

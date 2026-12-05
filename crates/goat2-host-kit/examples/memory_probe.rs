@@ -57,7 +57,31 @@ fn main() {
             gib(vm.cached_bytes())
         );
     } else if let Some(available) = second.memory_available_bytes {
-        println!("available         {} (MemAvailable)", gib(available));
+        // Windows: Task Manager's Available; Linux: MemAvailable, capped by a limited cgroup.
+        println!(
+            "after:  available {} ({:.0}%)",
+            gib(available),
+            available as f64 / total.max(1) as f64 * 100.0
+        );
+        if let Some((machine_available, machine_total)) = second.machine_memory {
+            println!(
+                "        cgroup-capped; the machine has {} of {} (MemAvailable)",
+                gib(machine_available),
+                gib(machine_total)
+            );
+        }
+        if second.commit_ratio.is_some() || second.low_memory.is_some() {
+            println!(
+                "after:  commit {}, low-memory event {:?}",
+                second
+                    .commit_ratio
+                    .map_or("unknown".to_owned(), |r| format!(
+                        "{:.0}% of its limit",
+                        r * 100.0
+                    )),
+                second.low_memory
+            );
+        }
     }
     println!(
         "after:  kernel level {}, swap traffic {}, PSI {:?}",
@@ -79,9 +103,12 @@ fn main() {
 fn memory_only(sample: &Sample) -> Sample {
     Sample {
         memory_free_ratio: sample.memory_free_ratio,
+        macos: sample.macos,
         kernel_memory_pressure: sample.kernel_memory_pressure,
         swap_bytes_per_sec: sample.swap_bytes_per_sec,
         memory_psi: sample.memory_psi,
+        low_memory: sample.low_memory,
+        commit_ratio: sample.commit_ratio,
         ..Sample::default()
     }
 }
