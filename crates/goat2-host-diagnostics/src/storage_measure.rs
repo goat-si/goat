@@ -73,17 +73,18 @@ impl Measurement {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+// Apple does not yet have a mount-identity guard for this scanner.
+#[cfg(not(target_os = "linux"))]
 pub fn scan(_root: &File, _limits: ScanLimits) -> Measurement {
     Measurement::new(ScanStatus::Unsupported)
 }
 
-#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+#[cfg(target_os = "linux")]
 pub fn scan(root: &File, limits: ScanLimits) -> Measurement {
     unix::scan(root, limits)
 }
 
-#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+#[cfg(target_os = "linux")]
 mod unix {
     use super::*;
     use std::{
@@ -110,28 +111,54 @@ mod unix {
         }
         Ok(s)
     }
-    fn open_dir(fd: libc::c_int, name: &CStr) -> io::Result<OwnedFd> {
+    // Resolve each name from its opened parent. NO_XDEV rejects bind mounts even
+    // when st_dev and inode are identical; failure never falls back to openat.
+    fn open_confined(fd: libc::c_int, name: &CStr, flags: libc::c_int) -> io::Result<OwnedFd> {
+        #[cfg(test)]
+        if let Some(errno) = DENY.with(|d| {
+            let d = d.borrow();
+            d.0.iter().any(|n| n == name.to_bytes()).then_some(d.1)
+        }) {
+            return Err(io::Error::from_raw_os_error(errno));
+        }
+        #[repr(C)]
+        struct OpenHow {
+            flags: u64,
+            mode: u64,
+            resolve: u64,
+        }
+        const RESOLVE_NO_XDEV: u64 = 0x01;
+        const RESOLVE_NO_SYMLINKS: u64 = 0x04;
+        let how = OpenHow {
+            flags: (flags | libc::O_CLOEXEC | libc::O_NOFOLLOW) as u64,
+            mode: 0,
+            resolve: RESOLVE_NO_XDEV | RESOLVE_NO_SYMLINKS,
+        };
         let child = unsafe {
-            libc::openat(
+            libc::syscall(
+                libc::SYS_openat2,
                 fd,
                 name.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                &how,
+                std::mem::size_of::<OpenHow>(),
             )
         };
         if child < 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(unsafe { OwnedFd::from_raw_fd(child) })
+        Ok(unsafe { OwnedFd::from_raw_fd(child as libc::c_int) })
     }
     fn errno_clear() {
         #[cfg(target_os = "linux")]
         unsafe {
             *libc::__errno_location() = 0;
         }
-        #[cfg(target_vendor = "apple")]
-        unsafe {
-            *libc::__error() = 0;
-        }
+    }
+    #[cfg(test)]
+    thread_local! { static DENY: std::cell::RefCell<(Vec<Vec<u8>>, i32)> = const { std::cell::RefCell::new((Vec::new(), libc::EXDEV)) }; }
+    #[cfg(test)]
+    pub(super) fn deny(names: &[&[u8]], errno: i32) {
+        DENY.with(|d| *d.borrow_mut() = (names.iter().map(|n| n.to_vec()).collect(), errno));
     }
     fn category(name: &[u8]) -> Option<Category> {
         match name {
@@ -167,7 +194,8 @@ mod unix {
             report.status = ScanStatus::Partial;
             return report;
         }
-        let Ok(dir) = open_dir(root.as_raw_fd(), c".") else {
+        let Ok(dir) = open_confined(root.as_raw_fd(), c".", libc::O_RDONLY | libc::O_DIRECTORY)
+        else {
             report.status = ScanStatus::Partial;
             return report;
         };
@@ -228,11 +256,20 @@ mod unix {
                 continue;
             }
             let fd = unsafe { libc::dirfd(stream.0) };
-            let mut s: libc::stat = unsafe { std::mem::zeroed() };
-            if unsafe { libc::fstatat(fd, name.as_ptr(), &mut s, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
-                out.status = ScanStatus::Partial;
-                continue;
-            }
+            let entry_fd = match open_confined(fd, name, libc::O_PATH) {
+                Ok(entry) => entry,
+                Err(_) => {
+                    out.status = ScanStatus::Partial;
+                    continue;
+                }
+            };
+            let s = match stat(entry_fd.as_raw_fd()) {
+                Ok(s) => s,
+                Err(_) => {
+                    out.status = ScanStatus::Partial;
+                    continue;
+                }
+            };
             if s.st_mode & libc::S_IFMT == libc::S_IFLNK {
                 continue;
             }
@@ -281,7 +318,7 @@ mod unix {
                         out.status = ScanStatus::Partial;
                         continue;
                     }
-                    match open_dir(fd, name) {
+                    match open_confined(fd, name, libc::O_RDONLY | libc::O_DIRECTORY) {
                         Ok(child) => match stat(child.as_raw_fd()) {
                             Ok(opened) if opened.st_dev == device && opened.st_ino == s.st_ino => {
                                 if depth == 1 && cat == Category::Threads {
@@ -310,7 +347,7 @@ mod unix {
     }
 }
 
-#[cfg(all(test, any(target_os = "linux", target_vendor = "apple")))]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink, time::Duration};
@@ -377,6 +414,39 @@ mod tests {
         assert_eq!(first.threads, second.threads);
         assert_eq!(before, names());
         assert_eq!(first.recoverable_bytes, None);
+    }
+    #[test]
+    fn denied_mount_boundaries_are_partial_for_files_and_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        put(dir.path(), "logs/mounted-dir/hidden", 10);
+        put(dir.path(), "logs/mounted-file", 20);
+        put(dir.path(), "logs/ordinary", 3);
+        unix::deny(&[b"mounted-dir", b"mounted-file"], libc::EXDEV);
+        let report = scan(&fs::File::open(dir.path()).unwrap(), limits(100));
+        unix::deny(&[], libc::EXDEV);
+        assert_eq!(report.status, ScanStatus::Partial);
+        assert_eq!(report.total_bytes(), 3);
+    }
+    #[test]
+    fn root_entries_and_unavailable_kernel_guard_are_partial() {
+        let dir = tempfile::tempdir().unwrap();
+        put(dir.path(), "logs/hidden", 10);
+        put(dir.path(), "cards.sqlite", 20);
+        let root = fs::File::open(dir.path()).unwrap();
+        for errno in [libc::EXDEV, libc::ENOSYS, libc::EPERM] {
+            unix::deny(&[b"logs", b"cards.sqlite"], errno);
+            let report = scan(&root, limits(100));
+            unix::deny(&[], libc::EXDEV);
+            assert_eq!(report.status, ScanStatus::Partial);
+            assert_eq!(report.total_bytes(), 0);
+        }
+        for errno in [libc::ENOSYS, libc::EPERM] {
+            unix::deny(&[b"."], errno);
+            let report = scan(&root, limits(100));
+            unix::deny(&[], libc::EXDEV);
+            assert_eq!(report.status, ScanStatus::Partial);
+            assert_eq!(report.visited_entries, 0);
+        }
     }
     #[test]
     fn exact_totals_and_thread_blobs() {
