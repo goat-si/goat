@@ -5781,6 +5781,7 @@ impl Actor {
                         code_mode_listed,
                         code_mode_skill_path: session_skills.code_mode_skill_path.clone(),
                         memory_block,
+                        visuals_allow_cdn: settings.visuals.allow_cdn,
                     };
                     let screen_listed = has_goat_tools && crate::mcp::listed("screen.run");
                     let code_run_listed = has_goat_tools && crate::mcp::listed("code.run");

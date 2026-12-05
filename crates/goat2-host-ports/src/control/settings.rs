@@ -9,9 +9,9 @@ use goat2_contracts::{
     AgentToolListing, ClientFrame, CursorNameLabel, GoatBotAlertsKnown, HostSettings,
     MAX_AUTOMATIC_GIT_FETCH_INTERVAL_MS, McpSecretInput, McpSecretSource, McpServerConfig,
     McpServerInput, MemoryEpisodicRetention, ModelSelection, SnoozePresetInput,
-    StorageCleanupSettingsPatch, THREAD_TITLE_INSTRUCTIONS_MAX_UTF16, WorktreeCleanupPatch,
-    is_ecmascript_whitespace, is_reserved_mcp_server_name, limits::MAX_SNOOZE_PRESETS,
-    validate_mcp_server_name,
+    StorageCleanupSettingsPatch, THREAD_TITLE_INSTRUCTIONS_MAX_UTF16, VisualsSettingsPatch,
+    WorktreeCleanupPatch, is_ecmascript_whitespace, is_reserved_mcp_server_name,
+    limits::MAX_SNOOZE_PRESETS, validate_mcp_server_name,
 };
 use serde_json::{Map, Value, json};
 
@@ -41,7 +41,7 @@ pub const AGENT_WRITABLE_KEYS: [&str; 18] = [
     "sidebarAutoSettleKeepPullRequests",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 15] = [
+pub const PERSON_ONLY_KEYS: [&str; 16] = [
     "mcpServers",
     "goatBotAlerts",
     "keepAwakeWhileAgentsWork",
@@ -57,9 +57,10 @@ pub const PERSON_ONLY_KEYS: [&str; 15] = [
     "memoryDreamEnabled",
     "memoryDreamRequireL1Approval",
     "memorySemanticEnabled",
+    "visuals",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 33] = [
+pub const ALL_KNOWN_KEYS: [&str; 34] = [
     "computerUseEnabled",
     "newWorktreesStartFromOrigin",
     "textGenerationModelSelection",
@@ -93,6 +94,7 @@ pub const ALL_KNOWN_KEYS: [&str; 33] = [
     "memoryDreamEnabled",
     "memoryDreamRequireL1Approval",
     "memorySemanticEnabled",
+    "visuals",
 ];
 
 /// Metadata describing one `HostSettings` field for CLI discovery and documentation.
@@ -105,7 +107,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 33] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 34] = [
     SettingDescriptor {
         key: "computerUseEnabled",
         value_type: "boolean",
@@ -304,6 +306,12 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 33] = [
         agent_writable: true,
         description: "Automatic background Git upstream fetch interval in milliseconds (0 disables; max 86400000).",
     },
+    SettingDescriptor {
+        key: "visuals",
+        value_type: "object",
+        agent_writable: false,
+        description: "Inline live visual rendering preferences (including allowCdn for curated CDN opt-in).",
+    },
 ];
 
 /// Returns static descriptors for every field defined on `HostSettings`.
@@ -454,6 +462,16 @@ pub fn parse_storage_cleanup(
     key: &str,
     value: &Value,
 ) -> Result<StorageCleanupSettingsPatch, Box<SurfaceError>> {
+    if !value.is_object() {
+        return Err(invalid_value_error(key));
+    }
+    serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))
+}
+
+pub fn parse_visuals_settings(
+    key: &str,
+    value: &Value,
+) -> Result<VisualsSettingsPatch, Box<SurfaceError>> {
     if !value.is_object() {
         return Err(invalid_value_error(key));
     }
@@ -851,6 +869,7 @@ pub fn build_update_frame(
         auto_resume_limited_threads,
         sidebar_auto_settle_on_merge,
         sidebar_auto_settle_keep_pull_requests,
+        visuals: None,
         keep_awake_while_agents_work: None,
         automatic_runtime_updates: None,
         automatic_server_updates: None,
@@ -991,6 +1010,10 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
             parse_mcp_servers(key, value)?;
             Ok(())
         }
+        "visuals" => {
+            parse_visuals_settings(key, value)?;
+            Ok(())
+        }
         _ => Err(Box::new(SurfaceError::new(
             ErrorCode::InvalidRequest,
             "unknown_setting",
@@ -1057,6 +1080,7 @@ pub fn build_human_update_frame(
     let mut auto_resume_limited_threads = None;
     let mut sidebar_auto_settle_on_merge = None;
     let mut sidebar_auto_settle_keep_pull_requests = None;
+    let mut visuals = None;
     let mut keep_awake_while_agents_work = None;
     let mut automatic_runtime_updates = None;
     let mut automatic_server_updates = None;
@@ -1189,6 +1213,9 @@ pub fn build_human_update_frame(
             "disabledBuiltInSkills" => {
                 disabled_built_in_skills = Some(parse_string_list(key, value)?);
             }
+            "visuals" => {
+                visuals = Some(parse_visuals_settings(key, value)?);
+            }
             _ => unreachable!(
                 "validate_human_patch enforces known settings and mcpServers rejected above"
             ),
@@ -1206,6 +1233,7 @@ pub fn build_human_update_frame(
         auto_resume_limited_threads,
         sidebar_auto_settle_on_merge,
         sidebar_auto_settle_keep_pull_requests,
+        visuals,
         keep_awake_while_agents_work,
         automatic_runtime_updates,
         automatic_server_updates,
@@ -1404,7 +1432,8 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "storageCleanup"
             | "worktreeCleanup"
             | "snoozePresets"
-            | "mcpServers" => {
+            | "mcpServers"
+            | "visuals" => {
                 serde_json::from_str::<Value>(raw).map_err(|_| invalid_value_error(key))?
             }
             _ => unreachable!("is_known_key checked above"),

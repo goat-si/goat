@@ -50,6 +50,46 @@ pub enum SourceControlWritingStyle {
     Custom,
 }
 
+/// Inline live visual rendering preferences. Missing fields read as owner defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VisualsSettings {
+    /// Allow opt-in `live-html cdn` blocks to load libraries/fonts from the curated CDN allowlist
+    /// (still enforcing `connect-src 'none'`, `form-action 'none'`, and `img-src data: blob:`).
+    /// When `false`, `live-html cdn` downgrades to the zero-egress shell and the `cdn` option is
+    /// omitted from model instructions. Default `true`.
+    #[serde(default = "default_true")]
+    pub allow_cdn: bool,
+}
+
+impl Default for VisualsSettings {
+    fn default() -> Self {
+        Self { allow_cdn: true }
+    }
+}
+
+/// Closed update patch for [VisualsSettings]: absent fields stay unchanged; null is invalid.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VisualsSettingsPatch {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub allow_cdn: Option<bool>,
+}
+
+impl VisualsSettingsPatch {
+    pub fn apply(self, settings: &mut VisualsSettings) {
+        if let Some(allow_cdn) = self.allow_cdn {
+            settings.allow_cdn = allow_cdn;
+        }
+    }
+}
+
 /// Settings the host applies. Each field has a default, so a file written by an older build reads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -229,6 +269,10 @@ pub struct HostSettings {
     #[serde(default)]
     #[ts(as = "Option<bool>", optional)]
     pub sidebar_auto_settle_keep_pull_requests: bool,
+    /// Inline live visual rendering preferences (`visuals.allowCdn`, default `true`).
+    #[serde(default)]
+    #[ts(as = "Option<VisualsSettings>", optional)]
+    pub visuals: VisualsSettings,
 }
 
 fn default_goat_bot_alerts() -> GoatBotAlerts {
@@ -358,6 +402,7 @@ impl Default for HostSettings {
             automatic_git_fetch_interval: DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL_MS,
             sidebar_auto_settle_on_merge: true,
             sidebar_auto_settle_keep_pull_requests: false,
+            visuals: VisualsSettings::default(),
         }
     }
 }
@@ -454,6 +499,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         sidebar_auto_settle_on_merge: bool,
         #[serde(default)]
         sidebar_auto_settle_keep_pull_requests: bool,
+        #[serde(default)]
+        visuals: VisualsSettings,
     }
     let f = FileSettings::deserialize(d)?;
     Ok(HostSettings {
@@ -490,6 +537,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         automatic_git_fetch_interval: f.automatic_git_fetch_interval,
         sidebar_auto_settle_on_merge: f.sidebar_auto_settle_on_merge,
         sidebar_auto_settle_keep_pull_requests: f.sidebar_auto_settle_keep_pull_requests,
+        visuals: f.visuals,
     })
 }
 

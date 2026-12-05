@@ -7475,6 +7475,7 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             auto_resume_limited_threads,
             sidebar_auto_settle_on_merge,
             sidebar_auto_settle_keep_pull_requests,
+            visuals,
             keep_awake_while_agents_work,
             automatic_runtime_updates,
             automatic_server_updates,
@@ -7596,6 +7597,9 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     }
                     if let Some(on) = sidebar_auto_settle_keep_pull_requests {
                         s.sidebar_auto_settle_keep_pull_requests = on;
+                    }
+                    if let Some(patch) = visuals {
+                        patch.apply(&mut s.visuals);
                     }
                     // C5-35: a person's setting; this UI-socket frame is the only way to change it.
                     if let Some(on) = keep_awake_while_agents_work {

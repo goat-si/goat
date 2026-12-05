@@ -6906,6 +6906,13 @@
           "maxLength": 4096,
           "type": "string"
         },
+        "visuals": {
+          "$ref": "#/$defs/VisualsSettings",
+          "default": {
+            "allowCdn": true
+          },
+          "description": "Inline live visual rendering preferences (`visuals.allowCdn`, default `true`)."
+        },
         "worktreeCleanup": {
           "$ref": "#/$defs/WorktreeCleanup",
           "description": "Absent uses storage_cleanup rules; v1's null reads as absent."
@@ -23188,6 +23195,17 @@
         "remote"
       ],
       "type": "string"
+    },
+    "VisualsSettings": {
+      "description": "Inline live visual rendering preferences. Missing fields read as owner defaults.",
+      "properties": {
+        "allowCdn": {
+          "default": true,
+          "description": "Allow opt-in `live-html cdn` blocks to load libraries/fonts from the curated CDN allowlist\n(still enforcing `connect-src 'none'`, `form-action 'none'`, and `img-src data: blob:`).\nWhen `false`, `live-html cdn` downgrades to the zero-egress shell and the `cdn` option is\nomitted from model instructions. Default `true`.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
     },
     "WebSearchResult": {
       "description": "v1 `OrchestrationV2WebSearchResult`.",

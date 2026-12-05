@@ -7,47 +7,140 @@ html[data-high-contrast="true"]{--border:#595959;--input:#595959;--muted-foregro
 html.dark[data-high-contrast="true"]{--border:#737373;--input:#737373;--muted-foreground:#d4d4d4}
 </style>
 <style id="goat-viz-kit">
+@layer goat-host, goat-reset, goat-kit, goat-user;
+@layer goat-host {
+[hidden],[data-tab-panel][hidden],[role="tabpanel"][hidden]{display:none !important}
+#goat-viz-root{container-type:inline-size !important;width:100% !important;min-width:0 !important;overflow-y:hidden !important;touch-action:pan-y}
+body.goat-fullscreen{background:var(--background);padding:16px;padding-bottom:max(16px,env(safe-area-inset-bottom,0px));overflow-y:auto}
+body.goat-fullscreen #goat-viz-root{overflow-y:visible !important;touch-action:auto}
+:where(:focus-visible){outline:2px solid var(--ring);outline-offset:-2px}
+[data-goat-tab-streaming="1"]::after{content:"" !important;display:inline-block !important;width:6px !important;height:6px !important;border-radius:999px !important;background:var(--accent) !important;animation:goatTabPulse 1.1s ease-in-out infinite !important}
+@keyframes goatTabPulse{0%,100%{opacity:0.35;transform:scale(0.85)}50%{opacity:1;transform:scale(1)}}
+#goat-viz-tooltip{position:fixed !important;z-index:9999 !important;pointer-events:none !important;max-width:min(280px,calc(100vw - 16px));padding:5px 8px;border-radius:var(--radius-sm);background:var(--popover);color:var(--popover-foreground,var(--foreground));border:1px solid var(--border);font-size:0.78rem;line-height:1.35;opacity:0;transition:opacity 0.1s ease}
+#goat-viz-tooltip[data-visible="true"]{opacity:1 !important}
+@keyframes goatVizFadeIn{from{opacity:0}to{opacity:1}}
+[data-goat-stream-enter="1"]{animation:goatVizFadeIn 140ms ease-out}
+html[data-reduced-motion="true"] *,html[data-reduced-motion="true"] *::before,html[data-reduced-motion="true"] *::after{animation-duration:0.01ms !important;animation-iteration-count:1 !important;transition-duration:0.01ms !important;scroll-behavior:auto !important}
+html[data-reduced-motion="true"] [data-goat-tab-streaming="1"]::after{animation:none !important;opacity:1 !important;transform:none !important}
+html[data-goat-paused="true"] *,html[data-goat-paused="true"] *::before,html[data-goat-paused="true"] *::after{animation-play-state:paused !important}
+@media (prefers-reduced-motion: reduce){*,*::before,*::after{animation-duration:0.01ms !important;animation-iteration-count:1 !important;transition-duration:0.01ms !important;scroll-behavior:auto !important}[data-goat-tab-streaming="1"]::after{animation:none !important;opacity:1 !important;transform:none !important}}
+}
+@layer goat-reset {
 *,*::before,*::after{box-sizing:border-box}
 html{background:transparent;color:var(--foreground);font-family:var(--font-sans);font-size:calc(14px * var(--goat-font-scale, 1));line-height:1.5;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%;scrollbar-width:none}
 html::-webkit-scrollbar{display:none}
 body{margin:0;padding:0;background:transparent;color:var(--foreground);overflow-x:hidden}
-#goat-viz-root{overflow-y:hidden;touch-action:pan-y;min-width:0}
-body.goat-fullscreen{background:var(--background);padding:16px;padding-bottom:max(16px,env(safe-area-inset-bottom,0px));overflow-y:auto}
-body.goat-fullscreen #goat-viz-root{overflow-y:visible}
+h1,h2,h3,h4{margin:0 0 8px;font-weight:600;line-height:1.25;letter-spacing:-0.02em;text-wrap:balance;word-break:keep-all}
+h1{font-size:1.35rem}h2{font-size:1.12rem}h3{font-size:0.98rem}h4{font-size:0.9rem}
+p{margin:0 0 8px;max-width:65ch}
+small{font-size:0.8rem;color:var(--muted-foreground)}
+hr{border:0;border-top:1px solid var(--border);margin:12px 0}
+a{color:var(--accent);text-decoration:underline;text-underline-offset:2px}
+ul,ol{margin:0 0 10px;padding-left:20px}
+li+li{margin-top:3px}
 code,kbd,pre,samp{font-family:var(--font-mono)}
-:where(:focus-visible){outline:2px solid var(--ring);outline-offset:-2px}
+code{font-size:0.86em;padding:1px 5px;border-radius:4px;background:var(--muted);border:1px solid var(--border)}
+pre{margin:0 0 10px;padding:10px 12px;border-radius:var(--radius-md);background:var(--code-background,var(--muted));color:var(--code-foreground,var(--foreground));border:1px solid var(--border);overflow-x:auto;font-size:0.82rem;line-height:1.45}
+pre code{padding:0;border:0;background:transparent}
+blockquote{margin:0 0 10px;padding:9px 12px;border:1px solid var(--border);border-radius:var(--radius-md);background:var(--muted);color:var(--foreground)}
+button{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:6px 11px;border-radius:var(--radius-md);border:1px solid var(--border);background:var(--card);color:var(--foreground);font:inherit;font-size:0.85rem;font-weight:500;line-height:1.25;cursor:pointer}
+button:hover:not(:disabled){background:var(--accent-surface)}
+button:disabled{opacity:0.55;cursor:default}
+input,select,textarea{font-family:inherit;font-size:0.88rem;color:var(--foreground);background:var(--card);border:1px solid var(--input);border-radius:var(--radius-sm);padding:5px 8px}
+table{width:100%;border-collapse:collapse;font-size:0.86rem;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--border)}
+th{font-weight:600;color:var(--muted-foreground);background:var(--muted)}
+tbody tr:hover{background:var(--accent-surface)}
+dl{margin:0 0 10px;display:grid;gap:4px}
+dt{font-size:0.78rem;color:var(--muted-foreground);word-break:keep-all}
+dd{margin:0 0 6px;font-variant-numeric:tabular-nums}
+details{border:1px solid var(--border);border-radius:var(--radius-md);background:var(--card);padding:8px 12px}
+summary{cursor:pointer;font-weight:500;word-break:keep-all}
 :where(img:not(a[href] img,button img)){cursor:zoom-in;max-width:100%;height:auto}
 svg,canvas{max-width:100%;display:block}
-.viz-grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,144px),1fr))}
-.card{background:var(--card);color:var(--card-foreground,var(--foreground));border:1px solid var(--border);border-radius:var(--radius);padding:12px 14px;box-shadow:none;min-width:0}
-.viz-stat{display:flex;flex-direction:column;gap:4px;min-width:0}
-.viz-stat-value{font-variant-numeric:tabular-nums;font-size:clamp(1.2rem,3.5vw,1.65rem);font-weight:600;line-height:1.2;color:var(--foreground)}
-.viz-stat-label{font-size:0.8rem;color:var(--muted-foreground)}
-.viz-stat-delta{display:inline-flex;align-items:center;gap:4px;font-size:0.75rem;font-variant-numeric:tabular-nums;padding:1px 6px;border-radius:var(--radius-sm);width:fit-content;background:var(--muted);color:var(--muted-foreground)}
+}
+@layer goat-kit {
+.viz-grid,.stat-grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,144px),1fr))}
+.card,.stat-card{background:var(--card);color:var(--card-foreground,var(--foreground));border:1px solid var(--border);border-radius:var(--radius);padding:12px 14px;min-width:0}
+.viz-stat,.stat-card{display:flex;flex-direction:column;gap:4px;min-width:0;font-variant-numeric:tabular-nums}
+.stat-card dl{margin:0;display:flex;flex-direction:column;gap:4px}
+.stat-card dt,.viz-stat-label,.stat-label{margin:0;font-size:0.8rem;color:var(--muted-foreground);word-break:keep-all}
+.stat-card dd,.viz-stat-value,.stat-value{margin:0;font-variant-numeric:tabular-nums;font-size:clamp(1.2rem,3.5vw,1.65rem);font-weight:600;line-height:1.2;letter-spacing:-0.02em;color:var(--foreground)}
+.viz-stat-delta,.stat-delta{display:inline-flex;align-items:center;gap:4px;font-size:0.75rem;font-weight:500;font-variant-numeric:tabular-nums;padding:1px 7px;border-radius:999px;border:1px solid var(--border);width:fit-content;background:var(--muted);color:var(--muted-foreground)}
+.stat-delta.up{color:var(--success-foreground);background:color-mix(in srgb,var(--success) 10%,var(--card));border-color:color-mix(in srgb,var(--success) 28%,var(--border))}
+.stat-delta.down{color:var(--destructive-foreground);background:var(--destructive-surface);border-color:color-mix(in srgb,var(--destructive) 30%,var(--border))}
+.stat-delta.flat{color:var(--muted-foreground)}
+.bar-list{display:flex;flex-direction:column;gap:8px;min-width:0}
+.bar-row{display:flex;flex-direction:column;gap:4px;min-width:0}
+.bar-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:0.82rem}
+.bar-label{color:var(--foreground);font-weight:500;word-break:keep-all;min-width:0}
+.bar-value{color:var(--muted-foreground);font-variant-numeric:tabular-nums;white-space:nowrap}
+.bar-track{width:100%;height:8px;border-radius:999px;background:var(--muted);border:1px solid var(--border);overflow:hidden}
+.bar-fill{height:100%;border-radius:999px;background:var(--chart-1);transition:transform 180ms ease-out}
+.bar-fill.ok{background:var(--success)}
+.bar-fill.warn{background:var(--warning)}
+.bar-fill.err{background:var(--destructive)}
+.bar-fill.accent{background:var(--accent)}
+.split-2,.diff-grid{display:grid;gap:10px;grid-template-columns:repeat(2,minmax(0,1fr));min-width:0}
+.split-3{display:grid;gap:10px;grid-template-columns:repeat(3,minmax(0,1fr));min-width:0}
+.split-2>*,.split-3>*,.diff-grid>*{min-inline-size:0}
+@container (max-width:480px){.split-2,.split-3,.diff-grid{grid-template-columns:1fr}}
+.stepper{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px;min-width:0}
+.step{display:flex;align-items:flex-start;gap:10px;padding:8px 10px;border:1px solid var(--border);border-radius:var(--radius-md);background:var(--card);min-width:0}
+.step-dot{width:8px;height:8px;margin-top:6px;flex:0 0 auto;border-radius:999px;background:var(--border)}
+.step.done .step-dot{background:var(--success)}
+.step.active .step-dot{background:var(--accent)}
+.step-body{display:flex;flex-direction:column;gap:2px;min-width:0}
+.step-title{font-size:0.86rem;font-weight:600;color:var(--foreground);word-break:keep-all}
+.step-desc{font-size:0.8rem;color:var(--muted-foreground)}
+.callout{padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius-md);background:var(--muted);color:var(--foreground);font-size:0.86rem;line-height:1.45;min-width:0}
+.callout-info{background:color-mix(in srgb,var(--info) 8%,var(--card));border-color:color-mix(in srgb,var(--info) 26%,var(--border));color:var(--foreground)}
+.callout-warn{background:var(--warning-surface);border-color:color-mix(in srgb,var(--warning) 32%,var(--border));color:var(--warning-foreground)}
+.callout-ok{background:color-mix(in srgb,var(--success) 8%,var(--card));border-color:color-mix(in srgb,var(--success) 26%,var(--border));color:var(--success-foreground)}
+.callout-err{background:var(--destructive-surface);border-color:color-mix(in srgb,var(--destructive) 32%,var(--border));color:var(--destructive-foreground)}
+.badge,.pill{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;border:1px solid var(--border);background:var(--muted);color:var(--foreground);font-size:0.75rem;font-weight:500;line-height:1.35;font-variant-numeric:tabular-nums;white-space:nowrap}
+.badge-ok,.pill-ok{color:var(--success-foreground);background:color-mix(in srgb,var(--success) 10%,var(--card));border-color:color-mix(in srgb,var(--success) 28%,var(--border))}
+.badge-warn,.pill-warn{color:var(--warning-foreground);background:var(--warning-surface);border-color:color-mix(in srgb,var(--warning) 32%,var(--border))}
+.badge-err,.pill-err{color:var(--destructive-foreground);background:var(--destructive-surface);border-color:color-mix(in srgb,var(--destructive) 32%,var(--border))}
+.badge-info,.pill-info{color:var(--info-foreground);background:color-mix(in srgb,var(--info) 10%,var(--card));border-color:color-mix(in srgb,var(--info) 28%,var(--border))}
+.badge-accent,.pill-accent{color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,var(--card));border-color:color-mix(in srgb,var(--accent) 28%,var(--border))}
+details.accordion{padding:0;border:1px solid var(--border);border-radius:var(--radius-md);background:var(--card);min-width:0}
+details.accordion+details.accordion{margin-top:6px}
+details.accordion>summary{list-style:none;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 12px;font-size:0.86rem;font-weight:500;color:var(--foreground);cursor:pointer;word-break:keep-all}
+details.accordion>summary::-webkit-details-marker{display:none}
+details.accordion>summary::after{content:"";width:7px;height:7px;border-right:1.5px solid var(--muted-foreground);border-bottom:1.5px solid var(--muted-foreground);transform:rotate(-45deg);transition:transform 140ms ease-out;flex:0 0 auto}
+details.accordion[open]>summary::after{transform:rotate(45deg)}
+details.accordion>*:not(summary){padding:0 12px 10px}
 .viz-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
 .viz-controls{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:10px}
-.btn,.btn-primary{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:6px 12px;border-radius:var(--radius-md);font-family:inherit;font-size:0.85rem;font-weight:500;line-height:1.25;cursor:pointer;border:1px solid var(--border);background:var(--card);color:var(--foreground);box-shadow:none;text-decoration:none}
-.btn:hover{background:var(--accent-surface)}
+.btn,.btn-primary{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:6px 12px;border-radius:var(--radius-md);font-family:inherit;font-size:0.85rem;font-weight:500;line-height:1.25;cursor:pointer;border:1px solid var(--border);background:var(--card);color:var(--foreground);text-decoration:none}
+.btn:hover:not(:disabled){background:var(--accent-surface)}
 .btn-primary{background:var(--primary);color:var(--primary-foreground);border-color:var(--primary)}
 .btn:disabled,.btn-primary:disabled{opacity:0.55;cursor:default}
-.nav.nav-pills{display:flex;flex-wrap:wrap;gap:4px;padding:3px;border-radius:var(--radius-md);background:var(--muted);border:1px solid var(--border);width:fit-content;max-width:100%}
-.nav.nav-pills button,.nav.nav-pills [role="tab"]{appearance:none;border:0;background:transparent;color:var(--muted-foreground);padding:5px 10px;border-radius:var(--radius-sm);font:inherit;font-size:0.82rem;font-weight:500;cursor:pointer}
-.nav.nav-pills button[aria-selected="true"],.nav.nav-pills button.active,.nav.nav-pills [role="tab"][aria-selected="true"]{background:var(--card);color:var(--foreground);border:1px solid var(--border)}
+.nav.nav-pills,[role="tablist"],.segmented{display:inline-flex;flex-wrap:wrap;gap:4px;padding:3px;border-radius:var(--radius-md);background:var(--muted);border:1px solid var(--border);width:fit-content;max-width:100%}
+.nav.nav-pills button,.nav.nav-pills [role="tab"],[role="tablist"] [role="tab"],.segmented button,.segmented label{appearance:none;border:1px solid transparent;background:transparent;color:var(--muted-foreground);padding:5px 10px;border-radius:var(--radius-sm);font:inherit;font-size:0.82rem;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+.nav.nav-pills button[aria-selected="true"],.nav.nav-pills button.active,.nav.nav-pills [role="tab"][aria-selected="true"],[role="tablist"] [role="tab"][aria-selected="true"],[role="tablist"] [role="tab"].active,.segmented [aria-selected="true"],.segmented .active,.segmented input[type="radio"]:checked+label{background:var(--card);color:var(--foreground);border-color:var(--border);font-weight:600}
+.segmented input[type="radio"]{position:absolute;opacity:0;pointer-events:none}
 .viz-table-wrap,.viz-scroll-x{overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%;touch-action:pan-x pan-y}
-.table,table{width:100%;border-collapse:collapse;font-size:0.86rem;font-variant-numeric:tabular-nums}
-.table th,.table td,table th,table td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--border);white-space:nowrap}
-.table th,table th{font-weight:600;color:var(--muted-foreground);background:var(--muted)}
-input,select,textarea{font-family:inherit;font-size:0.88rem;color:var(--foreground);background:var(--card);border:1px solid var(--input);border-radius:var(--radius-sm);padding:5px 8px}
-#goat-viz-tooltip{position:fixed;z-index:9999;pointer-events:none;max-width:min(280px,calc(100vw - 16px));padding:5px 8px;border-radius:var(--radius-sm);background:var(--popover);color:var(--popover-foreground,var(--foreground));border:1px solid var(--border);font-size:0.78rem;line-height:1.35;opacity:0;transition:opacity 0.1s ease}
-#goat-viz-tooltip[data-visible="true"]{opacity:1}
-@keyframes goatVizFadeIn{from{opacity:0}to{opacity:1}}
-[data-goat-stream-enter="1"]{animation:goatVizFadeIn 140ms ease-out}
+.table{width:100%;border-collapse:collapse;font-size:0.86rem;font-variant-numeric:tabular-nums}
+.table th,.table td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--border);white-space:nowrap}
+.table th{font-weight:600;color:var(--muted-foreground);background:var(--muted)}
+.viz-table-wrap thead th{position:sticky;top:0;z-index:1;background:var(--muted)}
+.table tbody tr:hover{background:var(--accent-surface)}
+.table .num,table .num{text-align:right;font-variant-numeric:tabular-nums}
+.density-compact,#goat-viz-root[data-density="compact"]{font-size:0.92em}
+.density-compact .card,.density-compact .stat-card,#goat-viz-root[data-density="compact"] .card,#goat-viz-root[data-density="compact"] .stat-card{padding:8px 10px}
+.density-compact .viz-grid,.density-compact .stat-grid,.density-compact .split-2,.density-compact .split-3,.density-compact .diff-grid,#goat-viz-root[data-density="compact"] .viz-grid,#goat-viz-root[data-density="compact"] .stat-grid,#goat-viz-root[data-density="compact"] .split-2,#goat-viz-root[data-density="compact"] .split-3,#goat-viz-root[data-density="compact"] .diff-grid{gap:6px}
+.density-compact .table th,.density-compact .table td,#goat-viz-root[data-density="compact"] .table th,#goat-viz-root[data-density="compact"] .table td{padding:4px 8px}
+.viz-editorial{line-height:1.6}
+.viz-editorial h1,.viz-editorial h2{font-weight:500;letter-spacing:-0.025em}
+.viz-console{font-variant-numeric:tabular-nums}
+.viz-console .stat-value,.viz-console .bar-value,.viz-console td{font-family:var(--font-mono)}
 @media (pointer: coarse){
-.btn,.btn-primary,.nav.nav-pills button,.nav.nav-pills [role="tab"],button,input,select,[role="tab"]{min-height:44px;min-width:44px}
+.btn,.btn-primary,.nav.nav-pills button,.nav.nav-pills [role="tab"],[role="tablist"] [role="tab"],.segmented button,.segmented label,details.accordion>summary,button,input,select,[role="tab"]{min-height:44px;min-width:44px}
 input,select,textarea{font-size:max(16px, 1rem)}
 }
-html[data-reduced-motion="true"] *,html[data-reduced-motion="true"] *::before,html[data-reduced-motion="true"] *::after{animation-duration:0.01ms !important;animation-iteration-count:1 !important;transition-duration:0.01ms !important;scroll-behavior:auto !important}
-@media (prefers-reduced-motion: reduce){*,*::before,*::after{animation-duration:0.01ms !important;animation-iteration-count:1 !important;transition-duration:0.01ms !important;scroll-behavior:auto !important}}
+}
 </style>
 <script>
 (function(){
@@ -138,6 +231,96 @@ var resizeHistory = [];
 var freezeUntil = 0;
 var activeShortcuts = [];
 var blockedShortcuts = [];
+var allowCdn = Boolean(document.documentElement && document.documentElement.getAttribute("data-goat-allow-cdn") === "1");
+var userPinnedTabs = objectCreate(null);
+var defaultTabs = objectCreate(null);
+
+// Offscreen rAF / setInterval / CSS-animation pause shim driven by goat/visibility + visibilitychange.
+var nativeRaf = typeof window.requestAnimationFrame === "function" ? window.requestAnimationFrame.bind(window) : function(cb) { return setTimeout(function() { cb(dateNow()); }, 16); };
+var nativeCaf = typeof window.cancelAnimationFrame === "function" ? window.cancelAnimationFrame.bind(window) : clearTimeout;
+var nativeSetInterval = typeof window.setInterval === "function" ? window.setInterval.bind(window) : null;
+var hostVisible = true;
+var docVisible = document.visibilityState !== "hidden";
+var vizPaused = false;
+var rafSeq = 1;
+var pausedRafQueue = [];
+var liveRafHandles = objectCreate(null);
+
+function flushPausedRafs() {
+  if (vizPaused || pausedRafQueue.length === 0) return;
+  var batch = pausedRafQueue.splice(0, pausedRafQueue.length);
+  for (var i = 0; i < batch.length; i++) {
+    (function(entry) {
+      liveRafHandles[entry.id] = nativeRaf(function(ts) {
+        delete liveRafHandles[entry.id];
+        if (vizPaused) {
+          pausedRafQueue.push(entry);
+          return;
+        }
+        entry.cb(ts);
+      });
+    })(batch[i]);
+  }
+}
+
+function updateVizPauseState() {
+  var nextPaused = !(hostVisible && docVisible);
+  if (nextPaused === vizPaused) return;
+  vizPaused = nextPaused;
+  if (document.documentElement && elemSetAttr && elemRemoveAttr) {
+    if (vizPaused) reflectApply(elemSetAttr, document.documentElement, ["data-goat-paused", "true"]);
+    else reflectApply(elemRemoveAttr, document.documentElement, ["data-goat-paused"]);
+  }
+  if (!vizPaused) flushPausedRafs();
+}
+
+function applyVisibility(visible) {
+  hostVisible = visible !== false;
+  updateVizPauseState();
+}
+
+if (typeof window.requestAnimationFrame === "function") {
+  window.requestAnimationFrame = function(cb) {
+    if (typeof cb !== "function") return 0;
+    var id = ++rafSeq;
+    var entry = { id: id, cb: cb };
+    if (vizPaused) {
+      pausedRafQueue.push(entry);
+      return id;
+    }
+    liveRafHandles[id] = nativeRaf(function(ts) {
+      delete liveRafHandles[id];
+      if (vizPaused) {
+        pausedRafQueue.push(entry);
+        return;
+      }
+      cb(ts);
+    });
+    return id;
+  };
+  window.cancelAnimationFrame = function(id) {
+    if (liveRafHandles[id] !== undefined) {
+      nativeCaf(liveRafHandles[id]);
+      delete liveRafHandles[id];
+    }
+    for (var i = pausedRafQueue.length - 1; i >= 0; i--) {
+      if (pausedRafQueue[i].id === id) pausedRafQueue.splice(i, 1);
+    }
+  };
+}
+if (nativeSetInterval) {
+  window.setInterval = function(fn, delay) {
+    var extra = arraySlice.call(arguments, 2);
+    return nativeSetInterval(function() {
+      if (vizPaused) return;
+      if (typeof fn === "function") fn.apply(window, extra);
+    }, delay);
+  };
+}
+document.addEventListener("visibilitychange", function() {
+  docVisible = document.visibilityState !== "hidden";
+  updateVizPauseState();
+});
 
 var MIN_HEIGHT = 24;
 var MAX_HEIGHT = 20000;
@@ -249,20 +432,61 @@ try {
   }
 } catch (_) {}
 
-// Trim trailing unclosed tags, comments, <style>, and <script> blocks during streaming.
+// Extract already-balanced top-level CSS rules from an unclosed streaming <style> body in O(n).
+function extractCompleteCssPrefix(css) {
+  if (typeof css !== "string" || !css) return "";
+  var depth = 0, quote = "", inComment = false, safeEnd = 0;
+  for (var i = 0; i < css.length; i++) {
+    var ch = css.charAt(i);
+    if (inComment) {
+      if (ch === "*" && css.charAt(i + 1) === "/") { inComment = false; i++; }
+      continue;
+    }
+    if (quote) {
+      if (ch === "\\") { i++; continue; }
+      if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === "/" && css.charAt(i + 1) === "*") { inComment = true; i++; continue; }
+    if (ch === "'" || ch === "\"") { quote = ch; continue; }
+    if (ch === "{") {
+      depth++;
+    } else if (ch === "}") {
+      if (depth > 0) {
+        depth--;
+        if (depth === 0) safeEnd = i + 1;
+      }
+    } else if (ch === ";" && depth === 0) {
+      safeEnd = i + 1;
+    }
+  }
+  return safeEnd > 0 ? css.slice(0, safeEnd) : "";
+}
+
+// Trim trailing unclosed tags, comments, <script> blocks, and progressively commit balanced <style> rules.
 function trimUnclosedTail(html, isFinal) {
   if (isFinal || typeof html !== "string") return html || "";
   var out = html;
   var lower = out.toLowerCase();
 
-  var lastStyleOpen = lower.lastIndexOf("<style");
-  if (lastStyleOpen !== -1 && lower.indexOf("</style", lastStyleOpen) === -1) {
-    out = out.slice(0, lastStyleOpen);
-    lower = out.toLowerCase();
-  }
   var lastScriptOpen = lower.lastIndexOf("<script");
   if (lastScriptOpen !== -1 && lower.indexOf("</script", lastScriptOpen) === -1) {
     out = out.slice(0, lastScriptOpen);
+    lower = out.toLowerCase();
+  }
+  var lastStyleOpen = lower.lastIndexOf("<style");
+  if (lastStyleOpen !== -1 && lower.indexOf("</style", lastStyleOpen) === -1) {
+    var styleTagEnd = out.indexOf(">", lastStyleOpen);
+    if (styleTagEnd === -1) {
+      out = out.slice(0, lastStyleOpen);
+    } else {
+      var completeCss = extractCompleteCssPrefix(out.slice(styleTagEnd + 1));
+      if (completeCss) {
+        out = out.slice(0, lastStyleOpen) + "<style>" + completeCss + "</style>";
+      } else {
+        out = out.slice(0, lastStyleOpen);
+      }
+    }
     lower = out.toLowerCase();
   }
   var lastCommentOpen = out.lastIndexOf("<!--");
@@ -289,6 +513,58 @@ function isDangerousUrl(attrName, rawValue) {
     return true;
   }
   return false;
+}
+
+function isDeclarativeTabTrigger(node) {
+  if (!node || !elemHasAttr || !elemGetAttr) return false;
+  if (reflectApply(elemHasAttr, node, ["data-tab-target"])) return true;
+  return reflectApply(elemGetAttr, node, ["role"]) === "tab" &&
+    reflectApply(elemHasAttr, node, ["aria-controls"]);
+}
+
+function sanitizeCdnUrl(rawUrl, kind) {
+  if (!allowCdn || typeof rawUrl !== "string") return null;
+  var parsed;
+  try { parsed = new URL(rawUrl.trim()); } catch (_) { return null; }
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password) return null;
+  var host = parsed.hostname.toLowerCase();
+  var path = parsed.pathname || "/";
+  if (host === "cdnjs.cloudflare.com" || host === "esm.sh") {
+    parsed.search = "";
+    parsed.hash = "";
+    return parsed.href;
+  }
+  if (host === "cdn.jsdelivr.net" && path.indexOf("/npm/") === 0) {
+    parsed.search = "";
+    parsed.hash = "";
+    return parsed.href;
+  }
+  if (kind === "style" && host === "fonts.googleapis.com") {
+    var cleanParams = new URLSearchParams();
+    var families = parsed.searchParams.getAll("family");
+    if (families.length === 0) return null;
+    for (var i = 0; i < families.length; i++) {
+      cleanParams.append("family", families[i]);
+    }
+    var disp = parsed.searchParams.get("display");
+    if (disp && /^(?:auto|block|swap|fallback|optional)$/i.test(disp)) {
+      cleanParams.set("display", disp);
+    }
+    parsed.search = cleanParams.toString();
+    parsed.hash = "";
+    return parsed.href;
+  }
+  return null;
+}
+
+function sanitizeInlineStyleText(cssText) {
+  if (typeof cssText !== "string" || !cssText) return "";
+  var out = cssText
+    .replace(/@charset\b[^;]*(?:;|$)/gi, "")
+    .replace(/@import\b[^;]*(?:;|$)/gi, "")
+    .replace(/url\s*\(\s*(['"]?)\s*(?:(?:https?:)?\/\/|javascript:|vbscript:)[^)]*\1\s*\)/gi, "none")
+    .trim();
+  return out ? "@layer goat-user{" + out + "}" : "";
 }
 
 function stripPartialExecutionAttrs(node, isFinal) {
@@ -324,7 +600,7 @@ function stripPartialExecutionAttrs(node, isFinal) {
   if (!isFinal) {
     var tag = getTagName ? reflectApply(getTagName, node, []) : node.tagName;
     if (tag === "BUTTON" || tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") {
-      if (!reflectApply(elemHasAttr, node, ["disabled"])) {
+      if (!isDeclarativeTabTrigger(node) && !reflectApply(elemHasAttr, node, ["disabled"])) {
         reflectApply(elemSetAttr, node, ["disabled", ""]);
         reflectApply(elemSetAttr, node, ["data-goat-stream-locked", "1"]);
       }
@@ -388,6 +664,8 @@ function markEnter(node) {
   if (isReducedMotion || !node) return;
   var nType = getNodeType ? reflectApply(getNodeType, node, []) : node.nodeType;
   if (nType !== 1) return;
+  var tag = String((getTagName ? reflectApply(getTagName, node, []) : node.tagName) || "").toUpperCase();
+  if (tag === "STYLE" || tag === "SCRIPT" || tag === "TEMPLATE") return;
   reflectApply(elemSetAttr, node, ["data-goat-stream-enter", "1"]);
   node.addEventListener("animationend", function onEnd() {
     reflectApply(elemRemoveAttr, node, ["data-goat-stream-enter"]);
@@ -479,16 +757,30 @@ function ensureChartRuntime(runtimeJs) {
 }
 
 function executePendingScripts(root, scripts) {
-  for (var i = 0; i < scripts.length; i++) {
-    var spec = scripts[i];
+  function runAt(idx) {
+    if (idx >= scripts.length) {
+      scheduleMeasure();
+      return;
+    }
+    var spec = scripts[idx];
     var s = document.createElement("script");
     for (var j = 0; j < spec.attrs.length; j++) {
       s.setAttribute(spec.attrs[j].name, spec.attrs[j].value);
     }
     s.dataset.goatExecuted = "1";
+    if (spec.src) {
+      s.async = false;
+      s.src = spec.src;
+      s.onload = function() { runAt(idx + 1); };
+      s.onerror = function() { runAt(idx + 1); };
+      root.appendChild(s);
+      return;
+    }
     s.textContent = spec.code;
     root.appendChild(s);
+    runAt(idx + 1);
   }
+  runAt(0);
 }
 
 function applyPatch(msg) {
@@ -505,10 +797,29 @@ function applyPatch(msg) {
   tpl.innerHTML = safeHtml;
 
   // Strip side-channel/navigation/embedded elements (<meta http-equiv>, <base>, <link>, <iframe>, <object>, <embed>).
+  // In allowCdn mode, preserve only sanitized curated <link rel="stylesheet"> elements.
   var blockedEls = reflectApply(arraySlice, tpl.content.querySelectorAll("meta[http-equiv], base, link, iframe, object, embed"), []);
   for (var b = 0; b < blockedEls.length; b++) {
-    var bp = getParentNode ? reflectApply(getParentNode, blockedEls[b], []) : blockedEls[b].parentNode;
-    if (bp) reflectApply(nodeRemoveChild, bp, [blockedEls[b]]);
+    var blockedEl = blockedEls[b];
+    var bTag = getTagName ? reflectApply(getTagName, blockedEl, []) : blockedEl.tagName;
+    if (bTag === "LINK" && allowCdn) {
+      var rel = String((elemGetAttr ? reflectApply(elemGetAttr, blockedEl, ["rel"]) : blockedEl.getAttribute("rel")) || "").trim().toLowerCase();
+      var href = elemGetAttr ? reflectApply(elemGetAttr, blockedEl, ["href"]) : blockedEl.getAttribute("href");
+      var safeHref = rel === "stylesheet" ? sanitizeCdnUrl(href, "style") : null;
+      if (safeHref) {
+        if (elemSetAttr) reflectApply(elemSetAttr, blockedEl, ["href", safeHref]);
+        else blockedEl.setAttribute("href", safeHref);
+        continue;
+      }
+    }
+    var bp = getParentNode ? reflectApply(getParentNode, blockedEl, []) : blockedEl.parentNode;
+    if (bp) reflectApply(nodeRemoveChild, bp, [blockedEl]);
+  }
+
+  // Strip @import and external url(...) exfiltration vectors from inline <style> blocks.
+  var styleNodes = reflectApply(arraySlice, tpl.content.querySelectorAll("style"), []);
+  for (var st = 0; st < styleNodes.length; st++) {
+    styleNodes[st].textContent = sanitizeInlineStyleText(styleNodes[st].textContent || "");
   }
 
   // Hold <script> tags during streaming; run once in order on isFinal.
@@ -517,16 +828,26 @@ function applyPatch(msg) {
   for (var i = 0; i < scriptNodes.length; i++) {
     var node = scriptNodes[i];
     var attrs = [];
+    var rawSrc = null;
     var rawAttrs = getAttributes ? reflectApply(getAttributes, node, []) : node.attributes;
     var scriptAttrs = rawAttrs ? reflectApply(arraySlice, rawAttrs, []) : [];
     for (var j = 0; j < scriptAttrs.length; j++) {
       var attrName = getAttrName ? reflectApply(getAttrName, scriptAttrs[j], []) : scriptAttrs[j].name;
       var attrVal = (getAttrValue ? reflectApply(getAttrValue, scriptAttrs[j], []) : scriptAttrs[j].value) || "";
-      if (attrName.toLowerCase() !== "src") {
+      if (attrName.toLowerCase() === "src") {
+        rawSrc = attrVal;
+      } else {
         attrs.push({ name: attrName, value: attrVal });
       }
     }
-    pendingScripts.push({ attrs: attrs, code: node.textContent || "" });
+    if (rawSrc !== null) {
+      var safeSrc = sanitizeCdnUrl(rawSrc, "script");
+      if (safeSrc) {
+        pendingScripts.push({ attrs: attrs, src: safeSrc, code: "" });
+      }
+    } else {
+      pendingScripts.push({ attrs: attrs, src: null, code: node.textContent || "" });
+    }
     var sp = getParentNode ? reflectApply(getParentNode, node, []) : node.parentNode;
     if (sp) reflectApply(nodeRemoveChild, sp, [node]);
   }
@@ -538,6 +859,7 @@ function applyPatch(msg) {
   }
 
   synchronizeChildren(root, tpl.content, isFinal);
+  syncStreamingTabs(root, isFinal);
 
   var isNewFinal = isFinal && (seq > lastFinalSeq || lastFinalSeq < 0);
   if (isFinal) {
@@ -549,7 +871,6 @@ function applyPatch(msg) {
       }
       executePendingScripts(root, pendingScripts);
     }
-    initAutoTabs(root);
   }
   measureAndReport(isNewFinal);
 }
@@ -629,12 +950,52 @@ function checkOverflow() {
   sendToHost("goat/overflow", { x: x, y: y });
 }
 
+function hasVisibleContent(node) {
+  if (!node) return false;
+  var child = getFirstChild ? reflectApply(getFirstChild, node, []) : node.firstChild;
+  while (child) {
+    var nt = getNodeType ? reflectApply(getNodeType, child, []) : child.nodeType;
+    if (nt === 3) {
+      var val = getNodeValue ? reflectApply(getNodeValue, child, []) : child.nodeValue;
+      if (val && String(val).trim().length > 0) return true;
+    } else if (nt === 1) {
+      var tag = String((getTagName ? reflectApply(getTagName, child, []) : child.tagName) || "").toUpperCase();
+      if (tag !== "STYLE" && tag !== "SCRIPT" && tag !== "TEMPLATE" && tag !== "LINK" && tag !== "META") {
+        var isHidden = child.hidden || (elemHasAttr && reflectApply(elemHasAttr, child, ["hidden"]));
+        if (!isHidden) {
+          if (tag === "SVG" || tag === "CANVAS" || tag === "IMG" || tag === "VIDEO" || tag === "HR" || tag === "INPUT" || tag === "BUTTON") return true;
+          if (hasVisibleContent(child)) return true;
+        }
+      }
+    }
+    child = getNextSibling ? reflectApply(getNextSibling, child, []) : child.nextSibling;
+  }
+  return false;
+}
+
+function hasVisibleElement(node) {
+  if (!node) return false;
+  var child = getFirstChild ? reflectApply(getFirstChild, node, []) : node.firstChild;
+  while (child) {
+    var nt = getNodeType ? reflectApply(getNodeType, child, []) : child.nodeType;
+    if (nt === 1) {
+      var tag = String((getTagName ? reflectApply(getTagName, child, []) : child.tagName) || "").toUpperCase();
+      if (tag !== "STYLE" && tag !== "SCRIPT" && tag !== "TEMPLATE" && tag !== "LINK" && tag !== "META") {
+        var isHidden = child.hidden || (elemHasAttr && reflectApply(elemHasAttr, child, ["hidden"]));
+        if (!isHidden) return true;
+      }
+    }
+    child = getNextSibling ? reflectApply(getNextSibling, child, []) : child.nextSibling;
+  }
+  return false;
+}
+
 function measureAndReport(isFinal) {
   checkOverflow();
   var root = getRoot();
   var height = measureContentHeight();
-  var hasContent = Boolean(root && (root.childElementCount > 0 || (root.textContent && root.textContent.trim().length > 0)));
-  if (!readySent && (height >= 32 || hasContent)) {
+  var hasContent = hasVisibleContent(root) || (hasVisibleElement(root) && height >= 32);
+  if (!readySent && hasContent) {
     readySent = true;
     sendToHost("goat/ready", { height: height });
   }
@@ -649,35 +1010,126 @@ function measureAndReport(isFinal) {
   sendToHost("goat/size", { height: height, isFinal: Boolean(isFinal) });
 }
 
-// Auto-tabs for .nav.nav-pills [data-tab-target] + [data-tab-panel].
-function initAutoTabs(scope) {
-  var lists = (scope || document).querySelectorAll(".nav.nav-pills");
-  for (var i = 0; i < lists.length; i++) {
-    var list = lists[i];
-    if (list.dataset.goatTabsInit === "1") continue;
-    list.dataset.goatTabsInit = "1";
-    var triggers = list.querySelectorAll("[data-tab-target]");
-    if (triggers.length === 0) continue;
-    var active = list.querySelector('[aria-selected="true"], .active') || triggers[0];
-    activateTab(list, active);
+// Streaming-aware declarative tabs: supports BOTH .nav.nav-pills [data-tab-target]/[data-tab-panel]
+// and standard WAI-ARIA [role="tablist"] [role="tab"][aria-controls]/[role="tabpanel"][id].
+function getTabTargetId(trigger) {
+  if (!trigger || !elemGetAttr) return "";
+  return reflectApply(elemGetAttr, trigger, ["data-tab-target"]) ||
+    reflectApply(elemGetAttr, trigger, ["aria-controls"]) || "";
+}
+
+function getTabTriggers(list) {
+  return list ? reflectApply(arraySlice, list.querySelectorAll('[data-tab-target], [role="tab"][aria-controls]'), []) : [];
+}
+
+function getTabListKey(list, index) {
+  var id = list && elemGetAttr ? reflectApply(elemGetAttr, list, ["id"]) : "";
+  return id || ("tablist-" + index);
+}
+
+function findTabPanel(scope, list, targetId) {
+  if (!targetId) return null;
+  var roots = [];
+  if (list && list.parentElement) roots.push(list.parentElement);
+  if (scope && roots.indexOf(scope) === -1) roots.push(scope);
+  for (var r = 0; r < roots.length; r++) {
+    var dataPanels = roots[r].querySelectorAll("[data-tab-panel]");
+    for (var i = 0; i < dataPanels.length; i++) {
+      if (reflectApply(elemGetAttr, dataPanels[i], ["data-tab-panel"]) === targetId) return dataPanels[i];
+    }
+    var ariaPanels = roots[r].querySelectorAll('[role="tabpanel"][id]');
+    for (var j = 0; j < ariaPanels.length; j++) {
+      if (reflectApply(elemGetAttr, ariaPanels[j], ["id"]) === targetId) return ariaPanels[j];
+    }
+  }
+  var byId = document.getElementById(targetId);
+  if (byId && (!scope || !scope.contains || scope.contains(byId))) return byId;
+  return null;
+}
+
+function panelHasStreamContent(panel) {
+  if (!panel) return false;
+  if (panel.childElementCount > 0) return true;
+  return (panel.textContent || "").trim().length > 0;
+}
+
+function activateTab(list, trigger, scope, reportSize) {
+  if (!list || !trigger) return;
+  var targetId = getTabTargetId(trigger);
+  var triggers = getTabTriggers(list);
+  for (var i = 0; i < triggers.length; i++) {
+    var btn = triggers[i];
+    var isSel = btn === trigger;
+    reflectApply(elemSetAttr, btn, ["aria-selected", isSel ? "true" : "false"]);
+    reflectApply(elemSetAttr, btn, ["tabindex", isSel ? "0" : "-1"]);
+    btn.classList.toggle("active", isSel);
+    var pid = getTabTargetId(btn);
+    var panel = findTabPanel(scope || getRoot() || document, list, pid);
+    if (panel) {
+      panel.hidden = !isSel;
+      if (isSel && panel.style && panel.style.display === "none") {
+        panel.style.display = "";
+      }
+      var btnId = reflectApply(elemGetAttr, btn, ["id"]);
+      if (btnId && !reflectApply(elemHasAttr, panel, ["aria-labelledby"])) {
+        reflectApply(elemSetAttr, panel, ["aria-labelledby", btnId]);
+      }
+    }
+  }
+  if (reportSize !== false) {
+    scheduleMeasure();
   }
 }
 
-function activateTab(list, trigger) {
-  if (!trigger) return;
-  var targetId = trigger.getAttribute("data-tab-target");
-  var triggers = list.querySelectorAll("[data-tab-target]");
-  for (var i = 0; i < triggers.length; i++) {
-    var isSel = triggers[i] === trigger;
-    triggers[i].setAttribute("aria-selected", isSel ? "true" : "false");
-    triggers[i].classList.toggle("active", isSel);
+function syncStreamingTabs(scope, isFinal) {
+  var root = scope || getRoot() || document;
+  if (!root || !root.querySelectorAll) return;
+  var lists = reflectApply(arraySlice, root.querySelectorAll('.nav.nav-pills, [role="tablist"]'), []);
+  var activeEl = document.activeElement;
+  for (var i = 0; i < lists.length; i++) {
+    var list = lists[i];
+    var triggers = getTabTriggers(list);
+    if (triggers.length === 0) continue;
+    var listKey = getTabListKey(list, i);
+    if (!defaultTabs[listKey]) {
+      var authored = null;
+      for (var d = 0; d < triggers.length; d++) {
+        if (reflectApply(elemGetAttr, triggers[d], ["aria-selected"]) === "true" || triggers[d].classList.contains("active")) {
+          authored = triggers[d];
+          break;
+        }
+      }
+      defaultTabs[listKey] = getTabTargetId(authored || triggers[0]);
+    }
+    var byId = objectCreate(null);
+    var streamingTrigger = null;
+    var focusedTrigger = null;
+    for (var t = 0; t < triggers.length; t++) {
+      var tr = triggers[t];
+      var tid = getTabTargetId(tr);
+      if (tid) byId[tid] = tr;
+      if (elemRemoveAttr) reflectApply(elemRemoveAttr, tr, ["data-goat-tab-streaming"]);
+      var pnl = findTabPanel(root, list, tid);
+      if (!isFinal && panelHasStreamContent(pnl)) {
+        streamingTrigger = tr;
+      }
+      if (pnl && !pnl.hidden && activeEl && pnl.contains && pnl.contains(activeEl)) {
+        focusedTrigger = tr;
+      }
+    }
+    if (!isFinal && streamingTrigger) {
+      reflectApply(elemSetAttr, streamingTrigger, ["data-goat-tab-streaming", "1"]);
+    }
+    var pinnedId = userPinnedTabs[listKey];
+    var pinnedTrigger = pinnedId ? byId[pinnedId] : null;
+    var defaultTrigger = defaultTabs[listKey] ? byId[defaultTabs[listKey]] : null;
+    var chosen = pinnedTrigger || focusedTrigger || (!isFinal ? (streamingTrigger || defaultTrigger || triggers[0]) : (defaultTrigger || triggers[0]));
+    activateTab(list, chosen, root, false);
   }
-  var container = list.parentElement || document;
-  var panels = container.querySelectorAll("[data-tab-panel]");
-  for (var j = 0; j < panels.length; j++) {
-    panels[j].hidden = panels[j].getAttribute("data-tab-panel") !== targetId;
-  }
-  measureAndReport(false);
+}
+
+function initAutoTabs(scope) {
+  syncStreamingTabs(scope, true);
 }
 
 // Viewport-clamped [data-tooltip] helper.
@@ -712,6 +1164,8 @@ function handleHostMessage(data) {
     applyPatch(data);
   } else if (data.type === "goat/theme") {
     applyTheme(data);
+  } else if (data.type === "goat/visibility") {
+    applyVisibility(data.visible !== false);
   } else if (data.type === "goat/shortcuts") {
     if (Array.isArray(data.shortcuts)) activeShortcuts = data.shortcuts;
     if (Array.isArray(data.blocked)) blockedShortcuts = data.blocked;
@@ -754,14 +1208,17 @@ window.addEventListener("message", function(event) {
 // Expose non-writable Mobile injectJavaScript hooks (no-reload incremental streaming & theme sync).
 var applyPatchHook = function(msg) { applyPatch(msg); };
 var applyThemeHook = function(theme) { applyTheme(theme); };
+var applyVisibilityHook = function(visible) { applyVisibility(visible); };
 try {
   objectDefineProperty(window, "__goatVizPatch", { value: applyPatchHook, writable: false, configurable: false });
   objectDefineProperty(window, "__goatVizTheme", { value: applyThemeHook, writable: false, configurable: false });
   objectDefineProperty(window, "__goatVizApplyTheme", { value: applyThemeHook, writable: false, configurable: false });
+  objectDefineProperty(window, "__goatVizVisibility", { value: applyVisibilityHook, writable: false, configurable: false });
 } catch (_) {
   window.__goatVizPatch = applyPatchHook;
   window.__goatVizTheme = applyThemeHook;
   window.__goatVizApplyTheme = applyThemeHook;
+  window.__goatVizVisibility = applyVisibilityHook;
 }
 
 // Delegated interactions: tabs, #fragment anchors, external links, images, tooltips.
@@ -772,12 +1229,20 @@ document.addEventListener("click", function(e) {
   for (var i = 0; i < path.length; i++) {
     var el = path[i];
     if (!el || !el.matches) continue;
-    if (!tab && el.matches(".nav.nav-pills [data-tab-target]")) tab = el;
+    if (!tab && el.matches('.nav.nav-pills [data-tab-target], [role="tablist"] [role="tab"][aria-controls], [data-tab-target]')) tab = el;
     if (!link && el.matches("a[href]")) link = el;
   }
   if (tab) {
-    var list = tab.closest(".nav.nav-pills");
-    if (list) activateTab(list, tab);
+    var list = tab.closest('.nav.nav-pills, [role="tablist"]');
+    if (list) {
+      var root = getRoot() || document;
+      var allLists = reflectApply(arraySlice, root.querySelectorAll('.nav.nav-pills, [role="tablist"]'), []);
+      var listIdx = allLists.indexOf(list);
+      var listKey = getTabListKey(list, listIdx < 0 ? 0 : listIdx);
+      var targetId = getTabTargetId(tab);
+      if (targetId) userPinnedTabs[listKey] = targetId;
+      activateTab(list, tab, root, true);
+    }
     return;
   }
   if (link) {
@@ -820,13 +1285,48 @@ document.addEventListener("click", function(e) {
   }
 }, true);
 
-document.addEventListener("pointerenter", function(e) {
+document.addEventListener("pointerover", function(e) {
   var el = e.target && e.target.closest ? e.target.closest("[data-tooltip]") : null;
   if (el) showTooltip(el);
 }, true);
-document.addEventListener("pointerleave", function(e) {
+document.addEventListener("pointerout", function(e) {
   var el = e.target && e.target.closest ? e.target.closest("[data-tooltip]") : null;
   if (el) hideTooltip();
+}, true);
+
+document.addEventListener("keydown", function(e) {
+  var path = e.composedPath ? e.composedPath() : [e.target];
+  var tab = null;
+  for (var i = 0; i < path.length; i++) {
+    var el = path[i];
+    if (el && el.matches && el.matches('.nav.nav-pills [data-tab-target], [role="tablist"] [role="tab"][aria-controls]')) {
+      tab = el;
+      break;
+    }
+  }
+  if (!tab) return;
+  var list = tab.closest('.nav.nav-pills, [role="tablist"]');
+  if (!list) return;
+  var triggers = getTabTriggers(list);
+  var idx = triggers.indexOf(tab);
+  if (idx === -1) return;
+  var nextIdx = -1;
+  if (e.key === "ArrowRight") nextIdx = (idx + 1) % triggers.length;
+  else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + triggers.length) % triggers.length;
+  else if (e.key === "Home") nextIdx = 0;
+  else if (e.key === "End") nextIdx = triggers.length - 1;
+  else if (e.key === "Enter" || e.key === " ") nextIdx = idx;
+  if (nextIdx === -1) return;
+  e.preventDefault();
+  var nextTab = triggers[nextIdx];
+  var root = getRoot() || document;
+  var allLists = reflectApply(arraySlice, root.querySelectorAll('.nav.nav-pills, [role="tablist"]'), []);
+  var listIdx = allLists.indexOf(list);
+  var listKey = getTabListKey(list, listIdx < 0 ? 0 : listIdx);
+  var targetId = getTabTargetId(nextTab);
+  if (targetId) userPinnedTabs[listKey] = targetId;
+  activateTab(list, nextTab, root, true);
+  if (nextTab !== tab && nextTab.focus) nextTab.focus();
 }, true);
 
 window.addEventListener("keydown", function(e) {
@@ -873,8 +1373,7 @@ var resizeScheduled = false;
 function scheduleMeasure() {
   if (resizeScheduled) return;
   resizeScheduled = true;
-  var raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : function(cb) { setTimeout(cb, 16); };
-  raf(function() {
+  nativeRaf(function() {
     resizeScheduled = false;
     measureAndReport(false);
   });

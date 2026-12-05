@@ -437,6 +437,7 @@ async fn cleanup_then_status_and_restore_from_snapshot() {
             memory_dream_require_l1_approval: None,
             memory_semantic_enabled: None,
             automatic_git_fetch_interval: None,
+            visuals: None,
         })
         .await
         .unwrap();
@@ -709,6 +710,7 @@ async fn snapshot_conflict_and_passing_retry_and_fresh_mode_idempotency() {
             memory_dream_require_l1_approval: None,
             memory_semantic_enabled: None,
             automatic_git_fetch_interval: None,
+            visuals: None,
         })
         .await
         .unwrap();

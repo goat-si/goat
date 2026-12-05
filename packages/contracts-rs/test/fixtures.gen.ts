@@ -6972,7 +6972,10 @@ export const host_frame__settings = {
         }
       ]
     },
-    "threadTitleInstructions": ""
+    "threadTitleInstructions": "",
+    "visuals": {
+      "allowCdn": true
+    }
   },
   "subId": "s",
   "type": "settings"
@@ -7567,7 +7570,10 @@ export const host_settings_file__example = {
       "instanceId": "claude",
       "model": "example"
     },
-    "threadTitleInstructions": "Keep titles short"
+    "threadTitleInstructions": "Keep titles short",
+    "visuals": {
+      "allowCdn": true
+    }
   },
   "version": 1
 } satisfies HostSettingsFile;
@@ -7660,7 +7666,10 @@ export const host_settings_file__future_values = {
       "instanceId": "claude",
       "model": "example"
     },
-    "threadTitleInstructions": "Keep titles short"
+    "threadTitleInstructions": "Keep titles short",
+    "visuals": {
+      "allowCdn": true
+    }
   },
   "version": 1
 } satisfies HostSettingsFile;

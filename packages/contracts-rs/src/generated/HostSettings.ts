@@ -8,6 +8,7 @@ import type { ModelSelection } from "./ModelSelection.ts";
 import type { SnoozePreset } from "./SnoozePreset.ts";
 import type { SourceControlWritingStyle } from "./SourceControlWritingStyle.ts";
 import type { StorageCleanupSettings } from "./StorageCleanupSettings.ts";
+import type { VisualsSettings } from "./VisualsSettings.ts";
 import type { WorktreeCleanup } from "./WorktreeCleanup.ts";
 
 /**
@@ -178,4 +179,8 @@ sidebarAutoSettleOnMerge?: boolean,
  * `sidebarAutoSettleKeepPullRequests`, `packages/contracts/src/settings.ts:1274` @
  * `064e2b2814d`). Default false.
  */
-sidebarAutoSettleKeepPullRequests?: boolean, };
+sidebarAutoSettleKeepPullRequests?: boolean,
+/**
+ * Inline live visual rendering preferences (`visuals.allowCdn`, default `true`).
+ */
+visuals?: VisualsSettings, };

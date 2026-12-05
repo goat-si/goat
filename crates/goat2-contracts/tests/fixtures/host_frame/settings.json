@@ -78,7 +78,10 @@
     },
     "sourceControlWritingStyle": "repo_conventions",
     "sourceControlCustomInstructions": "",
-    "followChangeRequestTemplates": true
+    "followChangeRequestTemplates": true,
+    "visuals": {
+      "allowCdn": true
+    }
   },
   "externalMcpInjectionEnabled": false
 }

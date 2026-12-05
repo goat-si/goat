@@ -376,3 +376,61 @@ fn offline_chart_runtime_respects_size_ratchet_and_security_invariants() {
         "goat_viz_chart_runtime.min.js must not contain literal </script tag breakout"
     );
 }
+
+#[test]
+fn bootstrap_v2_includes_streaming_tabs_offline_kit_cdn_sanitizer_and_visibility_pause() {
+    for required in [
+        "syncStreamingTabs",
+        "userPinnedTabs",
+        "data-goat-tab-streaming",
+        "aria-controls",
+        "role=\"tablist\"",
+        "isDeclarativeTabTrigger",
+        "sanitizeCdnUrl",
+        "sanitizeInlineStyleText",
+        "fonts.googleapis.com",
+        "cdn.jsdelivr.net",
+        "goat/visibility",
+        "data-goat-paused",
+        "__goatVizVisibility",
+        "animation-play-state:paused",
+        "container-type:inline-size",
+        ".stat-grid",
+        ".stat-card",
+        ".stat-delta.up",
+        ".bar-track",
+        ".bar-fill",
+        ".split-2",
+        ".diff-grid",
+        ".stepper",
+        ".callout",
+        ".badge",
+        "details.accordion",
+        ".segmented",
+        ".density-compact",
+        ".viz-editorial",
+        ".viz-console",
+        "word-break:keep-all",
+        "text-wrap:balance",
+        "@layer goat-host, goat-reset, goat-kit, goat-user;",
+        "@layer goat-host {",
+        "@layer goat-reset {",
+        "@layer goat-kit {",
+        "@layer goat-user{",
+        "extractCompleteCssPrefix",
+        "hasVisibleContent",
+        "@charset",
+    ] {
+        assert!(
+            BOOTSTRAP.contains(required),
+            "html_bootstrap.html missing required feature `{required}`"
+        );
+    }
+    let lower = BOOTSTRAP.to_ascii_lowercase();
+    for forbidden in ["backdrop-filter", "will-change", ":has(", "border-left:"] {
+        assert!(
+            !lower.contains(forbidden),
+            "html_bootstrap.html must not contain `{forbidden}`"
+        );
+    }
+}
