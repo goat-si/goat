@@ -36,17 +36,30 @@ The gate runs from `crates/goat2-host-core/src/bot/mod.rs:90` to
 `watchdog.rs:1057-1061`, with related checks at `watchdog.rs:37` and
 `watchdog.rs:355-357`. The line references below describe the queued S3b slice.
 
-1. In `crates/goat2-host-core/src/bot/watchdog.rs:438-443`, `report_seen`
+The three blockers below are resolved on branch `goat2_bot_watchdog_blockers`
+(W3b-Watchdog-Blockers); the switch stays off until the post-merge macOS and
+Linux runs confirm them.
+
+1. Resolved. In `crates/goat2-host-core/src/bot/watchdog.rs:438-443`, `report_seen`
    checks only `!f.running_child_ids.contains(&card.id)` for registered
    `task.create` children (`card.parent.is_some()`). Match
    `ChildReported.child_run_id` for each pending run.
-2. In `crates/goat2-host-core/src/bot/watchdog.rs:821-830`, `catch_up`
+   Now `report_seen` searches the parent's log for the `child.reported` line of
+   exactly that run (`watchdog::is_child_report_of`).
+2. Resolved. In `crates/goat2-host-core/src/bot/watchdog.rs:821-830`, `catch_up`
    judges only `fresh.last()` when `card.active_run_id.is_none()`. Judge
    each earlier unreported run in a card-stream gap, including runs that
    ended before a now-active run. Bound each judgment by the next run's start.
-3. Wire `work_ledger::admit` into the production `task.create` path in
+   Now every run of the gap that the person did not stop is judged, and each
+   unreported one gets its own ended entry.
+3. Resolved for local children. Wire `work_ledger::admit` into the production `task.create` path in
    `crates/goat2-host-core/src/core/mcp_ops.rs`. Use durable request IDs and
    hold capacity when the outcome is unknown, as in GOAT 1's `ChannelChildWork.ts`.
+   Now a bot's local `task.create` / `thread.start` goes through
+   `work_ledger::admit_child_start` (keyed by `clientRequestId`). Still open: a
+   `task.create` on another machine is not admitted, because its worker has no
+   local card for the supervisor to free its lane. Admitting remote work needs
+   end tracking from the remote report first.
 
 ### `GOAT2_POOL=1` (default off)
 
