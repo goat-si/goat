@@ -141,10 +141,10 @@ interface is stable, before it lands. Dependent lanes start from its head (PART1
    first, to every free slot (by default one test binary at a time per 8 cores and 24 GB: 2 on mac-studio and
    macbookpro2, 1 on macmini; `local:<n>` overrides; a third slot gained nothing on macbookpro2). The verdict rules
    stay the serial gate's: per binary the exit code and the final
-   `test result:` lines; a red on a shard host runs again on the desk and only the desk's result counts; a lone red
-   (one binary, at most one failing test) is rerun alone three times on the desk, and three greens print
-   `FLAKE (not blamed): <binary> (<test>)` with the round green: report it to a deflake lane. Two or more reds, or
-   a lone red that fails a rerun, is a red gate and the train bisects as before. A shard host is skipped (its binaries
+   `test result:` lines; a red on a shard host runs again on the desk and only the desk's result counts; every red
+   binary (up to 6) has its failing tests rerun alone three times on the desk, and three greens print
+   `FLAKE (not blamed): <binary> (<tests>)` with the round green: report it to a deflake lane. A binary that fails a
+   rerun (or more than 6 red binaries) is a red gate and the train bisects as before. A shard host is skipped (its binaries
    run elsewhere) when any cargo runs there, its 1-minute load is above its core count, `disk-preflight.sh` refuses,
    its `goat2_shard` worktree is not clean (the tool never resets or cleans it), it is unreachable, it runs another
    OS than the desk (`cfg(target_os)` changes the test set, so Linux machines never shard a macOS gate), or it is
@@ -158,6 +158,25 @@ interface is stable, before it lands. Dependent lanes start from its head (PART1
    once the owner adds it, `--shard local:2,jun@macbookpro2`). Desk B (macmini) uses `--shard local,jun@macbookpro2`
    (`jun@mac-studio` too when Desk A is idle; the tool checks). macmini is not a shard host: a shard target holds about
    30 GB of test binaries and macmini has about 60 GB free.
+
+   **Resumable rounds (owner 2026-12-05: a round never starts over for what does not invalidate what passed).**
+   With `--batch` every stage that passes is recorded on the desk machine (`~/.cache/goat2/gate-cache`,
+   `GOAT2_MERGE_CACHE_DIR`; `GOAT2_MERGE_NO_CACHE=1` turns it off; entries older than 7 days are dropped), keyed by
+   what it read: compile and clippy by the hash of every path outside `RUST_FREE` (the Rust inputs), the cheap stage by
+   the tree, its base and the GOAT 1 checkout the v1 lift check reads, the long tests per test binary and package
+   selection (a `--batch` train always runs its long tests per binary through `scripts/lib/shard_gate.py`, one at a
+   time on the desk unless `--shard` adds slots or hosts). Rerunning the same train therefore reruns only what changed:
+   - adding a test to `GOAT2_MERGE_SKIP_TESTS` keeps every binary that passed, and a binary that ran to its end red only
+     in tests now skipped counts green without running (`resume: <binary> counts green: ...`); a green recorded with a
+     smaller skip list stays green, one recorded with a test that is no longer skipped runs again;
+   - after goat2 moved only in `RUST_FREE` paths (the web, mobile and desktop apps, the TS packages crates do not read,
+     `docs/`, root `*.md`, `.github/`, the v1 lift and Paper data), the new round reruns only the cheap stage: compile,
+     clippy and every test binary are kept (`resume: all <n> test binaries passed before on the same Rust inputs`);
+   - stopping a round keeps every binary that finished on the desk (results are written one by one; a shard host's
+     results are written only after the desk confirmed that host built the same binaries).
+   A red binary is never a reason to restart: every red binary (up to 6; more means a real breakage) has its failing
+   tests rerun alone three times on the desk with nothing else running, three greens make it a `FLAKE (not blamed)`
+   and the round stays green.
 5. **Push once**, plain (never force), under the merge locks (PART1 manual fallback shows them). If `goat2` moved
    since `BASE` and the new commits share no path, manifest or contracts with the train, rebase onto it and push
    without re-gating (the `lane-merge.sh` fast path rule); otherwise re-gate, except for the following desk rule.
@@ -223,7 +242,9 @@ git bisect reset
 - A test that fails once and passes alone is a flake, not a culprit (rule unchanged): rerun it in isolation three
   times; if it passes, land the train with `GOAT2_MERGE_SKIP_TESTS="<full test path>"` (named in the squash message)
   and report each such test once to a deflake lane. Since train 30, a round whose only reds pass all three isolated
-  reruns lands without another full round. Never rerun the whole long gate to "see if it passes".
+  reruns lands without another full round. Never rerun the whole long gate to "see if it passes". With `--shard` the
+  gate does the three isolated reruns itself; adding the test to `GOAT2_MERGE_SKIP_TESTS` and rerunning the train keeps
+  every result that passed (resumable rounds, section 4.4).
 - A desk may raise a downward-only ratchet in its own squash to land a train. The lane that caused the increase
   moves the code back out (for example, integration tests from `crates/goat2-host/src` to `tests/`) and lowers
   the ratchet in a small follow-up READY. Fix a ratchet red on the `goat2` tip immediately with a comment/test-move
