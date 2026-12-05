@@ -4940,19 +4940,19 @@ async fn unlinked_probe_loop(
                 async move {
                     let mut changed = links.state_tx.subscribe();
                     let generation = links.members.lock().unwrap_or_else(|p| p.into_inner()).get(&nid).map(|m| (m.member_gen, m.link_gen));
-                    if let Some((generation, link_gen)) = generation {
-                        if links.is_valid_rpc_incarnation(&nid, &did, generation) {
-                            let probe = links.probe_unlinked_host_status(&nid, &did);
-                            tokio::pin!(probe);
-                            loop {
-                                tokio::select! {
-                                    _ = &mut probe => break,
-                                    result = changed.changed() => if result.is_err() || !links.is_valid_rpc_incarnation(&nid, &did, generation) { break; },
-                                }
+                    if let Some((generation, link_gen)) = generation
+                        && links.is_valid_rpc_incarnation(&nid, &did, generation)
+                    {
+                        let probe = links.probe_unlinked_host_status(&nid, &did);
+                        tokio::pin!(probe);
+                        loop {
+                            tokio::select! {
+                                _ = &mut probe => break,
+                                result = changed.changed() => if result.is_err() || !links.is_valid_rpc_incarnation(&nid, &did, generation) { break; },
                             }
-                            if links.alerts.claimed(&nid).is_some() {
-                                links.set_probe_link_status(&nid, &did, generation, link_gen, idle_link_status());
-                            }
+                        }
+                        if links.alerts.claimed(&nid).is_some() {
+                            links.set_probe_link_status(&nid, &did, generation, link_gen, idle_link_status());
                         }
                     }
                     let mut active = links.active_rechecks.lock().unwrap_or_else(|p| p.into_inner());
