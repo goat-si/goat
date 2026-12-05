@@ -31,3 +31,18 @@ above them.
 - `goat2-host-kit` `owner_acl::tests::each_departure_from_the_exact_entry_is_refused` fails on the
   windows-latest runner on base goat2 too (elevated `runneradmin`, new files owned by Administrators); it passes on
   a normal (medium integrity) account.
+
+
+## Status: parked (delta check on e15c2e5495c5)
+
+The delta review of round 2 found one P1, so the branch is parked under the coordinator's rule; no further code
+change on this branch.
+
+- P1: `pin::secure_all_in(None)` (pin.rs:211) takes the home from `config::home_dir` (config.rs:302), which reads
+  `HOME` before `USERPROFILE`; host-core's `ssh_connect::default_connector` (ssh_connect.rs:56) builds the
+  connector's home the same way. Windows OpenSSH finds `~` from the Windows profile and ignores `HOME`. When the
+  two differ (for example `HOME` set by Git Bash), GOAT checks and writes one tree while ssh reads another, so the
+  check before ssh can miss the files ssh reads.
+- Proposed follow-up (reviewer to coordinator): a fresh lane stacked on this branch that, on Windows, takes the
+  home for GOAT's SSH files from the profile folder (`SHGetKnownFolderPath(FOLDERID_Profile)`), the folder Windows
+  OpenSSH uses, and fails closed when it cannot be read.
