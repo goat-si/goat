@@ -1436,6 +1436,12 @@ export const client_frame__mcp_app_request_update_model_context = {
   "type": "mcp_app_request"
 } satisfies ClientFrame;
 
+export const client_frame__measure_storage = {
+  "clientRequestId": "storage-measure-1",
+  "reqId": "req-storage-1",
+  "type": "measure_storage"
+} satisfies ClientFrame;
+
 export const client_frame__memory_approve_pending_l1 = {
   "clientRequestId": "creq-mem-16",
   "reqId": "req-mem-16",
@@ -2369,6 +2375,17 @@ export const client_frame__set_cards_open = {
   "type": "set_cards_open"
 } satisfies ClientFrame;
 
+export const client_frame__set_machine_enabled = {
+  "clientRequestId": "enable-1",
+  "enabled": false,
+  "machine": {
+    "name": "Mac",
+    "nodeId": "remote"
+  },
+  "reqId": "r",
+  "type": "set_machine_enabled"
+} satisfies ClientFrame;
+
 export const client_frame__set_machine_interest = {
   "clientRequestId": "interest-1",
   "level": "visible",
@@ -3075,6 +3092,15 @@ export const client_frame__watch_thread_pull_request = {
   "type": "watch_thread_pull_request",
   "url": "https://github.com/owner/repo/pull/42",
   "watching": true
+} satisfies ClientFrame;
+
+export const client_frame__work_stall_wait = {
+  "clientRequestId": "c",
+  "lastActivityAt": "2027-01-15T08:00:00.000Z",
+  "reqId": "r",
+  "runId": "run-1",
+  "threadId": "thr-worker",
+  "type": "work_stall_wait"
 } satisfies ClientFrame;
 
 export const client_frame__workspace_asset_url = {

@@ -1,3 +1,4 @@
+import { workspaceAreaProps } from "../../../lib/workspaceFocus";
 import { useWebT } from "../../../../i18n/index";
 // The unified two-row composer drawn from GOAT v1 (docs/DECISIONS.md 2026-12-01 03:15, 3ac19063e90; lane F gap G5/G24).
 // The frame, body, and footer are v1 ChatComposer's own two-row markup at goat 916b5ccc1b2: ComposerSurface.Shell / Host
@@ -176,7 +177,7 @@ export function V1ThreadComposer(props: {
   /** The new thread's v1 BranchToolbar (context strip under the composer, ChatView.tsx:3907-3973). */
   readonly contextStrip?: ReactNode;
 }) {
-  useWebT();
+  const t = useWebT();
   const variant = props.variant ?? "thread";
   const showRuntimeMode = variant !== "bot" && props.runtimeMode !== undefined;
   const resolvedRuntimeMode = (props.runtimeMode ?? "full-access") as RuntimeMode;
@@ -412,7 +413,7 @@ export function V1ThreadComposer(props: {
         };
 
   return (
-    <V1Boundary data-goat2-composer="" data-composer-variant={variant} style={boundaryStyle}>
+    <V1Boundary {...workspaceAreaProps("composer", 2, t("settings.general.section.composer"))} data-goat2-composer="" data-composer-variant={variant} style={boundaryStyle}>
       <div
         data-chat-composer-stack="true"
         className="group/composer-stack pointer-events-auto relative z-10 mx-auto w-full max-w-(--chat-content-max-width)"
