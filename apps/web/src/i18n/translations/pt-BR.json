@@ -4992,5 +4992,8 @@
   "desktop.hostBlockedNoToken": "o host PID {pid} responde, mas seu host.json não contém token",
   "desktop.hostBlockedLegacy": "um goat2-host antigo (PID {pid}) usa esta pasta de dados; encerre-o para continuar",
   "desktop.hostBlockedHolder": "goat2-host PID {pid} ocupa esta pasta de dados, mas não responde conforme seu host.json",
-  "desktop.hostBlockedOther": "outro goat2-host ocupa esta pasta de dados"
+  "desktop.hostBlockedOther": "outro goat2-host ocupa esta pasta de dados",
+  "desktop.updateInstallTranslocated": "O GOAT não pode se atualizar enquanto é executado do local em que foi baixado. Mova o GOAT para Aplicativos e abra-o novamente. Os servidores aos quais este aplicativo se conecta, incluindo o ambiente SSH deste Mac, continuam se atualizando por conta própria.",
+  "desktop.updateInstallReadOnly": "O GOAT não pode se atualizar a partir de um disco somente leitura. Mova o GOAT para Aplicativos e abra-o novamente. Os servidores aos quais este aplicativo se conecta, incluindo o ambiente SSH deste Mac, continuam se atualizando por conta própria.",
+  "desktop.updateInstallNeedsAdmin": "Sua conta não pode gravar no GOAT ou em sua pasta; portanto, instalar atualizações exige um administrador. Os servidores aos quais este aplicativo se conecta, incluindo o ambiente SSH deste Mac, continuam se atualizando por conta própria."
 }

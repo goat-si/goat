@@ -4992,5 +4992,8 @@
   "desktop.hostBlockedNoToken": "host pid {pid} answers but its host.json has no token",
   "desktop.hostBlockedLegacy": "an older goat2-host (pid {pid}) serves this data dir; quit it to continue",
   "desktop.hostBlockedHolder": "goat2-host pid {pid} holds this data dir but does not answer as its host.json",
-  "desktop.hostBlockedOther": "another goat2-host holds this data dir"
+  "desktop.hostBlockedOther": "another goat2-host holds this data dir",
+  "desktop.updateInstallTranslocated": "GOAT can't update itself while it runs from where it was downloaded. Move GOAT to Applications and reopen it. Servers this app connects to, including this Mac's SSH runtime, still update on their own.",
+  "desktop.updateInstallReadOnly": "GOAT can't update itself from a read-only disk. Move GOAT to Applications and reopen it. Servers this app connects to, including this Mac's SSH runtime, still update on their own.",
+  "desktop.updateInstallNeedsAdmin": "Your account can't write to GOAT or its folder, so installing updates needs an administrator. Servers this app connects to, including this Mac's SSH runtime, still update on their own."
 }

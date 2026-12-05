@@ -4992,5 +4992,8 @@
   "desktop.hostBlockedNoToken": "ホスト PID {pid} は応答していますが、host.json にトークンがありません",
   "desktop.hostBlockedLegacy": "古い goat2-host（PID {pid}）がこのデータフォルダーを使用しています。続行するには終了してください",
   "desktop.hostBlockedHolder": "goat2-host PID {pid} がこのデータフォルダーを使用していますが、host.json のとおりに応答しません",
-  "desktop.hostBlockedOther": "別の goat2-host がこのデータフォルダーを使用しています"
+  "desktop.hostBlockedOther": "別の goat2-host がこのデータフォルダーを使用しています",
+  "desktop.updateInstallTranslocated": "GOAT はダウンロードした場所から実行中は自身を更新できません。GOAT をアプリケーションに移動して開き直してください。この Mac の SSH ランタイムを含む接続先サーバーは引き続き独自に更新されます。",
+  "desktop.updateInstallReadOnly": "GOAT は読み取り専用ディスクから自身を更新できません。GOAT をアプリケーションに移動して開き直してください。この Mac の SSH ランタイムを含む接続先サーバーは引き続き独自に更新されます。",
+  "desktop.updateInstallNeedsAdmin": "アカウントに GOAT またはそのフォルダーへの書き込み権限がないため、更新のインストールには管理者が必要です。この Mac の SSH ランタイムを含む接続先サーバーは引き続き独自に更新されます。"
 }

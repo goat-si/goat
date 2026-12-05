@@ -1,4 +1,4 @@
-import { desktopText } from "../i18n/desktopText.ts";
+import { desktopText, DESKTOP_TEXT_EN, subscribeDesktopUiStrings } from "../i18n/desktopText.ts";
 // Adapted from apps/desktop/src/updates/DesktopUpdates.ts:291-510,750-930,970-1219,1298-1456 @ 916b5ccc1b2.
 import { compareSemverVersions } from "./semver.ts";
 import type { UpdateStoragePort } from "./UpdateStoragePort.ts";
@@ -67,14 +67,21 @@ export class DesktopUpdates {
   private configured = false;
   private disposed = false;
   private readonly options: DesktopUpdatesOptions;
+  private readonly stopLocale: (() => void) | undefined;
   constructor(options: DesktopUpdatesOptions) {
     this.options = options;
+    const noticeIds = ["updateInstallTranslocated", "updateInstallReadOnly", "updateInstallNeedsAdmin"] as const;
+    const noticeId = noticeIds.find((id) => DESKTOP_TEXT_EN[id] === options.installationNotice);
     this.state = {
       ...initialState(options.currentVersion, options.channel),
       ...(options.installPolicy !== undefined ? { installPolicy: options.installPolicy } : {}),
       ...options.runtimeInfo,
-      ...(options.installationNotice ? { installationNotice: options.installationNotice } : {}),
+      ...(options.installationNotice ? { installationNotice: noticeId ? desktopText(noticeId) : options.installationNotice } : {}),
     };
+    this.stopLocale = noticeId ? subscribeDesktopUiStrings(() => {
+      const installationNotice = desktopText(noticeId);
+      if (!this.disposed && this.state.installationNotice !== installationNotice) this.set({ ...this.state, installationNotice });
+    }) : undefined;
   }
   getState(): DesktopUpdateState { return this.state; }
   subscribe(listener: (state: DesktopUpdateState) => void): () => void {
@@ -285,6 +292,7 @@ export class DesktopUpdates {
   }
   dispose(): void {
     this.disposed = true;
+    this.stopLocale?.();
     for (const timer of this.timers) clearTimeout(timer);
     this.timers = [];
     this.clearIdleInstallSchedule();

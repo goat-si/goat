@@ -4992,5 +4992,8 @@
   "desktop.hostBlockedNoToken": "主机 PID {pid} 已响应，但其 host.json 中没有令牌",
   "desktop.hostBlockedLegacy": "旧版 goat2-host（PID {pid}）正在使用此数据目录；请退出它以继续",
   "desktop.hostBlockedHolder": "goat2-host PID {pid} 占用此数据目录，但未按其 host.json 响应",
-  "desktop.hostBlockedOther": "另一个 goat2-host 占用了此数据目录"
+  "desktop.hostBlockedOther": "另一个 goat2-host 占用了此数据目录",
+  "desktop.updateInstallTranslocated": "GOAT 在下载位置运行时无法自行更新。请将 GOAT 移到“应用程序”并重新打开。此应用连接的服务器（包括此 Mac 的 SSH 运行环境）仍会自行更新。",
+  "desktop.updateInstallReadOnly": "GOAT 无法从只读磁盘自行更新。请将 GOAT 移到“应用程序”并重新打开。此应用连接的服务器（包括此 Mac 的 SSH 运行环境）仍会自行更新。",
+  "desktop.updateInstallNeedsAdmin": "您的账户无法写入 GOAT 或其文件夹，因此安装更新需要管理员。此应用连接的服务器（包括此 Mac 的 SSH 运行环境）仍会自行更新。"
 }

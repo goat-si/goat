@@ -871,3 +871,17 @@ test("an installer failure without a filesystem code keeps its redacted cause", 
   updates.configure(); await updates.check(); await updates.download(); const result = await updates.install();
   assert.match(result.state.message ?? "", /installer failed/); updates.dispose();
 });
+
+test("installation guidance follows the active native catalog and unsubscribes on dispose", async () => {
+  const { DESKTOP_TEXT_EN, setDesktopUiStrings } = await import("../i18n/desktopText.ts");
+  const updates = new DesktopUpdates({ currentVersion: "1.0.0", channel: "latest", updater: new FakeUpdateFeed(), runningWork: new Work(), storage: new FakeUpdateStorage(), askInstall: async () => "now", installationNotice: DESKTOP_TEXT_EN.updateInstallReadOnly });
+  const seen: string[] = [];
+  updates.subscribe((state) => { if (state.installationNotice) seen.push(state.installationNotice); });
+  try {
+    assert.equal(setDesktopUiStrings({ locale: "ko", strings: { updateInstallReadOnly: "읽기 전용 디스크예요" } }), true);
+    assert.equal(updates.getState().installationNotice, "읽기 전용 디스크예요");
+    updates.dispose();
+    setDesktopUiStrings({ locale: "en", strings: {} });
+    assert.deepEqual(seen, ["읽기 전용 디스크예요"]);
+  } finally { updates.dispose(); setDesktopUiStrings({ locale: "en", strings: {} }); }
+});
