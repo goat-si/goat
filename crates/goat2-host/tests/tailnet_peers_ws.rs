@@ -191,3 +191,57 @@ async fn a_stalled_probe_does_not_hold_other_commands() {
     let got = listing.await.unwrap().expect("tailnet_peers_list");
     assert_eq!(got.tailnet_peers.expect("tailnetPeers").peers.len(), 1);
 }
+
+/// Part 10 #2b on the host path: the codeJoin capability, phones refused, and a finish for a join that is not waiting
+/// here answers an error instead of hanging.
+#[tokio::test]
+async fn code_join_commands_are_served_locally_and_refused_to_phones() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_test_host(dir.path());
+    assert!(WsHost::serves_code_join(&host), "host_status.codeJoin");
+    assert!(
+        WsHost::code_joins(&host).is_empty(),
+        "nobody waits without Pen"
+    );
+    let err = host
+        .command(ClientFrame::CodeJoinFinish {
+            req_id: "r1".into(),
+            client_request_id: "finish-1".into(),
+            join_id: "JJJJJJJJJJJJJJJJ".into(),
+            confirm: true,
+        })
+        .await
+        .expect_err("no such join");
+    assert_eq!(err.reason, "invalid_request");
+    let start = ClientFrame::CodeJoinStart {
+        req_id: "r2".into(),
+        client_request_id: "start-1".into(),
+        address: "100.64.0.20".into(),
+        name: None,
+    };
+    let no_pen = host
+        .command(start.clone())
+        .await
+        .expect_err("Pen is not running");
+    assert_eq!(no_pen.reason, "not_available");
+    for frame in [
+        start,
+        ClientFrame::CodeJoinFinish {
+            req_id: "p2".into(),
+            client_request_id: "p2".into(),
+            join_id: "JJJJJJJJJJJJJJJJ".into(),
+            confirm: true,
+        },
+        ClientFrame::CodeJoinAnswer {
+            req_id: "p3".into(),
+            client_request_id: "p3".into(),
+            id: "AAAAAAAAAAAAAAAA".into(),
+            accept: true,
+        },
+    ] {
+        assert!(
+            !phone_frame_allowed(&frame),
+            "phones never join or admit machines: {frame:?}"
+        );
+    }
+}

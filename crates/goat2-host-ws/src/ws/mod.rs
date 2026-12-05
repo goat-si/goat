@@ -3017,6 +3017,10 @@ async fn host_status(
                         ssh_connect: host.serves_ssh_connect(),
                         // This tailnet's machines not in this fleet (Part 10 #2a): tailnet_peers_list.
                         tailnet_peers: host.serves_tailnet_peers(),
+                        // Joining with a six-digit code (Part 10 #2b, Pen v1.10): the start/finish/answer commands, and
+                        // the machines waiting to join through this one (the Home's dock).
+                        code_join: host.serves_code_join(),
+                        code_joins: host.code_joins(),
                         // Part 10 first run and account menu: identity_read / identity_set.
                         machine_identity: host.serves_machine_identity(),
                         // N10 Dev-to-Nightly/Release import offer (owner sessions: local UI + owner-paired Pen).

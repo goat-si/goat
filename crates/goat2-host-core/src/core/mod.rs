@@ -871,6 +871,8 @@ pub struct Inner {
     pub identity_probes: OnceLock<Arc<dyn crate::identity::IdentityProbes>>,
     /// Whether GOAT 2 answers at a tailnet address, behind `tailnet_peers_list` (tests install fakes; first call wins).
     pub goat_probe: OnceLock<Arc<dyn crate::tailnet::GoatProbe>>,
+    /// Code joins on both sides (code_join_start / finish / answer, host_status.codeJoins).
+    pub code_joins: Arc<crate::code_join::CodeJoins>,
     /// Fleet-wide auto-updater coordinator (`fleet_update_check`, `fleet_update_apply`, `opencodex_sync`).
     pub fleet_updater: Mutex<Arc<crate::service::fleet_updater::FleetUpdater>>,
     /// This machine's paired phones (R-D phones slice 3b): set by the server from the data folder.
@@ -1620,6 +1622,7 @@ impl Host {
                 ssh_connector: OnceLock::new(),
                 identity_probes: OnceLock::new(),
                 goat_probe: OnceLock::new(),
+                code_joins: Arc::default(),
                 fleet_updater: Mutex::new(default_fleet_updater),
                 phones: OnceLock::new(),
                 auto_update: OnceLock::new(),
@@ -1921,6 +1924,11 @@ impl Host {
             .goat_probe
             .get_or_init(|| Arc::new(crate::tailnet::HealthzProbe))
             .clone()
+    }
+
+    /// This host's code joins (both sides).
+    pub fn code_join_state(&self) -> Arc<crate::code_join::CodeJoins> {
+        self.inner.code_joins.clone()
     }
 
     /// Installs the probe behind `tailnet_peers_list` (tests: fixed answers). First call wins.

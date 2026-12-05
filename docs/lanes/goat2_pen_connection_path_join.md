@@ -96,3 +96,39 @@ health answer parsing, member addresses, the whole list against a scripted Pen `
 the real probe against a loopback listener); `goat2-host` `tailnet_peers_ws.rs` (capability flag, the command on the
 host path read again each time, phone refusal).
 
+
+## Slice 3: join with a six-digit code on both screens, without a relay (#2b)
+
+**PRD** (relayed verbatim by the coordinator from goat2-design `304191c`): identity.md J-flow "같은 tailnet에 다른 GOAT가
+있나? 있음 -> J2 · 코드로 들어가기", identity.md:145 "같은 tailnet 기기 찾기 + 6자리 코드", identity.md:208 lock on by default
+(the existing machine allows in its dock, J4), index.md done condition 2. Design owner's choices for what the PRD does
+not spell out: both screens show the same code; the Home accepts in its dock and the new machine confirms the match;
+mismatch or either side cancelling ends both with no join; 10 minutes, single use; no relay, no login service.
+
+**Pen v1.10 "Code join"** (CONTRACT.md section of that name). The joiner reads the member's nodeId and `noisePub` from
+its direct listener (`GET /v1/node`, a hint like an advertised address), opens a kind `0x01` session with stream
+`join-code` on the direct path only, and both ends compute the code from the handshake hash exactly as a pairing code
+(`goat-pair/1 sas`). A man in the middle (who could have substituted the key on the plain HTTP read) ends up with two
+different handshake hashes, so the two screens show different codes. The member keeps the request pending (at most 4,
+10 minutes) until a person accepts (`join.code.answer`) and the joiner sends `confirm`; then it makes a one-minute bound
+invite for exactly the joiner's keys and name and serves the ordinary invite join on the same session, so the record
+exchange is byte-identical to joining by invite. Choice: no new Noise pattern and no token transfer; the plain HTTP read
+is covered by the code. The admission accepts `join-code` only on a direct-listener socket, which by default admits
+private peers only (loopback, RFC 1918, link-local, `100.64.0.0/10`, `fc00::/7`). Implemented by a
+gpt-6.1-terra implementation task from the written spec (commits `fd97eedc6c`, `79cb5df204`; `go test ./...`, and the
+code-join tests 20x with `-race`).
+
+**Host.** `code_join_start {address, name?}` (Pen `join.code` toward `<address>:<channel direct port>`) answers the
+code and keeps the Pen connection; `code_join_finish {joinId, confirm}` sends `confirm` or `cancel` and answers
+`joined` (with the machine count), `declined`, `expired`, `cancelled` or `failed`. The member side follows
+`join.code.watch` (started on the first host_status read, reconnecting every 5 s) into `host_status.codeJoins` and
+wakes the status feed on change; `code_join_answer {id, accept}` is `join.code.answer`. All three run outside the
+command lock, are never replayed (start/finish), and are refused to phones. Capability `host_status.codeJoin`.
+
+**Web.** `CodeJoinGate`: on a machine alone in its fleet (identity `machines <= 1`, first run done) whose host serves
+`codeJoin` and `tailnetPeers`, when `tailnet_peers_list` finds GOAT machines, J2 lists them under "On your tailnet";
+Connect shows J3 with the code; "Codes match" waits for the Home ("Waiting for studio to allow this Mac…") and closes
+once joined; a decline or the deadline brings J2 back with why; "Codes do not match" cancels; "Use this Mac on its own"
+puts the offer away on this computer (`localStorage`). `CodeJoinDock`: each waiting machine as the J4 card at the
+bottom of the window with its code; Allow / Deny answer it. Both mount next to `FirstRunIdentityGate`.
+
