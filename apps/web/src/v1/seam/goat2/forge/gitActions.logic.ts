@@ -1,4 +1,4 @@
-import { webT } from "../../../../i18n/index";
+import { getWebLocale, webT } from "../../../../i18n/index";
 // Lifted from GOAT 1 `apps/web/src/components/GitActionsControl.logic.ts` @ 916b5ccc1b2
 // (lines 37-52, 123-191, 216-420, 602-662). Bound directly to `@goat2/contracts-rs`
 // `GitStatusResult` and `GitStackedAction`.
@@ -424,11 +424,12 @@ export function formatGitActionElapsed(startedAtMs: number | null, nowMs: number
   }
 
   const elapsedSeconds = Math.max(0, Math.floor((nowMs - startedAtMs) / 1_000));
-  if (elapsedSeconds < 60) {
-    return `${elapsedSeconds}s`;
-  }
+  const locale = getWebLocale();
+  const secondsFormatter = new Intl.NumberFormat(locale, { style: "unit", unit: "second", unitDisplay: "narrow" });
+  if (elapsedSeconds < 60) return secondsFormatter.format(elapsedSeconds);
 
   const minutes = Math.floor(elapsedSeconds / 60);
   const seconds = elapsedSeconds % 60;
-  return `${minutes}m ${seconds}s`;
+  const minutesFormatter = new Intl.NumberFormat(locale, { style: "unit", unit: "minute", unitDisplay: "narrow" });
+  return `${minutesFormatter.format(minutes)} ${secondsFormatter.format(seconds)}`;
 }
