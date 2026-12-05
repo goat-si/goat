@@ -10,11 +10,13 @@ import type { ThreadReplyOutcome } from "./ThreadReplyOutcome.ts";
  */
 export type ThreadReplyDelivery = {
 /**
- * Increases per caller; pass the last one read as `afterDeliveryId`.
+ * `<epoch>-<n>`: `epoch` names the host run and `n` only grows within it, so an id is never
+ * given twice; pass the last one read as `afterDeliveryId`. Opaque to the client.
  */
-deliveryId: number, threadId: ThreadId, inReplyToInputId: InputId,
+deliveryId: string, threadId: ThreadId, inReplyToInputId: InputId,
 /**
- * `replied` or `failed`.
+ * `replied` or `failed` (`failed` without `runId`: the reply could not be followed, the summary
+ * says why).
  */
 outcome: ThreadReplyOutcome, runId?: RunId,
 /**

@@ -31,8 +31,8 @@ pub use mcp_model_target::{
     with_model_shape_hint,
 };
 pub use reply_inbox::{
-    InboxFull, REPLY_INBOX_MAX_CALLERS, REPLY_INBOX_MAX_DELIVERIES, REPLY_INBOX_MAX_PENDING,
-    REPLY_INBOX_MAX_READ, REPLY_INBOX_TTL_MS, ReplyInbox,
+    BadCursor, InboxFull, InboxWatch, REPLY_INBOX_MAX_CALLERS, REPLY_INBOX_MAX_DELIVERIES,
+    REPLY_INBOX_MAX_PENDING, REPLY_INBOX_MAX_READ, REPLY_INBOX_TTL_MS, ReplyInbox,
 };
 pub use run_watch::{
     ReplyEnd, ReplyItem, ReplyWaitState, ReplyWatch, RunWatch, replies_snapshot, run_watch_reply,

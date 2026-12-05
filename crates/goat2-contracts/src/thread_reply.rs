@@ -86,14 +86,13 @@ pub struct ThreadReplyWait {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ThreadReplyDelivery {
-    /// Increases per caller; pass the last one read as `afterDeliveryId`.
-    #[serde(with = "crate::serde_util::safe_u64")]
-    #[ts(as = "u64")]
-    #[schemars(with = "u64")]
-    pub delivery_id: u64,
+    /// `<epoch>-<n>`: `epoch` names the host run and `n` only grows within it, so an id is never
+    /// given twice; pass the last one read as `afterDeliveryId`. Opaque to the client.
+    pub delivery_id: String,
     pub thread_id: ThreadId,
     pub in_reply_to_input_id: InputId,
-    /// `replied` or `failed`.
+    /// `replied` or `failed` (`failed` without `runId`: the reply could not be followed, the summary
+    /// says why).
     pub outcome: ThreadReplyOutcome,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -120,14 +119,13 @@ pub const THREAD_REPLY_SUMMARY_MAX_CHARS: usize = 500;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ThreadRepliesInbox {
     pub deliveries: Vec<ThreadReplyDelivery>,
-    /// Pass as `afterDeliveryId` next time (unchanged when nothing new arrived).
-    #[serde(with = "crate::serde_util::safe_u64")]
-    #[ts(as = "u64")]
-    #[schemars(with = "u64")]
-    pub next_after_delivery_id: u64,
+    /// Pass as `afterDeliveryId` next time (the same position when nothing new arrived).
+    pub next_after_delivery_id: String,
     /// Sent messages still waiting for their reply.
     pub pending: u32,
-    /// A delivery after the cursor was dropped by the inbox bound before it was read.
+    /// A delivery after the cursor was dropped before it was read (by the inbox bound or after its
+    /// hour), or the cursor is from before the host restarted (its deliveries are gone; the read
+    /// started over).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub missed: Option<bool>,

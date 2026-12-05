@@ -6,14 +6,16 @@ import type { ThreadReplyDelivery } from "./ThreadReplyDelivery.ts";
  */
 export type ThreadRepliesInbox = { deliveries: Array<ThreadReplyDelivery>,
 /**
- * Pass as `afterDeliveryId` next time (unchanged when nothing new arrived).
+ * Pass as `afterDeliveryId` next time (the same position when nothing new arrived).
  */
-nextAfterDeliveryId: number,
+nextAfterDeliveryId: string,
 /**
  * Sent messages still waiting for their reply.
  */
 pending: number,
 /**
- * A delivery after the cursor was dropped by the inbox bound before it was read.
+ * A delivery after the cursor was dropped before it was read (by the inbox bound or after its
+ * hour), or the cursor is from before the host restarted (its deliveries are gone; the read
+ * started over).
  */
 missed?: boolean, };
