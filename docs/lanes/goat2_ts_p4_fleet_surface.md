@@ -20,10 +20,10 @@ The four Q3 work orders were implemented on the host and checked against GOAT 1 
 
 | Work order | Host | Web |
 |---|---|---|
-| 1. Mesh-30 tickets | READY `185ebebbdc3e`, reviewed after merging the run-local profile change | Playwright ticket assertions travel with the fixture |
-| 2. Machine switch | LANDED `360bd7fc294`, Linux gate passed. Both persistence and the two-host command passed on macOS after landing | Controls verified on TS stack `e4d2239228`, pending the retry host contract |
-| 3. Relay usage | READY `83427b7f2f`, including the normal Fleet subscription, accepted service accounting and old-Pen handling | Warnings LANDED `08d07f533b3` |
-| 4. Retry | READY `79018dc93f`, including the explicit retry-ladder reset and probe cleanup on identity cancellation or worker replacement | Same TS controls stack as the machine switch |
+| 1. Mesh-30 tickets | LANDED `2000569d50d`. The macOS post-merge ticket handshake and replay test passed | Playwright ticket assertions travel with the fixture |
+| 2. Machine switch | LANDED `360bd7fc294`, Linux gate passed. Both persistence and the two-host command passed on macOS after landing | Controls LANDED `ed69cd567aa` |
+| 3. Relay usage | LANDED `34252d8ac43`, including the normal Fleet subscription, accepted service accounting and old-Pen handling. The Fleet subscription and failed-read tests passed on macOS after landing | Warnings LANDED `08d07f533b3` |
+| 4. Retry | LANDED `704bfa0c405`, including the explicit retry-ladder reset and probe cleanup on identity cancellation or worker replacement | Controls LANDED `ed69cd567aa`. The macOS host tests verified retry recovery and stale sweep cleanup after landing |
 
 The retry fix-forward passed 162 mesh and 129 host-mesh tests, 28 two-host, 5 Rust seam and 20 paired-phone tests, plus Clippy with warnings denied. Its final web seam run had one unrelated failure from the shared Slack runtime constructing a desktop-only frame. The base fix landed as `f28b4e846c`, where all four web seam tests passed. Fleet and Machines controls passed a 30-peer Chromium layout test covering horizontal scrolling, header alignment and access to the full reconnect details by keyboard. The last UI test fix also checks that commands remain available to the legitimate holder of a disputed device identity.
 
