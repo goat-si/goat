@@ -149,6 +149,7 @@ fn short_secret(name: &str, value: &str) -> Option<String> {
 
 pub mod routes;
 pub mod settings;
+mod usage_account;
 pub mod usage_ledger;
 pub mod workspace;
 use workspace::{WorkspaceInventory, merge_workspace};
@@ -2415,6 +2416,7 @@ impl Providers {
                 &probe,
                 host.plan_mode_enabled(),
             );
+            let usage = wire_usage_in(state, &instance.instance_id, &instance.driver, &probe);
             out.push(ServerProviderEntry {
                 show_interaction_mode_toggle: plan_mode.supported,
                 plan_mode,
@@ -2430,7 +2432,7 @@ impl Providers {
                 probe,
                 auth_flow: state.auth.get(&instance.instance_id).cloned(),
                 install: state.installs.get(&instance.driver).cloned(),
-                usage: latest_usage_in(state, &instance.instance_id).map(Into::into),
+                usage,
                 // Names only: values (paths, secrets) never go on the frame.
                 // `readMiniMaxCodeQuota` is exposed iff enabled (`"true"`), so the UI toggle
                 // matches host polling behavior 1:1 even if `"false"` was stored.
@@ -2668,6 +2670,29 @@ fn latest_usage_in(
             account_id: None,
             ..usage.clone()
         })
+}
+
+/// The providers-list usage of an instance: the latest limits, account id cleared, with the
+/// account key and masked label of lane goat2_p6_fleet_usage's identity rule
+/// ([usage_account::identity]).
+fn wire_usage_in(
+    state: &State,
+    instance_id: &str,
+    driver: &str,
+    probe: &goat2_contracts::ProviderProbeResult,
+) -> Option<goat2_contracts::ProviderWireUsage> {
+    let mut wire: goat2_contracts::ProviderWireUsage = latest_usage_in(state, instance_id)?.into();
+    // Every account id the driver reported with this instance's limits, with its arrival order.
+    let reported = state
+        .usage
+        .iter()
+        .filter(|((instance, _), _)| instance == instance_id)
+        .map(|((_, account), (seq, _, _))| (*seq, account.as_deref()));
+    if let Some(id) = usage_account::identity(reported, driver, probe) {
+        wire.account_key = Some(id.key);
+        wire.account_label = Some(id.label);
+    }
+    Some(wire)
 }
 
 fn save(path: &Path, instances: &[ProviderInstance]) -> std::io::Result<()> {

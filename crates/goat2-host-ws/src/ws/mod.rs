@@ -1691,6 +1691,17 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
                                 }
                             }
+                            ClientFrame::SubscribeFleetUsage { sub_id } => {
+                                subs.remove(&sub_id);
+                                match app.host.watch_host_status().filter(|_| app.host.serves_fleet_usage()) {
+                                    Some(rx) => {
+                                        let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone();
+                                        let providers=app.host.watch_providers();
+                                        let policy=push_policy.clone(); let handle=tokio::spawn(async move { fleet_usage(host,rx,providers,tx,id,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
+                                    }
+                                    None => error(&tx,Some(sub_id),None,"not_available","this feed is not available on this host"),
+                                }
+                            }
                             ClientFrame::SubscribeHostStatus { sub_id } => {
                                 subs.remove(&sub_id);
                                 match app.host.watch_host_status() {
@@ -2630,6 +2641,8 @@ async fn host_status(
                         // (threads/<id>/checkpoints/reverts.json) and vcs_diff sends them.
                         checkpoint_revert_markers: true,
                         remote_preview: true,
+                        // lane goat2_p6_fleet_usage: subscribe_fleet_usage (every machine's provider limits).
+                        fleet_usage: host.serves_fleet_usage(),
                         // v1 KeepAwake.ts:27: capability depends on the host platform.
                         keep_awake_while_agents_work: crate::keep_awake::supports_keep_awake(
                             std::env::consts::OS,
@@ -2984,6 +2997,70 @@ async fn fleet_summary(
         }
         if rx.changed().await.is_err() {
             return;
+        }
+    }
+}
+
+/// Every machine's provider limits (lane goat2_p6_fleet_usage): `fleet_usage` once, then a
+/// `fleet_usage_delta` with only the machines whose readings changed (or left). Wakes with host
+/// status (each machine's 15 s status read) and this machine's providers list; a wake that changes
+/// no reading sends nothing, so CPU samples and last-seen ticks cost no frame. Paced like the
+/// fleet feeds.
+async fn fleet_usage(
+    host: Arc<dyn WsHost>,
+    mut status: tokio::sync::watch::Receiver<u64>,
+    mut providers: tokio::sync::watch::Receiver<crate::providers::ProviderList>,
+    tx: Tx,
+    sub_id: String,
+    policy: Arc<push::PushPolicy>,
+) {
+    let mut sent: Option<(BTreeMap<String, goat2_contracts::FleetMachineUsage>, u64)> = None;
+    loop {
+        status.borrow_and_update();
+        providers.borrow_and_update();
+        match host.fleet_usage() {
+            Some(Ok(machines)) => {
+                let next = goat2_fleet::usage::by_node(machines);
+                match &mut sent {
+                    None => {
+                        send(
+                            &tx,
+                            HostFrame::FleetUsage {
+                                sub_id: sub_id.clone(),
+                                seq: 1,
+                                machines: next.values().cloned().collect(),
+                            },
+                        );
+                        sent = Some((next, 1));
+                        policy.pace().await;
+                    }
+                    Some((prev, seq)) => {
+                        if let Some((updated, removed)) = goat2_fleet::usage::diff(prev, &next) {
+                            *seq = seq.saturating_add(1);
+                            send(
+                                &tx,
+                                HostFrame::FleetUsageDelta {
+                                    sub_id: sub_id.clone(),
+                                    seq: *seq,
+                                    updated,
+                                    removed,
+                                },
+                            );
+                            *prev = next;
+                            policy.pace().await;
+                        }
+                    }
+                }
+            }
+            Some(Err(reason)) => {
+                error(&tx, Some(sub_id), None, "not_available", &reason);
+                return;
+            }
+            None => {}
+        }
+        tokio::select! {
+            changed = status.changed() => if changed.is_err() { return },
+            changed = providers.changed() => if changed.is_err() { return },
         }
     }
 }
@@ -5711,6 +5788,9 @@ mod tests {
         search: std::sync::Mutex<Option<Arc<crate::search::SearchIndex>>>,
         /// Optional fleet snapshot for `subscribe_fleet` / `subscribe_fleet_summary` tests.
         fleet_snapshot: std::sync::Mutex<Option<Result<goat2_contracts::FleetSnapshot, String>>>,
+        /// What [WsHost::fleet_usage] answers (lane goat2_p6_fleet_usage); None: not served.
+        fleet_usage:
+            std::sync::Mutex<Option<Result<Vec<goat2_contracts::FleetMachineUsage>, String>>>,
         host_status_tick: tokio::sync::watch::Sender<u64>,
         /// What [WsHost::read_refreshed_since] answers from: (thread, newest cardSeq at the mark).
         read_refreshed: std::sync::Mutex<Vec<(ThreadId, u64)>>,
@@ -5839,6 +5919,12 @@ mod tests {
         }
         fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
             self.fleet_snapshot.lock().unwrap().clone()
+        }
+        fn fleet_usage(&self) -> Option<Result<Vec<goat2_contracts::FleetMachineUsage>, String>> {
+            self.fleet_usage.lock().unwrap().clone()
+        }
+        fn serves_fleet_usage(&self) -> bool {
+            self.fleet_usage.lock().unwrap().is_some()
         }
         fn watch_inbox(
             &self,
@@ -6009,6 +6095,7 @@ mod tests {
             store_override: std::sync::Mutex::new(None),
             search: Default::default(),
             fleet_snapshot: std::sync::Mutex::new(None),
+            fleet_usage: std::sync::Mutex::new(None),
             host_status_tick: tokio::sync::watch::channel(0).0,
             screen_relay: Arc::new(crate::screen::relay::TabRelay::with_credential(
                 crate::screen::relay::new_credential(),
@@ -9464,6 +9551,7 @@ mod tests {
             store_override: std::sync::Mutex::new(None),
             search: Default::default(),
             fleet_snapshot: std::sync::Mutex::new(None),
+            fleet_usage: std::sync::Mutex::new(None),
             host_status_tick: tokio::sync::watch::channel(0).0,
             screen_relay: Arc::new(crate::screen::relay::TabRelay::with_credential(
                 crate::screen::relay::new_credential(),
@@ -12992,6 +13080,126 @@ mod tests {
         assert_eq!(summaries[2].waiting, None);
         assert_eq!(summaries[2].threads, None);
         assert_eq!(summaries[2].agents, None);
+    }
+
+    fn test_machine_usage(node: &str, used: f64) -> goat2_contracts::FleetMachineUsage {
+        let usage: goat2_contracts::ProviderWireUsage = serde_json::from_value(json!({
+            "providerInstanceId": "codex",
+            "checkedAt": "2026-12-05T10:00:00Z",
+            "windows": [{"id": "weekly", "kind": "weekly", "label": "Weekly", "usedPercent": used}],
+            "accountKey": "acct1_209ea5a025a585fb35f58fc2277231cf",
+            "accountLabel": "d\u{2022}\u{2022}\u{2022}@example.com"
+        }))
+        .unwrap();
+        goat2_contracts::FleetMachineUsage {
+            machine: MachineRef {
+                node_id: node.into(),
+                name: node.into(),
+            },
+            state: goat2_contracts::MachineState::Online,
+            last_seen_at: None,
+            providers: vec![goat2_contracts::FleetProviderUsage {
+                instance_id: "codex".into(),
+                driver: "codex".into(),
+                display_name: None,
+                usage,
+            }],
+        }
+    }
+
+    /// Lane goat2_p6_fleet_usage: a host that does not serve the feed refuses it.
+    #[tokio::test]
+    async fn subscribe_fleet_usage_is_refused_where_not_served() {
+        let (_dir, host, url) = setup().await;
+        *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
+            machines: Vec::new(),
+            alerts: Vec::new(),
+        }));
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type": "subscribe_fleet_usage", "subId": "fu"}),
+        )
+        .await;
+        let refused = read_until(&mut ws, |f| f["type"] == "error" && f["subId"] == "fu").await;
+        assert_eq!(refused["code"], "not_available", "{refused}");
+    }
+
+    /// Lane goat2_p6_fleet_usage: 100 machines go out whole once; then a wake that changes no
+    /// reading sends nothing, one machine's new reading sends that machine alone, and a machine
+    /// whose readings went is removed.
+    #[tokio::test]
+    async fn subscribe_fleet_usage_100_machines_sends_only_changed_machines() {
+        let (_dir, host, url) = setup().await;
+        let fleet = |changed: Option<u32>, dropped: Option<u32>| {
+            (0..100u32)
+                .filter(|i| Some(*i) != dropped)
+                .map(|i| {
+                    let used = if Some(i) == changed { 90.0 } else { 10.0 };
+                    test_machine_usage(&format!("node-{i:03}"), used)
+                })
+                .collect::<Vec<_>>()
+        };
+        *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
+            machines: Vec::new(),
+            alerts: Vec::new(),
+        }));
+        *host.fleet_usage.lock().unwrap() = Some(Ok(fleet(None, None)));
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type": "subscribe_fleet_usage", "subId": "fu"}),
+        )
+        .await;
+        let first = read_until(&mut ws, |f| {
+            f["type"] == "fleet_usage" && f["subId"] == "fu"
+        })
+        .await;
+        assert_eq!(first["seq"], 1);
+        let machines = first["machines"].as_array().unwrap();
+        assert_eq!(machines.len(), 100);
+        assert_eq!(machines[0]["machine"]["nodeId"], "node-000");
+        assert_eq!(
+            machines[0]["providers"][0]["usage"]["accountKey"],
+            "acct1_209ea5a025a585fb35f58fc2277231cf"
+        );
+        let whole_bytes = first.to_string().len();
+        assert!(
+            whole_bytes < 100 * 1024,
+            "100 machines in {whole_bytes} bytes"
+        );
+
+        // Unchanged readings: wakes send nothing (the next delta is seq 2).
+        host.host_status_tick.send_modify(|n| *n += 1);
+        host.host_status_tick.send_modify(|n| *n += 1);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        *host.fleet_usage.lock().unwrap() = Some(Ok(fleet(Some(42), None)));
+        host.host_status_tick.send_modify(|n| *n += 1);
+        let delta = read_until(&mut ws, |f| {
+            f["type"] == "fleet_usage_delta" && f["subId"] == "fu"
+        })
+        .await;
+        assert_eq!(
+            delta["seq"], 2,
+            "unchanged wakes must send nothing: {delta}"
+        );
+        let updated = delta["updated"].as_array().unwrap();
+        assert_eq!(updated.len(), 1, "{delta}");
+        assert_eq!(updated[0]["machine"]["nodeId"], "node-042");
+        assert!(delta.get("removed").is_none(), "{delta}");
+        assert!(delta.to_string().len() < whole_bytes / 20, "{delta}");
+
+        *host.fleet_usage.lock().unwrap() = Some(Ok(fleet(Some(42), Some(7))));
+        host.host_status_tick.send_modify(|n| *n += 1);
+        let removed = read_until(&mut ws, |f| {
+            f["type"] == "fleet_usage_delta" && f["subId"] == "fu" && f["seq"] == 3
+        })
+        .await;
+        assert_eq!(removed["removed"], json!(["node-007"]), "{removed}");
+        assert!(removed.get("updated").is_none(), "{removed}");
+        let parsed: HostFrame = serde_json::from_value(removed).unwrap();
+        assert!(matches!(parsed, HostFrame::FleetUsageDelta { seq: 3, .. }));
     }
 
     #[tokio::test]

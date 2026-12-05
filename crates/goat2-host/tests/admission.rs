@@ -383,6 +383,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         remote_skills: false,
         checkpoint_revert_markers: false,
         remote_preview: false,
+        fleet_usage: false,
         sub_id: "s".into(),
         provider_routes: Vec::new(),
         pressure: value.pressure,

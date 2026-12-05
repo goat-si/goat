@@ -825,6 +825,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::SubscribeHostStatus { .. }
         | ClientFrame::SubscribeFleet { .. }
         | ClientFrame::SubscribeFleetSummary { .. }
+        | ClientFrame::SubscribeFleetUsage { .. }
         | ClientFrame::OpenMachine { .. }
         | ClientFrame::GetMachineNewThreadOptions { .. }
         | ClientFrame::SetMachineInterest { .. }

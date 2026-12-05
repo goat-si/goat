@@ -4504,6 +4504,36 @@
       ],
       "type": "object"
     },
+    "FleetMachineUsage": {
+      "description": "One machine's provider limits for `subscribe_fleet_usage` (`fleet_usage` and `fleet_usage_delta`).\nOnly machines with at least one provider reading are listed. `state` is the machine's state as\nthe fleet shows it; `lastSeenAt` is when this host last heard from it (absent for this machine\nitself), so a reading from a machine gone offline keeps showing with its age. `providers` is\nsorted by instance id, at most [MAX_FLEET_USAGE_PROVIDERS].",
+      "properties": {
+        "lastSeenAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef"
+        },
+        "providers": {
+          "items": {
+            "$ref": "#/$defs/FleetProviderUsage"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "state": {
+          "$ref": "#/$defs/MachineState"
+        }
+      },
+      "required": [
+        "machine",
+        "state",
+        "providers"
+      ],
+      "type": "object"
+    },
     "FleetMachineWork": {
       "description": "Counts maintained by the host. Each thread counts once: attention wins over running.\nAttention means openAsks + openResends > 0 (usage_limit excluded); running means a live run.\nAgent rows use card.engine.providerInstanceId, with labels supplied by the providers feed.\nAgents are sorted by running descending, then instanceId ascending; at most 32 are sent.",
       "properties": {
@@ -4531,6 +4561,36 @@
         "running",
         "attention",
         "agents"
+      ],
+      "type": "object"
+    },
+    "FleetProviderUsage": {
+      "description": "One provider instance's latest limits on one machine, as that machine's host reported them in\nits status (`PeerHostStatus.providers[].usage`, or this host's own providers list). The\naccount is [crate::ProviderWireUsage::account_key]; a UI merges readings across machines only\non equal keys (docs/lanes/goat2_p6_fleet_usage.md section 3).",
+      "properties": {
+        "displayName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "driver": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "instanceId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "usage": {
+          "$ref": "#/$defs/ProviderWireUsage"
+        }
+      },
+      "required": [
+        "instanceId",
+        "driver",
+        "usage"
       ],
       "type": "object"
     },
@@ -12198,8 +12258,19 @@
       ]
     },
     "ProviderWireUsage": {
-      "description": "Provider usage safe for a providers frame. Account identifiers never cross the wire.",
+      "description": "Provider usage safe for a providers frame. Account identifiers never cross the wire: the\naccount appears only as [Self::account_key] (an opaque hash) and [Self::account_label] (a\nmasked email), both computed by the host that runs the provider ([usage_account_identity]).",
       "properties": {
+        "accountKey": {
+          "description": "Which provider account these limits belong to (lane goat2_p6_fleet_usage): an opaque key the\nhost running the provider computes with [usage_account_identity] from its own sign-in data\nonly. Readings from several machines are one account exactly when their keys are equal; a\nUI or another host never derives, guesses or rewrites one. Absent when the account is not\nknown (no signed-in email, a custom endpoint, a driver that reports no account): such a\nreading is never merged with another. A key this build cannot read (wrong shape) reads as\nabsent. Older hosts omit it.",
+          "pattern": "^acct[1-9][0-9]{0,2}_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "accountLabel": {
+          "description": "The account as people may see it on every machine: the masked email\n(`b•••@example.com`), never the address. Present only with [Self::account_key]; a label\nthat is empty, too long or holds control characters reads as absent.",
+          "maxLength": 96,
+          "minLength": 1,
+          "type": "string"
+        },
         "checkedAt": {
           "type": "string"
         },
@@ -22276,6 +22347,73 @@
       "type": "object"
     },
     {
+      "description": "Every machine's provider limits for `subscribe_fleet_usage`, sent once on subscribe (lane\ngoat2_p6_fleet_usage); never stored. Machines sorted by node id.",
+      "properties": {
+        "machines": {
+          "items": {
+            "$ref": "#/$defs/FleetMachineUsage"
+          },
+          "type": "array"
+        },
+        "seq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "fleet_usage",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "seq",
+        "machines"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The machines whose limits changed since the last `fleet_usage` / `fleet_usage_delta` of this\nsubscription (`updated`, each whole) and the node ids that no longer have readings\n(`removed`); never stored. `seq` goes up by one per frame.",
+      "properties": {
+        "removed": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "seq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "fleet_usage_delta",
+          "type": "string"
+        },
+        "updated": {
+          "items": {
+            "$ref": "#/$defs/FleetMachineUsage"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "seq"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Live memory subsystem and Pen sync status snapshot, sent on subscribe and on change.",
       "properties": {
         "status": {
@@ -22349,6 +22487,10 @@
         },
         "disk": {
           "$ref": "#/$defs/HostDiskPressure"
+        },
+        "fleetUsage": {
+          "description": "This host serves `subscribe_fleet_usage` (lane goat2_p6_fleet_usage): every machine's\nprovider limits, with account keys on them. Clients show the fleet view only then.\nOmitted when false.",
+          "type": "boolean"
         },
         "forge": {
           "description": "True when this host serves forge / PR and Git commit/push actions (P3-G; PART1.md\nsplit-feature switch). Omitted when false.",

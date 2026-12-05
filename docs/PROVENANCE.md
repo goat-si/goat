@@ -4158,3 +4158,12 @@ GOAT 1 @ `916b5ccc1b2` has no sidebar warning or thread-details load panel (its 
 | `apps/mobile/src/connection/penPairing.ts` (`UNREACHABLE_TAILNET`, `UNREACHABLE_NETWORK`) | `apps/mobile/src/features/connection/pairingDiagnosticsCopy.ts:20-22` | adapted copy: "hub" becomes "machine"; shown only when a pairing QR v2 that names no relay reached nobody |
 | `packages/v1/shared/src/goatConnect.ts` (Tailscale guide URL) | `packages/shared/src/goatConnect.ts:15` | adapted: Tailscale's install page in place of its HTTPS page, since GOAT 2 reaches a machine over Tailscale through Pen's direct path |
 | pairing QR v2, `service.invite` `direct` (`pen/protocol/CONTRACT.md` "Pairing QR", `crates/goat2-mesh/src/pen/invite.rs`, `packages/v1/pen-protocol/src/client/pairing.ts`, `crates/goat2-host-mesh/src/phones.rs`) | `apps/server/src/environment/DirectEndpoints.ts:57-96`, `apps/desktop/src/backend/tailscaleEndpointProvider.ts:38-73`, `apps/mobile/src/features/connection/pairing.ts:38-53` | written new on Pen 2: v1 put the machine's LAN or Tailscale HTTP address in the QR with a bearer pairing token; GOAT 2 puts the node's private and Tailscale addresses in the Pen QR as dial hints, and the Noise handshake with the invite psk stays the authority |
+
+### Fleet provider limits, one row per account (goat2_p6_fleet_usage)
+
+| GOAT 2 path | v1 source @ `916b5ccc1b2` | Treatment |
+|---|---|---|
+| `crates/goat2-contracts/src/usage.rs` (`usage_account_identity`), `crates/goat2-host-engines/src/providers/usage_account.rs` | `packages/shared/src/usageAccounts.ts:3-45` (`accountKey`, `accountKeyResolver`) | adapted: same material (driver, lowercased email, workspace/account id), hashed on the owning host instead of compared in the client; v1's "sole known workspace" guess dropped so a key never depends on other machines (docs/lanes/goat2_p6_fleet_usage.md section 1) |
+| `crates/goat2-engine-claude/src/probe.rs` (`orgId` as `workspace_id`) | `apps/server/src/provider/Drivers/ClaudeDriver.ts:270` (`readClaudeOrganizationId`) | adapted: read from `claude auth status` instead of the config file |
+| `packages/usage-model/src/fleetLimits.ts` (`READING_STALE_AFTER_MS`, merge) | `packages/shared/src/quotaVerdict.ts:18` (`QUOTA_MAX_AGE_MS`), `usageLimits.ts:205-218` (newest reading wins, environments listed) | adapted: the 5-minute age greys a reading instead of dropping it; the freshest reading wins per window instead of per whole report |
+

@@ -2364,6 +2364,11 @@ export const client_frame__subscribe_fleet_summary = {
   "type": "subscribe_fleet_summary"
 } satisfies ClientFrame;
 
+export const client_frame__subscribe_fleet_usage = {
+  "subId": "fu-1",
+  "type": "subscribe_fleet_usage"
+} satisfies ClientFrame;
+
 export const client_frame__subscribe_host_status = {
   "subId": "status",
   "type": "subscribe_host_status"
@@ -5179,6 +5184,101 @@ export const host_frame__fleet_summary = {
   "seq": 1,
   "subId": "fleet-summary",
   "type": "fleet_summary"
+} satisfies HostFrame;
+
+export const host_frame__fleet_usage = {
+  "machines": [
+    {
+      "machine": {
+        "name": "Mac A",
+        "nodeId": "mac-a"
+      },
+      "providers": [
+        {
+          "driver": "codex",
+          "instanceId": "codex",
+          "usage": {
+            "accountKey": "acct1_209ea5a025a585fb35f58fc2277231cf",
+            "accountLabel": "d•••@example.com",
+            "checkedAt": "2026-12-05T10:00:00Z",
+            "providerInstanceId": "codex",
+            "windows": [
+              {
+                "id": "weekly",
+                "kind": "weekly",
+                "label": "Weekly",
+                "resetsAt": "2026-12-09T00:00:00Z",
+                "usedPercent": 42.0
+              }
+            ]
+          }
+        }
+      ],
+      "state": "online"
+    },
+    {
+      "lastSeenAt": "2026-12-05T09:40:00Z",
+      "machine": {
+        "name": "Mac B",
+        "nodeId": "mac-b"
+      },
+      "providers": [
+        {
+          "displayName": "Claude",
+          "driver": "claudeAgent",
+          "instanceId": "claude",
+          "usage": {
+            "checkedAt": "2026-12-05T09:39:00Z",
+            "providerInstanceId": "claude",
+            "status": "stale",
+            "windows": []
+          }
+        }
+      ],
+      "state": "offline"
+    }
+  ],
+  "seq": 1,
+  "subId": "fu-1",
+  "type": "fleet_usage"
+} satisfies HostFrame;
+
+export const host_frame__fleet_usage_delta = {
+  "removed": [
+    "mac-b"
+  ],
+  "seq": 2,
+  "subId": "fu-1",
+  "type": "fleet_usage_delta",
+  "updated": [
+    {
+      "machine": {
+        "name": "Mac A",
+        "nodeId": "mac-a"
+      },
+      "providers": [
+        {
+          "driver": "codex",
+          "instanceId": "codex",
+          "usage": {
+            "accountKey": "acct1_209ea5a025a585fb35f58fc2277231cf",
+            "accountLabel": "d•••@example.com",
+            "checkedAt": "2026-12-05T10:01:00Z",
+            "providerInstanceId": "codex",
+            "windows": [
+              {
+                "id": "weekly",
+                "kind": "weekly",
+                "label": "Weekly",
+                "usedPercent": 43.0
+              }
+            ]
+          }
+        }
+      ],
+      "state": "online"
+    }
+  ]
 } satisfies HostFrame;
 
 export const host_frame__host_status = {

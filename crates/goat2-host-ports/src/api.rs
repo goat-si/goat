@@ -303,6 +303,19 @@ pub trait WsHost: Send + Sync + 'static {
     fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
         None
     }
+    /// Every machine's provider limits for `subscribe_fleet_usage` (lane goat2_p6_fleet_usage):
+    /// this machine's providers list and each bound machine's last status, machines without a
+    /// reading left out, sorted by node id. None = not known yet (the feed waits); Err = the feed
+    /// is off on this host, with the reason. Wakes with [WsHost::watch_host_status] and
+    /// [WsHost::watch_providers]. A host that returns Some here also answers
+    /// [WsHost::serves_fleet_usage] true.
+    fn fleet_usage(&self) -> Option<Result<Vec<goat2_contracts::FleetMachineUsage>, String>> {
+        None
+    }
+    /// `host_status.fleetUsage`: this host serves `subscribe_fleet_usage`.
+    fn serves_fleet_usage(&self) -> bool {
+        false
+    }
     /// Remote cards (R-D): what a `subscribe_cards` with `includeRemote` gets besides the local
     /// cards. None = this host holds no remote cards (that subscription then gets local cards only).
     fn remote_cards(&self) -> Option<Arc<goat2_mesh::remote::RemoteCards>> {
