@@ -459,13 +459,19 @@ pub(super) async fn run_status_debouncer(
         .await;
 
         if is_local {
+            // Only force-emit unchanged status snapshots while the working tree is dirty so
+            // same-line-count edits still advance `revision` for live diff refreshes. When the
+            // working tree is clean and status matches `last_status`, suppress spurious frames
+            // caused by delayed OS watcher replays (e.g. macOS FSEvents delivering pre-subscribe
+            // setup events after `FSEventStreamStart`).
+            let force_emit = status.has_working_tree_changes;
             publish_status_update(
                 &entry,
                 status,
                 dirty_batch,
                 want_branch,
                 VcsStatusUpdateKind::Local,
-                true,
+                force_emit,
             );
         } else if pending_fallback_resync {
             publish_status_update(

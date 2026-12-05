@@ -391,7 +391,7 @@ async fn stdout_written_just_before_the_ready_line_fails_but_a_closed_stdout_doe
     s.wait().await.unwrap();
 }
 
-/// A pipe that writes its path line with the ready line (Pen 1.8, CONTRACT "Exact dial and the ready line") gives
+/// A pipe that writes its path line with the ready line (Pen 1.9, CONTRACT "Exact dial and the ready line") gives
 /// the stream that path, also when the two lines pass the 128-byte ready read; the path line stays in the stderr tail.
 #[tokio::test]
 async fn the_path_line_after_the_ready_line_names_the_sessions_path() {

@@ -228,9 +228,10 @@ export async function createGuardedPlaywrightContext(
     throw err;
   }
   const activeContext = context;
-  browser.on("disconnected", () => {
+  const onDisconnected = (): void => {
     void closeProxy();
-  });
+  };
+  browser.on("disconnected", onDisconnected);
 
   await activeContext.addInitScript(installFrameWebSocketOriginGuard, allowLoopback);
 
@@ -265,12 +266,29 @@ export async function createGuardedPlaywrightContext(
   const guardedFrameOrigins = new WeakMap<Frame, string>();
   const attachingFrames = new WeakSet<Frame>();
   const recheckFrames = new WeakSet<Frame>();
+  const frameSessions = new Map<Frame, CDPSession>();
+  const frameIds = new Map<Frame, string>();
+  const framesById = new Map<string, Frame>();
+  const detachedFrameIds = new Set<string>();
+  const attachingFrameIds = new Set<string>();
+  let pendingFrameAttaches = 0;
+  const detachedFrames = new WeakSet<Frame>();
+  let guardClosed = false;
+  const detachFrame = (frame: Frame): void => {
+    guardedFrameOrigins.delete(frame);
+    const id = frameIds.get(frame);
+    frameIds.delete(frame);
+    if (id && framesById.get(id) === frame) framesById.delete(id);
+    const session = frameSessions.get(frame);
+    frameSessions.delete(frame);
+    if (session) void session.detach().catch(() => undefined);
+  };
 
   const attachFetchToSession = async (
     cdp: CDPSession,
     page: Page,
     isMainSession: boolean,
-  ): Promise<void> => {
+  ): Promise<string> => {
     const frameUrls = new Map<string, { url: string; parentId?: string }>();
     let mainFrameId = "";
     const requestUrls = new Map<string, string>();
@@ -311,11 +329,13 @@ export async function createGuardedPlaywrightContext(
     if (tree?.frameTree) {
       mainFrameId = tree.frameTree.frame.id;
       seedFrameTree(tree.frameTree);
+      if (!isMainSession) attachingFrameIds.add(mainFrameId);
     }
 
     const onCdp = cdp.on.bind(cdp) as (event: string, listener: (payload: unknown) => void) => void;
     onCdp("Page.frameAttached", (raw) => {
       const ev = raw as FrameAttachedEvent;
+      detachedFrameIds.delete(ev.frameId);
       if (!frameUrls.has(ev.frameId)) {
         frameUrls.set(ev.frameId, { url: "about:blank", parentId: ev.parentFrameId });
       }
@@ -328,6 +348,13 @@ export async function createGuardedPlaywrightContext(
         url: ev.frame.url ?? "",
         ...(parentId ? { parentId } : {}),
       });
+    });
+    onCdp("Page.frameDetached", (raw) => {
+      const ev = raw as { frameId: string };
+      frameUrls.delete(ev.frameId);
+      if (pendingFrameAttaches > 0 || attachingFrameIds.has(ev.frameId)) detachedFrameIds.add(ev.frameId);
+      const frame = framesById.get(ev.frameId);
+      if (frame) { detachedFrames.add(frame); detachFrame(frame); }
     });
 
     onCdp("Fetch.requestPaused", (raw) => {
@@ -372,28 +399,34 @@ export async function createGuardedPlaywrightContext(
       void sendCdp(cdp, "Fetch.continueRequest", { requestId: ev.requestId }).catch(() => undefined);
     });
 
-    await sendCdp(cdp, "Fetch.enable", {
-      patterns: [{ urlPattern: "*", requestStage: "Request" }],
-    });
+    try {
+      await sendCdp(cdp, "Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] });
+    } catch (error) {
+      attachingFrameIds.delete(mainFrameId);
+      detachedFrameIds.delete(mainFrameId);
+      throw error;
+    }
+    return mainFrameId;
   };
 
   const attachFrameGuardIfOopif = async (page: Page, frame: Frame): Promise<void> => {
-    if (frame === page.mainFrame() || page.isClosed()) return;
+    if (guardClosed || detachedFrames.has(frame) || frame === page.mainFrame() || page.isClosed()) return;
     if (attachingFrames.has(frame)) {
       recheckFrames.add(frame);
       return;
     }
     attachingFrames.add(frame);
+    pendingFrameAttaches += 1;
     try {
       for (;;) {
         recheckFrames.delete(frame);
-        if (page.isClosed()) return;
+        if (guardClosed || detachedFrames.has(frame) || page.isClosed()) return;
         const frameOrigin = originOfUrl(frame.url());
         const mainOrigin = originOfUrl(page.mainFrame().url());
         // Same-process frames (matching origin, data:, about:blank) are already intercepted by the
         // page's Fetch.enable session; only genuinely cross-origin frames may spawn an OOPIF.
         if (frameOrigin === null || frameOrigin === mainOrigin) {
-          guardedFrameOrigins.delete(frame);
+          detachFrame(frame);
           if (!recheckFrames.has(frame)) return;
           continue;
         }
@@ -402,12 +435,30 @@ export async function createGuardedPlaywrightContext(
           continue;
         }
         try {
+          detachFrame(frame);
           const frameCdp = await activeContext.newCDPSession(frame);
-          await attachFetchToSession(frameCdp, page, false);
-          if (originOfUrl(frame.url()) === frameOrigin) {
+          if (guardClosed || detachedFrames.has(frame) || page.isClosed()) {
+            await frameCdp.detach().catch(() => undefined);
+            return;
+          }
+          frameSessions.set(frame, frameCdp);
+          let frameId: string;
+          try {
+            frameId = await attachFetchToSession(frameCdp, page, false);
+          } catch (err) {
+            detachFrame(frame);
+            throw err;
+          }
+          attachingFrameIds.delete(frameId);
+          if (guardClosed || detachedFrames.has(frame) || detachedFrameIds.has(frameId) || page.isClosed()) {
+            detachedFrameIds.delete(frameId);
+            detachFrame(frame);
+            return;
+          } else if (originOfUrl(frame.url()) === frameOrigin) {
+            if (frameId) { frameIds.set(frame, frameId); framesById.set(frameId, frame); }
             guardedFrameOrigins.set(frame, frameOrigin);
           } else {
-            guardedFrameOrigins.delete(frame);
+            detachFrame(frame);
             recheckFrames.add(frame);
           }
         } catch (err) {
@@ -424,6 +475,8 @@ export async function createGuardedPlaywrightContext(
         if (!recheckFrames.has(frame)) return;
       }
     } finally {
+      pendingFrameAttaches -= 1;
+      if (pendingFrameAttaches === 0) detachedFrameIds.clear();
       attachingFrames.delete(frame);
       recheckFrames.delete(frame);
     }
@@ -449,6 +502,10 @@ export async function createGuardedPlaywrightContext(
       });
       page.on("framenavigated", (frame) => {
         void attachFrameGuardIfOopif(page, frame);
+      });
+      page.on("framedetached", (frame) => {
+        detachedFrames.add(frame);
+        detachFrame(frame);
       });
     })();
     // Prevent unhandled rejection when only the context 'page' listener observes a popup failure.
@@ -490,6 +547,11 @@ export async function createGuardedPlaywrightContext(
     },
     attachPageGuard: (page) => attachPageGuard(page, false),
     async close() {
+      guardClosed = true;
+      browser.off("disconnected", onDisconnected);
+      for (const frame of frameSessions.keys()) detachFrame(frame);
+      detachedFrameIds.clear();
+      attachingFrameIds.clear();
       try {
         await activeContext.close();
       } finally {

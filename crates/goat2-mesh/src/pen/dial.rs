@@ -23,7 +23,7 @@ pub const READY_DEADLINE: Duration = Duration::from_secs(25);
 /// What stays of the child's stderr after the ready line, for error text (ready.ts:9).
 pub const STDERR_TAIL: usize = 4096;
 /// The path line after the ready line is read up to its LF with this cap: `pen-path v1 relay ` and a URL of at
-/// most 512 bytes (CONTRACT "Exact dial and the ready line", v1.8).
+/// most 512 bytes (CONTRACT "Exact dial and the ready line", v1.9).
 pub const PATH_LINE_CAP: usize = 600;
 
 /// The address class of a direct path (CONTRACT "Exact dial and the ready line").
@@ -37,7 +37,7 @@ pub enum DirectClass {
     Other,
 }
 
-/// The path a pipe's session won, from its path line (CONTRACT "Exact dial and the ready line", Pen 1.8+). A session
+/// The path a pipe's session won, from its path line (CONTRACT "Exact dial and the ready line", Pen 1.9+). A session
 /// never changes path: a reconnect is a new pipe with its own line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PenPath {
@@ -47,7 +47,7 @@ pub enum PenPath {
 }
 
 /// What a stream's path line said: `None` until it is read, and for good when the pipe wrote none (Pen older than
-/// 1.8) or something else; the sender ends with the pipe's stderr.
+/// 1.9) or something else; the sender ends with the pipe's stderr.
 pub type PathWatch = tokio::sync::watch::Receiver<Option<PenPath>>;
 
 /// Parses one path line without its LF: `pen-path v1 direct <class>` or `pen-path v1 relay [<url>]`. Another
@@ -75,7 +75,7 @@ pub fn parse_path_line(line: &[u8]) -> Option<PenPath> {
 }
 
 /// A relay URL as the host keeps and shows it: scheme, host, port and path, never userinfo, a query or a fragment
-/// (a relay list may hold a token there). A Pen 1.8 pipe already writes it so; this holds for any other writer.
+/// (a relay list may hold a token there). A Pen 1.9 pipe already writes it so; this holds for any other writer.
 fn relay_label(url: &str) -> Option<String> {
     let (scheme, rest) = url.split_once("://")?;
     if scheme.is_empty()
@@ -165,7 +165,7 @@ pub struct ServiceStream {
 }
 
 impl ServiceStream {
-    /// The path this stream's session won, once its path line is read (Pen 1.8+); `None` for good with an older Pen.
+    /// The path this stream's session won, once its path line is read (Pen 1.9+); `None` for good with an older Pen.
     pub fn path(&self) -> PathWatch {
         self.path.clone()
     }

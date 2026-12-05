@@ -45,8 +45,8 @@ import { threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { watchEnvironmentDevices } from "../device/agentOpenedDevices";
 import { updateAgentCursorSettings } from "./agentCursorSettings";
 import { subscribeHostAgentCursorSettings } from "./agentCursorSettings";
-import { clearThreadAgentCursors, subscribeHostAgentCursors, useAgentCursorStore } from "./agentCursorStore";
-import { type HoldReason, noteAgentCursorFrame, notePersonInput, releasePersonHolds, useTabHold } from "./personHold";
+import { clearThreadAgentCursors, subscribeHostAgentCursors } from "./agentCursorStore";
+import { type HoldReason, noteBrowserOwner, notePersonInput, releasePersonHolds, useTabHold } from "./personHold";
 import { BROWSER_REQUEST_GRACE_MS, DEFAULT_BROWSER_IDLE_TTL_MS, selectWarmBrowserTabIds } from "./browserWarmSet";
 import { goat2RuntimeTabId } from "./browserRuntimeTabId";
 import { useAgentBrowserSessions } from "../preview-sessions/agentBrowserSessions";
@@ -288,8 +288,7 @@ function useBrowserHostLifetime(): void {
       closeFinishedAgentBrowserTabs(before, after);
     });
     const unsubscribeCursors = client ? subscribeHostAgentCursors(client) : undefined;
-    // Every agent_cursor frame as received: the agent acting anew on a tab is what lets its card show it (personHold.ts).
-    const unsubscribeHoldCursors = client?.subscribeAgentCursor(({ threadId, snapshot }) => noteAgentCursorFrame(threadId, snapshot));
+    const unsubscribeHoldCursors = client?.subscribeBrowserOwners(noteBrowserOwner);
     const unsubscribeSettings = client?.watchSettings((settings) => {
       if (!settings) return;
       const resolved = resolveComputerUseCursorSettings(settings as HostSettingsWithCursor);
@@ -331,7 +330,7 @@ function useBrowserHostLifetime(): void {
       activities.set(runtimeTabId, activity);
       if (typeof state.capturing === "boolean") activity.update(state.capturing);
       const projected = projectDesktopState(state);
-      notePersonInput(entry.threadRef.threadId, runtimeTabId, projected.controller, useAgentCursorStore.getState().byThreadId[entry.threadRef.threadId]?.[runtimeTabId] ?? null);
+      notePersonInput(entry.threadRef.threadId, runtimeTabId, projected.controller);
       applyPreviewDesktopState(entry.threadRef, entry.tab.tabId, projected);
     });
     // The chords the desktop forwards out of a focused page: the preview ones plus v1's layout chords from the person's

@@ -182,7 +182,7 @@ func RunPipe(args []string, stdout, stderr io.Writer) int {
 		return die(fail(err, false))
 	}
 	if service != "" {
-		// The ready line: the responder holds m's Noise key; then (v1.8) the path line, in the same write, so a reader that
+		// The ready line: the responder holds m's Noise key; then (v1.9) the path line, in the same write, so a reader that
 		// has the ready line finds the path line already there. Both before stdin is read.
 		if _, err := fmt.Fprintf(stderr, "pen-ready v1 %s %s\n%s", m.NodeID, m.NoisePub, pathLine(used, winner)); err != nil {
 			sec.Close(wire.CodeNormal)

@@ -22,9 +22,9 @@ several sessions at once on different paths (the host's card link, its mux RPC s
 `relay` keeps only the last session's path (`daemon.go` `markSeen`, "" keeps the last), so a daemon-level field
 would have to guess which session is "the link". The pipe the card link runs on knows exactly.
 
-**Pen (v1.8, additive).** The exact pipe writes, in the same write as its ready line, one path line:
+**Pen (v1.9, additive; v1.8 went to goat2_pen_device_refused).** The exact pipe writes, in the same write as its ready line, one path line:
 `pen-path v1 direct <lan|tailscale|other>` or `pen-path v1 relay <url>` (CONTRACT "Exact dial and the ready line",
-Versions v1.8). `pathrace.OpenPathsWinner` returns the winning URL next to the label; `daemon.DirectClass` maps a
+Versions v1.9). `pathrace.OpenPathsWinner` returns the winning URL next to the label; `daemon.DirectClass` maps a
 direct URL to its class (Tailscale's `100.64.0.0/10` and `fd7a:115c:a1e0::/48` first, then private, link-local and
 loopback as `lan`). The class only, not the peer's address, goes on the line: the UI needs the route word.
 

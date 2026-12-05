@@ -357,6 +357,22 @@ describe("ComputerUseMiniHud pure helpers & markup", () => {
 });
 
 describe("ComputerUseMiniHud window lifecycle, non-focus-stealing, and IPC", () => {
+  it("destroys a hidden window after the grace period", async (context) => {
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    const fake = createFakeElectron();
+    const hud = new ComputerUseMiniHud({ electron: fake.electron, preload: "/tmp/preload.cjs", handlers: { onPause() {}, onResume() {}, onTakeOver() {}, onStop() {} } });
+    hud.update(makeActiveState());
+    await flushMicrotasks();
+    const win = fake.windows[0];
+    assert.ok(win);
+    hud.hide();
+    context.mock.timers.tick(2_999);
+    assert.equal(win.isDestroyed(), false);
+    context.mock.timers.tick(1);
+    assert.equal(win.isDestroyed(), true);
+    assert.equal(fake.ipcListeners.get(IPC_CHANNELS.CUA_MINI_HUD_ACTION)?.size ?? 0, 0);
+    hud.destroy();
+  });
   it("shows with macOS floating panel flags, never steals focus, updates live, and hides cleanly", async () => {
     const fake = createFakeElectron();
     const calls: string[] = [];
@@ -430,20 +446,17 @@ describe("ComputerUseMiniHud window lifecycle, non-focus-stealing, and IPC", () 
     setDesktopUiStrings({ locale: "en", strings: {} });
     await flushMicrotasks();
 
-    // Hide destroys the HUD window cleanly (matching GOAT 1 PreviewSessionPopout) so zero hidden
-    // windows linger to block window-all-closed on Windows/Linux or app quit on macOS.
+    // Hide parks the window briefly so a new session can reuse it.
     hud.update(HIDDEN_MINI_HUD_STATE);
-    assert.equal(win.destroyCount, 1);
+    assert.equal(win.destroyCount, 0);
     assert.equal(hud.isVisible(), false);
-    assert.equal(fake.ipcListeners.get(IPC_CHANNELS.CUA_MINI_HUD_ACTION)?.size ?? 0, 0);
-    assert.equal(fake.displayListeners.get("display-metrics-changed")?.size ?? 0, 0);
 
     // Subsequent show recreates the floating window cleanly via showInactive (never steals focus)
     hud.update(makeActiveState({ phase: "needs_you", actionSummary: "Waiting for you" }));
     await flushMicrotasks();
-    assert.equal(fake.windows.length, 2);
-    const win2 = fake.windows[1]!;
-    assert.equal(win2.showInactiveCount, 1);
+    assert.equal(fake.windows.length, 1);
+    const win2 = win;
+    assert.equal(win2.showInactiveCount, 2);
     assert.equal(win2.showCount, 0);
     assert.equal(win2.focusCount, 0);
 
@@ -531,28 +544,24 @@ describe("ComputerUseMiniHud window lifecycle, non-focus-stealing, and IPC", () 
     win.finishLoad();
     await flushMicrotasks();
     assert.equal(win.showInactiveCount, 0);
-    assert.equal(win.isDestroyed(), true);
+    assert.equal(win.isDestroyed(), false);
 
     // Re-show creates a fresh window and displays via showInactive
     hud.update(makeActiveState());
     await flushMicrotasks();
-    assert.equal(fake.windows.length, 2);
-    const win2 = fake.windows[1]!;
-    win2.finishLoad();
-    await flushMicrotasks();
+    assert.equal(fake.windows.length, 1);
+    const win2 = win;
     assert.equal(win2.showInactiveCount, 1);
 
     // Disabling via preference tears down the window; re-enabling restores while state is active
     hud.setEnabled(false);
-    assert.equal(win2.isDestroyed(), true);
+    assert.equal(win2.isDestroyed(), false);
     assert.equal(hud.isVisible(), false);
     hud.setEnabled(true);
     await flushMicrotasks();
-    assert.equal(fake.windows.length, 3);
-    const win3 = fake.windows[2]!;
-    win3.finishLoad();
-    await flushMicrotasks();
-    assert.equal(win3.showInactiveCount, 1);
+    assert.equal(fake.windows.length, 1);
+    const win3 = win2;
+    assert.equal(win3.showInactiveCount, 2);
     assert.equal(hud.isVisible(), true);
     hud.destroy();
   });

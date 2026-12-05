@@ -19,6 +19,10 @@ interface RasterizationGate {
   launchAllowed?: Promise<void>;
 }
 
+const faviconCaches = new WeakMap<Electron.Session, Map<string, string>>();
+const FAVICON_CACHE_CAPACITY = 128;
+type NativeImageFactory = Pick<typeof import("electron").nativeImage, "createFromBuffer">;
+
 const rasterizationGates = new WeakMap<Electron.WebContents, RasterizationGate>();
 
 async function waitForRasterLaunch(previous: Promise<void>, signal: AbortSignal): Promise<void> {
@@ -72,6 +76,7 @@ export async function captureFavicon(input: {
   readonly pageUrl: string;
   readonly candidates: ReadonlyArray<string>;
   readonly signal: AbortSignal;
+  readonly nativeImage?: NativeImageFactory | undefined;
 }): Promise<FaviconCaptureResult> {
   const pageOrigin = safeHttpOrigin(input.pageUrl);
   if (!pageOrigin) return { kind: "none" };
@@ -82,14 +87,38 @@ export async function captureFavicon(input: {
     if (captureSignal.aborted) {
       return input.signal.aborted ? { kind: "none" } : { kind: "timed-out" };
     }
+    const session = input.webContents.session;
+    const candidateOrigin = safeHttpOrigin(candidate);
+    // Same-origin fetches carry cookies; a URL alone cannot identify their credentials.
+    const cacheable = session.isPersistent?.() === true &&
+      (candidateOrigin === null || candidateOrigin !== pageOrigin);
+    const cache = cacheable ? faviconCaches.get(session) : undefined;
+    const key = JSON.stringify([pageOrigin, candidate]);
+    const cached = cache?.get(key);
+    if (cached !== undefined) {
+      cache?.delete(key);
+      cache?.set(key, cached);
+      return { kind: "captured", dataUrl: cached };
+    }
     const captured = await captureCandidate({
       webContents: input.webContents,
       pageOrigin,
       candidate,
       signal: captureSignal,
+      nativeImage: input.nativeImage,
     });
     if (captureSignal.aborted) {
       return input.signal.aborted ? { kind: "none" } : { kind: "timed-out" };
+    }
+    if (captured.kind === "captured" && cacheable) {
+      const entries = cache ?? new Map<string, string>();
+      faviconCaches.set(session, entries);
+      entries.delete(key);
+      entries.set(key, captured.dataUrl);
+      if (entries.size > FAVICON_CACHE_CAPACITY) {
+        const oldest = entries.keys().next().value;
+        if (oldest !== undefined) entries.delete(oldest);
+      }
     }
     if (captured.kind === "captured" || captured.kind === "timed-out") return captured;
   }
@@ -102,6 +131,7 @@ async function captureCandidate(input: {
   readonly pageOrigin: string;
   readonly candidate: string;
   readonly signal: AbortSignal;
+  readonly nativeImage?: NativeImageFactory | undefined;
 }): Promise<FaviconCaptureResult> {
   try {
     const inline = parseInlineFavicon(input.candidate);
@@ -111,6 +141,7 @@ async function captureCandidate(input: {
         inline.mime,
         inline.buffer,
         input.signal,
+        input.nativeImage,
       );
     }
 
@@ -128,7 +159,7 @@ async function captureCandidate(input: {
     const buffer = await readFaviconResponse(response, input.signal);
     if (!buffer || input.signal.aborted) return { kind: "none" };
     const mime = response.headers.get("content-type")?.split(";", 1)[0] ?? null;
-    return await normalizeFaviconBuffer(input.webContents, mime, buffer, input.signal);
+    return await normalizeFaviconBuffer(input.webContents, mime, buffer, input.signal, input.nativeImage);
   } catch {
     return { kind: "none" };
   }
@@ -546,6 +577,7 @@ async function normalizeFaviconBuffer(
   mime: string | null,
   buffer: Buffer,
   signal: AbortSignal,
+  nativeImage?: NativeImageFactory,
 ): Promise<FaviconCaptureResult> {
   const declaredMime = mime?.trim().toLowerCase() || null;
   const normalizedMime =
@@ -564,6 +596,25 @@ async function normalizeFaviconBuffer(
     return { kind: "none" };
   }
 
+  // The renderer centers non-square icons on a transparent square; keep that path
+  // for those images. SVG and unknown formats have already failed validation.
+  if (dimensions.width === dimensions.height && !signal.aborted) {
+    try {
+      const factory = nativeImage ?? (await import("electron")).nativeImage;
+      if (signal.aborted) return { kind: "none" };
+      const image = factory?.createFromBuffer(buffer);
+      if (image && !image.isEmpty() && safeDimensions(image.getSize())) {
+        const result = image.resize({ width: 32, height: 32, quality: "best" }).toDataURL();
+        if (!signal.aborted && result.startsWith("data:image/png;base64,") &&
+            result.length <= FAVICON_DATA_URL_MAX_LENGTH) {
+          return { kind: "captured", dataUrl: result };
+        }
+      }
+    } catch {
+      // Electron may be unavailable or unable to decode this format.
+    }
+  }
+  if (signal.aborted) return { kind: "none" };
   const rasterized = await rasterizeFavicon(
     webContents,
     normalizedMime,

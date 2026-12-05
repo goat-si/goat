@@ -304,6 +304,7 @@ describe("DeviceStreamView & DevicePanel parity", () => {
     const viewport = host.querySelector('[data-testid="mock-phone-viewport"]');
     expect(viewport).not.toBeNull();
     expect(viewport?.getAttribute("data-model-id")).toBe("iphone-18-pro");
+    expect(viewport?.parentElement?.className).toContain("right-14");
 
     // Switch to Flat view: shows framed bezel with proportional rounded corners.
     await act(async () => {
@@ -417,14 +418,16 @@ describe("DeviceStreamView & DevicePanel parity", () => {
           onScreenshot: vi.fn(),
           toolsOpen: false,
           onTools: vi.fn(),
-          onFloat: vi.fn(),
           onClose: vi.fn(),
           onPowerOff: vi.fn(),
           onOpenSettings,
         }),
       );
     });
-    expect(railHost.querySelector('button[aria-label="More device actions"]')).not.toBeNull();
+    const more = railHost.querySelector<HTMLButtonElement>('button[aria-label="More device actions"]');
+    expect(more).not.toBeNull();
+    await act(async () => { more?.click(); });
+    expect(document.body.textContent).not.toContain("Float device over chat");
 
     setGoat2Navigator(() => {});
     await act(async () => {

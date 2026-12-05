@@ -20,6 +20,10 @@ export function homeListFilterEnvironments(environments: ReadonlyArray<Workspace
 export interface HomeListFilterMenuProject {
   readonly key: string;
   readonly label: string;
+  /** GOAT 2: GOAT 1's Scratch group, shown as "No project" (projectFilterLabels.ts). */
+  readonly scratch?: boolean;
+  /** GOAT 2: the machines the row is on, when it spans several or shares its name (projectFilterLabels.ts). */
+  readonly machines?: string;
 }
 
 type HomeListFilterMenuAction = {

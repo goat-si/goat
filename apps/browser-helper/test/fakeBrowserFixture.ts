@@ -281,6 +281,7 @@ export function createManager(opts?: {
   maxTabsPerThread?: number;
   maxTabsTotal?: number;
   idleTimeoutMs?: number;
+  maxKeptTtlMs?: number;
   wallNow?: () => number;
   monotonicNow?: () => number;
   available?: boolean;
@@ -290,7 +291,8 @@ export function createManager(opts?: {
   const manager = new TabManager({
     maxTabsPerThread: opts?.maxTabsPerThread ?? 8,
     maxTabsTotal: opts?.maxTabsTotal ?? 32,
-    idleTimeoutMs: opts?.idleTimeoutMs ?? 30 * 60 * 1000,
+    ...(opts?.idleTimeoutMs !== undefined ? { idleTimeoutMs: opts.idleTimeoutMs } : {}),
+    ...(opts?.maxKeptTtlMs !== undefined ? { maxKeptTtlMs: opts.maxKeptTtlMs } : {}),
     sweepIntervalMs: 0,
     discoveryOptions: {
       executablePath: available ? "/fake/chromium" : "/missing/chromium",

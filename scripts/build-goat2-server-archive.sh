@@ -55,6 +55,7 @@ echo "==> helpers (hoisted, link-free)"
 pnpm install --frozen-lockfile
 GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-engine-helper.sh build/engine-helper-deploy
 GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-forge-helper.sh build/forge-helper-deploy
+GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-speech-helper.sh build/speech-helper-deploy
 GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-browser-helper.sh build/browser-helper-deploy
 
 echo "==> pinned Node and herdr-core"

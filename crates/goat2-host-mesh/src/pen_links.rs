@@ -601,7 +601,7 @@ fn home_dir() -> Option<PathBuf> {
 /// Production uses [PenServiceTransport] (`goat2-pen pipe`); tests inject an in-process duplex/loopback peer.
 pub type TransportFuture = Pin<Box<dyn Future<Output = Result<PeerIo, LinkError>> + Send>>;
 
-/// A stream with the path its session won, when the transport can tell (`goat2-pen pipe` from Pen 1.8 on).
+/// A stream with the path its session won, when the transport can tell (`goat2-pen pipe` from Pen 1.9 on).
 pub type PathTransportFuture =
     Pin<Box<dyn Future<Output = Result<(PeerIo, Option<PathWatch>), LinkError>> + Send>>;
 
@@ -777,7 +777,7 @@ impl CardSource for PenCardSource {
                     let link_gen = self.link_gen;
                     tokio::spawn(async move {
                         let Ok(seen) = path.wait_for(Option::is_some).await else {
-                            return; // no path line (Pen older than 1.8): the path stays unknown
+                            return; // no path line (Pen older than 1.9): the path stays unknown
                         };
                         let Some(seen) = seen.clone() else {
                             return;
@@ -3298,7 +3298,7 @@ impl PenLinks {
             let sample = m.last_status.as_ref().and_then(|s| s.sample.clone());
             let work = m.last_status.as_ref().and_then(|s| s.work.clone());
             let cached = (!connected && (sample.is_some() || work.is_some())).then_some(true);
-            // Only a path Pen named counts: a link whose pipe wrote no path line (Pen older than 1.8) shows no path,
+            // Only a path Pen named counts: a link whose pipe wrote no path line (Pen older than 1.9) shows no path,
             // never "direct" (GOAT 1 said "route not confirmed", HubLinkLines.tsx:26 @ 916b5ccc1b2).
             let (path, direct_route) = if connected {
                 self.active_route_for_node(node_id)

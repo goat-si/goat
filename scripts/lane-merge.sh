@@ -27,6 +27,16 @@
 #     now equals the candidate exactly: it pushes the gated train as a plain fast-forward without re-gating. Anything
 #     else (goat2 moved elsewhere, the candidate was withdrawn or replaced, the wait ran out, the ref is missing) prints
 #     DISCARDED, pushes nothing and exits 5: rerun the train as a normal --batch train on the new goat2.
+# sharded long stage (opt-in, owner 2026-12-05; landing-speed.md section 7 row 10):
+#   scripts/lane-merge.sh --batch --shard local[:<slots>][,<ssh host>...] <train>   (or GOAT2_MERGE_SHARD=<hosts>)
+#   Stage 3's "cargo test -p ..." runs through scripts/lib/shard_gate.py: this machine and each idle shard host (an
+#   ssh destination, e.g. jun@macbookpro2) build the test binaries of the exact candidate (shard hosts in their fixed
+#   ~/Developer/goat2_shard, starting right away, while this machine compiles and runs clippy), then one queue hands
+#   the test binaries out, heaviest first, to every free slot. Same verdict rules: exit code plus the final
+#   "test result:" lines per binary; a shard host's red is rerun here and only this machine's result counts; a lone
+#   red is rerun alone 3 times here (3 green = FLAKE, named, not blamed). A shard host that is busy, low on disk,
+#   unreachable or of another OS is skipped and its binaries run elsewhere. Logs: /tmp/goat2-shard-<sha12>/.
+#   Without --shard the gate is unchanged.
 #
 # What it does:
 #  1. Squash candidate: detached origin/goat2 + `git merge --squash origin/goat2_<lane>` -> one commit
@@ -85,6 +95,7 @@ FULL=${GOAT2_MERGE_FULL:-}
 BATCH=""
 PRECHECK=""
 ON_CAND=""; ON_CAND_SET=""; PUBLISH=""; PUBLISH_SET=""
+SHARD=${GOAT2_MERGE_SHARD:-}
 ARGS=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -93,12 +104,16 @@ while [ $# -gt 0 ]; do
     --precheck) PRECHECK=1 ;;
     --on-candidate) ON_CAND_SET=1; ON_CAND=${2:-}; [ $# -gt 1 ] && shift ;;
     --publish-candidate) PUBLISH_SET=1; PUBLISH=${2:-}; [ $# -gt 1 ] && shift ;;
+    --shard) SHARD=${2:-}; [ $# -gt 1 ] && shift; [ -n "$SHARD" ] || SHARD=" " ;;
     *) ARGS+=("$1") ;;
   esac
   shift
 done
 [ -z "$PRECHECK" ] || [ -n "$BATCH" ] || { echo "usage: --precheck goes with --batch (scripts/train-precheck.sh wraps it)"; exit 2; }
 [ -z "$ON_CAND_SET$PUBLISH_SET" ] || [ -n "$BATCH" ] || { echo "usage: --on-candidate and --publish-candidate go with --batch"; exit 2; }
+[ -z "$SHARD" ] || [ -n "$BATCH" ] || { echo "usage: --shard goes with --batch"; exit 2; }
+[ -z "$SHARD" ] || [[ "$SHARD" =~ ^[A-Za-z0-9@._:-]+(,[A-Za-z0-9@._:-]+)*$ ]] ||
+  { echo "usage: --shard local[:<slots>][,<ssh host>...], e.g. --shard local:2,jun@macbookpro2"; exit 2; }
 [ -z "$PRECHECK" ] || [ -z "$PUBLISH_SET" ] || { echo "usage: --precheck never publishes a candidate (drop --publish-candidate)"; exit 2; }
 [ -z "$ON_CAND_SET" ] || [[ "$ON_CAND" =~ ^[A-Za-z0-9._-]+$ ]] ||
   { echo "usage: --on-candidate <name of refs/goat2-candidates/<name>, e.g. deskA | commit sha>"; exit 2; }
@@ -130,6 +145,22 @@ cd "$ROOT" || exit 1
 [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "worktree not clean: commit or stash first"; exit 1; }
 ORIG_REF=$(git symbolic-ref -q --short HEAD || git rev-parse HEAD)
 [ -x scripts/disk-preflight.sh ] && { scripts/disk-preflight.sh || exit 1; }
+# --shard: the shard tool next to this script when it runs from a checkout, else origin/goat2's (the desk runs
+# bash <(git show origin/goat2:scripts/lane-merge.sh)); copied once, before any checkout changes the worktree.
+SHARD_TMP=""; SHARD_TOOL=""
+if [ -n "$SHARD" ]; then
+  SHARD_TMP=$(mktemp -d "${TMPDIR:-/tmp}/goat2-shard-tool.XXXXXX") || exit 1
+  here="$(dirname "${BASH_SOURCE[0]}")/lib"
+  if [ -f "$here/shard_gate.py" ]; then cp "$here/shard_gate.py" "$here/shard-weights.json" "$SHARD_TMP/" 2>/dev/null
+  else
+    git fetch -q origin goat2 && git show origin/goat2:scripts/lib/shard_gate.py > "$SHARD_TMP/shard_gate.py" 2>/dev/null &&
+      { git show origin/goat2:scripts/lib/shard-weights.json > "$SHARD_TMP/shard-weights.json" 2>/dev/null || true; } ||
+      { echo "--shard: scripts/lib/shard_gate.py is not on origin/goat2; run lane-merge.sh from a checkout that has it"; rm -rf "$SHARD_TMP"; exit 2; }
+  fi
+  [ -f "$SHARD_TMP/shard_gate.py" ] || { echo "--shard: scripts/lib/shard_gate.py missing next to this script"; rm -rf "$SHARD_TMP"; exit 2; }
+  SHARD_TOOL="$SHARD_TMP/shard_gate.py"
+  echo "sharded long stage: hosts '$SHARD' (this machine always takes part)"
+fi
 
 ME="$BR $$ $(hostname -s)"; [ -n "$BATCH" ] && ME="batch(${SQBR[*]}) $$ $(hostname -s)"
 L=/tmp/goat2-merge.lock; [ -n "${GOAT2_MERGE_DRY:-}" ] && L=/tmp/goat2-merge-dry.lock
@@ -327,6 +358,25 @@ gates() {
   if [ "$mode" = FULL ]; then echo "gate scope: whole workspace"
   elif [ "$mode" = SHARED ] || [ "$mode" = SCOPED ]; then echo "gate scope: $mode (workspace compile check; tests for: ${crates:-no crate})"
   elif [ "$mode" != HELD ]; then echo "gate scope: no Rust crate touched (cargo skipped)"; fi
+  # --shard: stage 3's tests run through scripts/lib/shard_gate.py. It starts now, so the shard hosts build and run
+  # test binaries while this machine is in stages 1-2 and clippy; this machine's own slots start after clippy (the go
+  # file). A red stage before that stops it (the EXIT trap reaps it and every worker).
+  local shard_pid="" shard_dir="" shard_sel=()
+  if [ -n "$SHARD" ] && [ -z "$CHECK_ONLY$CHEAP_ONLY" ]; then
+    if [ "$mode" = FULL ]; then shard_sel=(--workspace)
+    elif { [ "$mode" = SHARED ] || [ "$mode" = SCOPED ]; } && [ -n "$crates" ]; then
+      for c in $crates; do shard_sel+=(--crate "$c"); done
+    fi
+  fi
+  if [ "${#shard_sel[@]}" -gt 0 ]; then
+    shard_dir="/tmp/goat2-shard-$(git rev-parse --short=12 HEAD)"
+    rm -rf "$shard_dir" && mkdir -p "$shard_dir" || return 6
+    python3 "$SHARD_TOOL" run --sha "$(git rev-parse HEAD)" --root "$PWD" --hosts "$SHARD" --out "$shard_dir" \
+      --go-file "$shard_dir/go" "${shard_sel[@]}" -- ${SKIPARGS[@]+"${SKIPARGS[@]:1}"} > "$shard_dir/run.log" 2>&1 &
+    shard_pid=$!
+    trap '[ -n "$shard_pid" ] && { kill -TERM "$shard_pid" 2>/dev/null; wait "$shard_pid" 2>/dev/null; }' EXIT
+    echo "shard: long stage across '$SHARD' starts now (live log: $shard_dir/run.log)"
+  fi
   # Stage 1, compile: a squash that does not build fails here in minutes (exit 3), and the bisect then compiles only.
   case "$mode" in FULL | SHARED | SCOPED) cargo fmt --check && cargo check --workspace --all-targets --locked || return 3 ;; esac
   [ -n "$CHECK_ONLY" ] && return 0
@@ -337,7 +387,19 @@ gates() {
   [ "$cs" = 0 ] || return 4
   [ -n "$CHEAP_ONLY" ] && return 0
   # Stage 3, clippy and the long tests; then the Pen and mobile gates (exit 1).
-  if [ "$mode" = FULL ]; then
+  if [ -n "$shard_pid" ]; then
+    if [ "$mode" = FULL ]; then cargo clippy --workspace --all-targets -- -D warnings || return 1
+    else
+      for c in $crates; do pkgs+=(-p "$c"); done
+      cargo clippy "${pkgs[@]}" --all-targets -- -D warnings || return 1
+    fi
+    : > "$shard_dir/go"
+    local sr=0; wait "$shard_pid" || sr=$?
+    shard_pid=""
+    cat "$shard_dir/run.log"
+    # 1 = a red test binary (or the test binaries do not build here); 6 = this machine could not run the stage.
+    [ "$sr" = 0 ] || { [ "$sr" = 6 ] && return 6; return 1; }
+  elif [ "$mode" = FULL ]; then
     cargo clippy --workspace --all-targets -- -D warnings &&
       cargo test --workspace ${SKIPARGS[@]+"${SKIPARGS[@]}"} || return 1
   elif { [ "$mode" = SHARED ] || [ "$mode" = SCOPED ]; } && [ -n "$crates" ]; then
@@ -422,7 +484,7 @@ cand_wait() {
     sleep "$poll"; waited=$((waited + poll))
   done
 }
-trap 'release; unpublish_cand final; back' EXIT
+trap 'release; unpublish_cand final; back; [ -n "$SHARD_TMP" ] && rm -rf "$SHARD_TMP"' EXIT
 push_goat2() { if [ -n "$DRY" ]; then git push --dry-run origin HEAD:goat2; else git push -q origin HEAD:goat2; fi; }
 
 WAIVER=""

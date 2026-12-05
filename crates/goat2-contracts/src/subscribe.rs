@@ -445,6 +445,11 @@ crate::open_enum! {
     pub enum ThreadLocationOutcome { Local => "local", Remote => "remote", NotFound => "not_found", Ambiguous => "ambiguous", }
 }
 
+crate::open_enum! {
+    /// The host's live view of who controls a browser tab.
+    pub enum BrowserTabOwner { Person => "person", Agent => "agent", Indeterminate => "unknown", }
+}
+
 /// Location of a thread, including peers that could not answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -8780,6 +8785,47 @@ pub enum HostFrame {
         #[ts(optional)]
         #[schemars(with = "crate::Fold")]
         fold: Option<Box<crate::Fold>>,
+    },
+    /// Live desktop tab ownership, never logged.
+    BrowserTabOwner {
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
+        sub_id: String,
+        thread_id: ThreadId,
+        tab_id: String,
+        #[serde(with = "crate::serde_util::safe_u64")]
+        #[ts(type = "number")]
+        #[schemars(with = "u64")]
+        generation: u64,
+        owner: BrowserTabOwner,
+        #[serde(with = "crate::serde_util::safe_u64")]
+        #[ts(type = "number")]
+        #[schemars(with = "u64")]
+        sequence: u64,
+        /// True on a closing transition; the tab is absent from later replays.
+        #[serde(default, skip_serializing_if = "crate::serde_util::is_false")]
+        #[ts(as = "Option<bool>", optional)]
+        closed: bool,
+    },
+    /// Marks the end of the complete owner replay for this subscription.
+    BrowserTabOwnersCaughtUp {
+        sub_id: String,
+        thread_id: ThreadId,
+        /// Identifies this host's owner sequence lifetime; missing on older hosts.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String")]
+        owner_epoch: Option<String>,
     },
     /// Ephemeral cursor state, never written to goat.jsonl or the card: latest only per
     /// (threadId, snapshot.identity.targetId). Delivered to connections subscribed with
