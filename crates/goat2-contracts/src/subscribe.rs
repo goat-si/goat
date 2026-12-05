@@ -7189,7 +7189,7 @@ pub struct CommandValue {
     )]
     #[ts(optional)]
     #[schemars(with = "StorageMeasurement")]
-    pub storage_measurement: Option<StorageMeasurement>,
+    pub storage_measurement: Option<Box<StorageMeasurement>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

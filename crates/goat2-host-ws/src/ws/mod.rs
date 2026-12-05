@@ -1903,7 +1903,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 tokio::spawn(async move {
                                     let reply = match storage_measure::measure(host.storage_measure_dir()).await {
                                         Ok(measurement) => HostFrame::command_ok(req_id, goat2_contracts::CommandValue {
-                                            storage_measurement: Some(measurement),
+                                            storage_measurement: Some(Box::new(measurement)),
                                             ..Default::default()
                                         }),
                                         Err(error) => HostFrame::command_err(req_id, error),
