@@ -28,6 +28,8 @@ export interface Goat2ReviewScope {
   readonly scope: DiffScope;
   /** The turn to show (scope "turn"); absent = the thread's latest turn. */
   readonly runId?: string;
+  /** The selected commit (scope "commit"). */
+  readonly commitSha?: string;
   /** The base to compare with (scope "branch"); absent = the host picks it as v1 does. */
   readonly baseRef?: string;
 }
@@ -68,6 +70,7 @@ export function goat2DiffPreviewInput(input: {
   readonly threadId: string;
   readonly scope: DiffScope;
   readonly runId?: string | undefined;
+  readonly commitSha?: string | undefined;
   readonly baseRef?: string | null | undefined;
   readonly ignoreWhitespace: boolean;
 }): Goat2ReviewPreviewInput {
@@ -80,6 +83,7 @@ export function goat2DiffPreviewInput(input: {
       threadId: input.threadId,
       scope: input.scope,
       ...(input.runId ? { runId: input.runId } : {}),
+      ...(input.scope === "commit" && input.commitSha ? { commitSha: input.commitSha } : {}),
       ...(input.scope === "branch" && input.baseRef ? { baseRef: input.baseRef } : {}),
     },
   };
@@ -186,6 +190,7 @@ async function readPreview(input: Goat2ReviewPreviewInput): Promise<ReviewDiffPr
     threadId: input.goat2.threadId,
     scope: input.goat2.scope,
     ...(input.goat2.runId ? { runId: input.goat2.runId } : {}),
+    ...(input.goat2.commitSha ? { commitSha: input.goat2.commitSha } : {}),
     ...(input.goat2.baseRef ? { baseRef: input.goat2.baseRef } : {}),
     ignoreWhitespace: input.ignoreWhitespace ?? true,
   });

@@ -3,6 +3,30 @@
 GOAT-managed worktree on the cloud Linux lane VM `cursor` (4 cores). TS only: Rust and contracts pieces go to Desk A
 as READY work orders. GOAT 1 reference: `~/Developer/goat` at `916b5ccc1b2`.
 
+## Q17 delivery
+
+The four Q3 work orders were implemented on the host and checked against GOAT 1 at `916b5ccc1b2`.
+
+| Work order | Delivered behavior | Verification |
+|---|---|---|
+| 1. Mesh-30 WebSocket tickets | The fake host uses the production ticket store and mint route. The browser exchanges its bearer credential for a one-use ticket at boot, after a dropped connection and after an epoch change. | The pre-fix preflight returned 404. On `185ebebbdc3e` the Chromium spec exited 0, opened three ticketed sockets, resumed the dropped connection by cursor and restored all 10,000 cards. The aggregate performance result was 30/35. GOAT 1's ticket exchange and upgrade checks are in `apps/server/src/auth/EnvironmentAuth.ts:866-881,900-943`. |
+| 2. Per-machine switch | `set_machine_enabled` persists the host's outbound connection setting for a bound device before publishing `MachineStatus.enabled`. Switching off cancels queued and live outbound links. The binding, inbound authorization and work already running remotely survive. | The missing field failed round-trip before the fix. Tests cover restart, failed persistence, idempotence, queued and active dials, and local/unknown/phone denial. Linux and macOS passed the live two-host switch test. Browser switching off/on sent real commands. Off survived refresh. GOAT 1 uses a per-environment lock and persists before connecting/disconnecting in `packages/client-runtime/src/connection/registry.ts:1055-1105`. |
+| 3. Rolling relay traffic | `FleetSnapshot.relay` reports locally counted DATA in both directions with current bound peers. It excludes direct traffic and exposes decimal warning thresholds of 5 GB per device and 30 GB combined. Fleet and Machines warn at equality. Work and links continue. | A real host subscription received 42 bytes for a bound peer. Separate Pen tests sent DATA through direct and relay paths, checked both directions and expiry. Chromium showed the 5 GB and 30 GB warnings for an away peer and the combined total. GOAT 1 sums both directions and compares at equality in `apps/server/src/hub/HubLinkTraffic.ts:78-79,99-103,124-129`. Its defaults are in `packages/contracts/src/hubSettings.ts:58-78`. |
+| 4. Link phase and Retry now | Supported remote rows expose `status.link` with the actual phase, a safe reason and the chosen retry deadline in Unix milliseconds. `retry_machine` wakes the current backoff or enqueues a bounded probe for an idle peer. | A real host and Chromium observed a refused connection, displayed its scheduled retry time, and redialed **2,985 ms before** that deadline after a click. The link recovered. The peer was a private Pen fixture. GOAT 1 schedules the deadline and signals retry in `packages/client-runtime/src/connection/supervisor.ts:1337-1342,1386-1389`; its UI renders the time and action in `apps/web/src/components/settings/ConnectionEnvironmentsSection.tsx:290-293,440-480`. |
+
+**Measurement limits.** Pen keeps 96 in-memory 15-minute buckets and at most 512 member/path pairs. Pipe reports are best effort and arrive about every two minutes or when the pipe closes. Older Pen daemons and failed reads produce no reading. The total covers this host's bound peers. Traffic solely between two other hosts is outside that total. GOAT 1 has configurable warning settings. Q17 exposes the default thresholds. The mesh-30 renderer still exceeded five budgets in the last single-machine run, including 1,899.7 ms to render the epoch reset and 8.94% hidden CPU. The cross-machine tests used isolated fixtures.
+
+### Delivery record
+
+| Work order | Host | Web |
+|---|---|---|
+| 1. Mesh-30 tickets | READY `185ebebbdc3e`, reviewed after merging the run-local profile change | Playwright ticket assertions travel with the fixture |
+| 2. Machine switch | LANDED `360bd7fc294`, Linux gate passed. Both persistence and the two-host command passed on macOS after landing | Controls verified on TS stack `e4d2239228`, pending the retry host contract |
+| 3. Relay usage | READY `83427b7f2f`, including the normal Fleet subscription, accepted service accounting and old-Pen handling | Warnings LANDED `08d07f533b3` |
+| 4. Retry | READY `79018dc93f`, including the explicit retry-ladder reset and probe cleanup on identity cancellation or worker replacement | Same TS controls stack as the machine switch |
+
+The retry fix-forward passed 162 mesh and 129 host-mesh tests, 28 two-host, 5 Rust seam and 20 paired-phone tests, plus Clippy with warnings denied. Its final web seam run had one unrelated failure from the shared Slack runtime constructing a desktop-only frame. The base fix landed as `f28b4e846c`, where all four web seam tests passed. Fleet and Machines controls passed a 30-peer Chromium layout test covering horizontal scrolling, header alignment and access to the full reconnect details by keyboard. The last UI test fix also checks that commands remain available to the legitimate holder of a disputed device identity.
+
 ## R-E: Fleet screen against GOAT 1's Fleet view
 
 Audit of GOAT 1 `apps/web/src/components/fleet/*`, `state/fleet*` and the Connections section the Fleet page embeds
@@ -14,9 +38,9 @@ goat2-host sends in `FleetSnapshot`.
 | Relay / direct path | "via Pen" under a machine reached through Pen (`fleet.ts:572-573`, `fleetMachineDescription.ts:63`); route words "direct" / "relay" (`HubLinkLines.tsx:14-26`) | host sends `MachineStatus.path` for every connected remote (`goat2-host-mesh/src/pen_links.rs` fleet machines), the screen dropped it (`fleetAdapter.ts` subtitle null, table Relay column bytes only) | FIXED, LANDED `a21087e203d`: Machines table column **Connection** shows Direct / Relay for an answering machine; relay bytes, when the host reports them, show beside the path, and also for a machine that is away (the day's count is still true); the graph shows "via relay" under a relayed machine |
 | Sort | busy machines first, idle after (`FleetPage.tsx:87-95`, `fleetLayout.ts:120-124`); no sort chooser | host order (this machine, then remotes by node id) | FIXED, LANDED `a21087e203d`: busy first, then idle; inside each group this machine, then by name. Choice recorded: GOAT 1 keeps the order machines were added, which GOAT 2 has no record of, so name order stands in |
 | Filters | select a machine to show only its threads (`FleetPage.tsx:82-87`); no search or status filter | machine selection, plus search and All / Online / Offline / Attention above 12 machines | MATCHES (selection); GOAT 2's search and status filter are extra for large fleets, kept |
-| Per-machine switch on / off | `Switch` per saved machine, "Switch off {environment}" / "Switch on {environment}", errors "Could not switch backend on/off" (`ConnectionEnvironmentsSection.tsx:538-552, 1217-1232`) | no switch; `goat_off` is an observed state ("Switched off"), cordon / drain are admission controls | NEEDS RUST: READY work order to Desk A (no command or persisted per-machine enable in contracts or host) |
-| Relay usage | per-machine relay warning "over {threshold} through the relay in 24 h" and "Children sent {sent} through the Pen relay in 24 h (warning at {threshold}). Nothing is stopped." (`HubLinkLines.tsx:38-43`, `FleetHubSummary.tsx:161-174`) | table and strip read optional `relayBytesToday` / `relay` (`fleetControlMeta.ts:172-198`), never sent: always "—" | NEEDS RUST: READY work order to Desk A (per-machine relay bytes over 24 h and a warning threshold in `FleetSnapshot`) |
-| Attach / reattach state | per-machine connecting / reconnecting / degraded / unreachable / offline / stopped / attention (`fleetConnection.ts:36-101`), "Reconnecting: <reason>" (`ConnectionEnvironmentsSection.tsx:227-231`), backoff `retryAt` and Retry now (`:290-293, 440-480`) | per-machine online / goat_off / offline / update_needed / blocked; "Reconnecting…" only for this client's own feed | NEEDS RUST: READY work order to Desk A (per-machine link phase, retry time, reason, retry-now command) |
+| Per-machine switch on / off | `Switch` per saved machine, "Switch off {environment}" / "Switch on {environment}", errors "Could not switch backend on/off" (`ConnectionEnvironmentsSection.tsx:538-552, 1217-1232`) | no switch; `goat_off` is an observed state ("Switched off"), cordon / drain are admission controls | Q17 work order 2 delivered the persisted switch (see the delivery record above) |
+| Relay usage | per-machine relay warning "over {threshold} through the relay in 24 h" and "Children sent {sent} through the Pen relay in 24 h (warning at {threshold}). Nothing is stopped." (`HubLinkLines.tsx:38-43`, `FleetHubSummary.tsx:161-174`) | table and strip read optional `relayBytesToday` / `relay` (`fleetControlMeta.ts:172-198`), never sent: always "—" | Q17 work order 3 delivered counted 24 h traffic and both warnings (see the delivery record above) |
+| Attach / reattach state | per-machine connecting / reconnecting / degraded / unreachable / offline / stopped / attention (`fleetConnection.ts:36-101`), "Reconnecting: <reason>" (`ConnectionEnvironmentsSection.tsx:227-231`), backoff `retryAt` and Retry now (`:290-293, 440-480`) | per-machine online / goat_off / offline / update_needed / blocked; "Reconnecting…" only for this client's own feed | Q17 work order 4 delivered link phase, deadline, reason and Retry now (see the delivery record above) |
 
 ## R-G: mesh-30 on this host
 
@@ -51,7 +75,7 @@ goat2-host sends in `FleetSnapshot`.
    Both runs: 25 of 35 gates. The hidden CPU gate is noisy on this VM (the same build gave 9.90% and 5.12%); run B
    used the ticket fallback 3 times (boot, drop, epoch connects).
 
-4. **Rust finding (READY work order to Desk A):** the fake host should answer `POST /auth/ws-ticket` (with CORS for
+4. **Original Rust finding (subsequently implemented in Q17 work order 1):** the fake host should answer `POST /auth/ws-ticket` (with CORS for
    `Authorization`) and accept `/ws?ticket=` as goat2-host does, so the gate measures the client's real connect path;
    the spec's fallback can go then.
 
@@ -72,6 +96,6 @@ goat2-host sends in `FleetSnapshot`.
   added, `FleetPage.tsx:87-95`; GOAT 2 has no record of it).
 - Relay bytes stay visible for a machine that is away (light check P2 on `cbd27d454de` asked for a dash): they are the
   day's count the host reported, still true while the link is down; only the path needs a live link.
-- The mesh-30 ticket fallback stays in the spec until the fake host answers `/auth/ws-ticket` (work order 1); the spec
+- At the end of Q3 the mesh-30 ticket fallback stayed in the spec until the fake host could answer `/auth/ws-ticket` (work order 1); the spec
   writes how often it was used as `wsTicketFallbacks` in its JSON and says so in the Playwright log (light check P2 on
   `d8e35f8382e`).

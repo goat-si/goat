@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { botTaskBucket, compareBotTasks, sortBotTasks, workerThreads } from "./cardSelectors.ts";
+import { botRows, botTaskBucket, compareBotTasks, sortBotTasks, workerThreads } from "./cardSelectors.ts";
+import { publishCardRevision } from "./cardRevisions.ts";
 import { emptyState, type HostState } from "./store.ts";
 import type { ThreadCard } from "./wire.ts";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 
 function makeCard(id: string, patch: Partial<ThreadCard> = {}): ThreadCard {
   return {
@@ -39,6 +42,145 @@ function stateWith(cards: ThreadCard[]): HostState {
 }
 
 describe("cardSelectors workerThreads & bot task priority", () => {
+  it("does not enumerate cards in botRows for an unrelated direct replacement", () => {
+    const first = stateWith([makeCard("earlier", { kind: "bot" }), makeCard("bot", { kind: "bot" }), makeCard("plain")]);
+    botRows(first);
+    let visits = 0;
+    const next = new Proxy({ ...first.cards, plain: makeCard("plain", { title: "changed" }) }, {
+      ownKeys(target) { visits++; return Reflect.ownKeys(target); },
+    });
+    publishCardRevision(first.cards, next, new Set(["plain"]));
+    expect(botRows({ ...first, cards: next }).map((row) => row.botId)).toEqual(["main"]);
+    expect(visits).toBe(0);
+    const changedBot = new Proxy({ ...next, bot: makeCard("bot", { kind: "bot", title: "new" }) }, {
+      ownKeys(target) { visits++; return Reflect.ownKeys(target); },
+    });
+    visits = 0;
+    publishCardRevision(next, changedBot, new Set(["bot"]));
+    expect(botRows({ ...first, cards: changedBot })[0]?.name).toBe("new");
+    expect(visits).toBe(0);
+  });
+  it("matches a fresh scan across replacements, duplicates, missed revisions, resets and forks", () => {
+    let state = stateWith([
+      makeCard("a", { kind: "bot", botId: "x" }), makeCard("b", { kind: "bot", botId: "x" }),
+      makeCard("c", { kind: "bot", botId: "y" }), makeCard("plain"),
+    ]);
+    state.bots = { profile: { botId: "profile", sessionThreadId: "plain", name: "Profile", purpose: "", role: "member", face: { shape: "circle", color: "#555", goat: false }, defaultModelSelection: { instanceId: "codex", model: "test" } } };
+    const check = (s: HostState) => {
+      const actual = botRows(s);
+      expect(actual).toEqual(botRows({ ...s, cards: { ...s.cards } }));
+      expect(botRows(s)).toBe(actual);
+    };
+    check(state);
+    expect(botRows(state).map((r) => r.botId)).toEqual(["profile", "x", "y"]);
+    expect(botRows(state)[1]?.card).toBe(state.cards.b);
+    let seed = 71239;
+    const keys = ["a", "b", "c", "plain"];
+    for (let step = 0; step < 160; step++) {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      const previous = state.cards;
+      const next = { ...previous };
+      const changed = new Set<string>();
+      for (let n = 0; n < 1 + (seed % 3); n++) {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        const key = keys[seed % keys.length]!;
+        next[key] = makeCard(key, { kind: (seed & 8) ? "bot" : "worker", botId: (seed & 16) ? "x" : "y", title: String(step), status: (seed & 32) ? "running" : "idle" });
+        changed.add(key);
+      }
+      if (step % 11 !== 0) publishCardRevision(previous, next, step % 13 === 0 ? null : changed);
+      if (step % 17 === 0) {
+        const fork = { ...previous, plain: makeCard("plain", { title: "fork" }) };
+        publishCardRevision(previous, fork, new Set(["plain"]));
+        check({ ...state, cards: fork });
+      }
+      if (step % 19 === 0) {
+        const skipped = { ...next, plain: makeCard("plain", { title: "skipped" }) };
+        publishCardRevision(previous, next, changed);
+        publishCardRevision(next, skipped, new Set(["plain"]));
+        state = { ...state, cards: skipped };
+      } else state = { ...state, cards: next };
+      check(state);
+    }
+    state.cards.plain = makeCard("plain", { title: "in-place" });
+    publishCardRevision(state.cards, state.cards, new Set(["plain"]));
+    check(state);
+  });
+
+
+  it("uses current bot order and the last duplicate after deletion and reinsertion", () => {
+    const original = stateWith([
+      makeCard("a", { kind: "bot", botId: "x" }),
+      makeCard("b", { kind: "bot", botId: "y" }),
+      makeCard("c", { kind: "bot", botId: "x" }),
+    ]);
+    const before = botRows(original);
+    const order = (rows: typeof before) => rows.map(row => [row.botId, row.card?.id]);
+    expect(order(before)).toEqual([["x", "c"], ["y", "b"]]);
+
+    const reinserted = { ...original.cards };
+    delete reinserted.a;
+    reinserted.a = makeCard("a", { kind: "bot", botId: "x" });
+    publishCardRevision(original.cards, reinserted, null);
+    const reordered = botRows({ ...original, cards: reinserted });
+    expect(order(reordered)).toEqual([["y", "b"], ["x", "a"]]);
+
+    const removed = { ...reinserted };
+    delete removed.a;
+    publishCardRevision(reinserted, removed, null);
+    expect(order(botRows({ ...original, cards: removed }))).toEqual([["y", "b"], ["x", "c"]]);
+    expect(order(before)).toEqual([["x", "c"], ["y", "b"]]);
+    expect(order(reordered)).toEqual([["y", "b"], ["x", "a"]]);
+  });
+
+  it("does not retain old card maps after the last read while current rows stay live", async () => {
+    setFlagsFromString("--expose_gc");
+    const collect = runInNewContext("gc") as () => void;
+    function setup() {
+      let state = stateWith([makeCard("bot", { kind: "bot" }), makeCard("plain")]);
+      const history: WeakRef<object>[] = [];
+      for (let i = 0; i < 30; i++) {
+        botRows(state);
+        history.push(new WeakRef(state.cards));
+        const cards = { ...state.cards, plain: makeCard("plain", { title: String(i) }) };
+        publishCardRevision(state.cards, cards, new Set(["plain"]));
+        state = { ...state, cards };
+      }
+      return { history, state, rows: botRows(state) };
+    }
+    const live = setup();
+    for (let i = 0; i < 4; i++) { await new Promise<void>((resolve) => setTimeout(resolve, 0)); collect(); }
+    expect(live.history.filter((ref) => ref.deref())).toHaveLength(0);
+    expect(botRows(live.state)).toBe(live.rows);
+    function closedConsumer() {
+      const state = stateWith([makeCard("bot", { kind: "bot" }), makeCard("plain")]);
+      return { map: new WeakRef(state.cards), rows: botRows(state) };
+    }
+    const closed = closedConsumer();
+    for (let i = 0; i < 4; i++) { await new Promise<void>((resolve) => setTimeout(resolve, 0)); collect(); }
+    expect(closed.map.deref()).toBeUndefined();
+    expect(closed.rows).toHaveLength(1);
+  });
+
+  it("does not retain the previous bot or preferred session card through the current revision", async () => {
+    setFlagsFromString("--expose_gc");
+    const collect = runInNewContext("gc") as () => void;
+    function setup() {
+      const old = stateWith([makeCard("bot", { kind: "bot", botId: "x" }), makeCard("session")]);
+      old.bots = { profile: { botId: "profile", sessionThreadId: "session", name: "Profile", purpose: "", role: "member", face: { shape: "circle", color: "#555", goat: false }, defaultModelSelection: { instanceId: "codex", model: "test" } } };
+      botRows(old);
+      const bot = new WeakRef(old.cards.bot!);
+      const session = new WeakRef(old.cards.session!);
+      const cards = { bot: makeCard("bot", { kind: "bot", botId: "x", title: "new" }), session: makeCard("session", { title: "new" }) };
+      publishCardRevision(old.cards, cards, new Set(["bot", "session"]));
+      const state = { ...old, cards };
+      return { bot, session, state, rows: botRows(state) };
+    }
+    const live = setup();
+    for (let i = 0; i < 4; i++) { await new Promise<void>((resolve) => setTimeout(resolve, 0)); collect(); }
+    expect(live.bot.deref()).toBeUndefined();
+    expect(live.session.deref()).toBeUndefined();
+    expect(botRows(live.state)).toBe(live.rows);
+  });
   it("includes both parent.threadId and launchedBy.threadId workers, deduplicates shared ownership, and excludes archived or self cards", () => {
     const botThreadId = "t-bot-main";
     const localSubagent = makeCard("t-sub", {

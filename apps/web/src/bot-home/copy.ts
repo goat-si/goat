@@ -29,6 +29,7 @@ function buildBotHomeCopy(locale: WebLocale) {
     peekOutcomeDone: t("botHome.peekOutcomeDone", undefined, locale),
     peekOutcomeFailed: t("botHome.peekOutcomeFailed", undefined, locale),
     peekOutcomeStopped: t("botHome.peekOutcomeStopped", undefined, locale),
+    peekOutcomeToolsChanged: t("botHome.tasks.statusToolsChanged", undefined, locale),
     peekOutcomeNeedsYou: t("botHome.peekOutcomeNeedsYou", undefined, locale),
     peekFailedNext: t("botHome.peekFailedNext", undefined, locale),
     copyTable: t("botHome.copyTable", undefined, locale),

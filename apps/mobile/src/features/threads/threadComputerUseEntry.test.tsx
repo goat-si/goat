@@ -401,6 +401,79 @@ describe("threadComputerUseEntry rendering", () => {
     expect(result).toBeNull();
   });
 
+  it("renders ThreadScreenCellCard inline when collapsed if screen captures are present and opens preview on tap", () => {
+    mocks.assetStateByAttachment.set("sc-inline-0", {
+      _tag: "Success",
+      url: "file:///cache/sc-inline-0.png",
+      expiresAt: Date.now() + 60_000,
+    });
+    const onPressPreview = vi.fn();
+    const row = makeProjectedRow(
+      makeDynamicToolItem({
+        title: "Inspect checkout page",
+        input: { action: "observe", engine: "aside" },
+        output: {
+          cellStatus: "completed",
+          durationMs: 310,
+          images: [{ attachmentId: "sc-inline-0", mimeType: "image/png", width: 1280, height: 800 }],
+        },
+      }),
+    );
+
+    act(() => {
+      root.render(threadComputerUseEntry(ENV_ID, row, undefined, "completed", false, onPressPreview));
+    });
+
+    const img = container.querySelector('img[src="file:///cache/sc-inline-0.png"]');
+    expect(img).not.toBeNull();
+    const previewButton = container.querySelector(
+      'button[aria-label="Open screen capture 1"]',
+    ) as HTMLButtonElement | null;
+    expect(previewButton).not.toBeNull();
+
+    act(() => {
+      previewButton?.click();
+    });
+    expect(onPressPreview).toHaveBeenCalledTimes(1);
+    expect(onPressPreview.mock.calls[0]?.[0]).toMatchObject({
+      kind: "image",
+      resource: { _tag: "attachment", attachmentId: "sc-inline-0" },
+    });
+  });
+
+  it("renders an active liveView trigger on ThreadScreenCellCard even when collapsed and invokes onOpenLiveView", () => {
+    const onOpenLiveView = vi.fn();
+    const row = makeProjectedRow(
+      makeDynamicToolItem({
+        title: "Open browser page",
+        status: "running",
+        input: { action: "open", engine: "aside" },
+        output: { cellStatus: "running", durationMs: 0, images: [] },
+      }),
+    );
+
+    act(() => {
+      root.render(
+        threadComputerUseEntry(ENV_ID, row, undefined, "inProgress", false, undefined, {
+          active: true,
+          kind: "browser",
+          onOpenLiveView,
+        }),
+      );
+    });
+
+    const liveButton = container.querySelector(
+      'button[aria-label="Open live view"]',
+    ) as HTMLButtonElement | null;
+    expect(liveButton).not.toBeNull();
+    expect(liveButton?.getAttribute("data-class")).toContain("min-h-[44px]");
+
+    act(() => {
+      liveButton?.click();
+    });
+    expect(onOpenLiveView).toHaveBeenCalledTimes(1);
+  });
+
   it("renders ThreadScreenCellCard with safe title, target, localized status, duration, and zero metacopy", () => {
     const row = makeProjectedRow(
       makeDynamicToolItem({
