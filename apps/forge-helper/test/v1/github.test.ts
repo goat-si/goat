@@ -236,6 +236,18 @@ test("real driver normalizes summary and detail, including nullable author and h
   } finally { await h.runtime.dispose(); }
 });
 
+test("checkout info reads the fork through the admitted provider credential", async () => {
+  const h = harness((request) => response(request, "Fork PR", { isCrossRepository: true, headRepository: { nameWithOwner: "contributor/web-fork", viewerPermission: "WRITE" }, headRepositoryOwner: { __typename: "User", login: "contributor" }, headRefOid: "abc123456789" }));
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const info = await adapter.getCheckoutInfo!(key, credential("synthetic-checkout"), signal());
+    assert.equal(info.headRepositoryNameWithOwner, "contributor/web-fork");
+    assert.equal(info.isCrossRepository, true);
+    assert.equal(info.headRef, "refs/pull/7/head");
+    assert.ok(h.requests.every((request) => request.authorization === "Bearer synthetic-checkout"));
+  } finally { await h.runtime.dispose(); }
+});
+
 test("concurrent accounts and same-account rotation use the admitted token without replay", async () => {
   const h = harness((request) => response(request, request.authorization!));
   try {

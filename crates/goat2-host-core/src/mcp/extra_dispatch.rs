@@ -877,6 +877,12 @@ fn forge_error_to_surface(err: ForgeHostError) -> SurfaceResult {
             msg,
             false,
         ),
+        ForgeHostError::RetryablePrecondition(msg) => SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "precondition_failed",
+            msg,
+            true,
+        ),
         ForgeHostError::NotFound(msg) => {
             SurfaceResult::err(ErrorCode::NotFound, "pull_request_not_found", msg, false)
         }
@@ -898,6 +904,12 @@ fn forge_error_to_surface(err: ForgeHostError) -> SurfaceResult {
         ForgeHostError::Timeout(msg) => {
             SurfaceResult::err(ErrorCode::Timeout, "forge_timeout", msg, true)
         }
+        ForgeHostError::Partial { message, .. } => SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "partial_checkout",
+            message,
+            false,
+        ),
         ForgeHostError::Failed(msg) => {
             SurfaceResult::err(ErrorCode::Internal, "forge_failed", msg, false)
         }

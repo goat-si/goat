@@ -37,6 +37,7 @@ export const createGitCafeAdapter: ProviderAdapterFactory = async (runtime: Prov
   const reads = prReaders(provider, (effect, key, credential, signal) => { input(key, credential); return invoke(effect, credential, signal); });
   return {
     kind: "gitcafe",
+    getCheckoutInfo: reads.checkout,
     async writePullRequest(method, key, fields, credential, signal) {
       const ref = input(key, credential);
       return runProviderWrite(provider, method, ref, fields, (effect) => invoke(effect, credential, signal, true), (value) => {

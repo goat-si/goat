@@ -464,6 +464,7 @@ export class HostClient {
     "git_run_action",
     "git_create_branch",
     "git_checkout_branch",
+    "git_prepare_pull_request_thread",
     "git_delete_branch",
     "git_init",
     "publish_repository",
@@ -4128,6 +4129,15 @@ export class HostClient {
   ): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
     return this.command({ type: "git_checkout_branch", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  /** Prepare a pull request checkout for a thread. */
+  gitPreparePullRequestThread(
+    input: Omit<CommandBody<"git_prepare_pull_request_thread">, "type">,
+    clientRequestId = newId(),
+  ): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "git_prepare_pull_request_thread", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
   }
 
   /** Initialize a Git repository in the workspace. */

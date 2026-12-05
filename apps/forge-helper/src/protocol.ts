@@ -267,6 +267,7 @@ export interface Pause { readonly mechanism: PauseMechanism; readonly until: num
 export const MAX_PAUSES = 64;
 
 export interface ForgeDriver {
+  getCheckoutInfo?(key: PullRequestKey, signal: AbortSignal, context: ForgeRequestContext): Promise<import("./checkout-info.ts").CheckoutInfo>;
   writePullRequest?(method: import("./pr-writes.ts").WriteMethod, key: PullRequestKey, input: Record<string, unknown>, signal: AbortSignal, context: ForgeRequestContext): Promise<unknown>;
   getPullRequestTimeline?(key: PullRequestKey, signal: AbortSignal, context: ForgeRequestContext): Promise<Timeline>;
   getPullRequestDiff?(key: DiffKey, signal: AbortSignal, context: ForgeRequestContext): Promise<PullRequestDiffResult>;
@@ -285,7 +286,7 @@ export interface ForgeDriver {
 }
 
 export type ErrorCode = "bad_request" | "unavailable" | "not_found" | "transport" | "cancelled" | "busy" |
-  "payload_too_large" | "origin_viewer_unavailable" | "rate_limited" | "unauthenticated" | "forbidden" | "result_unknown" | "write_precondition";
+  "payload_too_large" | "origin_viewer_unavailable" | "rate_limited" | "unauthenticated" | "forbidden" | "checkout_unsupported" | "result_unknown" | "write_precondition";
 
 const MESSAGES: Record<ErrorCode, string> = {
   bad_request: "Invalid request",
@@ -301,6 +302,7 @@ const MESSAGES: Record<ErrorCode, string> = {
   rate_limited: "Forge rate limit reached",
   payload_too_large: "This GitLab list is too large to load at once; narrow it with filters",
   origin_viewer_unavailable: "Cursor Origin pull request lists are unavailable until the account can be verified.",
+  checkout_unsupported: "This forge does not publish a supported pull request head ref for checkout.",
 };
 
 export class ForgeError extends Error {
