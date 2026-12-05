@@ -1,4 +1,5 @@
 import { HostCapabilityFeed } from "./computerUsePermissions.ts";
+import { publishCardRevision } from "./cardRevisions.ts";
 import { RemoteSettingsFeedRegistry, remoteSettingsOutdatedError, type RemoteSettingsFeedState } from "./remoteSettingsFeeds.ts";
 import { HostStatusFeed, type HostStatus } from "./hostStatus.ts";
 import { findThreadCard, threadKey, threadKeyParts } from "./threadIdentity.ts";
@@ -154,6 +155,7 @@ export interface AgentCursorFrameEvent {
   readonly subId: string;
   readonly machine?: MachineRef | undefined;
 }
+export type BrowserOwnerEvent = FrameOf<HostFrame, "browser_tab_owner" | "browser_tab_owners_caught_up"> | { type: "browser_tab_owners_reset"; threadId: string | null };
 
 type VcsAnswer = FrameOf<HostFrame, "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" | "error">;
 
@@ -522,6 +524,10 @@ export class HostClient {
   private remoteAssetsSupported: boolean | null = null;
   /** The host reads a remote thread's skills from its machine (host_status remoteSkills). */
   private remoteSkillsSupported: boolean | null = null;
+  /** The host forwards a side chat start and fork_thread for another machine's thread (host_status remoteSideChatFork). */
+  private remoteSideChatForkSupported: boolean | null = null;
+  /** The host forwards reorder_pinned_thread and stop_held_turn for another machine's thread (host_status remoteMoreThreadCommands). */
+  private remoteMoreThreadCommandsSupported: boolean | null = null;
   /** The host marks checkpoint-reverted turns itself (host_status checkpointRevertMarkers, backlog P1.md:318). */
   private checkpointRevertMarkersSupported: boolean | null = null;
   /** The host relays a remote thread's live preview frames from its machine (host_status remotePreview). */
@@ -593,6 +599,9 @@ export class HostClient {
   private lastAgentCursors = new Map<string, AgentCursorFrameEvent>();
   private threadAgentCursors = new Map<string, Map<string, AgentCursorSnapshot>>();
   private threadAgentCursorWatchers = new Map<string, Set<() => void>>();
+  private browserOwnerWatchers = new Set<(event: BrowserOwnerEvent) => void>();
+  private browserOwners = new Map<string, Map<string, FrameOf<HostFrame, "browser_tab_owner">>>();
+  private browserOwnersReady = new Map<string, string | undefined>();
   /** The host's settings, or null while unknown or refused (a host without the settings feed). */
   private lastSettings: HostSettings | null = null;
   /** Whether the connected host injects external MCP servers into engine sessions (W4-3 Slice 2). */
@@ -656,7 +665,7 @@ export class HostClient {
       this.set({ outbox: this.outbox.list() });
     });
     this.hostStatusFeed.watch((status, event) => {
-      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteSettings?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteAssets?: boolean; remoteSkills?: boolean; checkpointRevertMarkers?: boolean; remotePreview?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; softDeleteReceipts?: boolean; vcsLiveStatus?: boolean; decisionFreeText?: boolean }) | null;
+      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteSettings?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteAssets?: boolean; remoteSkills?: boolean; checkpointRevertMarkers?: boolean; remotePreview?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; remoteSideChatFork?: boolean; remoteMoreThreadCommands?: boolean; softDeleteReceipts?: boolean; vcsLiveStatus?: boolean; decisionFreeText?: boolean }) | null;
       this.workspaceFilesThreadScope = typed?.workspaceFilesThreadScope === true;
       this.vcsLiveStatusSupported =
         event === "status"
@@ -695,6 +704,8 @@ export class HostClient {
       this.remoteSecretAnswersSupported = event === "status" ? typed?.remoteSecretAnswers === true : null;
       this.remoteAssetsSupported = event === "status" ? typed?.remoteAssets === true : null;
       this.remoteSkillsSupported = event === "status" ? typed?.remoteSkills === true : null;
+      this.remoteSideChatForkSupported = event === "status" ? typed?.remoteSideChatFork === true : null;
+      this.remoteMoreThreadCommandsSupported = event === "status" ? typed?.remoteMoreThreadCommands === true : null;
       this.checkpointRevertMarkersSupported = event === "status" ? typed?.checkpointRevertMarkers === true : null;
       this.remotePreviewSupported = event === "status" ? typed?.remotePreview === true : null;
       // A remote card's preview that waited for this host's status starts once the host relays it.
@@ -727,7 +738,7 @@ export class HostClient {
   // instead of 10,000, and a card that did not change keeps its object, so its row does not re-render. The resume cursor
   // still moves only at cards_caught_up: the host can send live cards out of cardSeq order (each thread publishes under
   // its own lock), so following the newest card could skip an older one for good across a reconnect.
-  private cardDraft: { cards: Record<string, ThreadCard>; ids: Set<string>; clearEnded: Map<string, ThreadCard> } | null = null;
+  private cardDraft: { cards: Record<string, ThreadCard>; ids: Set<string>; clearEnded: Map<string, ThreadCard>; orderChanged: boolean } | null = null;
   private cardPublishTimer: ReturnType<typeof setTimeout> | null = null;
   private cardPublishFrame: number | null = null;
   // Copy on write (owner 2026-11-30, P5-N's hidden-window find): the published card map is copied only if it left the
@@ -746,7 +757,9 @@ export class HostClient {
       cards: this.cardsShared ? { ...this.snapshot.state.cards } : this.snapshot.state.cards,
       ids: new Set(),
       clearEnded: new Map(),
+      orderChanged: false,
     });
+    if (prev === undefined || card === null) d.orderChanged = true;
     if (card) d.cards[id] = card;
     else delete d.cards[id];
     d.ids.add(id);
@@ -783,6 +796,7 @@ export class HostClient {
     if (!d) return;
     this.cardDraft = null;
     const s = this.snapshot.state;
+    publishCardRevision(s.cards, d.cards, d.orderChanged ? null : d.ids);
     this.cardChangeIds = d.ids;
     // The new map has not left the client yet (set it before setState: a listener may read it at once).
     this.cardsShared = false;
@@ -939,6 +953,7 @@ export class HostClient {
       this.set({ accessRefused: null });
     }
     const prev = this.snapshot;
+    if (prev.connection === "open" && s !== "open") this.clearBrowserOwners(null);
     const everConnected = prev.everConnected === true || s === "open";
     const disconnectCount =
       s === "closed" && prev.connection === "open" && !this.intentionallyClosed
@@ -1055,12 +1070,37 @@ export class HostClient {
       for (const waiter of this.agentPages.values()) { clearTimeout(waiter.timer); waiter.reject?.(new Error("Lost the connection to the host before it answered.")); }
       this.agentPages.clear();
       this.clearAllAgentCursorsInternal();
+      this.clearBrowserOwners(null);
     }
   }
 
   private onFrame(frame: HostFrame) {
     // A refused device takes nothing from that host until it is accepted again (a late frame of the old socket).
     if (this.snapshot.accessRefused) return;
+    if (frame.type === "browser_tab_owner" || frame.type === "browser_tab_owners_caught_up") {
+      if (this.snapshot.state.threads[frame.threadId]?.subId !== frame.subId) return;
+      if (frame.type === "browser_tab_owner") {
+        if (frame.machine !== undefined) return;
+        if (typeof frame.tabId !== "string" || !Number.isSafeInteger(frame.sequence) || frame.sequence < 1 || !Number.isSafeInteger(frame.generation) || frame.generation < 1 || typeof frame.owner !== "string") {
+          this.clearBrowserOwners(frame.threadId);
+          return;
+        }
+        const owners = this.browserOwners.get(frame.threadId) ?? new Map();
+        const previous = owners.get(frame.tabId);
+        if (previous && frame.sequence <= previous.sequence) return;
+        owners.set(frame.tabId, frame); // Keep closed records as sequence watermarks until the next replay.
+        this.browserOwners.set(frame.threadId, owners);
+      } else {
+        if (!this.browserOwners.has(frame.threadId)) this.browserOwners.set(frame.threadId, new Map());
+        this.browserOwnersReady.set(frame.threadId, frame.ownerEpoch);
+      }
+      for (const listener of [...this.browserOwnerWatchers]) listener(frame);
+      return;
+    }
+    if ((frame.type === "thread_caught_up" || frame.type === "thread_reset") && this.snapshot.state.threads[frame.threadId]?.subId === frame.subId) this.clearBrowserOwners(frame.threadId);
+    if (frame.type === "error" && frame.subId && frame.code === "owner_stream_lagged") {
+      for (const [id, view] of Object.entries(this.snapshot.state.threads)) if (view.subId === frame.subId) this.clearBrowserOwners(id);
+    }
     if (this.hostStatusFeed.onFrame(frame)) return;
     if (frame.type === "error" && (frame.code === "bad_frame" || frame.code === "unknown_frame") && frame.reqId === undefined && frame.subId === undefined) {
       const msg = typeof frame.message === "string" ? frame.message : "";
@@ -2031,6 +2071,7 @@ export class HostClient {
       const m = (this.watched.get(threadId) ?? 1) - 1;
       if (m > 0) { this.watched.set(threadId, m); return; }
       this.watched.delete(threadId);
+      this.clearBrowserOwners(threadId);
       this.clearThreadAgentCursorsInternal(threadId);
       const t = this.snapshot.state.threads[threadId];
       if (t?.subId && this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: t.subId });
@@ -2051,6 +2092,7 @@ export class HostClient {
   retryThreadView(threadId: string): void {
     const view = this.snapshot.state.threads[threadId];
     if (!view?.subId || this.snapshot.connection !== "open") return;
+    this.clearBrowserOwners(threadId);
     this.send({ type: "unsubscribe", subId: view.subId });
     const fresh = { ...emptyThread(threadId, `thread-${++this.subCounter}`), resetCount: view.resetCount + 1 };
     const next = this.subscribeThreadView(fresh);
@@ -2276,6 +2318,21 @@ export class HostClient {
     return this.remoteSkillsSupported;
   }
 
+  /**
+   * Whether this host forwards a side chat start and fork_thread of a remote thread to its machine, which creates
+   * them there (host_status remoteSideChatFork; GOAT 1 creates both in the thread's own environment,
+   * SideChatSurface.tsx:92-105, useForkThread.ts:80-82 @ 916b5ccc1b2); null before a host status.
+   */
+  remoteSideChatFork(): boolean | null {
+    return this.remoteSideChatForkSupported;
+  }
+
+  /** Whether this host forwards a remote thread's pinned reorder and held-turn stop to its machine
+   * (host_status remoteMoreThreadCommands); null before a host status. */
+  remoteMoreThreadCommands(): boolean | null {
+    return this.remoteMoreThreadCommandsSupported;
+  }
+
   /** Whether this host marks checkpoint-reverted turns in vcs_diff (host_status checkpointRevertMarkers); null before a status. */
   checkpointRevertMarkers(): boolean | null {
     return this.checkpointRevertMarkersSupported;
@@ -2323,7 +2380,7 @@ export class HostClient {
 
   /** The host status flags REMOTE_THREAD_OPS reads ("since"). */
   private remoteHostCapabilities() {
-    return { remoteThreadCommands: this.remoteThreadCommandsSupported, remoteSecretAnswers: this.remoteSecretAnswersSupported, remoteAssets: this.remoteAssetsSupported, remoteSkills: this.remoteSkillsSupported, remotePreview: this.remotePreviewSupported };
+    return { remoteThreadCommands: this.remoteThreadCommandsSupported, remoteSecretAnswers: this.remoteSecretAnswersSupported, remoteAssets: this.remoteAssetsSupported, remoteSkills: this.remoteSkillsSupported, remotePreview: this.remotePreviewSupported, remoteSideChatFork: this.remoteSideChatForkSupported, remoteMoreThreadCommands: this.remoteMoreThreadCommandsSupported };
   }
 
   /** One folder of a workspace (lane P3-F; v1 projects.listEntries with directoryPath).
@@ -3166,6 +3223,12 @@ export class HostClient {
   watchRemoteThreadContextCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "remoteThreadContext"); }
   /** host_status.keybindings: this host keeps Settings > Shortcuts' rules in <dataDir>/keybindings.json (P6-K). */
   watchKeybindingsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "keybindings"); }
+  /** Whether this host advertises storage measurement. */
+  watchStorageMeasureCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "storageMeasure"); }
+  /** Measures this host's storage without changing it. */
+  measureStorage(clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "measure_storage" }, clientRequestId, { readOnly: true });
+  }
   /** This machine's custom keybindings and the file that holds them (`keybindings_get`). */
   getKeybindings(clientRequestId = newId()): Promise<CommandResult> {
     return this.command({ type: "keybindings_get" }, clientRequestId, { readOnly: true });
@@ -4151,6 +4214,28 @@ export class HostClient {
     };
   }
 
+  subscribeBrowserOwners(listener: (event: BrowserOwnerEvent) => void): () => void {
+    this.browserOwnerWatchers.add(listener);
+    // A listener can outlive its previous subscription state while detached. Fence it before
+    // replaying records whose host epoch is not known until the replay marker arrives.
+    listener({ type: "browser_tab_owners_reset", threadId: null });
+    for (const [threadId, owners] of this.browserOwners) {
+      for (const owner of owners.values()) listener(owner);
+      if (this.browserOwnersReady.has(threadId)) {
+        const subId = this.snapshot.state.threads[threadId]?.subId;
+        const ownerEpoch = this.browserOwnersReady.get(threadId);
+        if (subId) listener({ type: "browser_tab_owners_caught_up", subId, threadId, ...(ownerEpoch ? { ownerEpoch } : {}) });
+      }
+    }
+    return () => this.browserOwnerWatchers.delete(listener);
+  }
+
+  private clearBrowserOwners(threadId: string | null): void {
+    if (threadId === null) { this.browserOwners.clear(); this.browserOwnersReady.clear(); }
+    else { this.browserOwners.delete(threadId); this.browserOwnersReady.delete(threadId); }
+    for (const listener of [...this.browserOwnerWatchers]) listener({ type: "browser_tab_owners_reset", threadId });
+  }
+
   /** Create a local Git branch, optionally checking it out. */
   gitCreateBranch(
     input: Omit<CommandBody<"git_create_branch">, "type">,
@@ -4306,6 +4391,7 @@ export class HostClient {
   close() {
     this.intentionallyClosed = true;
     this.clearAllAgentCursorsInternal();
+    this.clearBrowserOwners(null);
     if (this.snapshot.intentionallyClosed !== true) {
       this.set({ intentionallyClosed: true });
     }

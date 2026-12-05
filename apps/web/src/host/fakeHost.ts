@@ -374,6 +374,9 @@ export class FakeHost implements Transport {
   private stateCbs = new Set<(s: ConnectionState) => void>();
   private cardSubs = new Set<string>();
   private threadSubs = new Map<string, string>(); // subId -> threadId
+  private browserOwners = new Map<string, Map<string, { generation: number; owner: string; sequence: number }>>();
+  private browserOwnerSequence = 0;
+  private browserOwnerEpoch = "fake-owner-epoch";
   private providerSubs = new Map<string, () => void>(); // subId -> stop
   private providerSubEmitters = new Map<string, (list: ServerProviderEntry[]) => void>();
   private lastProviders: ServerProviderEntry[] = [];
@@ -1049,6 +1052,16 @@ export class FakeHost implements Transport {
     }
   }
 
+  /** Tests/E2E: change a tab's host-owned state and deliver it to every thread subscriber. */
+  emitBrowserTabOwner(threadId: string, tabId: string, owner: string, options: { generation?: number; closed?: boolean } = {}) {
+    const generation = options.generation ?? 1;
+    const sequence = ++this.browserOwnerSequence;
+    const owners = this.browserOwners.get(threadId) ?? new Map();
+    if (options.closed) owners.delete(tabId); else owners.set(tabId, { generation, owner, sequence });
+    this.browserOwners.set(threadId, owners);
+    for (const [subId, watched] of this.threadSubs) if (watched === threadId) this.emit({ type: "browser_tab_owner", subId, threadId, tabId, generation, owner, sequence, ...(options.closed ? { closed: true } : {}) });
+  }
+
   /** Ends whatever stream a subId names (unsubscribe, or a subscribe that reuses the subId). */
   private dropSubscription(subId: string) {
     this.cleanupSubs.delete(subId);
@@ -1142,6 +1155,8 @@ export class FakeHost implements Transport {
           ? replay[0]?.seq === 1 ? this.inheritedHistory(frame.threadId) : t.card.forkedFrom ? { status: "pending" as const, segments: [] } : undefined
           : undefined;
         this.emit({ type: "thread_caught_up", subId: frame.subId, threadId: frame.threadId, cursor: { epoch: t.card.epoch, seq: last }, ...(inherited ? { inheritedHistory: inherited } : {}) });
+        for (const [tabId, owner] of this.browserOwners.get(frame.threadId) ?? []) this.emit({ type: "browser_tab_owner", subId: frame.subId, threadId: frame.threadId, tabId, ...owner });
+        this.emit({ type: "browser_tab_owners_caught_up", subId: frame.subId, threadId: frame.threadId, ownerEpoch: this.browserOwnerEpoch });
         for (const r of t.running ?? []) {
           const subId = frame.subId;
           this.emit({ type: "item_started", subId, threadId: frame.threadId, item: r.item });
@@ -1298,6 +1313,10 @@ export class FakeHost implements Transport {
   private command(frame: FakeCommandFrame) {
     if (frame.type === "terminal_open") {
       this.openTerminal(frame);
+      return;
+    }
+    if (frame.type === "measure_storage") {
+      this.emit({ ...this.fail("not_available", "Storage measurement is not available in the demo host."), reqId: frame.reqId });
       return;
     }
     // list_refs is a read like the real host's: answered afresh, never kept in the dedupe cache.
@@ -1576,7 +1595,7 @@ export class FakeHost implements Transport {
     return { type: "command_result", ok: false, error: { code, reason, message, retryable: false } };
   }
 
-  private run(frame: Exclude<FakeCommandFrame, { type: "terminal_open" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" | "workspace_git_status" }>): Omit<CommandResult, "reqId"> {
+  private run(frame: Exclude<FakeCommandFrame, { type: "terminal_open" | "measure_storage" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" | "workspace_git_status" }>): Omit<CommandResult, "reqId"> {
     const now = this.opts.now();
     if ((frame.type === "start_thread" || frame.type === "change_thread") && frame.interactionMode === "plan" && !this.opts.planModeEnabled) {
       return this.fail("not_allowed", "Plan mode is not enabled");
@@ -2009,6 +2028,8 @@ export class FakeHost implements Transport {
         return frame.machine.nodeId === "demo-local"
           ? this.ok()
           : this.fail("not_available", "This machine is not available in the demo.");
+      case "set_machine_enabled":
+        return this.fail("not_available", "This machine setting is not available in the demo.");
       case "terminal_open_tui":
         return this.openTui(frame);
       case "terminal_list":
@@ -2835,6 +2856,7 @@ export class FakeHost implements Transport {
         return this.unavailable("fake_host_unsupported", "unavailable", "The demo host does not serve mark_read.");
       case "list_bot_notes":
       case "write_bot_notes":
+      case "work_stall_wait":
         // Not simulated: the demo host says so instead of pretending the command worked.
         return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
       case "stop_computer_use": {

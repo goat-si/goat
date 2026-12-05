@@ -1,0 +1,39 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { it } from "node:test";
+import { buildLinuxDesktopWrapper } from "./package-platform-release.ts";
+
+it("preserves the sandbox when available and warns once when both mechanisms are unavailable", { skip: process.platform !== "linux" }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "goat2 launcher "));
+  try {
+    const script = async (name: string, body: string) =>
+      writeFile(join(dir, name), "#!/bin/sh\n" + body + "\n", { mode: 0o755 });
+    await writeFile(join(dir, "goat2-desktop.sh"), buildLinuxDesktopWrapper("goat2-desktop"), { mode: 0o755 });
+    await symlink("goat2-desktop.sh", join(dir, "launch"));
+    await script("goat2-desktop", 'printf "%s\\n" "$@"; exit 17');
+    await script("unshare", 'test "$*" = "--user --map-root-user /bin/true" && exit "$PROBE_STATUS"; exit 2');
+    await script("stat", 'printf "%s\\n" "$HELPER_MODE"');
+    await writeFile(join(dir, "chrome-sandbox"), "", { mode: 0o755 });
+    const args = ["path with spaces", "--", ""];
+    for (const [helperMode, probeStatus, fallback] of [
+      ["1000:4755", 1, true],
+      ["0:755", 1, true],
+      ["0:4755", 1, false],
+      ["1000:755", 0, false],
+    ] as const) {
+      const run = spawnSync(join(dir, "launch"), args, {
+        env: { PATH: dir + ":/usr/bin:/bin", PROBE_STATUS: String(probeStatus), HELPER_MODE: helperMode },
+        encoding: "utf8",
+      });
+      assert.equal(run.status, 17, run.stderr);
+      assert.equal(run.stdout, [...(fallback ? ["--no-sandbox"] : []), ...args].join("\n") + "\n");
+      if (fallback) assert.match(run.stderr, /^[^\n]*--no-sandbox[^\n]*\n$/u);
+      else assert.equal(run.stderr, "");
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

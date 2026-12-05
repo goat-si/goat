@@ -42,6 +42,8 @@ pub(crate) struct RebuiltInput {
     /// The thread's project (thread.created): a resent start_thread that names another project
     /// is not this start.
     pub project_id: Option<goat2_contracts::ProjectId>,
+    /// `input.accepted.modelOverride`: a resend with another override (or none) is not this send.
+    pub model_override: Option<Box<goat2_contracts::ReplyModelOverride>>,
 }
 
 /// A remembered command result. `args: None` = rebuilt from the log at startup (checked via
@@ -69,10 +71,12 @@ impl DedupeEntry {
                     text,
                     attachments,
                     context_records,
+                    model_override,
                     ..
                 } => {
                     *thread_id == rebuilt.thread_id
                         && *text == rebuilt.text
+                        && *model_override == rebuilt.model_override
                         && same_sent_attachments(
                             attachments.as_deref().unwrap_or(&[]),
                             &rebuilt.attachments,
@@ -733,6 +737,14 @@ async fn canonical_request_folder(path: &std::path::Path) -> Result<std::path::P
     })
 }
 
+fn worktree_target_error(err: std::io::Error) -> CommandError {
+    if err.kind() == std::io::ErrorKind::TimedOut {
+        command_error(Reason::WorkspaceNotResponding, err.to_string())
+    } else {
+        command_error(Reason::InvalidRequest, "worktree path does not exist")
+    }
+}
+
 async fn record_git_branch(
     host: &Host,
     thread_id: Option<&ThreadId>,
@@ -827,7 +839,7 @@ async fn change_thread_workspace(
     };
     let target = canonical_bounded(&path)
         .await
-        .map_err(|_| Refused::passing(Reason::InvalidRequest, "worktree path does not exist"))?;
+        .map_err(|err| Refused::passing_error(worktree_target_error(err)))?;
     let target_text = target.to_str().ok_or_else(|| {
         Refused::passing(Reason::InvalidRequest, "worktree path is not valid UTF-8")
     })?;
@@ -871,13 +883,30 @@ async fn change_thread_workspace(
         .map_err(|_| {
             Refused::passing(Reason::InvalidRequest, "cannot list repository worktrees")
         })?;
-    let mut found = None;
-    for r in records.iter().filter(|r| !r.bare && !r.prunable) {
-        if canonical_bounded(&r.path).await.is_ok_and(|p| p == target) {
-            found = Some(r);
-            break;
+    let deadline = tokio::time::Instant::now() + 2 * goat2_host_worktree::fs_gate::PROBE_TIMEOUT;
+    let scan = async {
+        let mut skipped = None;
+        for r in records.iter().filter(|r| !r.bare && !r.prunable) {
+            match canonical_bounded(&r.path).await {
+                Ok(path) if path == target => return Ok(Some(r)),
+                Err(err) if err.kind() == std::io::ErrorKind::TimedOut => skipped = Some(err),
+                _ => {}
+            }
         }
-    }
+        match skipped {
+            Some(err) => Err(err),
+            None => Ok(None),
+        }
+    };
+    let found = tokio::time::timeout_at(deadline, scan)
+        .await
+        .map_err(|_| {
+            Refused::passing(
+                Reason::WorkspaceNotResponding,
+                "Worktree list did not respond in time.",
+            )
+        })?
+        .map_err(|err| Refused::passing_error(worktree_target_error(err)))?;
     let record = found.ok_or_else(|| {
         Refused::passing(
             Reason::InvalidRequest,
@@ -1017,7 +1046,7 @@ async fn authorize_phone_workspace_change(
     };
     let target = canonical_bounded(&path)
         .await
-        .map_err(|_| command_error(Reason::InvalidRequest, "worktree path does not exist"))?;
+        .map_err(worktree_target_error)?;
     let target = target
         .to_str()
         .ok_or_else(|| command_error(Reason::InvalidRequest, "worktree path is not valid UTF-8"))?;
@@ -1887,6 +1916,49 @@ async fn remote_control_command(
         .map_err(Refused::passing_error)
 }
 
+/// A person's side chat start or fork of a thread on another machine
+/// (`ui_thread_control.side_chat_fork/1`): the owner creates it next to the thread and keeps the
+/// durable receipt and fork admission, so this host forwards it before its own receipts, fork
+/// admission and start bookkeeping (none of which can see the owner's thread). Naming this machine
+/// is a local fork. Err(frame): not such a frame, or a local one (the caller goes on with it).
+#[inline(never)]
+async fn remote_side_chat_fork(
+    host: &Host,
+    mut frame: Command,
+    from_run: bool,
+) -> Result<CommandReply, Command> {
+    use goat2_host_peer::thread_commands::{ThreadCommandKind, thread_command_machine};
+    let Some((machine, ThreadCommandKind::SideChatFork)) = thread_command_machine(&frame) else {
+        return Err(frame);
+    };
+    let local = crate::mcp::remote_dispatch::local_device_id(host).await;
+    if local.as_deref() == Some(machine.node_id.as_str()) {
+        goat2_host_peer::thread_commands::clear_thread_command_machine(&mut frame);
+        return Err(frame);
+    }
+    if from_run {
+        return Ok(Err(command_error(
+            Reason::NotAllowed,
+            "a run cannot start side chats or forks on another machine",
+        )));
+    }
+    if crate::mcp::remote_dispatch::resolve_target_machine(host, machine).is_none() {
+        return Ok(Err(command_error(
+            Reason::NotAvailable,
+            "That machine is not connected to this one; connect it in Settings and try again",
+        )));
+    }
+    if frame.client_request_id().is_none_or(str::is_empty) {
+        return Ok(Err(command_error(
+            Reason::InvalidRequest,
+            "clientRequestId is empty",
+        )));
+    }
+    Ok(Box::pin(remote_control_command(host, frame))
+        .await
+        .map_err(|refused| refused.error))
+}
+
 /// A person's answer to a secret request of a thread on another machine: it goes to that machine
 /// only, over the direct peer link (`ui_thread_control.secret_answers/1`), and like a local answer
 /// never into this host's dedupe cache, in-flight table, command lock or log (docs/structure/71
@@ -2012,6 +2084,10 @@ async fn handle_merge_back_inner(
     if matches!(frame, Command::AnswerSecretRequest { .. }) && is_remote_control(host, &frame) {
         return remote_secret_answer(host, frame, caller_run.is_some()).await;
     }
+    frame = match Box::pin(remote_side_chat_fork(host, frame, caller_run.is_some())).await {
+        Ok(reply) => return reply,
+        Err(frame) => frame,
+    };
     // A file of a thread on another machine (H3): that machine mints its URL, this host serves it.
     if let Command::CreateAssetUrl {
         machine: Some(machine),
@@ -2794,6 +2870,7 @@ async fn handle_merge_back_inner(
             // Pen 2 remote machine open/interest may dial a remote peer: never under the command lock.
             | Command::OpenMachine { .. }
             | Command::SetMachineInterest { .. }
+            | Command::SetMachineEnabled { .. }
             | Command::StartThread { machine: Some(_), .. }
         );
     let (guard, answered) = if alongside {
@@ -3705,6 +3782,7 @@ async fn send_with_attachments(
     context_records: Vec<goat2_contracts::ComposerContextRecord>,
     client_request_id: String,
     caller_run: Option<CallerRun>,
+    model_override: Option<Box<goat2_contracts::ReplyModelOverride>>,
 ) -> Executed {
     // Validate structured composer context records before persisting, binding, or enqueueing.
     if let Err(msg) = goat2_contracts::validate_composer_context_records(&context_records) {
@@ -3809,6 +3887,7 @@ async fn send_with_attachments(
             context_records,
             mode: Some(mode),
             client_request_id,
+            model_override,
         },
     )
     .await;
@@ -3842,11 +3921,19 @@ async fn execute_send_for(host: &Host, frame: Command, caller_run: CallerRun) ->
         attachments,
         workspace_strategy,
         context_records,
+        model_override,
         ..
     } = frame
     else {
         unreachable!("only send_input reaches here")
     };
+    if model_override.is_some() {
+        return Err(command_error(
+            Reason::NotAvailable,
+            "an agent run cannot override the model of a reply",
+        )
+        .into());
+    }
     if workspace_strategy.is_some() || thread_id != caller_run.thread_id {
         return Err(command_error(
             Reason::NotAvailable,
@@ -3863,6 +3950,7 @@ async fn execute_send_for(host: &Host, frame: Command, caller_run: CallerRun) ->
         context_records.unwrap_or_default(),
         client_request_id,
         Some(caller_run),
+        None,
     )
     .await
 }
@@ -4086,6 +4174,7 @@ async fn merge_back(host: &Host, frame: Command, caller_run: Option<CallerRun>) 
         request_hash: Some(digest),
         target_boundary: Some(cursor),
         caller_run,
+        model_override: None,
     };
     let (tx, rx) = oneshot::channel();
     if !host.send(&target_thread_id, Msg::Input(input, tx)) {
@@ -4201,6 +4290,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::LocateThread { .. }
         | Command::GetMachineNewThreadOptions { .. }
         | Command::SetMachineInterest { .. }
+        | Command::SetMachineEnabled { .. }
         | Command::StartThread { .. } => 1,
         Command::AnswerPhonePairing { .. }
         | Command::BrowseDirectory { .. }
@@ -4257,6 +4347,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::RestoreBot { .. }
         | Command::SetProviderInstance { .. }
         | Command::UpdateBot { .. }
+        | Command::WorkStallWait { .. }
         | Command::WriteBotNotes { .. } => 6,
         Command::AcceptAcpRegistryUrlAuth { .. }
         | Command::PrepareAcpRegistryAgent { .. }
@@ -4309,6 +4400,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SubscribePreviewFrames { .. }
         | Command::QueryUsage { .. }
         | Command::KeybindingsGet { .. }
+        | Command::MeasureStorage { .. }
         | Command::KeybindingsSave { .. }
         | Command::SubscribeProjectClones { .. }
         | Command::SubscribeProjects { .. }
@@ -5296,6 +5388,38 @@ async fn execute_1(
 ) -> Executed {
     let store = host.inner.store.clone();
     match frame {
+        Command::SetMachineEnabled {
+            machine, enabled, ..
+        } => {
+            if crate::api::WsHost::this_machine(host)
+                .is_some_and(|local| local.node_id == machine.node_id)
+            {
+                return Err(command_error(
+                    Reason::InvalidRequest,
+                    "the local machine cannot be switched off here",
+                )
+                .into());
+            }
+            let links = host.inner.pen_links.lock().expect("pen links").clone();
+            let Some(links) = links else {
+                return Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "remote machines are not available on this host now",
+                ));
+            };
+            match links.set_machine_enabled(&machine.node_id, enabled) {
+                Ok(()) => Ok(CommandValue::default()),
+                Err(crate::pen_links::MachineEnableError::NotFound) => Err(command_error(
+                    Reason::MachineNotFound,
+                    "no authorized remote machine matches that device id",
+                )
+                .into()),
+                Err(crate::pen_links::MachineEnableError::Persist(_)) => Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "the machine setting could not be saved",
+                )),
+            }
+        }
         Command::OpenMachine { machine, .. } => {
             if crate::api::WsHost::this_machine(host)
                 .is_some_and(|local| local.node_id == machine.node_id)
@@ -5660,6 +5784,7 @@ async fn execute_1(
                         context_records,
                         mode: None,
                         client_request_id,
+                        model_override: None,
                     },
                 )
                 .await
@@ -6266,11 +6391,36 @@ async fn execute_3(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             attachments,
             workspace_strategy,
             context_records,
+            model_override,
             ..
         } => {
             let context_records = context_records.unwrap_or_default();
             if let Err(msg) = goat2_contracts::validate_composer_context_records(&context_records) {
                 return Err(command_error(Reason::InvalidRequest, msg).into());
+            }
+            // Bot model policy: a one-reply override is checked before anything is written; a
+            // host with the policy off refuses it (never runs the thread's model in its place).
+            if let Some(model_override) = &model_override {
+                let card = store
+                    .card(&thread_id)
+                    .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
+                use crate::bot::model_policy::{OverrideRefusal, admit_override, command_refusal};
+                match admit_override(host, &card.engine.model_selection, model_override) {
+                    Ok(()) => {}
+                    Err(OverrideRefusal::Off) => {
+                        return Err(command_error(
+                            Reason::NotAvailable,
+                            "this host does not run one-reply model overrides (bot model policy off)",
+                        )
+                        .into());
+                    }
+                    Err(OverrideRefusal::Invalid(why)) => {
+                        return Err(command_error(Reason::InvalidRequest, why).into());
+                    }
+                    Err(OverrideRefusal::Unavailable(unavailable)) => {
+                        return Err(Refused::passing_error(command_refusal(&unavailable)));
+                    }
+                }
             }
             if crate::bot::registry::bot_of_thread(host, &thread_id)
                 .is_some_and(|b| b.archived_at.is_some())
@@ -6338,6 +6488,7 @@ async fn execute_3(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 context_records,
                 client_request_id,
                 None,
+                model_override,
             )
             .await
         }
@@ -6624,6 +6775,20 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     .into());
                 }
             }
+            // Bot model policy: options the picked model does not offer are refused before anything
+            // changes (with the policy off they are dropped, as before).
+            if let Some(selection) = &model_selection
+                && let Some(card) = store.card(&thread_id)
+                && let Err(unavailable) = crate::bot::model_policy::explicit_pick(
+                    host,
+                    selection,
+                    selection.instance_id != card.engine.provider_instance_id,
+                )
+            {
+                return Err(Refused::passing_error(
+                    crate::bot::model_policy::command_refusal(&unavailable),
+                ));
+            }
             // Bot threads share one unified cross-provider switching path with `update_bot`
             // (unstarted move, idle handoff, deferred switch while running, option sanitization).
             if let Some(bot) = crate::bot::registry::bot_of_thread(host, &thread_id) {
@@ -6633,6 +6798,19 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                         "this bot is archived; restore it before changing its settings",
                     )
                     .into());
+                }
+                // The bot's backup models must still fit its new model (consent is per provider),
+                // checked before anything is written.
+                if let Some(selection) = &model_selection
+                    && let Err(why) = goat2_contracts::validate_approved_fallbacks(
+                        selection,
+                        &bot.approved_fallbacks,
+                    )
+                {
+                    return Err(Refused::passing_error(command_error(
+                        Reason::InvalidRequest,
+                        crate::bot::commands::backups_refused(&why),
+                    )));
                 }
                 if interaction_mode.is_some() {
                     change(
@@ -6811,6 +6989,7 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             purpose,
             face,
             model_selection,
+            approved_fallbacks,
             ..
         } => {
             if name.trim().is_empty() {
@@ -6853,7 +7032,12 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 .into());
             }
             let model_selection =
-                crate::bot::models::sanitize_selection_options(host, &model_selection, false);
+                crate::bot::model_policy::explicit_pick(host, &model_selection, false).map_err(
+                    |u| Refused::passing_error(crate::bot::model_policy::command_refusal(&u)),
+                )?;
+            let approved_fallbacks = approved_fallbacks.unwrap_or_default();
+            goat2_contracts::validate_approved_fallbacks(&model_selection, &approved_fallbacks)
+                .map_err(|why| Refused::from(command_error(Reason::InvalidRequest, why)))?;
             let profile = crate::bot::registry::create_bot(
                 host,
                 name,
@@ -6863,6 +7047,17 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 BotRole::Member,
             )
             .map_err(store_error)?;
+            // Saved after the bot exists: a crash between leaves it without backups (it never
+            // switches model by itself), never with an unchecked list.
+            let profile = if approved_fallbacks.is_empty() {
+                profile
+            } else {
+                crate::bot::registry::update_bot(host, &profile.bot_id, |b| {
+                    b.approved_fallbacks = approved_fallbacks
+                })
+                .map_err(store_error)?
+                .unwrap_or(profile)
+            };
             // A bot created after the catalog was published gets its model resolved too.
             crate::bot::models::request(host);
             Ok(CommandValue {
@@ -6969,6 +7164,7 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             default_model_selection,
             instructions,
             exclude_shared_memory,
+            approved_fallbacks,
             ..
         } => crate::bot::commands::update_bot_with_memory_isolation(
             host,
@@ -6979,6 +7175,7 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 face,
                 default_model_selection,
                 instructions,
+                approved_fallbacks,
             },
             exclude_shared_memory,
         )
@@ -6996,6 +7193,24 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         Command::ListBotNotes { bot_id, .. } => crate::bot::commands::list_bot_notes(host, &bot_id)
             .await
             .map_err(Refused::from),
+        Command::WorkStallWait {
+            thread_id,
+            run_id,
+            last_activity_at,
+            ..
+        } => {
+            if crate::bot::watchdog::stall_wait(host, &thread_id, &run_id, &last_activity_at) {
+                Ok(CommandValue {
+                    thread_id: Some(thread_id),
+                    ..Default::default()
+                })
+            } else {
+                Err(Refused::from(command_error(
+                    Reason::ThreadNotFound,
+                    "no tracked work of this thread is on that run",
+                )))
+            }
+        }
         Command::WriteBotNotes {
             bot_id,
             text,
@@ -9493,7 +9708,7 @@ pub(crate) fn driver_display_name(driver: &str) -> &str {
     }
 }
 
-fn spawn_close_thread_terminals(host: &Host, thread_ids: Vec<ThreadId>) {
+pub(crate) fn spawn_close_thread_terminals(host: &Host, thread_ids: Vec<ThreadId>) {
     if thread_ids.is_empty() {
         return;
     }
@@ -9512,7 +9727,7 @@ fn spawn_close_thread_terminals(host: &Host, thread_ids: Vec<ThreadId>) {
     host.track(&cleanup);
 }
 
-fn spawn_release_thread_devices(host: &Host, thread_ids: Vec<ThreadId>) {
+pub(crate) fn spawn_release_thread_devices(host: &Host, thread_ids: Vec<ThreadId>) {
     if thread_ids.is_empty() {
         return;
     }
@@ -9640,6 +9855,7 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
                             context_records: input.context_records,
                             first_input,
                             project_id: project_id.clone(),
+                            model_override: input.model_override,
                         };
                         found.push((
                             line.at,
@@ -9678,6 +9894,9 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
 
 #[async_trait]
 impl WsHost for Host {
+    fn storage_measure_dir(&self) -> Option<std::path::PathBuf> {
+        Some(self.inner.opts.data_dir.clone())
+    }
     fn auto_update_state(&self) -> Option<goat2_contracts::FleetAutoUpdateState> {
         self.inner
             .auto_update
@@ -9709,6 +9928,9 @@ impl WsHost for Host {
     fn soft_delete_receipts(&self) -> Option<bool> {
         Some(Host::soft_delete_receipts_enabled(self))
     }
+    fn bot_model_policy(&self) -> bool {
+        crate::bot::model_policy::enabled(self)
+    }
     fn overlaid_threads(&self) -> Vec<ThreadId> {
         self.overlaid_threads()
     }
@@ -9732,6 +9954,9 @@ impl WsHost for Host {
     }
     fn serves_remote_thread_context(&self) -> bool {
         true
+    }
+    fn serves_bot_stall_alerts(&self) -> bool {
+        crate::bot::watchdog::enabled()
     }
     fn serves_ssh_connect(&self) -> bool {
         true
@@ -10756,6 +10981,185 @@ impl Host {
 mod dedupe_tests {
 
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn workspace_record_scan_has_one_overall_deadline() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        use std::time::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let output = goat2_host_testkit::git()
+                .current_dir(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&["init", "-b", "main"]);
+        std::fs::write(repo.join("README"), "x").unwrap();
+        git(&["add", "README"]);
+        git(&["commit", "-m", "initial"]);
+        let mut stuck_paths = Vec::new();
+        for name in ["a-stuck", "b-stuck", "c-stuck"] {
+            let path = dir.path().join(name);
+            git(&["worktree", "add", "-b", name, path.to_str().unwrap()]);
+            stuck_paths.push(path.canonicalize().unwrap());
+        }
+        let target = dir.path().join("z-target");
+        git(&["worktree", "add", "-b", "target", target.to_str().unwrap()]);
+        let data = dir.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        let (store, _) = LaneAStore::open(&data).unwrap();
+        let host = Host::open(
+            HostOptions::new(data.clone(), 1, "token".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(&data).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        let start = serde_json::from_value(serde_json::json!({"type":"start_thread","reqId":"start","clientRequestId":"scan-start","kind":"user","cwd":repo,"modelSelection":{"instanceId":"codex","model":"test-model"}})).unwrap();
+        let id = host.command(start).await.unwrap().thread_id.unwrap();
+        let frame = serde_json::from_value(serde_json::json!({"type":"change_thread_workspace","reqId":"scan","clientRequestId":"scan","threadId":id,"workspaceStrategy":{"type":"existing_worktree","worktreePath":target,"branch":"target"}})).unwrap();
+        let stuck: Vec<_> = stuck_paths
+            .iter()
+            .map(|path| goat2_host_worktree::fs_gate::test_hooks::stick(path))
+            .collect();
+        let task_host = host.clone();
+        let mut task = tokio::spawn(async move { task_host.command(frame).await });
+        assert!(
+            stuck[0].wait_entered(1, Duration::from_secs(10)),
+            "first record was never probed"
+        );
+        let reply = tokio::time::timeout(
+            2 * goat2_host_worktree::fs_gate::PROBE_TIMEOUT + Duration::from_secs(3),
+            &mut task,
+        )
+        .await
+        .expect("record scan exceeded its overall deadline")
+        .unwrap()
+        .unwrap_err();
+        assert_eq!(reply.reason, "workspace_not_responding", "{reply:?}");
+        assert!(reply.retryable);
+        drop(stuck);
+        host.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn workspace_target_rejects_unresponsive_with_retryable_error() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("stuck-target");
+        std::fs::create_dir(&target).unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        let start = serde_json::from_value(serde_json::json!({"type":"start_thread","reqId":"start","clientRequestId":"stuck-start","kind":"user","cwd":dir.path(),"modelSelection":{"instanceId":"codex","model":"test-model"}})).unwrap();
+        let id = host.command(start).await.unwrap().thread_id.unwrap();
+        let missing = dir.path().join("missing");
+        let missing_strategy: goat2_contracts::WorkspaceStrategy = serde_json::from_value(
+            serde_json::json!({"type":"existing_worktree","worktreePath":missing}),
+        )
+        .unwrap();
+        let missing_frame: Command = serde_json::from_value(serde_json::json!({"type":"change_thread_workspace","reqId":"missing","clientRequestId":"phone-missing","threadId":id,"workspaceStrategy":missing_strategy})).unwrap();
+        assert_eq!(
+            authorize_phone_workspace_change(&host, &missing_frame)
+                .await
+                .unwrap_err()
+                .reason,
+            "invalid_request"
+        );
+        assert_eq!(
+            change_thread_workspace(&host, &id, missing_strategy, None, None, false)
+                .await
+                .unwrap_err()
+                .error
+                .reason,
+            "invalid_request"
+        );
+        let strategy: goat2_contracts::WorkspaceStrategy = serde_json::from_value(
+            serde_json::json!({"type":"existing_worktree","worktreePath":target}),
+        )
+        .unwrap();
+        let frame: Command = serde_json::from_value(serde_json::json!({"type":"change_thread_workspace","reqId":"r","clientRequestId":"phone-r","threadId":id,"workspaceStrategy":strategy})).unwrap();
+        let _stuck = goat2_host_worktree::fs_gate::test_hooks::stick(&target);
+        let phone = authorize_phone_workspace_change(&host, &frame)
+            .await
+            .unwrap_err();
+        assert_eq!(phone.reason, "workspace_not_responding", "{phone:?}");
+        assert!(phone.retryable);
+        let local = change_thread_workspace(&host, &id, strategy, None, None, false)
+            .await
+            .unwrap_err()
+            .error;
+        assert_eq!(local.reason, "workspace_not_responding", "{local:?}");
+        assert!(local.retryable);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn known_workspace_rejects_relative_paths_and_files() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, "x").unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        for (key, cwd) in [
+            ("directory", dir.path().to_path_buf()),
+            ("current", std::env::current_dir().unwrap()),
+        ] {
+            let frame = serde_json::from_value(serde_json::json!({"type":"start_thread","reqId":key,"clientRequestId":key,"kind":"user","cwd":cwd,"modelSelection":{"instanceId":"codex","model":"test-model"}})).unwrap();
+            host.command(frame).await.unwrap();
+        }
+        assert!(
+            crate::forge::ws::inside_known_workspace(&host, dir.path())
+                .await
+                .unwrap()
+        );
+        assert!(
+            !crate::forge::ws::inside_known_workspace(&host, std::path::Path::new("."))
+                .await
+                .unwrap()
+        );
+        assert!(
+            !crate::forge::ws::inside_known_workspace(&host, &file)
+                .await
+                .unwrap()
+        );
+        host.shutdown().await;
+    }
 
     #[tokio::test]
     async fn matching_thread_checkout_warns_on_resolution_failure_without_paths() {
@@ -12116,6 +12520,7 @@ mod dedupe_tests {
                 context_records: Vec::new(),
                 first_input: true,
                 project_id: None,
+                model_override: None,
             }),
             reply: Ok(CommandValue::default()),
             rerun: false,
@@ -12298,6 +12703,7 @@ mod dedupe_tests {
                         stopped_by: None,
                         reason: None,
                         token_usage: None,
+                        model_unavailable: None,
                     }),
                 ],
             )
@@ -13070,6 +13476,7 @@ mod dedupe_tests {
                 context_records: Vec::new(),
                 first_input: true,
                 project_id: None,
+                model_override: None,
             }),
             reply: Ok(CommandValue {
                 thread_id: Some(thread_id.clone()),
@@ -13088,6 +13495,7 @@ mod dedupe_tests {
             attachments: None,
             workspace_strategy: None,
             context_records: None,
+            model_override: None,
         };
         let diff_text = Command::SendInput {
             machine: None,
@@ -13099,6 +13507,7 @@ mod dedupe_tests {
             attachments: None,
             workspace_strategy: None,
             context_records: None,
+            model_override: None,
         };
         let diff_cmd = Command::StopThread {
             machine: None,

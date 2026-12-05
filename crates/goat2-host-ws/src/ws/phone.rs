@@ -881,6 +881,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         ClientFrame::SendInput { .. }
         | ClientFrame::StartThread { .. }
         | ClientFrame::StopThread { .. }
+        | ClientFrame::WorkStallWait { .. }
         | ClientFrame::StopHeldTurn { .. }
         | ClientFrame::ResolveRequest { .. }
         | ClientFrame::StopAgents { .. }
@@ -1046,6 +1047,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // LocalUiOnly: explicit product & security boundaries preserved from existing policy.
         // - Desktop screen relay
         ClientFrame::DesktopScreenAttach { .. }
+        | ClientFrame::SetMachineEnabled { .. }
         | ClientFrame::ScreenTabReply { .. }
         | ClientFrame::PermissionGuideReply { .. }
         | ClientFrame::ScreenTabEvent { .. }
@@ -1061,6 +1063,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::UpdateSettings { .. }
         // - This machine's keyboard shortcuts (desktop Settings > Shortcuts; phones have none, PRD part9)
         | ClientFrame::KeybindingsGet { .. }
+        | ClientFrame::MeasureStorage { .. }
         | ClientFrame::KeybindingsSave { .. }
         | ClientFrame::UpsertMcpServer { .. }
         | ClientFrame::RemoveMcpServer { .. }

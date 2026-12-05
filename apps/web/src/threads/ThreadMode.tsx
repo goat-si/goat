@@ -28,7 +28,9 @@ import { useHostProjects } from "../host/useHostProjects.ts";
 import { threadProjectLabel } from "./threadProject.ts";
 import type { ThreadCard, TurnItem } from "../host/wire.ts";
 import { threadScopedCardsEqual } from "./threadScopedCards.ts";
-import { quietCardsEqual } from "./quietCards.ts";
+import { SidebarCardsFlushContext, useSidebarCards } from "./useSidebarCards.ts";
+import { listCardOf, marksOf } from "./listCards.ts";
+export { listCardsOf } from "./listCards.ts";
 import { cardsSettled, FENCED_TEXT, preparationFailed, type TranscriptEntry, type WorkStep } from "../host/store.ts";
 import { buildPendingTimelineMessages, hasActiveOutboxEntries } from "../host/pendingTimeline.ts";
 import { NO_QUEUED, NO_STEERING, useSteerHandoff } from "../host/steerHandoff.ts";
@@ -38,13 +40,12 @@ import { SETTINGS_COMPUTER_USE_PATH, SETTINGS_PROJECTS_PATH } from "../settings/
 import { appendSnapShotContextToMessage } from "../desktop/snapShot.ts";
 import { readShowBotConversationsInThreads, useShowBotConversationsInThreads } from "../settings/bot/botThreadsVisibility.ts";
 import { BotCodingFold } from "./BotCodingFold.tsx";
-import { hiddenAsBotConversation } from "./botCodingFold.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import { replaceNextPlace } from "../ui-state/history.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { subscribeModelPickerToggle } from "../ui-state/v1ShortcutsDispatch.ts";
 import { needsYouCount } from "../requests/needsYouCount.ts";
-import { ReadVisits, excerptKey, isThreadUnread, type ReadPosition } from "./readState.ts";
+import { ReadVisits, excerptKey, type ReadPosition } from "./readState.ts";
 import {
   clearThreadManualUnread,
   getManualUnreadThreadIds,
@@ -57,7 +58,7 @@ import { useComposerDock } from "../requests/useDock.tsx";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, startableSelection, selectionToSend, useModelChangePending, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
 import { useProviderLock } from "../providers/lock.ts";
 import { useMachineProviders } from "../providers/machineProviders.ts";
-import { useRemoteThreadCommands } from "../host/remoteThreadCommands.ts";
+import { useRemoteMoreThreadCommands, useRemoteThreadCommands } from "../host/remoteThreadCommands.ts";
 import { followUpModeOf, followUpSendButtonLabels } from "../host/followUpMode.ts";
 import { runWithThreadConfirmation } from "./threadConfirmations.ts";
 import { askText, draftWithInsert, NEW_THREAD_COMPOSER, publishMainComposer, useMainComposer } from "./mainComposer.ts";
@@ -204,60 +205,6 @@ function NativeAgentView({ initial, client, onParent, providers }: { initial: Ag
   return <V1Boundary style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}><AgentDetail agent={agent} visible nativeMain provider={providers.find(p => p.instanceId === agent.providerInstanceId) ?? null} loadDetail={load} onBack={onParent} onOpenThread={onParent} /></V1Boundary>;
 }
 
-// A card shown with this client's unread flag: one copy per card object and flag, so the sidebar's per-card shell cache
-// (seam sidebar/cardShell.ts) still hits and an unread card is not decoded again on every card frame.
-const unreadCopies = new WeakMap<ThreadCard, ThreadCard>();
-function withUnread(card: ThreadCard, unread: boolean): ThreadCard {
-  const hit = unreadCopies.get(card);
-  if (hit && (hit.unread ?? false) === unread) return hit;
-  const copy = { ...card, unread };
-  unreadCopies.set(card, copy);
-  return copy;
-}
-// Each card's unread flag with what it was decided from (that thread's read position and first-seen answer, the host
-// read-state flag, whether it is the open thread): only cards that changed, or whose read state did, are decided again
-// (10,000 threads made the full pass a large share of each sidebar update, mesh-30).
-const unreadDecided = new WeakMap<ThreadCard, { readonly position: unknown; readonly firstSeen: unknown; readonly host: boolean; readonly open: boolean; readonly manual: boolean; readonly unread: boolean }>();
-function unreadOf(card: ThreadCard, activeThreadId: string | null, marks: Parameters<typeof isThreadUnread>[2], manualUnread: ReadonlySet<string>): boolean {
-  const key = threadKey(card.id, card.machine);
-  const position = marks.positions[key];
-  const firstSeen = marks.firstSeen[key];
-  const open = key === activeThreadId;
-  const manual = manualUnread.has(key);
-  const hit = unreadDecided.get(card);
-  if (hit && hit.position === position && hit.firstSeen === firstSeen && hit.host === marks.hostReadState && hit.open === open && hit.manual === manual) return hit.unread;
-  const unread = manual ? true : isThreadUnread(card, activeThreadId, marks);
-  unreadDecided.set(card, { position, firstSeen, host: marks.hostReadState, open, manual, unread });
-  return unread;
-}
-
-/** The thread sidebar's cards: thread cards (not bots or archived ones) with this client's unread flag (readState.ts). */
-type ListReadState = Pick<UiState, "readPositions" | "firstSeenAnswers" | "hostReadState" | "threadId">;
-const marksOf = (ui: ListReadState) => ({ positions: ui.readPositions ?? {}, firstSeen: ui.firstSeenAnswers ?? {}, hostReadState: ui.hostReadState ?? false });
-/** One card as the list shows it, or null when the list leaves it out. Bot conversations stay out unless this device's
- * "Show bot conversations in Threads" (Settings > Bots, settings/bot/botThreadsVisibility.ts) is on: a bot's own thread,
- * the threads under it that are not coding work, and its coding work while it runs (the "Bots · N running" line at the
- * top shows that, BotCodingFold.tsx; botCodingFold.ts walks the lineage). */
-function listCardOf(c: ThreadCard, ui: ListReadState, marks: ReturnType<typeof marksOf>, manualUnread: ReadonlySet<string>, showBotConversations: boolean, cards: Readonly<Record<string, ThreadCard>>, live: ThreadCard = c): ThreadCard | null {
-  if (c.archivedAt) return null;
-  if (!showBotConversations && (c.kind === "bot" || hiddenAsBotConversation(c, cards))) return null;
-  const unread = unreadOf(live, ui.threadId, marks, manualUnread);
-  return unread === (c.unread ?? false) ? c : withUnread(c, unread);
-}
-/** live: the store's current cards, when cards is the sidebar's quiet copy (quietCards.ts): a running row keeps its
- * quiet card for what it draws, but read state is decided on the current card, so reading a running thread clears its
- * unread mark at once (GOAT 1 decides unread on the visit, not on the quiet shell). */
-export function listCardsOf(cards: Readonly<Record<string, ThreadCard>>, ui: ListReadState, manualUnread: ReadonlySet<string>, showBotConversations = false, live: Readonly<Record<string, ThreadCard>> = cards): Record<string, ThreadCard> {
-  const out: Record<string, ThreadCard> = {};
-  const marks = marksOf(ui);
-  for (const key in cards) {
-    const c = cards[key];
-    if (c === undefined) continue;
-    const shown = listCardOf(c, ui, marks, manualUnread, showBotConversations, cards, live[key] ?? c);
-    if (shown !== null) out[threadKey(c.id, c.machine)] = shown;
-  }
-  return out;
-}
 const HIDDEN_PREPARE_MS = 1000;
 
 const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El => ({
@@ -309,7 +256,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const snap = useHostSelector((s) => ({ cardsCaughtUp: cardsSettled(s.state), fromCache: s.fromCache, connection: s.connection }));
   const modeLocale = useWebLocale();
   const selected = useHostSelector((s) => ui.threadId ? s.state.cards[ui.threadId] ?? null : null, Object.is);
-  const threadCards = useHostSelector((s) => s.state.cards, threadScopedCardsEqual(selected));
+  // A true new-thread draft has no thread relationships to resolve; the sidebar subscribes separately.
+  // Keep the full map while an id is pending so remote handoff and selection can resolve as cards arrive.
+  const threadCards = useHostSelector((s) => ui.threadId === null ? EMPTY_CARDS : s.state.cards, threadScopedCardsEqual(selected));
   // The machine of an open remote thread whose card has not arrived (RemoteThreadPending), by value.
   const pendingMachine = useHostSelector((s) => ui.threadId === null ? null : keyMachine(s.state.cards, ui.threadId), (a, b) => a?.nodeId === b?.nodeId && a?.name === b?.name);
   const selectedKey = selected ? threadKey(selected.id, selected.machine) : null;
@@ -442,8 +391,10 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // Side chats (P3-T, PRD part3/side-chat.md; v1 ChatView.tsx:919-928, 3236-3242): a main thread's side chats are tabs
   // of its right panel (P3-W), "Side 1", "Side 2", ...; a side chat has none of its own (v1 canOpenSideChat).
   const sideChatAvailable = selected !== null && !selected.sideChatOf;
-  const sideChats = sideChat.useSideChats(sideChatAvailable ? selected.id : null, threadCards);
-  const sideChatShown = sideChat.useSideChatOpen(selected?.id ?? null) && sideChatAvailable;
+  // By the thread's key (its machine-scoped key on another machine), as the right panel is: a remote thread's side
+  // chats start on its machine (host_status remoteSideChatFork) and are its tabs here.
+  const sideChats = sideChat.useSideChats(sideChatAvailable ? selectedKey : null, threadCards);
+  const sideChatShown = sideChat.useSideChatOpen(selectedKey) && sideChatAvailable;
   const sideChatShortcutLabel = sideChat.useSideChatShortcutLabel();
   const sideChatsRef = useRef(sideChats);
   sideChatsRef.current = sideChats;
@@ -1012,11 +963,15 @@ const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = Object.freeze({});
 /** The sidebar list with its own cards subscription (PERF-P0-05): a card change re-renders the list, not ThreadMode. */
 function ThreadSidebarCards({ ui, manualUnread, showBotConversations, ...props }: Omit<ComponentProps<typeof ThreadSidebarList>, "cards"> & { ui: UiState; manualUnread: ReadonlySet<string>; showBotConversations: boolean }) {
   // GOAT 1 quiet shells (quietCards.ts): a running thread's routine frame keeps the cards the sidebar has.
-  const cards = useHostSelector((s) => s.state.cards, quietCardsEqual);
   const client = useClient();
+  const visualInputs: unknown[] = [ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations];
+  for (const [key, value] of Object.entries(props)) {
+    if (typeof value !== "function") visualInputs.push(key, value);
+  }
+  const { cards, flush, project } = useSidebarCards(client, visualInputs);
   // Read state is decided on the live cards whenever the list is derived (a read mark, a non-quiet frame).
-  const listCards = useMemo(() => listCardsOf(cards, ui, manualUnread, showBotConversations, client.getSnapshot().state.cards), [cards, client, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations]);
-  return <ThreadSidebarList cards={listCards} {...props} />;
+  const listCards = useMemo(() => project(cards, ui, manualUnread, showBotConversations, client.getSnapshot().state.cards), [cards, client, project, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations]);
+  return <SidebarCardsFlushContext.Provider value={flush}><ThreadSidebarList cards={listCards} {...props} /></SidebarCardsFlushContext.Provider>;
 }
 
 export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenComputerUseSettings, sideChatOf, empty, onSideCommand, notice, hidden, composerAreaRef, splitPane }: {
@@ -1037,6 +992,8 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   // the machine); an older host cannot, so those controls stay read-only and say why.
   const remoteCommands = useRemoteThreadCommands();
   const remoteLocked = Boolean(card?.machine) && !remoteCommands;
+  // A remote thread's held Codex turn is stopped on its machine (host_status remoteMoreThreadCommands).
+  const remoteMoreCommands = useRemoteMoreThreadCommands();
   const providerEntries = card?.machine ? threadMachineProviders.entries : !card && newTarget.machine ? newTarget.providers : localProviderEntries;
   const providersRefused = useProvidersRefused();
   const client = useClient();
@@ -1764,14 +1721,14 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     onStop: () => (card ? run({ type: "stop_thread", threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) }) : Promise.resolve({ ok: false })),
   });
   const heldNativeTurnId =
-    card && !card.machine && card.startHold?.reason === "unowned_turn"
+    card && (!card.machine || remoteMoreCommands) && card.startHold?.reason === "unowned_turn"
       ? (card.startHold.nativeTurnId ?? null)
       : null;
   const handleStopHeldTurn = async (nativeTurnId: string) => {
-    if (!card || card.machine || stoppingHeldTurn) return;
+    if (!card || (card.machine && !remoteMoreCommands) || stoppingHeldTurn) return;
     setStoppingHeldTurn(true);
     try {
-      const r = await run({ type: "stop_held_turn", threadId: card.id, nativeTurnId });
+      const r = await run({ type: "stop_held_turn", threadId: card.id, nativeTurnId, ...(card.machine ? { machine: card.machine } : {}) });
       if (!mounted.current) return;
       if (!r.ok) {
         setError(r.error?.message || "Could not stop the Codex turn.");

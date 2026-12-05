@@ -49,11 +49,12 @@ use crate::remote_links::{HelloCheck, read_hello, ws_config};
 use crate::util::{new_id, now_rfc3339};
 use crate::ws::peer::{
     MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_DISPATCH_INTERACTION,
-    MESH_CAP_REMOTE_DISPATCH_LINEAGE, MESH_CAP_REMOTE_SEND_MODE, MESH_CAP_REMOTE_STOP,
-    MESH_CAP_UI_ATTACHMENTS, MESH_CAP_UI_DELETE_ARCHIVE, MESH_CAP_UI_LIST_REFS,
-    MESH_CAP_UI_MARK_READ, MESH_CAP_UI_NEW_THREAD_OPTIONS, MESH_CAP_UI_REMOTE_PANELS,
-    MESH_CAP_UI_REMOTE_SETTINGS, MESH_CAP_UI_START_INTERACTION, MESH_CAP_UI_START_THREAD,
-    MESH_CAP_UI_THREAD_CONTROL, PEER_RPC_PATH, Peer, PeerAccess, PeerCapability, PeerIo,
+    MESH_CAP_REMOTE_DISPATCH_LINEAGE, MESH_CAP_REMOTE_ORGANIZE, MESH_CAP_REMOTE_SEND_MODE,
+    MESH_CAP_REMOTE_STOP, MESH_CAP_UI_ATTACHMENTS, MESH_CAP_UI_DELETE_ARCHIVE,
+    MESH_CAP_UI_LIST_REFS, MESH_CAP_UI_MARK_READ, MESH_CAP_UI_NEW_THREAD_OPTIONS,
+    MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_REMOTE_SETTINGS, MESH_CAP_UI_START_INTERACTION,
+    MESH_CAP_UI_START_THREAD, MESH_CAP_UI_THREAD_CONTROL, PEER_RPC_PATH, Peer, PeerAccess,
+    PeerCapability, PeerIo,
 };
 use goat2_contracts::BotWorkKindKnown;
 
@@ -139,8 +140,7 @@ impl PeerDialer for PenPeerDialer {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .as_ref()
-            .and_then(|links| links.resolve_peer(node_id))
-            .is_some_and(|peer| peer.target.node_id == node_id)
+            .is_some_and(|links| links.is_authorized_bound_peer(node_id))
     }
     fn resolve_ui_device(&self, device_id: &str) -> Option<String> {
         self.pen_links
@@ -330,6 +330,25 @@ struct LaunchReceipt {
     response: Value,
 }
 
+/// A peer's `thread.organize` that changed (or confirmed) a thread here, kept under
+/// `<peer node>:<caller thread>:organize:<clientRequestId>` so the same key answers the same
+/// result across the hop and never applies twice (an unarchive in between stays).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OrganizeReceipt {
+    fingerprint: String,
+    /// None while pending: reserved before the change, not yet recorded as done.
+    #[serde(default)]
+    response: Option<Value>,
+    /// Unix seconds when it was recorded.
+    at: i64,
+}
+
+/// Organize receipts are kept this long, and at most [MAX_ORGANIZE_RECEIPTS] of them (oldest go
+/// first): the caller's own key store keeps a key for good, this only covers the hop.
+const ORGANIZE_RECEIPT_HOLD_SECS: i64 = 7 * 24 * 60 * 60;
+const MAX_ORGANIZE_RECEIPTS: usize = 2048;
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PersistedState {
@@ -343,6 +362,8 @@ struct PersistedState {
     launch_receipts: HashMap<String, LaunchReceipt>,
     #[serde(default)]
     ui_launch_receipts: HashMap<String, UiLaunchReceipt>,
+    #[serde(default)]
+    organize_receipts: HashMap<String, OrganizeReceipt>,
     /// Device id -> last launch time, in Unix seconds. Independent of UI connections.
     #[serde(default)]
     remote_card_holds: HashMap<String, i64>,
@@ -358,6 +379,8 @@ struct DispatchState {
     persisted: PersistedState,
     watchers: HashMap<ThreadId, AbortHandle>,
     in_flight_launches: HashMap<String, (String, watch::Receiver<Option<SurfaceResult>>)>,
+    /// Peer organize keys being applied now ([OrganizeInFlight]).
+    in_flight_organize: HashSet<String>,
     /// Tracks whether a local launched thread's finished run was already delivered to a live
     /// `thread.wait` caller so `deliver_local_run_completion` skips a duplicate wake input.
     local_run_wait_delivered: HashMap<(ThreadId, RunId), bool>,
@@ -809,6 +832,7 @@ impl RemoteDispatchService {
                 persisted,
                 watchers: HashMap::new(),
                 in_flight_launches: HashMap::new(),
+                in_flight_organize: HashSet::new(),
                 local_run_wait_delivered: HashMap::new(),
                 local_run_wait_resolvers: HashMap::new(),
                 viewed_threads: HashMap::new(),
@@ -1133,6 +1157,8 @@ pub(crate) struct PeerRpcClient {
     supports_interaction_mode: bool,
     supports_send_mode: bool,
     supports_remote_stop: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_ORGANIZE].
+    supports_remote_organize: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_DECISIONS].
     supports_remote_decisions: bool,
     supports_ui_start: bool,
@@ -1146,6 +1172,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_attachments: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_THREAD_COMMANDS].
     supports_ui_thread_commands: bool,
+    /// Peer advertises [goat2_contracts::BOT_MODEL_POLICY_CAPABILITY] (S5c-C1b).
+    supports_bot_model_policy: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_THREAD_INTERACTION].
     supports_ui_thread_interaction: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_DELETE_ARCHIVE].
@@ -1156,6 +1184,10 @@ pub(crate) struct PeerRpcClient {
     supports_ui_assets: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS].
     supports_ui_remote_skills: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_SIDE_CHAT_FORK].
+    supports_ui_side_chat_fork: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_MORE_THREAD_COMMANDS].
+    supports_ui_more_thread_commands: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_OPENCODEX_CHILD_SYNC].
     supports_opencodex_child_sync: bool,
     deadline: tokio::time::Instant,
@@ -1344,6 +1376,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == MESH_CAP_REMOTE_STOP),
+        supports_remote_organize: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == MESH_CAP_REMOTE_ORGANIZE),
         supports_remote_decisions: hello
             .hello
             .capabilities
@@ -1368,6 +1405,11 @@ async fn open_and_handshake_peer_rpc(
         supports_ui_mark_read,
         supports_ui_attachments,
         supports_ui_thread_commands,
+        supports_bot_model_policy: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_contracts::BOT_MODEL_POLICY_CAPABILITY),
         supports_ui_thread_interaction: hello
             .hello
             .capabilities
@@ -1389,6 +1431,16 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_ASSETS),
+        supports_ui_side_chat_fork: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_SIDE_CHAT_FORK),
+        supports_ui_more_thread_commands: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_MORE_THREAD_COMMANDS),
         deadline,
     })
 }
@@ -2478,6 +2530,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 .clone()
                 .map(|k| format!("mcp:{}:launch:{k}", caller.thread_id))
                 .unwrap_or_else(|| format!("mcp:{}:launch", card.id)),
+            model_override: None,
         };
         match ask(host, &card.id, |tx| Msg::Input(input, tx)).await {
             Ok(InputAck { run_id: rid, .. }) => {
@@ -3520,6 +3573,127 @@ async fn stop_remote(
     }
 }
 
+/// Remote `thread.organize` routed over Pen 2 ([MESH_CAP_REMOTE_ORGANIZE]): pins, snoozes,
+/// settles or archives a thread on the machine that owns it. The caller's runtime mode goes along
+/// and the owning machine refuses a thread above it, atomically with the change; there a worker
+/// member reaches only the threads it launched (the rule for a remote `thread.send`). GOAT 1 had
+/// no remote organize (`thread.organize` is `hostRoutable: false`, agentSurface/entries/thread.ts:884-915
+/// @ 916b5ccc1b2); its remote `thread.delete` takes `host` for a thread the caller launched
+/// there (entries/lifecycle.ts:77).
+pub async fn thread_organize_remote(
+    host: &Host,
+    caller: &Caller,
+    peer_host: &str,
+    input: goat2_contracts::ThreadOrganizeInput,
+) -> SurfaceResult {
+    let input = input.without_host();
+    if input.thread_id().is_none() {
+        return SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "Pass threadId with host: the id of the thread on that machine.",
+            false,
+        );
+    }
+    if input.client_request_id().is_none() {
+        return SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "clientRequestId is required",
+            false,
+        );
+    }
+    if matches!(
+        input,
+        goat2_contracts::ThreadOrganizeInput::MarkUnread { .. }
+    ) {
+        return SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "not_available",
+            "mark_unread is not available in this host build yet",
+            false,
+        );
+    }
+    // Check caller run liveness and drop fence_lock BEFORE network I/O (as thread_send_remote).
+    if let Err(e) = verify_caller_active(host, caller).await {
+        return e;
+    }
+    let caller_runtime_mode = match remote_send_ceiling(host, caller) {
+        Ok(mode) => mode,
+        Err(e) => return e,
+    };
+    let client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, peer_host).await {
+        Ok(client) => client,
+        Err(err) => return err,
+    };
+    if !client.supports_remote_organize {
+        // An older peer would refuse the operation as a bad frame; nothing was sent.
+        return SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "remote_outdated",
+            format!(
+                "Update GOAT 2 on {} to organize its threads from another machine; nothing was changed there",
+                client.peer_name
+            ),
+            false,
+        );
+    }
+    // The handshake can take a while: the caller must still be live, in the same mode and out of
+    // Plan mode right before the request leaves (as thread_send_remote).
+    if let Err(e) = verify_caller_active(host, caller).await {
+        return e;
+    }
+    match remote_send_ceiling(host, caller) {
+        Ok(now) if now == caller_runtime_mode => {}
+        Ok(now) => {
+            return SurfaceResult::err(
+                ErrorCode::FailedPrecondition,
+                "caller_changed",
+                format!(
+                    "This thread's runtime mode changed from {} to {} during the call; nothing was changed on {}.",
+                    caller_runtime_mode.as_str(),
+                    now.as_str(),
+                    client.peer_name
+                ),
+                false,
+            );
+        }
+        Err(e) => return e,
+    }
+    if host.is_plan_mode(caller).await || host.caller_in_plan_mode(caller).await {
+        return SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "caller_changed",
+            format!(
+                "This thread switched to Plan mode during the call; nothing was changed on {}.",
+                client.peer_name
+            ),
+            false,
+        );
+    }
+    let body = PeerRpcBody::OrganizeThread {
+        caller_thread_id: caller.thread_id.clone(),
+        caller_runtime_mode,
+        input,
+    };
+    // A failure after sending is host_unavailable: the caller's key then stays taken and replays
+    // outcome_unknown, so the same key never reaches the peer twice.
+    match send_peer_rpc(client, body).await {
+        Ok((resp, _, peer_name)) => {
+            if resp.ok {
+                let mut value = resp.value.unwrap_or_else(|| json!({}));
+                if let Some(obj) = value.as_object_mut() {
+                    obj.insert("host".to_owned(), json!(peer_name));
+                }
+                SurfaceResult::ok(value)
+            } else {
+                resp.into_surface()
+            }
+        }
+        Err(err) => err,
+    }
+}
+
 /// Remote `thread.read` routed over Pen 2.
 pub async fn thread_read_remote(
     host: &Host,
@@ -4426,6 +4600,7 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
                 attachments: Vec::new(),
                 mode: None,
                 client_request_id: req_key,
+                model_override: None,
             };
             if let Err(r) = ask(host, &binding.launcher_thread_id, |tx| Msg::Wake(wake, tx)).await {
                 return SurfaceResult::err(ErrorCode::Internal, "internal", r.message, true);
@@ -5202,17 +5377,49 @@ pub async fn handle_peer_rpc_with_access(
                     false,
                 );
             }
-            let reply = Box::pin(WsHost::command(host, frame)).await;
-            return match serde_json::to_value(reply) {
-                Ok(value) => PeerRpcResponse::ok(req_id, value),
-                Err(_) => PeerRpcResponse::err(
-                    req_id,
-                    ErrorCode::UnknownOutcome,
-                    "unknown_outcome",
-                    "The result could not be encoded; retry with the same request key",
-                    true,
-                ),
+            // ui_thread_control.side_chat_fork/1: a side chat start goes through the durable,
+            // peer-scoped start receipt (as a person's launch does), and a fork's key is scoped
+            // to this peer, so neither replays or conflicts with another sender's or a local key.
+            let frame = match frame {
+                goat2_contracts::ClientFrame::StartThread {
+                    client_request_id,
+                    title,
+                    side_chat_of: Some(parent),
+                    ..
+                } => {
+                    let reply = Box::pin(ui_side_chat_start(
+                        host,
+                        peer,
+                        client_request_id,
+                        title,
+                        parent,
+                    ))
+                    .await;
+                    return encode_ui_reply(req_id, reply);
+                }
+                goat2_contracts::ClientFrame::ForkThread {
+                    req_id: fork_req,
+                    client_request_id,
+                    thread_id,
+                    parent,
+                    run_id,
+                    title,
+                    worktree,
+                    machine,
+                } => goat2_contracts::ClientFrame::ForkThread {
+                    req_id: fork_req,
+                    client_request_id: format!("{}:ui-fork:{client_request_id}", peer.node_id),
+                    thread_id,
+                    parent,
+                    run_id,
+                    title,
+                    worktree,
+                    machine,
+                },
+                other => other,
             };
+            let reply = Box::pin(WsHost::command(host, frame)).await;
+            return encode_ui_reply(req_id, reply);
         }
         PeerRpcBody::UiThreadPanel { frame } => {
             if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
@@ -5420,6 +5627,21 @@ pub async fn handle_peer_rpc_with_access(
             )
             .await
         }
+        PeerRpcBody::OrganizeThread {
+            caller_thread_id,
+            caller_runtime_mode,
+            input,
+        } => {
+            handle_remote_organize(
+                host,
+                peer,
+                caller_thread_id,
+                caller_runtime_mode,
+                input,
+                access.map(Arc::as_ref),
+            )
+            .await
+        }
         PeerRpcBody::DecisionList {
             caller_thread_id,
             caller_runtime_mode,
@@ -5524,13 +5746,61 @@ async fn handle_ui_start(host: &Host, peer: &Peer, request: UiStartRequest) -> S
             );
         }
     };
+    let command = goat2_contracts::ClientFrame::StartThread {
+        interaction_mode: request.interaction_mode,
+        req_id: key.clone(),
+        client_request_id: key.clone(),
+        kind: ThreadKind::User,
+        title: request.title,
+        bot_id: None,
+        parent: None,
+        side_chat_of: None,
+        machine: None,
+        model_selection: Some(request.model_selection),
+        runtime_mode: request.runtime_mode,
+        cwd: request.cwd,
+        text: request.text,
+        attachments: None,
+        context_records: None,
+        mode: None,
+        workspace_strategy: request.workspace_strategy,
+        project_id: request.project_id,
+    };
+    Box::pin(run_ui_start(
+        host,
+        &peer.node_id,
+        key,
+        fingerprint,
+        &request.client_request_id,
+        command,
+    ))
+    .await
+}
+
+/// The owner's durable start for a person on another machine (`key` is peer-scoped): the first
+/// arrival reserves a persisted receipt and runs `command`; a repeat with the same key and
+/// arguments waits for or replays that outcome (across restarts too), different arguments
+/// conflict, and a reservation without an outcome after a restart answers unknown_outcome.
+async fn run_ui_start(
+    host: &Host,
+    placer: &str,
+    key: String,
+    fingerprint: String,
+    correlation_id: &str,
+    command: goat2_contracts::ClientFrame,
+) -> SurfaceResult {
+    if host.inner.remote_dispatch.ui_receipt_store_unreadable {
+        return SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_available",
+            "UI receipt store is unreadable",
+            true,
+        );
+    }
     let svc = &host.inner.remote_dispatch;
     let local_id = local_device_id(host).await;
     let admission = match local_id {
-        Some(id) => {
-            check_target_placement_admission(host, &id, &peer.node_id, &request.client_request_id)
-                .err()
-        }
+        Some(id) => check_target_placement_admission(host, &id, placer, correlation_id).err(),
         None => {
             let registry = crate::control::machine::drain_registry_for_host(host);
             if registry.is_corrupt() || !registry.snapshot().is_empty() {
@@ -5614,26 +5884,6 @@ async fn handle_ui_start(host: &Host, peer: &Peer, request: UiStartRequest) -> S
         let host = host.clone();
         let key = key.clone();
         tokio::spawn(async move {
-            let command = goat2_contracts::ClientFrame::StartThread {
-                interaction_mode: request.interaction_mode,
-                req_id: key.clone(),
-                client_request_id: key.clone(),
-                kind: ThreadKind::User,
-                title: request.title,
-                bot_id: None,
-                parent: None,
-                side_chat_of: None,
-                machine: None,
-                model_selection: Some(request.model_selection),
-                runtime_mode: request.runtime_mode,
-                cwd: request.cwd,
-                text: request.text,
-                attachments: None,
-                context_records: None,
-                mode: None,
-                workspace_strategy: request.workspace_strategy,
-                project_id: request.project_id,
-            };
             let reply = host.command(command).await;
             let svc = &host.inner.remote_dispatch;
             let mut state = svc.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -5674,6 +5924,92 @@ async fn handle_ui_start(host: &Host, peer: &Peer, request: UiStartRequest) -> S
                 true,
             );
         }
+    }
+}
+
+/// A forwarded thread command's answer on `/mesh/rpc`: the owner's own command reply.
+fn encode_ui_reply(req_id: String, reply: crate::api::CommandReply) -> PeerRpcResponse {
+    match serde_json::to_value(reply) {
+        Ok(value) => PeerRpcResponse::ok(req_id, value),
+        Err(_) => PeerRpcResponse::err(
+            req_id,
+            ErrorCode::UnknownOutcome,
+            "unknown_outcome",
+            "The result could not be encoded; retry with the same request key",
+            true,
+        ),
+    }
+}
+
+/// A person's side chat of one of this host's threads, from another machine
+/// (`ui_thread_control.side_chat_fork/1`): started through [run_ui_start] under a key scoped to
+/// the sending peer, so a retry after a lost reply or a restart replays the same side chat.
+async fn ui_side_chat_start(
+    host: &Host,
+    peer: &Peer,
+    client_request_id: String,
+    title: Option<String>,
+    parent: ThreadId,
+) -> crate::api::CommandReply {
+    if !valid_id_token(&client_request_id) {
+        return Err(crate::api::command_error(
+            crate::api::Reason::InvalidRequest,
+            "invalid side chat request",
+        ));
+    }
+    let key = format!("{}:ui-side:{client_request_id}", peer.node_id);
+    let fingerprint = {
+        use sha2::Digest;
+        let args = serde_json::json!({"title": title, "sideChatOf": parent});
+        format!("{:x}", sha2::Sha256::digest(args.to_string()))
+    };
+    let command = goat2_contracts::ClientFrame::StartThread {
+        interaction_mode: None,
+        req_id: key.clone(),
+        client_request_id: key.clone(),
+        kind: ThreadKind::User,
+        title,
+        bot_id: None,
+        parent: None,
+        side_chat_of: Some(parent),
+        machine: None,
+        model_selection: None,
+        runtime_mode: None,
+        cwd: None,
+        text: None,
+        attachments: None,
+        context_records: None,
+        mode: None,
+        workspace_strategy: None,
+        project_id: None,
+    };
+    match Box::pin(run_ui_start(
+        host,
+        &peer.node_id,
+        key,
+        fingerprint,
+        &client_request_id,
+        command,
+    ))
+    .await
+    {
+        SurfaceResult::Ok { value, .. } => serde_json::from_value(value).map_err(|_| {
+            crate::api::command_error(
+                crate::api::Reason::UnknownOutcome,
+                "invalid side chat receipt; retry with the same key",
+            )
+        }),
+        SurfaceResult::Error { error } => Err(goat2_contracts::CommandError {
+            code: error.code,
+            reason: error.reason,
+            message: error.message,
+            retryable: error.retryable,
+            details: error.details,
+        }),
+        _ => Err(crate::api::command_error(
+            crate::api::Reason::Internal,
+            "unexpected side chat result",
+        )),
     }
 }
 
@@ -5857,6 +6193,28 @@ pub(crate) async fn ui_thread_control(
                 "Update the remote machine to answer its secret requests from here",
             ));
         }
+        Some(ThreadCommandKind::MoreCommand) if !client.supports_ui_more_thread_commands => {
+            return Err(outdated(&format!(
+                "Update GOAT 2 on {} to reorder its pinned threads or stop its held Codex turns from another machine",
+                if machine.name.trim().is_empty() {
+                    &machine.node_id
+                } else {
+                    &machine.name
+                }
+            )));
+        }
+        Some(ThreadCommandKind::SideChatFork) if !client.supports_ui_side_chat_fork => {
+            // GOAT 1 creates a side chat or fork in the thread's own environment
+            // (SideChatSurface.tsx:92-105, useForkThread.ts:80-82); an older owner refuses the frame.
+            return Err(outdated(&format!(
+                "Update GOAT 2 on {} to start side chats and forks of its threads from another machine",
+                if machine.name.trim().is_empty() {
+                    &machine.node_id
+                } else {
+                    &machine.name
+                }
+            )));
+        }
         Some(_) => {}
         None => {
             return Err(crate::api::command_error(
@@ -5912,6 +6270,28 @@ pub(crate) async fn ui_thread_control(
                 &machine.name
             }
         )));
+    }
+    // A peer without the bot model policy would ignore a one-reply override and answer on the
+    // thread's own model: refuse it here, before anything is sent.
+    if matches!(
+        &frame,
+        goat2_contracts::ClientFrame::SendInput {
+            model_override: Some(_),
+            ..
+        }
+    ) && !client.supports_bot_model_policy
+    {
+        return Err(crate::api::command_error(
+            crate::api::Reason::NotAvailable,
+            format!(
+                "{} does not run one-reply model overrides; send the message without one",
+                if machine.name.trim().is_empty() {
+                    &machine.node_id
+                } else {
+                    &machine.name
+                }
+            ),
+        ));
     }
     let is_delete = matches!(frame, goat2_contracts::ClientFrame::DeleteThread { .. });
     // GOAT 1 #3148: read the caller's authority again before the bytes go and before the message goes.
@@ -7215,6 +7595,7 @@ async fn execute_remote_launch(
                 .as_deref()
                 .map(|k| format!("remote:{}:{}:launch:{k}", peer.node_id, caller_thread_id))
                 .unwrap_or_else(|| format!("remote:{}:launch", card.id)),
+            model_override: None,
         };
         match ask(host, &card.id, |tx| Msg::Input(input, tx)).await {
             Ok(InputAck { run_id: rid, .. }) => {
@@ -7357,6 +7738,318 @@ fn authorize_bound_peer(host: &Host, peer: &Peer, caller: &ThreadId) -> Result<(
     }
 }
 
+/// The thread a peer's write (`thread.send`, `thread.organize`) reaches here and the runtime
+/// mode ceiling it runs under: the thread's launcher on that peer (launch binding ceiling, never
+/// above `caller_runtime_mode`), or, only for a full peer (`RemoteThreads`), any thread at most
+/// `caller_runtime_mode` (`ApprovalRequired` when absent). The bool is true for the launcher.
+fn remote_write_target(
+    host: &Host,
+    peer: &Peer,
+    caller_thread_id: &ThreadId,
+    caller_runtime_mode: Option<RuntimeMode>,
+    thread_id: &ThreadId,
+    access: Option<&PeerAccess>,
+) -> Result<(ThreadCard, RuntimeMode, bool), Box<SurfaceResult>> {
+    match authorize_peer_thread_with_ceiling(host, peer, caller_thread_id, thread_id) {
+        Ok((card, binding_ceiling)) => {
+            if crate::bot::routing::exceeds(&binding_ceiling, &card.engine.runtime_mode) {
+                return Err(Box::new(SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "runtime_mode_escalation_denied",
+                    format!(
+                        "target thread runtime mode {} exceeds launch binding ceiling {}",
+                        card.engine.runtime_mode.as_str(),
+                        binding_ceiling.as_str()
+                    ),
+                    false,
+                )));
+            }
+            if let Some(ref caller_mode) = caller_runtime_mode
+                && crate::bot::routing::exceeds(caller_mode, &card.engine.runtime_mode)
+            {
+                return Err(Box::new(SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "runtime_mode_escalation_denied",
+                    format!(
+                        "target thread runtime mode {} exceeds caller runtime mode {}",
+                        card.engine.runtime_mode.as_str(),
+                        caller_mode.as_str()
+                    ),
+                    false,
+                )));
+            }
+            let ceiling = strictest_runtime_mode(binding_ceiling, caller_runtime_mode);
+            Ok((card, ceiling, true))
+        }
+        Err(e) => {
+            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::RemoteThreads)) {
+                return Err(e);
+            }
+            let Some(card) = host.inner.store.card(thread_id) else {
+                return Err(Box::new(SurfaceResult::err(
+                    ErrorCode::NotFound,
+                    "thread_not_found",
+                    "remote thread not found",
+                    false,
+                )));
+            };
+            let ceiling = caller_runtime_mode.unwrap_or(RuntimeMode::ApprovalRequired);
+            if crate::bot::routing::exceeds(&ceiling, &card.engine.runtime_mode) {
+                return Err(Box::new(SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "runtime_mode_escalation_denied",
+                    "target runtime mode exceeds the caller runtime mode",
+                    false,
+                )));
+            }
+            Ok((card, ceiling, false))
+        }
+    }
+}
+
+/// Peer side of `thread_organize_remote`: the remote-send rule picks the thread and its ceiling
+/// ([remote_write_target]); the change runs through the same ceiling-checked paths an outside MCP
+/// client's organize uses, so a runtime-mode raise racing it is refused atomically. A repeat of
+/// the same clientRequestId answers the recorded result without applying it again.
+async fn handle_remote_organize(
+    host: &Host,
+    peer: &Peer,
+    caller_thread_id: ThreadId,
+    caller_runtime_mode: RuntimeMode,
+    input: goat2_contracts::ThreadOrganizeInput,
+    access: Option<&PeerAccess>,
+) -> SurfaceResult {
+    use crate::thread_actions::OrganizeOp;
+    use goat2_contracts::ThreadOrganizeInput as In;
+    if let Err(e) = authorize_bound_peer(host, peer, &caller_thread_id) {
+        return e;
+    }
+    let (Some(thread_id), Some(key), None) = (
+        input.thread_id().cloned(),
+        input
+            .client_request_id()
+            .map(|k| k.as_str().to_owned())
+            .filter(|k| valid_id_token(k)),
+        input.host(),
+    ) else {
+        return SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "a peer organize names its thread and a valid clientRequestId, and no other host",
+            false,
+        );
+    };
+    let (card, ceiling, _launcher) = match remote_write_target(
+        host,
+        peer,
+        &caller_thread_id,
+        Some(caller_runtime_mode),
+        &thread_id,
+        access,
+    ) {
+        Ok(target) => target,
+        Err(e) => return *e,
+    };
+    let receipt_key = format!("{}:{}:organize:{key}", peer.node_id, caller_thread_id);
+    let fingerprint = match serde_json::to_vec(&input) {
+        Ok(bytes) => format!("{:x}", Sha256::digest(bytes)),
+        Err(_) => {
+            return SurfaceResult::err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "invalid organize request",
+                false,
+            );
+        }
+    };
+    // mark_unread changes nothing here, so it needs no key.
+    enum Act {
+        Op(OrganizeOp),
+        Direct(goat2_contracts::ThreadOrganizeInput),
+    }
+    let act = match input {
+        In::Settle { .. } => Act::Op(OrganizeOp::Settle {
+            settled_at: None,
+            expected_latest_run_id: None,
+        }),
+        In::Unsettle { .. } => Act::Op(OrganizeOp::Unsettle),
+        In::Snooze { snoozed_until, .. } => Act::Op(OrganizeOp::Snooze {
+            snoozed_until: snoozed_until.0,
+        }),
+        In::Unsnooze { .. } => Act::Op(OrganizeOp::Unsnooze),
+        In::MarkUnread { .. } => {
+            return SurfaceResult::err(
+                ErrorCode::FailedPrecondition,
+                "not_available",
+                "mark_unread is not available in this host build yet",
+                false,
+            );
+        }
+        other => Act::Direct(other),
+    };
+    let reserved = match reserve_organize_receipt(host, &receipt_key, fingerprint) {
+        Ok(reserved) => reserved,
+        Err(answer) => return *answer,
+    };
+    let result = match act {
+        Act::Direct(action) => host.apply_outside_client_organize(&card.id, action, &ceiling),
+        Act::Op(op) => match host.organize_with_ceiling(&card.id, op, ceiling).await {
+            Ok(organized) => SurfaceResult::ok(json!({ "sequence": organized.applied_seq })),
+            Err(r) => {
+                let e = crate::api::command_error(r.code, r.message);
+                SurfaceResult::err(e.code, e.reason, e.message, e.retryable)
+            }
+        },
+    };
+    finish_organize_receipt(host, reserved, &card.id, result)
+}
+
+/// A peer organize key being applied here. Dropped without [finish_organize_receipt] (the RPC was
+/// cancelled mid-change), its pending receipt stays: the key then answers unknown_outcome.
+struct OrganizeInFlight {
+    host: Host,
+    key: String,
+}
+
+impl Drop for OrganizeInFlight {
+    fn drop(&mut self) {
+        let mut state = self
+            .host
+            .inner
+            .remote_dispatch
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        state.in_flight_organize.remove(&self.key);
+    }
+}
+
+fn receipt_store_unavailable() -> Box<SurfaceResult> {
+    Box::new(SurfaceResult::err(
+        ErrorCode::Unavailable,
+        "receipt_store_unavailable",
+        "This machine cannot record the call's clientRequestId right now, so nothing was changed; try again later",
+        true,
+    ))
+}
+
+/// Answers a key seen before (its recorded result, in_progress while it runs, unknown_outcome
+/// when an earlier run never recorded its end, idempotency_mismatch for another action), or
+/// durably reserves it as pending before anything changes: a crash after the change then leaves
+/// a pending receipt, never a second change. Storage that cannot be written refuses the call.
+fn reserve_organize_receipt(
+    host: &Host,
+    key: &str,
+    fingerprint: String,
+) -> Result<OrganizeInFlight, Box<SurfaceResult>> {
+    let svc = &host.inner.remote_dispatch;
+    let mut state = svc.state.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(receipt) = state.persisted.organize_receipts.get(key) {
+        if receipt.fingerprint != fingerprint {
+            return Err(Box::new(SurfaceResult::err(
+                ErrorCode::Conflict,
+                "idempotency_mismatch",
+                "clientRequestId already used with a different organize action",
+                false,
+            )));
+        }
+        return Err(Box::new(match &receipt.response {
+            Some(response) => {
+                let mut value = response.clone();
+                if let Some(obj) = value.as_object_mut() {
+                    obj.insert("deduplicated".to_owned(), json!(true));
+                }
+                SurfaceResult::ok(value)
+            }
+            None if state.in_flight_organize.contains(key) => SurfaceResult::err(
+                ErrorCode::Conflict,
+                "in_progress",
+                "This clientRequestId is still being applied on this machine; read the thread before trying again",
+                true,
+            ),
+            None => SurfaceResult::err(
+                ErrorCode::UnknownOutcome,
+                "unknown_outcome",
+                "An earlier call with this clientRequestId may have changed the thread before its result was recorded; read the thread with host before trying again with a new clientRequestId",
+                false,
+            ),
+        }));
+    }
+    if svc.persist_blocked || svc.state_path.is_none() {
+        return Err(receipt_store_unavailable());
+    }
+    let now = chrono::Utc::now().timestamp();
+    let receipts = &mut state.persisted.organize_receipts;
+    receipts.retain(|_, r| now.saturating_sub(r.at) < ORGANIZE_RECEIPT_HOLD_SECS);
+    while receipts.len() >= MAX_ORGANIZE_RECEIPTS {
+        let Some(oldest) = receipts
+            .iter()
+            .min_by_key(|(_, r)| r.at)
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        receipts.remove(&oldest);
+    }
+    receipts.insert(
+        key.to_owned(),
+        OrganizeReceipt {
+            fingerprint,
+            response: None,
+            at: now,
+        },
+    );
+    if svc.persist_ui_locked(&state.persisted).is_err() {
+        state.persisted.organize_receipts.remove(key);
+        return Err(receipt_store_unavailable());
+    }
+    state.in_flight_organize.insert(key.to_owned());
+    Ok(OrganizeInFlight {
+        host: host.clone(),
+        key: key.to_owned(),
+    })
+}
+
+/// Records a peer organize's end for its key: a success is kept and replayed; a refusal drops the
+/// reservation, so the same call runs again once its cause is gone (as a UI launch's refusal).
+fn finish_organize_receipt(
+    host: &Host,
+    reserved: OrganizeInFlight,
+    thread_id: &ThreadId,
+    result: SurfaceResult,
+) -> SurfaceResult {
+    let svc = &host.inner.remote_dispatch;
+    let result = match result {
+        SurfaceResult::Ok { mut value, .. } => {
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("threadId".to_owned(), json!(thread_id));
+            }
+            SurfaceResult::ok(value)
+        }
+        other => other,
+    };
+    {
+        let mut state = svc.state.lock().unwrap_or_else(|p| p.into_inner());
+        match &result {
+            SurfaceResult::Ok { value, .. } => {
+                if let Some(receipt) = state.persisted.organize_receipts.get_mut(&reserved.key) {
+                    receipt.response = Some(value.clone());
+                }
+            }
+            _ => {
+                state.persisted.organize_receipts.remove(&reserved.key);
+            }
+        }
+        // The change already happened: a failed write keeps the receipt in memory for this host
+        // start, and after a restart the pending one on disk answers unknown_outcome.
+        if let Err(error) = svc.persist_ui_locked(&state.persisted) {
+            tracing::warn!(%error, "a peer organize receipt could not be recorded");
+        }
+    }
+    drop(reserved);
+    result
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_remote_send(
     host: &Host,
@@ -7372,68 +8065,23 @@ async fn handle_remote_send(
     if let Err(e) = authorize_bound_peer(host, peer, &caller_thread_id) {
         return e;
     }
-    let own = authorize_peer_thread_with_ceiling(host, peer, &caller_thread_id, &thread_id);
+    let (card, effective_ceiling, launcher) = match remote_write_target(
+        host,
+        peer,
+        &caller_thread_id,
+        caller_runtime_mode,
+        &thread_id,
+        access,
+    ) {
+        Ok(target) => target,
+        Err(e) => return *e,
+    };
     // A peer thread that is not the target's launcher sends as another thread: its key prefix tells
     // the target's actor so it never undoes a person's Stop (docs/lanes/MCP-T3.md section 1).
-    let prefix = if own.is_ok() {
+    let prefix = if launcher {
         "remote"
     } else {
         crate::core::actor::FOREIGN_PEER_SEND
-    };
-    let (card, effective_ceiling) = match own {
-        Ok((card, binding_ceiling)) => {
-            if crate::bot::routing::exceeds(&binding_ceiling, &card.engine.runtime_mode) {
-                return SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
-                    "runtime_mode_escalation_denied",
-                    format!(
-                        "target thread runtime mode {} exceeds launch binding ceiling {}",
-                        card.engine.runtime_mode.as_str(),
-                        binding_ceiling.as_str()
-                    ),
-                    false,
-                );
-            }
-            if let Some(ref caller_mode) = caller_runtime_mode
-                && crate::bot::routing::exceeds(caller_mode, &card.engine.runtime_mode)
-            {
-                return SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
-                    "runtime_mode_escalation_denied",
-                    format!(
-                        "target thread runtime mode {} exceeds caller runtime mode {}",
-                        card.engine.runtime_mode.as_str(),
-                        caller_mode.as_str()
-                    ),
-                    false,
-                );
-            }
-            let ceiling = strictest_runtime_mode(binding_ceiling, caller_runtime_mode);
-            (card, ceiling)
-        }
-        Err(e) => {
-            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::RemoteThreads)) {
-                return *e;
-            }
-            let Some(card) = host.inner.store.card(&thread_id) else {
-                return SurfaceResult::err(
-                    ErrorCode::NotFound,
-                    "thread_not_found",
-                    "remote thread not found",
-                    false,
-                );
-            };
-            let ceiling = caller_runtime_mode.unwrap_or(RuntimeMode::ApprovalRequired);
-            if crate::bot::routing::exceeds(&ceiling, &card.engine.runtime_mode) {
-                return SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
-                    "runtime_mode_escalation_denied",
-                    "target runtime mode exceeds the caller runtime mode",
-                    false,
-                );
-            }
-            (card, ceiling)
-        }
     };
     if crate::bot::registry::bot_of_thread(host, &card.id).is_some_and(|b| b.archived_at.is_some())
     {
@@ -7556,6 +8204,7 @@ async fn handle_remote_send(
                 new_id("call")
             )
         }),
+        model_override: None,
     };
     match ask(host, &card.id, |tx| {
         Msg::InputWithCeiling(input, effective_ceiling, tx)
@@ -7952,6 +8601,7 @@ async fn handle_deliver_origin_report(
         attachments: Vec::new(),
         mode: None,
         client_request_id: req_key,
+        model_override: None,
     };
     match ask(host, &dispatched.origin_thread_id, |tx| Msg::Wake(wake, tx)).await {
         Ok(InputAck { input_id, .. }) => SurfaceResult::ok(json!({
@@ -8425,6 +9075,7 @@ async fn deliver_local_run_completion(
         attachments: Vec::new(),
         mode: None,
         client_request_id,
+        model_override: None,
     };
     match ask(host, launcher_thread_id, |tx| Msg::Wake(wake, tx)).await {
         Ok(_) => true,
@@ -8830,6 +9481,122 @@ mod unit_tests {
             .count();
         assert_eq!(inputs_after, 1, "refused sends must not admit any input");
 
+        host.shutdown().await;
+    }
+
+    fn organize_test_host(dir: &std::path::Path) -> Host {
+        let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
+        Host::open(
+            crate::core::HostOptions::new(
+                dir.to_path_buf(),
+                1,
+                "ui-token".into(),
+                dir.display().to_string(),
+            ),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(
+                crate::engine::fake::FakeScript::default(),
+            )),
+            crate::stall::StallRecorder::open(dir).unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn reason(answer: Box<SurfaceResult>) -> String {
+        match *answer {
+            SurfaceResult::Error { error } => error.reason,
+            other => panic!("expected an error, got {other:?}"),
+        }
+    }
+
+    /// Review P2 (round 1): a peer organize key is reserved on disk before the change. While it
+    /// runs a repeat answers in_progress; a run that ended without recording (cancelled RPC, crash)
+    /// leaves it pending, which answers unknown_outcome, also after a restart; a recorded success
+    /// replays; another action under the key is refused.
+    #[tokio::test]
+    async fn peer_organize_receipts_are_reserved_before_the_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = organize_test_host(dir.path());
+        let thread = ThreadId::from("thr_target");
+        let running = reserve_organize_receipt(&host, "k-run", "fp".into()).unwrap();
+        let again = reserve_organize_receipt(&host, "k-run", "fp".into())
+            .err()
+            .unwrap();
+        assert_eq!(reason(again), "in_progress");
+        // Cancelled mid-change: the pending receipt stays.
+        drop(running);
+        let lost = reserve_organize_receipt(&host, "k-run", "fp".into())
+            .err()
+            .unwrap();
+        assert_eq!(reason(lost), "unknown_outcome");
+        let reopened = RemoteDispatchService::open(Some(dir.path()), None);
+        assert!(
+            reopened
+                .state
+                .lock()
+                .unwrap()
+                .persisted
+                .organize_receipts
+                .get("k-run")
+                .is_some_and(|r| r.response.is_none()),
+            "the pending receipt is on disk before the change"
+        );
+        // A recorded success replays; another action under the key is refused.
+        let done = reserve_organize_receipt(&host, "k-done", "fp".into()).unwrap();
+        let answer = finish_organize_receipt(
+            &host,
+            done,
+            &thread,
+            SurfaceResult::ok(json!({ "sequence": 7 })),
+        );
+        assert!(matches!(answer, SurfaceResult::Ok { .. }), "{answer:?}");
+        let replay = *reserve_organize_receipt(&host, "k-done", "fp".into())
+            .err()
+            .unwrap();
+        let SurfaceResult::Ok { value, .. } = replay else {
+            panic!("expected the recorded result, got {replay:?}");
+        };
+        assert_eq!(value["sequence"], 7);
+        assert_eq!(value["threadId"], "thr_target");
+        assert_eq!(value["deduplicated"], true);
+        let other = reserve_organize_receipt(&host, "k-done", "other".into())
+            .err()
+            .unwrap();
+        assert_eq!(reason(other), "idempotency_mismatch");
+        // A refusal drops the reservation: the same call may run again.
+        let refused = reserve_organize_receipt(&host, "k-refused", "fp".into()).unwrap();
+        finish_organize_receipt(
+            &host,
+            refused,
+            &thread,
+            SurfaceResult::err(ErrorCode::PermissionDenied, "not_allowed", "no", false),
+        );
+        assert!(reserve_organize_receipt(&host, "k-refused", "fp".into()).is_ok());
+        host.shutdown().await;
+    }
+
+    /// Review P2 (round 1): a peer that cannot write its receipt store refuses the call before
+    /// changing anything, and keeps no reservation.
+    #[tokio::test]
+    async fn peer_organize_refuses_when_its_receipt_store_cannot_be_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = organize_test_host(dir.path());
+        // The temporary file the store writes through is a folder: every write fails.
+        std::fs::create_dir_all(dir.path().join("remote-dispatch").join("state.json.tmp")).unwrap();
+        let refused = reserve_organize_receipt(&host, "k", "fp".into())
+            .err()
+            .unwrap();
+        assert_eq!(reason(refused), "receipt_store_unavailable");
+        assert!(
+            host.inner
+                .remote_dispatch
+                .state
+                .lock()
+                .unwrap()
+                .persisted
+                .organize_receipts
+                .is_empty()
+        );
         host.shutdown().await;
     }
 }

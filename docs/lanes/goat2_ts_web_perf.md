@@ -147,3 +147,163 @@ Hidden CPU and first interaction vary that much between runs of the same code (t
   (8,600 renders of which 3,500 are closed lifted v1 tooltips).
 
 Lane closed 2026-12-05 (owner wind-down). The open items above are queued as Q21.
+
+## Q21 measurement roadmap
+
+Use the same production React build mode, fixtures, viewport and phase boundaries on both sides of each change. Run the owner-load, mesh-scale profile and real mesh-30 sequentially on lidge. Compare cold and warm owner mounts, tooltip component counts, and scroll frame p50/p95. On mesh, rank the costs of repeated card publications and epoch reset separately using the CPU profiles. Record the real return/focus interaction latencies, long-task counts by phase and reset time. Profile samples, render counts and elapsed times answer different questions and retain their own units.
+
+Take one measured cause per slice. Check a changed card against a fresh rebuild across inserts, replacements, removals, resets and missed generations. Check that any delta metadata permits older snapshots to be collected. For UI changes exercise the interaction in Chromium and compare the same workload before and after. Run a Terra xhigh light review and land verified slices individually. Re-sort the remaining work after each measurement.
+
+### Q21 baseline on lidge, d80f1702c14
+
+The production owner-load run passed all 14 cases. At 186 cards, the first mount painted the timeline in 333 ms, settled in 853 ms and rendered 7,729 components. The counter recorded 1,006 TooltipTrigger, 503 Tooltip, 503 TooltipRoot, 378 TooltipPopup and 378 TooltipPortal renders. Warm remount painted in 156 ms with 8,035 renders. Over 240 scroll frames, p50 was 17 ms, p95 was 19 ms and the longest was 43 ms, with zero long tasks. Q5's 58 ms scroll median was on cc-08.
+
+The production mesh-scale browser run passed all three cases. During 2,504 changes in five seconds it recorded 302 commits, 4,529 ms of main-thread work and two long tasks (118 ms total, 68 ms maximum). Reset caught up in 255 ms and settled in 556 ms. CPU sampling of churn attributed 213 ms to callers in the project picker's useSortedProjectGroups and 196 ms to sidebar project sorting. Other self-time samples included writeCard (181 ms), threadKey (179 ms), listCardsOf (157 ms), useThreadShells (144 ms), pendingRemoteReads (142 ms) and a computer-use session selector (128 ms). Caller and self-time samples overlap. The closed draft picker consumes thread activity even while its sorted menu is invisible, so it is the first slice. Sidebar group sorting follows subject to a fresh profile.
+
+### Q21 slice 1 — closed draft project picker
+
+The draft hero now requests thread shells for activity sorting when its project picker opens. The closed control still reads projects for its label and available actions. The palette keeps its existing subscription. On opening, the picker reads current activity before it captures its display order. The focused tests exercise opening, closing, reversed order on reopening, and card-map enumeration (one when enabled, zero when disabled). Terra xhigh approved ab1533eab0. The mesh spec now puts its temporary Chromium profile inside the run directory chosen by the caller.
+
+| Production measurement on lidge | d80f1702c14 | Slice 1 |
+|---|---:|---:|
+| Mesh-scale churn, card changes / commits | 2,504 / 302 | 2,500 / 323 |
+| Churn main-thread time | 4,529 ms | 4,703 ms |
+| Mesh-scale reset caught up / settled | 255 / 556 ms | 198 / 499 ms |
+| Real mesh long tasks, return / focus / drop / overflow / epoch | 3 / 4 / 13 / 9 / 27 | 2 / 1 / 4 / 2 / 18 |
+| Real mesh first interaction, return / focus | 57.1 / 21.6 ms | 4.8 / 1.2 ms |
+| Real mesh reset, delivery + apply/paint | 1,748.8 + 106.8 = 1,855.6 ms | 1,349.0 + 142.7 = 1,491.7 ms |
+| Hidden CPU | 7.49% | 9.22% |
+
+One run per side. Churn main-thread time rose as the browser processed more commits. Both real runs completed all phases and failed the aggregate budget. The initial mesh-30 attempt could not launch full Chromium on lidge. Both real results above use the same lane-local Playwright Chromium 1255 and system setuid sandbox helper. The real baseline was replayed after the slice measurement with both production files restored to d80f1702c14.
+
+### Q21 slice 2 — remote project membership
+
+Slice 1 landed as `c2ead3cc0e1`. The header and list now share the same project objects and weak per-card matches while the project feed and grouping settings stay the same. A sort or a filtered view can reorder those groups without resolving each remote card's repository again. Project replacement, grouping mode and grouping overrides invalidate the matches.
+
+With the same two existing cards, replacing one card and reading sorted and filtered views looked up the unchanged card **5 → 1** times and the replacement **2 → 1** times. Across 100 seeded card/project/settings changes, group order and remote matches equaled a fresh build. Forced GC collected the first 25 superseded maps and cards in a sequence of 30. Terra xhigh approved fd8c7915bd.
+
+| Production mesh-scale, consecutive runs on lidge | c2ead3cc0e | fd8c7915bd |
+|---|---:|---:|
+| Card changes / commits during five seconds of churn | 2,507 / 222 | 2,508 / 387 |
+| Remote repository folder self time (CDP samples) | 191 ms | 1 ms |
+| Whole project timestamp sort self time | 210 ms | 209 ms |
+| Main-thread time | 4,615 ms | 4,797 ms |
+| Long tasks / time in long tasks | 36 / 2,795 ms | 1 / 52 ms |
+
+The pair printed the full CPU ranking to measure the folder function below the top-12 cutoff. Absolute long-task counts varied under concurrent machine load. In the independent first pair, the same scenario had 12 → 46 long tasks and 314 → 146 commits. Both comparisons measured 2,500 or more changes per run.
+
+The real mesh gate after this slice still missed every visible long-task budget (return/focus/drop/overflow/epoch: 1/1/2/2/11) and first interaction (31.4/21.2 ms). Of the 1,465 ms reset, 1,253 ms elapsed between the client's reset and caught-up events and 212 ms from caught-up to paint. During that first interval the sidebar committed 12 partial lists, the largest with 9,906 cards. Its 38 store notifications took 203 ms in total and 565 ms of the interval fell inside long tasks. Those durations overlap.
+
+### Slice 2 commit attribution — three runs per revision
+
+Production Q5 mesh-scale on lidge, first the five-second wall-clock workload, then a diagnostic with exactly 100 publications of 25 seeded changes. Each series ran parent/tip/tip/parent/parent/tip sequentially. Counters recorded nonempty host card publications, store notifications, sidebar layout-effect commits and the components that initiated work in each React commit. The matcher stores weak references as keys and has no subscription API. Slice 2 landed as `1510b5b50c8`.
+
+| Wall-clock scenario, median (min–max) | c2ead3cc0e1 | 1510b5b50c8 |
+|---|---:|---:|
+| Churn main-thread ms | 4,793 (4,736–4,924) | 4,750 (4,638–4,751) |
+| Churn React commits | 332 (286–377) | 385 (209–393) |
+| Churn host card publications | 145 (118–169) | 168 (86–172) |
+| Churn sidebar commits | 45 (44–46) | 45 (43–45) |
+| Reset main-thread ms | 198 (188–333) | 219 (185–230) |
+| Reset React commits | 12 (12–12) | 12 (12–12) |
+
+The two runs at the commit medians show exactly where the extra 53 commits appeared. Commits with ThreadMode and WorkspaceCardSync as origins rose from 142 to 167 (+25). Commits with no component render identified by the DevTools counter rose from 97 to 125 (+28). Two list-layout origins each fell by one, and ThreadSidebarList alone rose by two. The sidebar itself committed 46 → 45 times. The empty-origin count identifies a React root commit with no counted component origin; it does not identify the scheduling hook.
+
+Q5's generator runs on the renderer event loop. At each timer callback it sends the changes owed since the start, so a late callback sends one larger batch. In the two median observations the store published 145 → 168 batches. Holding delivery to exactly 100 batches removed the commit increase: median churn commits were 284 → 276, main-thread time 3,327 → 3,514 ms, sidebar commits 40 → 40, and component renders 14,484 → 14,478. Both revisions rendered ThreadMode and WorkspaceCardSync in all 100 publications. This reproduced an unnecessary render of the empty new-thread draft on each publication. The reset replay had one publication, one sidebar commit and 12 React commits on both revisions.
+
+Subsequent slices compare the medians of three wall-clock churn and reset runs per revision. Both total main-thread time and React commits must remain within observed run-to-run variation or improve. A controlled-batch diagnostic can explain a difference; it does not replace the wall-clock comparison.
+
+### Q21 slice 3 — new-thread draft renders
+
+A draft with no selected thread now reads a stable empty card map for thread relationships. The sidebar still subscribes to its rows and the workspace still synchronizes read state. A pending thread ID keeps the full selection, including during a remote machine's reset.
+
+The focused production Chromium case rendered ThreadMode and ThreadColumn once each on an unrelated context-usage update before the change and zero times each after. The row updated and clicking it opened its timeline. The remote-reset board fixture previously selected the local twin and failed on both the parent and changed revisions. It now selects the relayed row and tags the fake host's replies with the subscribing machine. Draft history, project selection and remote reset/replay all passed in Chromium. Terra xhigh approved 0cb09470b9.
+
+| Production mesh-scale, three-run median (min–max) | 1510b5b50c8 | 0cb09470b9 |
+|---|---:|---:|
+| Churn main-thread ms | 4,827 (4,796–4,834) | 4,748 (4,740–4,777) |
+| Churn React commits | 273 (206–360) | 228 (201–238) |
+| Churn component renders | 15,989 | 4,032 |
+| Churn host publications / sidebar commits | 113 / 45 | 133 / 46 |
+| Reset main-thread ms | 319 (276–344) | 273 (249–376) |
+| Reset React commits | 12 (12–12) | 12 (12–12) |
+
+All three post-change churn runs had zero commits with ThreadMode as an origin and zero commits with no counted component origin. The independent sidebar subscription and WorkspaceCardSync updated together on the card batches.
+
+Slice 3 landed as `7fcedc3c2a2`. To isolate the reset delivery cost, an otherwise empty Chromium 1255 page subscribed to the same 30-machine fake host using a stale epoch. It timed the first reset message through the caught-up message. All six runs received exactly 10,000 individual card messages, about 7.1 million text characters. Reading only the leading message kind took 292, 354 and 348 ms (median 348). Parsing the full JSON and counting cards took 375, 340 and 391 ms (median 375). The page ran no GOAT store, selectors or React tree. On this host, the existing 50 ms end-to-end budget was already exceeded at the browser's message-delivery step. The separate 1,253 ms interval measured with the app still leaves substantial TS work to reduce.
+
+### Q21 slice 4 — incremental visible-list projection
+
+HostClient now associates a published card map with its changed store keys and its predecessor's revision token. The token carries no reference to a card map. Structural changes and private in-place updates invalidate the delta. The sidebar re-evaluates the changed rows when its previous map is the direct predecessor and its read/visibility inputs still agree. The first changed visible row copies the previous output record; subsequent rows update that copy. Missed publications, uncertain row ordering, lineage changes and differing quiet/live maps use the full projection. Store notification timing and the card wire format stay the same.
+
+A behavioral probe on 7fcedc3c2a2 changed card A's title and observed two reads each of A and unchanged B in the full projection. The successor projection read only A and retained B's identity. The implementation child's original red was a missing helper; the behavioral red was separately reproduced on the parent. Tests compared ordered entries against full rebuilds for 1,000 seeded steps, checked a running coding ancestor's effect on an unchanged child, exercised remote/local key collisions and checked collection of 25 superseded raw and projected maps. The independent Terra review approved 787ece6f46.
+
+| Production mesh-scale, three-run median (min–max) | 7fcedc3c2a2 | 787ece6f46 |
+|---|---:|---:|
+| Churn main-thread ms | 4,736 (4,320–4,795) | 4,773 (4,719–4,797) |
+| Churn React commits | 205 (151–259) | 209 (198–295) |
+| Reset main-thread ms | 246 (201–407) | 309 (210–335) |
+| Reset React commits | 12 (12–12) | 12 (12–12) |
+
+The wall-clock medians rose by 37 ms and four commits in churn and by 63 ms in reset. All four resulting medians fall inside the observed baseline ranges.
+
+A second three-run series held delivery at 100 publications of 25 changes. Median churn main-thread time was 4,677 → 3,150 ms and React commits were 226 → 207. Median reset time was 282 → 283 ms with 12 commits on both revisions. The wall-clock run remains the aggregate acceptance gate; the fixed-batch run measures a comparable amount of application work.
+
+Counting listCardOf calls in a separate fixed-batch replay showed 1,001,800 → 2,497 visits for the same 2,497 changed keys across 100 publications.
+
+The 240-frame long-thread trace at the reviewed revision found 773 ms of the 988 ms of layout under the initial height measurement in useTallEnoughToFold. With tracing and sampling enabled, scroll p50 was 38 ms and p95 62 ms. For the next slice, compare traced measurements only with the same traced scenario and compare untraced scroll separately.
+
+### Q21 scroll experiment — initial fold measurement
+
+Slice 4 landed as `91612e63461`. Candidate `9bbb92b5ff2` deferred the initial height read in useTallEnoughToFold to the shared ResizeObserver. In three untraced runs per revision, frame p50/p95 stayed at 17/19 ms. Median scroll main-thread time was 3,315 → 3,269 ms. The two compared traces moved forced layout from useTallEnoughToFold (773 ms of 988 ms on the parent) to LegendList's container measurement (948 ms of 1,209 ms on the candidate). Both revisions scrolled to the same offset and total height. Aggregate three-run medians were 4,787 → 4,704 ms and 302 → 297 commits for churn, and 203 → 195 ms and 12 → 12 commits for reset.
+
+The light review identified a first-paint risk during nested ResizeObserver delivery. A Chromium probe mounted a tall message in a shallower root from a deep target's resize callback, then inspected the fold state at the next animation frame. The parent showed the fold on the first painted frame; the candidate left it expanded until the subsequent observer delivery. The candidate was reverted before publication.
+
+### Q21 slice 6 — unopened sidebar popup trees
+
+At the 186-card first mount, 206 of 378 TooltipPopup renders belonged to sidebar rows. These included 170 nested status/action popups and 36 rich detail popups. Each row now mounts its popup contents on first open and keeps them available for closing transitions and subsequent opens. Each trigger retains its independent Base UI root, delay, disabled condition, placement and handlers.
+
+Production counters found zero sidebar-row popup renders at both first mount and remount after the change. Total TooltipPopup renders fell from 378 to 172 on first mount and 403 to 197 on remount. The initial 503 TooltipRoot renders stayed constant. Chromium exercised first open by keyboard, title hover, Escape, nested settlement hover/focus/reopen and the action itself. The trigger kept its accessible name and focus. A separate probe saw the same ARIA association attributes on the base and changed builds. Slim/search JSX and disabled expressions received static review; detached-window, drag and rename interactions were not independently exercised. Terra reviewed bbd87b465c; f226ba0139 strengthened the first-focus test and completed the GOAT 1 source attribution.
+
+| Production measurement on lidge, three-run median (min–max) | 91612e63461 | f226ba0139 |
+|---|---:|---:|
+| Churn main-thread ms | 4,756 (4,678–4,793) | 4,754 (4,719–4,758) |
+| Churn React commits | 303 (299–305) | 302 (293–303) |
+| Reset main-thread ms | 192 (192–195) | 194 (188–212) |
+| Reset React commits | 12 | 12 |
+| First mount component renders | 7,729 | 7,259 |
+| First mount main-thread ms | 405 (388–431) | 420 (410–432) |
+| First timeline paint ms | 315 (300–341) | 333 (319–339) |
+| Warm remount component renders | 8,035 | 7,565 (7,564–7,565) |
+| Warm remount main-thread ms | 193 (186–195) | 195 (194–216) |
+| Warm timeline paint ms | 149 (138–151) | 149 (148–170) |
+
+The render-count reduction was repeatable. First-paint time increased 18 ms at the median and warm-paint time stayed at 149 ms. In a separate real mesh run, return/focus first interactions measured 5.1/0.9 ms, visible long tasks measured 30/11/2/1/17 across return/focus/drop/overflow/epoch, and the 10,000-card reset took 1,747 ms (1,606 ms to caught-up, then 141 ms to paint). The aggregate real gate remained red.
+
+### Q21 slice 7 — read baselines and React commit gate
+
+Slice 6 landed as `adab277a38b`. The first read-state candidate (`c669aa5726`) used direct card revisions for baseline discovery and skipped pruning when the set of known cards/machines and local read-state inputs stayed the same. The real hook enumerated the whole card map twice on a single replacement before the change and zero times after. Inclusive sampled CPU for useReadBaselines in the production churn profile was 646 → 3 ms. GC released older snapshot maps. Follow-up `8abc739733` preserved insertion order when two former bot cards gained baselines in one publication. The order case failed before that correction. The 120-step read-state sequence had the same SHA-256 digest on the actual pre-slice hook and the corrected hook (4b46daa548be), including cache/replay transitions and host unread discovery.
+
+| Production mesh-scale, three-run median (min–max) | adab277a38b | c669aa5726 |
+|---|---:|---:|
+| Churn main-thread ms | 4,724 (4,717–4,800) | 4,686 (4,679–4,709) |
+| Churn React commits | 304 (303–308) | 392 (392–393) |
+| Reset main-thread ms | 190 (185–191) | 185 (180–221) |
+| Reset React commits | 12 | 12 |
+
+The commit gate blocked this candidate. The renderer received 210 → 251 card publications in the median observations. Of the 88 extra commits, 44 originated from ThreadSidebarCards with WorkspaceCardSync, 38 from the pending sidebar timer alone, and six from the two virtual-list layout stages (three more displayed lists). A temporary experiment removed the virtual list's extraData invalidations; the two layout stages still committed once each per displayed update. Aligning the sidebar timer with animation frames removed the standalone timer wakes in a second experiment (47 → 0), but 346 total commits still exceeded the baseline. Neither diagnostic was shipped.
+
+#### Slice 7 commit-gate repair
+
+Card-only effects now observe host publications directly. Remote-read retries and completion callbacks read the current cards; the desktop file-open handler resolves against the latest map, while React observes the power-hold boolean. The sidebar maintains its quiet selection on host publications and takes the latest pending card at its existing 100 ms visual deadline. Read actions and non-card prop changes still flush it. The subscriber accumulates replacement keys across the displayed interval; unsupported revisions use a full list projection. Other host subscribers retain their delivery cadence.
+
+The production row test failed when WorkspaceCardSync rendered on an unrelated card update and passed after the repair. Tests also failed before the fixes for a suspended prop render canceling a pending wake, a forced read missing an unannounced draft, and a timer drawing the penultimate card. In the final projection diagnostic, 47 of 49 displayed batches used the accumulated delta, and two rebuilt. The old baseline digest check and forced-GC tests cover the incremental logic. The repair review at a5a5f3f3f8 found a stale closure between synchronous UiStore publications. A real UiStore regression reproduced it; b64fb38a66 recomputes the pending patch against current read state, preserving the first baseline and marking a later arrival as new.
+
+| Production mesh-scale, three-run median (min–max) | adab277a38b | a00f4b63e2 |
+|---|---:|---:|
+| Churn main-thread ms | 4,734 (4,699–4,854) | 3,837 (3,732–4,214) |
+| Churn React commits | 302 (299–306) | 147 (141–147) |
+| Reset main-thread ms | 199 (194–410) | 199 (187–385) |
+| Reset React commits | 12 | 12 |
+
+The final churn profile attributed 5 ms to read baselines versus 646 ms on the parent. On the final revision, churn fell by 897 ms and 155 commits despite the host publishing 208 → 253 batches at the median. Both reset medians were 199 ms and 12 commits. The final focused run passed 68 unit cases and all five production Chromium row-render cases. The presentation timing hook now owns its own module, and the paced store owns its list projector; the code ratchets passed without a ceiling change. In a separate real mesh run on the reviewed repair, first interactions were 1.6/0.2 ms; visible long tasks were 1/0/1/0/3. Reset took 726 ms, including 567 ms to caught-up and 159 ms to paint. Five partial lists committed before caught-up. That real run predated the final first-seen and timer freshness fixes.

@@ -1023,6 +1023,56 @@ async fn provenance_unmarked_matching_upstream_local_is_not_reused() {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn checkout_reuses_allocated_path_through_symlink() {
+    let (root, info) = unpublished_head("checkout_symlinked_managed");
+    publish_upstream(&root);
+    let real = root.join("managed-real");
+    let managed = root.join("managed-link");
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &managed).unwrap();
+    let common = git(
+        &root,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    );
+    let allocated = managed.join(root.file_name().unwrap()).join(
+        crate::worktree::names::generated_worktree_name("pr-head", common.trim()),
+    );
+    let (_, first, _) = checkout_worktree(
+        &Git::default(),
+        &root,
+        &info,
+        &managed,
+        std::sync::Arc::new(|_| true),
+    )
+    .await
+    .unwrap();
+    let checked_paths = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let checked_paths_for_reuse = checked_paths.clone();
+    let (_, again, _) = checkout_worktree(
+        &Git::default(),
+        &root,
+        &info,
+        &managed,
+        std::sync::Arc::new(move |path| {
+            checked_paths_for_reuse
+                .lock()
+                .unwrap()
+                .push(path.to_path_buf());
+            true
+        }),
+    )
+    .await
+    .unwrap();
+    let canonical = std::fs::canonicalize(&first).unwrap();
+    let checked_paths = checked_paths.lock().unwrap();
+    assert!(!checked_paths.is_empty());
+    assert!(checked_paths.iter().all(|path| path == &canonical));
+    assert_eq!(first, allocated);
+    assert_eq!(again, first);
+}
+
 #[tokio::test]
 async fn provenance_unmarked_matching_upstream_worktree_is_not_reused() {
     let (root, info) = unpublished_head("provenance_unmarked_worktree");

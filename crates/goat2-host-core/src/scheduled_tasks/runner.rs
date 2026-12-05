@@ -1534,6 +1534,7 @@ nothing_to_do: None,
             source: None,
             request_hash: None,
             target_boundary: None,
+            model_override: None,
         };
 
         let (tx, rx) = oneshot::channel();
@@ -1968,6 +1969,7 @@ async fn finish_watched_run(
             )
         };
         let event = LogEvent::UserNotified(UserNotified {
+            stall: None,
             run_id: run_id.cloned(),
             kind: NotifyKind::Result,
             text,

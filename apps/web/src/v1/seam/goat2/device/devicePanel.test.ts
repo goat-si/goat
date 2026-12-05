@@ -18,6 +18,10 @@ import { fitDeviceFrame } from "../../../components/device/deviceFrameLayout";
 import { deviceKeyboard, deviceModel } from "../../../components/device/deviceModels";
 import {
   deviceAction,
+  deviceAdbPair,
+  deviceAdbConnect,
+  deviceAdbDisconnect,
+  devicePhysicalList,
   deviceClose,
   deviceConfigure,
   deviceDetail,
@@ -114,8 +118,8 @@ function jsonResponse(payload: unknown, status = 200): Response {
   });
 }
 
-describe("Stage 1 Device 3D model resolution & layout", () => {
-  it("resolves iPhone 18 Pro and iPhone 18 Pro Max model IDs and .glb URLs", () => {
+describe("Device 3D model resolution & layout", () => {
+  it("resolves supported iPhone and iPad models and their .glb URLs", () => {
     expect(resolveDeviceModelId("ios", "iPhone 18 Pro")).toBe("iphone-18-pro");
     expect(resolveDeviceModelId("ios", "iphone 18 pro max")).toBe("iphone-18-pro-max");
     expect(resolveDeviceModelId("android", "iPhone 18 Pro")).toBeNull();
@@ -169,6 +173,34 @@ describe("Device HTTP/SSE seam client and V1DeviceTab", () => {
       httpBase: "https://remote.example:8443",
       token: "tok-2",
     });
+  });
+
+  it("pairs and connects with separate addresses, and never exposes pairing codes in errors", async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), init });
+      if (String(input).endsWith('/pair')) return new Response('failure 123456', { status: 400 });
+      return jsonResponse({ duplicateTransport: true });
+    }) as typeof fetch;
+    await expect(deviceAdbPair({ address: ' host:123 ', pairingCode: '123456' })).rejects.not.toThrow('123456');
+    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ address: 'host:123', pairingCode: '123456' });
+    await expect(deviceAdbPair({ address: 'host:123', pairingCode: 'abc' })).rejects.toThrow();
+    await expect(deviceAdbConnect({ address: 'host:456' })).resolves.toEqual({ duplicateTransport: true });
+    expect(calls[1]?.url).toContain('/api/device/adb/connect');
+  });
+
+  it("validates wireless ports and accepts safe mDNS disconnect serials", async () => {
+    globalThis.fetch = vi.fn(async () => jsonResponse({})) as typeof fetch;
+    expect(() => deviceAdbConnect({ address: "host:0" })).toThrow();
+    expect(() => deviceAdbConnect({ address: "host:99999" })).toThrow();
+    expect(() => deviceAdbDisconnect({ address: "bad _adb-tls-connect" })).toThrow();
+    await expect(deviceAdbDisconnect({ address: "adb-123._adb-tls-connect._tcp" })).resolves.toEqual({});
+  });
+
+  it('normalizes physical iOS records in either response envelope', async () => {
+    globalThis.fetch = vi.fn(async () => jsonResponse({ devices: [{ udid: 'a', name: 'Phone', product_type: 'iPhone', device_class: 'iPhone', ios_version: '18', transport: 'usb', paired_wifi: true, locked: false, paused: true, allow_control: false }] })) as typeof fetch;
+    const devices = await devicePhysicalList();
+    expect(devices[0]).toMatchObject({ udid: 'a', productType: 'iPhone', deviceClass: 'iPhone', iosVersion: '18', pairedWifi: true, allowControl: false });
   });
 
   it("routes all device RPC helpers and ticket renewal to host HTTP endpoints", async () => {
@@ -376,6 +408,370 @@ describe("Device HTTP/SSE seam client and V1DeviceTab", () => {
     });
     expect(navigated).toEqual([{ to: "/settings/devices" }]);
     setGoat2Navigator(() => {});
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it("groups iOS and Android devices, hides Erase/Stop on physical devices, and wires Disconnect + operator Pause/Resume", async () => {
+    const disconnectBodies: unknown[] = [];
+    const physicalActions: Array<{ url: string; body: unknown }> = [];
+    const mixedState = sampleState({
+      revision: 3,
+      hosts: [
+        {
+          id: HOST_ID,
+          kind: "local",
+          label: "This machine",
+          platforms: [
+            { platform: "ios", available: true },
+            { platform: "android", available: true },
+          ],
+          hubInstalled: true,
+          agentDeviceInstalled: true,
+        },
+      ],
+      devices: [
+        {
+          hostId: HOST_ID,
+          id: DeviceId.make("00008130-IOS"),
+          platform: "ios",
+          name: "Jun iPhone",
+          version: "iOS 27.0",
+          booted: true,
+          physical: true,
+          transport: "usb",
+          paused: false,
+          allowControl: false,
+        } as DeviceServiceState["devices"][number],
+        {
+          hostId: HOST_ID,
+          id: DeviceId.make("00008130-UNKNOWN"),
+          platform: "ios",
+          name: "Unknown State iPad",
+          version: "iPadOS 27.0",
+          booted: true,
+          physical: true,
+          transport: "wifi",
+        } as DeviceServiceState["devices"][number],
+        {
+          hostId: HOST_ID,
+          id: DeviceId.make("192.168.1.42:37123"),
+          platform: "android",
+          name: "Pixel 9 Pro",
+          version: "Android 15",
+          booted: true,
+          physical: true,
+          transport: "wifi",
+        } as DeviceServiceState["devices"][number],
+        {
+          hostId: HOST_ID,
+          id: DeviceId.make("emulator-5554"),
+          platform: "android",
+          name: "Pixel Emulator",
+          version: "Android 15",
+          booted: true,
+          physical: false,
+        },
+      ],
+    });
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/device-hub/ticket")) {
+        return jsonResponse({ ticket: "tab-ticket", expiresAtMs: Date.now() + 60_000, expiresInSecs: 60 });
+      }
+      if (url.endsWith("/api/device/adb/disconnect")) {
+        disconnectBodies.push(JSON.parse(String(init?.body)));
+        return jsonResponse({});
+      }
+      if (url.includes("/api/device/physical-ios/")) {
+        physicalActions.push({ url, body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined });
+        return jsonResponse({});
+      }
+      return jsonResponse(mixedState);
+    }) as typeof fetch;
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(
+        createElement(V1DeviceTab, {
+          mode: "inline",
+          threadRef: scopeThreadRef(ENV_ID, THREAD_ID),
+          surface: { id: "device-1", kind: "device" },
+          visible: true,
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("iOS & iPadOS Devices");
+      expect(host.textContent).toContain("Android Devices");
+    });
+
+    expect(host.textContent).toContain("Jun iPhone");
+    expect(host.textContent).toContain("Pixel 9 Pro");
+    expect(host.textContent).toContain("Pixel Emulator");
+    expect(host.textContent).toContain("Physical");
+    expect(host.textContent).toContain("USB");
+    expect(host.textContent).toContain("Wi-Fi");
+
+    // Erase and Stop MUST be hidden for physical devices, present for emulator.
+    expect(host.querySelector('button[aria-label="Erase Jun iPhone"]')).toBeNull();
+    expect(host.querySelector('button[aria-label="Stop Jun iPhone"]')).toBeNull();
+    expect(host.querySelector('button[aria-label="Erase Pixel 9 Pro"]')).toBeNull();
+    expect(host.querySelector('button[aria-label="Stop Pixel 9 Pro"]')).toBeNull();
+    expect(host.querySelector('button[aria-label="Stop Pixel Emulator"]')).not.toBeNull();
+
+    // Wireless ADB Disconnect calls /api/device/adb/disconnect.
+    const disconnectButton = [...host.querySelectorAll<HTMLButtonElement>("button")].find(
+      (btn) => btn.textContent?.trim() === "Disconnect",
+    );
+    expect(disconnectButton).toBeDefined();
+    await act(async () => {
+      disconnectButton?.click();
+      await Promise.resolve();
+    });
+    expect(disconnectBodies).toEqual([{ address: "192.168.1.42:37123" }]);
+
+    // Physical iOS Pause calls /api/device/physical-ios/00008130-IOS/pause.
+    const pauseButton = [...host.querySelectorAll<HTMLButtonElement>("button")].find(
+      (btn) => btn.textContent?.trim() === "Pause",
+    );
+    expect(pauseButton).toBeDefined();
+    await act(async () => {
+      pauseButton?.click();
+      await Promise.resolve();
+    });
+    expect(physicalActions.some((entry) => entry.url.endsWith("/api/device/physical-ios/00008130-IOS/pause"))).toBe(true);
+
+    // Physical iOS Control: Off toggle calls /api/device/physical-ios/00008130-IOS/control-mode { allowControl: true }.
+    const controlButton = [...host.querySelectorAll<HTMLButtonElement>("button")].find(
+      (btn) => btn.textContent?.trim() === "Control: Off",
+    );
+    expect(controlButton).toBeDefined();
+    await act(async () => {
+      controlButton?.click();
+      await Promise.resolve();
+    });
+    expect(
+      physicalActions.some(
+        (entry) =>
+          entry.url.endsWith("/api/device/physical-ios/00008130-IOS/control-mode") &&
+          JSON.stringify(entry.body) === JSON.stringify({ allowControl: true }),
+      ),
+    ).toBe(true);
+
+    // Unknown paused state must render explicit "Control state unknown" rather than assuming Pause.
+    expect(host.textContent).toContain("Unknown State iPad");
+    expect(host.textContent).toContain("Control state unknown");
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it("renders DeviceRuntimeAuthCard in DevicePanel when a thread session device reports waitAuth and wires Resume/TakeOver/Stop", async () => {
+    const calls: Array<{ url: string; body: unknown }> = [];
+    const authState = sampleState({
+      revision: 4,
+      devices: [
+        {
+          hostId: HOST_ID,
+          id: DeviceId.make("00008130-AUTH"),
+          platform: "ios",
+          name: "Jun iPhone Pro",
+          version: "iOS 27.0",
+          booted: true,
+          physical: true,
+          transport: "usb",
+          paused: true,
+          allowControl: true,
+          waitAuth: { reason: "Face ID required", threadId: THREAD_ID },
+        } as DeviceServiceState["devices"][number],
+      ],
+      sessions: [
+        {
+          threadId: THREAD_ID,
+          hostId: HOST_ID,
+          deviceId: DeviceId.make("00008130-AUTH"),
+          platform: "ios",
+          openedAt: "2026-12-05T00:00:00.000Z",
+        },
+      ],
+    });
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      if (url.endsWith("/api/device-hub/ticket")) {
+        return jsonResponse({ ticket: "tab-ticket", expiresAtMs: Date.now() + 60_000, expiresInSecs: 60 });
+      }
+      if (url.includes("/api/device/physical-ios/") || url.endsWith("/api/device/close")) {
+        calls.push({ url, body });
+        return jsonResponse({});
+      }
+      return jsonResponse(authState);
+    }) as typeof fetch;
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(
+        createElement(V1DeviceTab, {
+          mode: "inline",
+          threadRef: scopeThreadRef(ENV_ID, THREAD_ID),
+          surface: { id: "device-1", kind: "device" },
+          visible: true,
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const dialog = await vi.waitFor(() => {
+      const found = host.querySelector('[role="dialog"]');
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    expect(dialog.textContent).toContain("Jun iPhone Pro");
+    expect(dialog.textContent).toContain("Face ID required");
+
+    const clickCardBtn = async (label: string) => {
+      const btn = [...dialog.querySelectorAll<HTMLButtonElement>("button")].find(
+        (item) => item.textContent?.trim() === label,
+      );
+      expect(btn).toBeDefined();
+      await act(async () => {
+        btn?.click();
+        await Promise.resolve();
+      });
+    };
+
+    await clickCardBtn("Resume");
+    await clickCardBtn("Take over manually");
+    await clickCardBtn("Stop (keep completed steps)");
+
+    expect(calls.some((c) => c.url.endsWith("/api/device/physical-ios/00008130-AUTH/resume"))).toBe(true);
+    expect(calls.some((c) => c.url.endsWith("/api/device/physical-ios/00008130-AUTH/pause"))).toBe(true);
+    expect(
+      calls.some(
+        (c) =>
+          c.url.endsWith("/api/device/close") &&
+          JSON.stringify(c.body) ===
+            JSON.stringify({
+              threadId: THREAD_ID,
+              hostId: HOST_ID,
+              deviceId: "00008130-AUTH",
+              shutdown: false,
+            }),
+      ),
+    ).toBe(true);
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it("resets waitAuth dismissal when auth clears so an identical later prompt recurs, and ignores another thread's waitAuth", async () => {
+    const makeAuthState = (
+      revision: number,
+      waitAuth: { reason: string; threadId: string } | null,
+    ) =>
+      sampleState({
+        revision,
+        devices: [
+          {
+            hostId: HOST_ID,
+            id: DeviceId.make("00008130-RECUR"),
+            platform: "ios",
+            name: "Shared iPhone",
+            version: "iOS 27.0",
+            booted: true,
+            physical: true,
+            transport: "usb",
+            paused: true,
+            allowControl: true,
+            ...(waitAuth ? { waitAuth } : {}),
+          } as DeviceServiceState["devices"][number],
+        ],
+        sessions: [
+          {
+            threadId: THREAD_ID,
+            hostId: HOST_ID,
+            deviceId: DeviceId.make("00008130-RECUR"),
+            platform: "ios",
+            openedAt: "2026-12-05T00:00:00.000Z",
+          },
+        ],
+      });
+
+    let currentState = makeAuthState(10, { reason: "Face ID required", threadId: "other-thread-99" });
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith("/api/device-hub/ticket")) {
+        return jsonResponse({ ticket: "tab-ticket", expiresAtMs: Date.now() + 60_000, expiresInSecs: 60 });
+      }
+      return jsonResponse(currentState);
+    }) as typeof fetch;
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(
+        createElement(V1DeviceTab, {
+          mode: "inline",
+          threadRef: scopeThreadRef(ENV_ID, THREAD_ID),
+          surface: { id: "device-1", kind: "device" },
+          visible: true,
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // WaitAuth belonging to another thread MUST NOT render in this thread.
+    await vi.waitFor(() => expect(FakeEventSource.instances).toHaveLength(1));
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+
+    // 1) Matching thread waitAuth appears and receives focus on heading.
+    currentState = makeAuthState(11, { reason: "Face ID required", threadId: THREAD_ID });
+    await act(async () => {
+      FakeEventSource.instances[0]?.emit("state", currentState);
+    });
+    const firstDialog = await vi.waitFor(() => {
+      const found = host.querySelector('[role="dialog"]');
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    expect(document.activeElement).toBe(firstDialog.querySelector("h3"));
+
+    // 2) Dismiss with Escape -> dialog hides.
+    await act(async () => {
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+    });
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+
+    // 3) Auth clears -> then identical Face ID prompt recurs -> dialog MUST reappear!
+    currentState = makeAuthState(12, null);
+    await act(async () => {
+      FakeEventSource.instances[0]?.emit("state", currentState);
+    });
+    currentState = makeAuthState(13, { reason: "Face ID required", threadId: THREAD_ID });
+    await act(async () => {
+      FakeEventSource.instances[0]?.emit("state", currentState);
+    });
+    await vi.waitFor(() => {
+      expect(host.querySelector('[role="dialog"]')?.textContent).toContain("Face ID required");
+    });
+
     await act(async () => {
       root.unmount();
     });

@@ -5,8 +5,8 @@ import {
   formatRelayBytes,
   readHostHomeMetadata,
   readHostRelayMetadata,
-  relayCapRatio,
   shouldShowRelayCap,
+  shouldShowDeviceRelayWarning,
   type HostHomeMetadata,
   type HostRelayMetadata,
 } from "../../fleet/fleetControlMeta.ts";
@@ -88,12 +88,9 @@ export function formatRelaySummaryLine(
   if (relay === null) return webT("settings.machines.relay.notReportedSummary");
   const used = formatRelayBytes(relay.bytesToday);
   if (shouldShowRelayCap(relay) && relay.capBytes !== null) {
-    return webT("settings.machines.relay.summaryAtCap", {
-      used,
-      cap: formatRelayBytes(relay.capBytes),
-    });
+    return `${webT("relay.summary", { used })} · ${webT("relay.scope")} · ${webT("relay.fleetWarning", { threshold: formatRelayBytes(relay.capBytes) })}`;
   }
-  return webT("settings.machines.relay.summaryUnderCap", { used });
+  return `${webT("relay.summary", { used })} · ${webT("relay.scope")}`;
 }
 
 export function FleetTopologySummaryCard({
@@ -504,9 +501,7 @@ export function MachinesRelaySubpage({
   const webT = useWebT();
   const machines = snapshot?.machines ?? [];
   const relay = readHostRelayMetadata(snapshot);
-  const ratio = relayCapRatio(relay);
-  const percent = ratio === null ? null : Math.min(100, Math.round(ratio * 100));
-  const showCap = shouldShowRelayCap(relay) && relay !== null && relay.capBytes !== null && percent !== null;
+  const showCap = shouldShowRelayCap(relay) && relay !== null && relay.capBytes !== null;
 
   return (
     <div
@@ -519,6 +514,7 @@ export function MachinesRelaySubpage({
       <header style={{ display: "flex", flexDirection: "column", gap: 4 }}>
         <h1 style={{ margin: 0, ...mText(20, 26, INK, 600) }}>{webT("settings.machines.relay.title")}</h1>
         <p style={{ margin: 0, ...mText(13, 18, MUTED) }}>{webT("settings.machines.relay.subtitle")}</p>
+        <p style={{ margin: 0, ...mText(13, 18, MUTED) }}>{webT("relay.scope")}</p>
       </header>
 
       {relay === null ? (
@@ -551,7 +547,7 @@ export function MachinesRelaySubpage({
                 padding: 14,
               }}
             >
-              <div style={mText(12, 16, MUTED)}>{webT("settings.machines.relay.todayCardLabel")}</div>
+              <div style={mText(12, 16, MUTED)}>{webT("relay.scope")}</div>
               <div style={{ ...mText(20, 24, INK, 600), fontVariantNumeric: "tabular-nums" }}>
                 {formatRelayBytes(relay.bytesToday)}
               </div>
@@ -571,34 +567,10 @@ export function MachinesRelaySubpage({
                 }}
               >
                 <div style={{ alignItems: "center", display: "flex", justifyContent: "space-between", gap: 8 }}>
-                  <span style={mText(12, 16, MUTED)}>{webT("settings.machines.relay.quotaCardLabel")}</span>
-                  <span style={{ ...mText(12, 16, INK, 600), fontVariantNumeric: "tabular-nums" }}>
-                    {webT("settings.machines.relay.quotaUsed", { percent })}
-                  </span>
-                </div>
-                <div
-                  style={{
-                    backgroundColor: "var(--goat2-surface-muted, #E5E5E5)",
-                    borderRadius: 999,
-                    height: 6,
-                    overflow: "hidden",
-                    width: "100%",
-                  }}
-                >
-                  <div
-                    style={{
-                      backgroundColor: "var(--goat2-status-warn, #C27A0E)",
-                      borderRadius: 999,
-                      height: "100%",
-                      width: `${percent}%`,
-                    }}
-                  />
+                  <span style={mText(12, 16, MUTED)}>{webT("relay.warningLabel")}</span>
                 </div>
                 <div style={mText(12, 16, MUTED)}>
-                  {webT("settings.machines.relay.quotaNotice", {
-                    percent,
-                    cap: formatRelayBytes(relay.capBytes),
-                  })}
+                  {webT("relay.fleetWarning", { threshold: formatRelayBytes(relay.capBytes) })}
                 </div>
               </div>
             ) : null}
@@ -656,6 +628,7 @@ export function MachinesRelaySubpage({
                         {bytes === undefined
                           ? "—"
                           : webT("settings.machines.relay.machineTransfer", { used: formatRelayBytes(bytes) })}
+                        {shouldShowDeviceRelayWarning(relay, id) && relay.deviceWarningBytes !== null ? ` · ${webT("relay.deviceWarning", { threshold: formatRelayBytes(relay.deviceWarningBytes) })}` : ""}
                       </span>
                     </div>
                   );

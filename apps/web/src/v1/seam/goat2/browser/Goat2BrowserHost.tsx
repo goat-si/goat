@@ -20,6 +20,7 @@ import {
 } from "../../../../host/computerUseViewModel";
 import { handlePreviewFindShortcut, hasActiveBrowserPreview } from "../../../../ui-state/shortcuts";
 import { HostedBrowserWebview } from "../../../browser/HostedBrowserWebview";
+import { forgetHibernatedTabDefaults } from "../../../browser/desktopTabLifetime";
 import { forgetWebviewDocumentScroll } from "../../../browser/webviewScrollRestore";
 import { readActiveBrowserRecordingTabIds, useActiveBrowserRecordingTabIds } from "../../../browser/browserRecording";
 import { useBrowserDefaults } from "../../../browser/browserDefaults";
@@ -45,9 +46,9 @@ import { threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { watchEnvironmentDevices } from "../device/agentOpenedDevices";
 import { updateAgentCursorSettings } from "./agentCursorSettings";
 import { subscribeHostAgentCursorSettings } from "./agentCursorSettings";
-import { clearThreadAgentCursors, subscribeHostAgentCursors, useAgentCursorStore } from "./agentCursorStore";
-import { type HoldReason, noteAgentCursorFrame, notePersonInput, releasePersonHolds, useTabHold } from "./personHold";
-import { BROWSER_REQUEST_GRACE_MS, DEFAULT_BROWSER_IDLE_TTL_MS, selectWarmBrowserTabIds } from "./browserWarmSet";
+import { clearThreadAgentCursors, subscribeHostAgentCursors } from "./agentCursorStore";
+import { type HoldReason, noteBrowserOwner, notePersonInput, releasePersonHolds, useTabHold } from "./personHold";
+import { BROWSER_REQUEST_GRACE_MS, DEFAULT_BROWSER_IDLE_TTL_MS, DEFAULT_BROWSER_WARM_SOFT_CAP, selectWarmBrowserTabIds } from "./browserWarmSet";
 import { goat2RuntimeTabId } from "./browserRuntimeTabId";
 import { useAgentBrowserSessions } from "../preview-sessions/agentBrowserSessions";
 import { closeWithoutReopenRecord, rememberClosedBrowserTabs } from "../rightPanel/reopenClosedTab";
@@ -97,7 +98,15 @@ function forgetShown(runtimeTabIds: ReadonlyArray<string>): void {
   if (!runtimeTabIds.some((tabId) => shown.has(tabId))) return;
   const next = new Set(shown);
   const requests = new Map(useShownBrowserTabs.getState().requests), hibernated = new Set(useShownBrowserTabs.getState().hibernated);
-  for (const tabId of runtimeTabIds) { next.delete(tabId); requests.delete(tabId); hibernated.delete(tabId); agentOwnedTabs.delete(tabId); useAgentBrowserSessions.getState().close(tabId); forgetWebviewDocumentScroll(tabId); }
+  for (const tabId of runtimeTabIds) {
+    next.delete(tabId);
+    requests.delete(tabId);
+    hibernated.delete(tabId);
+    agentOwnedTabs.delete(tabId);
+    useAgentBrowserSessions.getState().close(tabId);
+    forgetWebviewDocumentScroll(tabId);
+    forgetHibernatedTabDefaults(tabId);
+  }
   useShownBrowserTabs.setState({ shown: next, requests, hibernated });
 }
 
@@ -288,8 +297,7 @@ function useBrowserHostLifetime(): void {
       closeFinishedAgentBrowserTabs(before, after);
     });
     const unsubscribeCursors = client ? subscribeHostAgentCursors(client) : undefined;
-    // Every agent_cursor frame as received: the agent acting anew on a tab is what lets its card show it (personHold.ts).
-    const unsubscribeHoldCursors = client?.subscribeAgentCursor(({ threadId, snapshot }) => noteAgentCursorFrame(threadId, snapshot));
+    const unsubscribeHoldCursors = client?.subscribeBrowserOwners(noteBrowserOwner);
     const unsubscribeSettings = client?.watchSettings((settings) => {
       if (!settings) return;
       const resolved = resolveComputerUseCursorSettings(settings as HostSettingsWithCursor);
@@ -331,7 +339,7 @@ function useBrowserHostLifetime(): void {
       activities.set(runtimeTabId, activity);
       if (typeof state.capturing === "boolean") activity.update(state.capturing);
       const projected = projectDesktopState(state);
-      notePersonInput(entry.threadRef.threadId, runtimeTabId, projected.controller, useAgentCursorStore.getState().byThreadId[entry.threadRef.threadId]?.[runtimeTabId] ?? null);
+      notePersonInput(entry.threadRef.threadId, runtimeTabId, projected.controller);
       applyPreviewDesktopState(entry.threadRef, entry.tab.tabId, projected);
     });
     // The chords the desktop forwards out of a focused page: the preview ones plus v1's layout chords from the person's
@@ -492,7 +500,8 @@ function Goat2BrowserHostContent() {
     return { runtimeTabId, requestVersion: request.version, requestedAt: request.at, lastActivityAt: Math.max(request.at, Number.isFinite(updated) ? updated : 0), readiness: known ? "knownIdle" as const : "unknown" as const, agentOwned: agentOwnedTabs.has(runtimeTabId), protected: surface === true || (activities[runtimeTabId] ?? 0) > 0 || recordings.has(runtimeTabId) || !!overlay && (overlay.loading || overlay.audible || overlay.downloading === true || overlay.pictureInPicture || overlay.unresponsive || overlay.capturing || overlay.controller !== "none") };
   });
   const warm = selectWarmBrowserTabIds({ now, candidates });
-  const deadlines = candidates.flatMap((candidate) => candidate.readiness === "knownIdle" && !candidate.protected && !candidate.agentOwned ? [candidate.lastActivityAt + DEFAULT_BROWSER_IDLE_TTL_MS, ...(candidates.length > 12 ? [candidate.requestedAt + BROWSER_REQUEST_GRACE_MS] : [])].filter((deadline) => deadline > now) : []);
+  const overWarmCap = candidates.length > DEFAULT_BROWSER_WARM_SOFT_CAP;
+  const deadlines = candidates.flatMap((candidate) => candidate.readiness === "knownIdle" && !candidate.protected && !candidate.agentOwned ? [candidate.lastActivityAt + DEFAULT_BROWSER_IDLE_TTL_MS, ...(overWarmCap ? [candidate.requestedAt + BROWSER_REQUEST_GRACE_MS] : [])].filter((deadline) => deadline > now) : []);
   const deadline = deadlines.length ? Math.min(...deadlines) : null;
   // ratchet-allow react-effect-hooks -- schedules a window timer to re-evaluate warm browser tab deadlines for idle hibernation
   useEffect(() => {

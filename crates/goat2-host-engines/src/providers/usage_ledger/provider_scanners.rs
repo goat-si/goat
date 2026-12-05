@@ -1248,3 +1248,93 @@ fn extract_timestamp(value: &Value) -> Option<DateTime<Utc>> {
         .or_else(|| value.get("time"))
         .and_then(parse_timestamp)
 }
+
+/// Pi's token counters: a positive finite number, truncated; anything else is 0 (v1
+/// packages/provider-core/src/server/usage.ts:47-49 @ 916b5ccc1b2).
+fn pi_token_count(value: Option<&Value>) -> u64 {
+    match value.and_then(Value::as_f64) {
+        Some(v) if v.is_finite() && v > 0.0 => v.trunc() as u64,
+        _ => 0,
+    }
+}
+
+/// Parse one Pi or OMO session JSONL line, as GOAT 1 does (v1 packages/provider-pi/src/server/usage.ts:28-120 @
+/// 916b5ccc1b2): a `session` line names the session; assistant messages and `usage` lines count under
+/// `<provider>/<model>` (the response model when Pi recorded one); tool results, compactions and branch summaries
+/// count under "Tools/summaries". Pi's input and cache counters are disjoint and reasoning is part of output. A
+/// positive `cost.total` is the reported cost. Forks keep record ids and timestamps, so the key includes both.
+pub fn parse_pi_line(
+    value: &Value,
+    parser: &mut FileParserState,
+    provider: UsageProvider,
+    session_fallback: &str,
+) -> Option<UsageEvent> {
+    let obj = value.as_object()?;
+    let kind = obj.get("type")?.as_str()?;
+    if kind == "session" {
+        if let Some(id) = obj.get("id").and_then(non_empty_str) {
+            parser.session_id = Some(id.to_owned());
+        }
+        return None;
+    }
+    let id = obj.get("id").and_then(non_empty_str)?;
+    let timestamp_raw = obj.get("timestamp")?.as_str()?;
+    let timestamp = parse_timestamp(obj.get("timestamp")?)?;
+    let attributed = |source: &Map<String, Value>, rate: Option<&str>| -> Option<String> {
+        let model_provider = source.get("provider").and_then(non_empty_str)?;
+        let model = source.get("model").and_then(non_empty_str)?;
+        Some(format!("{model_provider}/{}", rate.unwrap_or(model)))
+    };
+    let (source, model) = match kind {
+        "message" => {
+            let message = obj.get("message")?.as_object()?;
+            match message.get("role")?.as_str()? {
+                "assistant" => {
+                    let rate = message.get("responseModel").and_then(non_empty_str);
+                    (message, attributed(message, rate)?)
+                }
+                "toolResult" => (message, "Tools/summaries".to_owned()),
+                _ => return None,
+            }
+        }
+        "usage" => (obj, attributed(obj, None)?),
+        "compaction" | "branch_summary" => (obj, "Tools/summaries".to_owned()),
+        _ => return None,
+    };
+    let usage = source.get("usage")?.as_object()?;
+    let output = pi_token_count(usage.get("output"));
+    let reasoning = output.min(pi_token_count(usage.get("reasoning")));
+    let tokens = TokenCounts {
+        input_tokens: pi_token_count(usage.get("input")),
+        cache_read_tokens: pi_token_count(usage.get("cacheRead")),
+        cache_write_tokens: pi_token_count(usage.get("cacheWrite")),
+        cache_write_5m_tokens: None,
+        cache_write_1h_tokens: None,
+        output_tokens: output - reasoning,
+        reasoning_tokens: reasoning,
+    };
+    let reported_cost_usd = usage
+        .get("cost")
+        .and_then(|cost| cost.get("total"))
+        .and_then(Value::as_f64)
+        .filter(|cost| cost.is_finite() && *cost > 0.0);
+    if tokens.is_zero() && reported_cost_usd.is_none() {
+        return None;
+    }
+    let session_id = parser
+        .session_id
+        .clone()
+        .unwrap_or_else(|| session_fallback.to_owned());
+    Some(UsageEvent {
+        provider,
+        dedup_key: Some(format!(
+            "{}:{id}:{timestamp_raw}:{model}",
+            provider.as_str()
+        )),
+        model,
+        session_id,
+        timestamp: Some(timestamp),
+        tokens,
+        reported_cost_usd,
+    })
+}

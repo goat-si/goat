@@ -11,27 +11,28 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
-    EngineConfig, FollowUpMode, LogEvent, MachineInterest, MachineRef, MachineState,
+    EngineConfig, FollowUpMode, LogEvent, MachineInterest, MachinePath, MachineRef, MachineState,
     ModelSelection, RunStarted, RuntimeMode, ThreadCreated, ThreadId, ThreadKind,
 };
 use goat2_mesh::link::LinkError;
-use goat2_mesh::pen::{ServiceTarget, SnapshotMember};
+use goat2_mesh::pen::{DirectClass, PenPath, ServiceTarget, SnapshotMember};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::api::{ErrorCode, HostStatusArgs, HostStatusPlacementArgs, SurfaceResult, WsHost};
-use crate::core::{Host, HostOptions};
-use crate::engine::fake::{FakeEngine, FakeScript};
-use crate::mcp::host_status;
-use crate::pen_links::{Bindings, PeerTransport, PenLinks, PenLinksConfig, TransportFuture};
-use crate::remote_links::RemoteLinks;
-use crate::stall::StallRecorder;
-use crate::store::LaneAStore;
-use crate::ws::WsOptions;
-use crate::ws::peer::{
+use goat2_host::api::{ErrorCode, HostStatusArgs, HostStatusPlacementArgs, SurfaceResult, WsHost};
+use goat2_host::core::{Host, HostOptions};
+use goat2_host::engine::fake::{FakeEngine, FakeScript};
+use goat2_host::mcp::host_status;
+use goat2_host::mcp::remote_dispatch::{PeerDialer, PenPeerDialer, RemoteDialError};
+use goat2_host::pen_links::{Bindings, PeerTransport, PenLinks, PenLinksConfig, TransportFuture};
+use goat2_host::remote_links::RemoteLinks;
+use goat2_host::stall::StallRecorder;
+use goat2_host::store::LaneAStore;
+use goat2_host::ws::WsOptions;
+use goat2_host::ws::peer::{
     PEER_HOST_STATUS_PATH, Peer, PeerAccess, PeerCapability, PeerIo, peer_io, peer_router,
     serve_peers,
 };
@@ -213,7 +214,7 @@ fn open_host_with_id(device_id: &str, name: &str) -> (tempfile::TempDir, Host) {
         name: name.to_owned(),
     });
     // Seed a deterministic pressure/resource reading so HostSample is immediately populated.
-    host.pressure_reading(&crate::pressure::Sample {
+    host.pressure_reading(&goat2_host::pressure::Sample {
         load_per_core: Some(0.25),
         cpu_utilization: Some(0.20),
         memory_free_ratio: Some(0.60),
@@ -222,7 +223,7 @@ fn open_host_with_id(device_id: &str, name: &str) -> (tempfile::TempDir, Host) {
         disk_available_bytes: Some(200 << 30),
         disk_total_bytes: Some(500 << 30),
         event_loop_delay_ms: Some(1),
-        ..crate::pressure::Sample::default()
+        ..goat2_host::pressure::Sample::default()
     });
     (dir, host)
 }
@@ -344,7 +345,7 @@ async fn setup_two_hosts_seeded(config: PenLinksConfig, seed_run: bool) -> TwoHo
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let local_ws_url = format!("ws://{addr}/ws?token={UI_TOKEN}");
-    let ui_app = crate::ws::router(Arc::new(local.clone()));
+    let ui_app = goat2_host::ws::router(Arc::new(local.clone()));
     let ui_server = tokio::spawn(async move {
         let _ = axum::serve(listener, ui_app).await;
     });
@@ -384,7 +385,7 @@ async fn ui_start_exact_binding_requires_member_and_no_identity_alert() {
     fixture.local.inner.identity_alerts.raise(
         REMOTE_PEN_NODE,
         "changed-device",
-        crate::pen_links::Refusal::NodeChanged {
+        goat2_host::pen_links::Refusal::NodeChanged {
             before: REMOTE_DEVICE_ID.into(),
         },
         None,
@@ -462,7 +463,7 @@ async fn remote_ui_start_holds_cards_and_restores_and_expires_hold() {
             .is_some()
     );
     fixture.pen_links.release_machine(REMOTE_DEVICE_ID);
-    let reopened = crate::mcp::remote_dispatch::RemoteDispatchService::open(
+    let reopened = goat2_host::mcp::remote_dispatch::RemoteDispatchService::open(
         Some(fixture._local_dir.path()),
         None,
     );
@@ -475,7 +476,7 @@ async fn remote_ui_start_holds_cards_and_restores_and_expires_hold() {
     saved["remoteCardHolds"][REMOTE_DEVICE_ID] =
         json!(chrono::Utc::now().timestamp() - 8 * 24 * 60 * 60);
     std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
-    let expired = crate::mcp::remote_dispatch::RemoteDispatchService::open(
+    let expired = goat2_host::mcp::remote_dispatch::RemoteDispatchService::open(
         Some(fixture._local_dir.path()),
         None,
     );
@@ -492,16 +493,16 @@ async fn dispatched_ledger_restores_only_recent_bound_devices() {
     let directory = fixture._local_dir.path().join("remote-dispatch");
     std::fs::create_dir_all(&directory).unwrap();
     let path = directory.join("state.json");
-    let record = |created_at: String| crate::mcp::remote_dispatch::DispatchedThread {
+    let record = |created_at: String| goat2_host::mcp::remote_dispatch::DispatchedThread {
         correlation_id: "corr".into(),
         origin_thread_id: "origin".into(),
         remote_peer_node_id: REMOTE_PEN_NODE.into(),
         remote_peer_name: "Remote Box".into(),
         remote_thread_id: Some("remote".into()),
         remote_device_id: None,
-        work_kind: crate::mcp::remote_dispatch::RemoteWorkKind::Task,
+        work_kind: goat2_host::mcp::remote_dispatch::RemoteWorkKind::Task,
         notify_on_completion: true,
-        report_delivery: crate::api::ReportDeliveryMode::Wake,
+        report_delivery: goat2_host::api::ReportDeliveryMode::Wake,
         created_at,
     };
     let recent = record(chrono::Utc::now().to_rfc3339());
@@ -510,7 +511,7 @@ async fn dispatched_ledger_restores_only_recent_bound_devices() {
         serde_json::to_vec(&json!({"dispatched": {"corr": recent}})).unwrap(),
     )
     .unwrap();
-    let service = crate::mcp::remote_dispatch::RemoteDispatchService::open(
+    let service = goat2_host::mcp::remote_dispatch::RemoteDispatchService::open(
         Some(fixture._local_dir.path()),
         None,
     );
@@ -533,7 +534,7 @@ async fn dispatched_ledger_restores_only_recent_bound_devices() {
         serde_json::to_vec(&json!({"dispatched": {"corr": old}})).unwrap(),
     )
     .unwrap();
-    let service = crate::mcp::remote_dispatch::RemoteDispatchService::open(
+    let service = goat2_host::mcp::remote_dispatch::RemoteDispatchService::open(
         Some(fixture._local_dir.path()),
         None,
     );
@@ -607,6 +608,72 @@ async fn wait_for_fleet_state(host: &Host, device_id: &str, want: MachineState) 
     }
 }
 
+#[tokio::test]
+async fn set_machine_enabled_over_ui_updates_only_bound_remote() {
+    let fx = setup_two_hosts().await;
+    let dialer = PenPeerDialer::new(fx.local.inner.pen_links.clone());
+    assert!(dialer.is_bound_peer(REMOTE_PEN_NODE));
+    assert!(!dialer.is_bound_peer("unknown-node"));
+    assert!(fx.pen_links.resolve_peer(REMOTE_PEN_NODE).is_some());
+    let mut ws = connect_ui(&fx.local_ws_url).await;
+    let snapshot = WsHost::fleet(&fx.local).unwrap().unwrap();
+    let remote = snapshot
+        .machines
+        .iter()
+        .find(|m| m.status.machine.node_id == REMOTE_DEVICE_ID)
+        .unwrap();
+    assert_eq!(remote.status.enabled, Some(true));
+    let local = snapshot
+        .machines
+        .iter()
+        .find(|m| m.status.machine.node_id == LOCAL_DEVICE_ID)
+        .unwrap();
+    assert_eq!(local.status.enabled, None);
+
+    for (id, node, enabled, expected) in [
+        ("disable", REMOTE_DEVICE_ID, false, true),
+        ("local", LOCAL_DEVICE_ID, false, false),
+        ("unknown", "unknown-device", false, false),
+        ("enable", REMOTE_DEVICE_ID, true, true),
+    ] {
+        send_json(
+            &mut ws,
+            json!({"type":"set_machine_enabled", "reqId":id,
+            "clientRequestId":id, "machine":{"nodeId":node,"name":"Machine"}, "enabled":enabled}),
+        )
+        .await;
+        let result = recv_until(&mut ws, |f| {
+            f["type"] == "command_result" && f["reqId"] == id
+        })
+        .await;
+        assert_eq!(result["ok"], expected, "{result}");
+        if id == "local" {
+            assert_eq!(result["error"]["reason"], "invalid_request", "{result}");
+        } else if id == "unknown" {
+            assert_eq!(result["error"]["reason"], "machine_not_found", "{result}");
+        }
+        let snapshot = WsHost::fleet(&fx.local).unwrap().unwrap();
+        let remote = snapshot
+            .machines
+            .iter()
+            .find(|m| m.status.machine.node_id == REMOTE_DEVICE_ID)
+            .unwrap();
+        assert_eq!(remote.status.enabled, Some(id == "enable"));
+        // Switching off outbound connections must not revoke inbound authority for
+        // a bound, trusted peer reporting work it already received.
+        assert!(dialer.is_bound_peer(REMOTE_PEN_NODE));
+        if id != "enable" {
+            assert!(fx.pen_links.resolve_peer(REMOTE_PEN_NODE).is_none());
+            assert!(matches!(
+                dialer.open_rpc_stream(REMOTE_PEN_NODE).await,
+                Err(RemoteDialError::UnknownPeer(_))
+            ));
+        } else {
+            assert!(fx.pen_links.resolve_peer(REMOTE_PEN_NODE).is_some());
+        }
+    }
+}
+
 /// Criterion 1: `OpenMachine` connects to a remote peer over Pen 2, transitions machine state to
 /// `Online`, streams remote cards, and reuses the existing authenticated link on repeat open.
 #[tokio::test]
@@ -673,7 +740,7 @@ async fn open_machine_connects_to_remote_peer_and_transitions_fleet_state_to_onl
         .find(|m| m.status.machine.node_id == REMOTE_DEVICE_ID)
         .unwrap();
     assert_eq!(remote_row.status.state, MachineState::Online);
-    assert!(remote_row.status.path.is_some());
+    assert_eq!(remote_row.status.path, None, "no path named: unknown");
     assert!(remote_row.status.last_seen_at.is_some());
     assert!(remote_row.status.version.is_some());
 
@@ -1499,7 +1566,7 @@ async fn mux_falls_back_to_legacy_host_status_when_peer_lacks_mux_route() {
         let machine = host.this_machine().unwrap();
         ws.on_upgrade(move |mut socket| async move {
             let hello = goat2_contracts::HostFrame::MeshHello {
-                hello: crate::ws::peer::this_hello(),
+                hello: goat2_host::ws::peer::this_hello(),
                 machine: machine.clone(),
             };
             let _ = socket
@@ -1507,7 +1574,7 @@ async fn mux_falls_back_to_legacy_host_status_when_peer_lacks_mux_route() {
                     serde_json::to_string(&hello).unwrap().into(),
                 ))
                 .await;
-            let status = crate::ws::peer::build_peer_host_status(host.as_ref(), machine);
+            let status = goat2_host::ws::peer::build_peer_host_status(host.as_ref(), machine);
             let _ = socket
                 .send(AxumMessage::Text(
                     serde_json::to_string(&status).unwrap().into(),
@@ -1673,7 +1740,7 @@ async fn r5_lru_capacity_eviction_on_30_machine_mesh_pins_focus_and_keeps_evicte
         LOCAL_PEN_NODE.to_owned(),
         remote_links.clone(),
         bindings,
-        Arc::new(crate::pen_links::IdentityAlerts::default()),
+        Arc::new(goat2_host::pen_links::IdentityAlerts::default()),
         None,
         PenLinksConfig {
             max_active_links: CAP,
@@ -1822,7 +1889,7 @@ async fn r5_evict_idle_links_reaps_idle_visible_and_mux_streams_but_preserves_fo
         LOCAL_PEN_NODE.to_owned(),
         remote_links.clone(),
         bindings,
-        Arc::new(crate::pen_links::IdentityAlerts::default()),
+        Arc::new(goat2_host::pen_links::IdentityAlerts::default()),
         None,
         PenLinksConfig {
             max_active_links: 8,
@@ -1990,14 +2057,10 @@ async fn mux_status_fetch_records_frame_bytes_and_updates_peer_drain_state() {
     fx.pen_links.stop();
 }
 
-/// Semantic-conflict regression: `reconcile_links` reconciles `disconnected_nodes` and `capacity_evicted`
-/// cleanly — un-interest clears active connection path without counting as an LRU eviction, while
-/// capacity eviction clears active connection path, preserves monotonic byte totals, closes the evicted
-/// peer's mux stream, and increments `lru_evictions`.
+/// The path a link's pipe names is cleared both when interest drops (no LRU eviction counted) and on a
+/// capacity eviction, which keeps byte totals, closes the evicted peer's mux stream and counts in `lru_evictions`.
 #[tokio::test]
 async fn reconcile_links_clears_connection_path_on_both_uninterest_and_capacity_eviction() {
-    use goat2_contracts::MachinePath;
-
     let (_dir_1, host_1) = open_host_with_id("dev-evict-1", "Evict Peer 1");
     let (_dir_2, host_2) = open_host_with_id("dev-evict-2", "Evict Peer 2");
 
@@ -2019,6 +2082,12 @@ async fn reconcile_links_clears_connection_path_on_both_uninterest_and_capacity_
 
     struct MapTransport(std::collections::HashMap<String, mpsc::Sender<(PeerIo, Peer)>>);
     impl PeerTransport for MapTransport {
+        fn open_with_path(
+            &self,
+            target: ServiceTarget,
+        ) -> goat2_host::pen_links::PathTransportFuture {
+            goat2_host::pen_links::with_path(self.open(target), PenPath::Direct(DirectClass::Lan))
+        }
         fn open(&self, target: ServiceTarget) -> TransportFuture {
             let tx = self.0.get(&target.node_id).cloned();
             Box::pin(async move {
@@ -2052,7 +2121,7 @@ async fn reconcile_links_clears_connection_path_on_both_uninterest_and_capacity_
         LOCAL_PEN_NODE.to_owned(),
         remote_links.clone(),
         bindings,
-        Arc::new(crate::pen_links::IdentityAlerts::default()),
+        Arc::new(goat2_host::pen_links::IdentityAlerts::default()),
         None,
         PenLinksConfig {
             max_active_links: 1,
@@ -2267,7 +2336,7 @@ async fn detach_vs_attach_concurrency_never_drops_wanted_link_or_leaks_unwanted_
         LOCAL_PEN_NODE.to_owned(),
         remote_links.clone(),
         bindings,
-        Arc::new(crate::pen_links::IdentityAlerts::default()),
+        Arc::new(goat2_host::pen_links::IdentityAlerts::default()),
         None,
         PenLinksConfig {
             max_active_links: 8,
@@ -2479,8 +2548,8 @@ fn decide_identity_refusal_logs_device_and_node_ids() {
 
     use goat2_contracts::{FleetAlertKind, MeshHello};
 
-    use crate::pen_links::{Decision, IdentityAlerts, Refusal, UNKNOWN_MACHINE, decide};
-    use crate::remote_links::PeerHello;
+    use goat2_host::pen_links::{Decision, IdentityAlerts, Refusal, UNKNOWN_MACHINE, decide};
+    use goat2_host::remote_links::PeerHello;
 
     #[derive(Clone, Default)]
     struct SharedLogBuffer(Arc<Mutex<Vec<u8>>>);

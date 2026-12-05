@@ -14,6 +14,7 @@
 // left out (none exists in GOAT 2 yet); frame capture and recording live in Screencast.ts and Recording.ts, and this
 // file only calls them at registerWebview and dom-ready (the recording flag, :1021-1035, :1391).
 import { AsyncLock } from "./asyncLock.ts";
+import { trackEphemeralGuest, releaseEphemeralGuest } from "./BrowserSession.ts";
 import type { ControlSessions } from "./ControlSession.ts";
 import { detachDestroyedTab, replaceMap } from "./detachDestroyedTab.ts";
 import { captureFavicon, safeHttpOrigin, selectFaviconCandidates } from "./FaviconCapture.ts";
@@ -115,7 +116,6 @@ export const createTabStore = (port: PreviewPort) => {
     clearListeners: () => listeners.clear(),
   };
 };
-
 export type TabLife = ReturnType<typeof createTabLife>;
 
 export const createTabLife = (deps: {
@@ -135,6 +135,7 @@ export const createTabLife = (deps: {
   const closingTabIds = new Set<string>();
   const tabLifecycleLocks = new Map<string, { readonly lock: AsyncLock; users: number }>();
   const tabLifecycleGenerations = new Map<string, number>();
+  let nextTabLifecycleGeneration = 0;
   const idleReservations = new Map<string, { id: string; version: number; guest: number; expires: number; active: boolean; cancelPending: boolean; timer: unknown; settled: Promise<void>; settle: () => void }>();
   let reservationSequence = 0;
   let disposing = false;
@@ -225,7 +226,6 @@ export const createTabLife = (deps: {
     store.set(tabId, state);
     store.emitIfCurrent(tabId, state);
   };
-
   const requireWebContents = (tabId: string): Electron.WebContents => {
     const tab = store.get().get(tabId);
     if (!tab) throw new PreviewTabNotFoundError({ tabId });
@@ -234,15 +234,15 @@ export const createTabLife = (deps: {
     if (!wc) throw new PreviewWebContentsNotFoundError({ tabId, webContentsId: tab.webContentsId });
     return wc;
   };
-
+  const cleanupDownloadListener = (webContentsId: number): void => {
+    const download = downloadListeners.get(webContentsId);
+    if (download) { download.wc.session.off("will-download", download.listener); void releaseEphemeralGuest(download.wc.session, webContentsId).catch((error) => port.log(`browser session release failed: ${String(error)}`)); }
+    downloadListeners.delete(webContentsId);
+    activeDownloadCounts.delete(webContentsId);
+  };
   const detachListeners = (webContentsId: number): void => {
     disposePaintWatch(webContentsId);
-    const download = downloadListeners.get(webContentsId);
-    if (download) {
-      download.wc.session.off("will-download", download.listener);
-      downloadListeners.delete(webContentsId);
-      activeDownloadCounts.delete(webContentsId);
-    }
+    cleanupDownloadListener(webContentsId);
     const managed = attached.get(webContentsId);
     attached.delete(webContentsId);
     if (managed) {
@@ -250,13 +250,12 @@ export const createTabLife = (deps: {
       managed.dispose();
     }
   };
-
   const detachGuest = (webContentsId: number): Promise<void> =>
     Promise.all([control.detachControlSession(webContentsId), detachListeners(webContentsId)]).then(
       () => undefined,
     );
-
   const attachListeners = (tabId: string, wc: Electron.WebContents): void => {
+    const detachLifecycle = control.attachGuestLifecycle(tabId, wc, deps.mainWindow);
     const attachmentId = Symbol();
     let popups: ReturnType<typeof createPreviewPopupLifecycle> | undefined;
     let detachInput: (() => void) | undefined;
@@ -423,6 +422,7 @@ export const createTabLife = (deps: {
       store.emitIfCurrent(tabId, state);
     };
     const dispose = () => {
+      detachLifecycle();
       try {
         cancelFaviconCapture();
         popups?.dispose();
@@ -486,7 +486,6 @@ export const createTabLife = (deps: {
     }
     attached.set(wc.id, { attachmentId, cancelFaviconCapture, dispose, webContents: wc });
   };
-
   const createTabUnlocked = (tabId: string, defaults?: DesktopPreviewTabDefaults): PreviewTabState => {
     const existing = store.get().get(tabId);
     let state: PreviewTabState;
@@ -512,7 +511,7 @@ export const createTabLife = (deps: {
         updatedAt: store.nowIso(),
       };
       store.set(tabId, state);
-      tabLifecycleGenerations.set(tabId, (tabLifecycleGenerations.get(tabId) ?? 0) + 1);
+      tabLifecycleGenerations.set(tabId, ++nextTabLifecycleGeneration);
     }
     store.emit(tabId, state);
     return state;
@@ -520,10 +519,10 @@ export const createTabLife = (deps: {
 
   const createTab = (tabId: string, defaults?: DesktopPreviewTabDefaults): Promise<PreviewTabState> =>
     withTabLifecycleLock(tabId, async () => createTabUnlocked(tabId, defaults));
-
   const closeTabUnlocked = async (tabId: string): Promise<void> => {
     const closedTab = store.get().get(tabId);
     if (!closedTab) return;
+    tabLifecycleGenerations.delete(tabId);
     store.replace(
       replaceMap(store.get(), (copy) => {
         copy.delete(tabId);
@@ -628,12 +627,10 @@ export const createTabLife = (deps: {
       closingTabIds.delete(tabId);
     }
   };
-
   const isStale = (tabId: string, expectedGeneration: number | undefined) =>
     !store.get().get(tabId) ||
     tabLifecycleGenerations.get(tabId) !== expectedGeneration ||
     closingTabIds.has(tabId);
-
   const registerWebviewUnlocked = async (
     tabId: string,
     webContentsId: number,
@@ -777,6 +774,8 @@ export const createTabLife = (deps: {
   // URL tabs can paint before registerWebview; set the background at attach time.
   const prepareWebview = async (wc: Electron.WebContents): Promise<void> => {
     const webContentsId = wc.id;
+    trackEphemeralGuest(wc.session, webContentsId);
+    try { if (typeof wc.setBackgroundThrottling === "function") wc.setBackgroundThrottling(true); } catch { /* destroyed guest */ }
     ensurePaintWatch(wc);
     const previousDownload = downloadListeners.get(webContentsId);
     if (previousDownload) previousDownload.wc.session.off("will-download", previousDownload.listener);
@@ -793,6 +792,7 @@ export const createTabLife = (deps: {
       const tabId = store.tabIdForWebContents(webContentsId);
       if (tabId) syncTabDownloading(tabId, wc, true);
       item.once("done", () => {
+        if (downloadListeners.get(webContentsId)?.listener !== willDownload) return;
         const next = Math.max(0, (activeDownloadCounts.get(webContentsId) ?? 1) - 1);
         activeDownloadCounts.set(webContentsId, next);
         const currentTabId = store.tabIdForWebContents(webContentsId);
@@ -813,6 +813,7 @@ export const createTabLife = (deps: {
       });
     });
     const onDestroyed = () => {
+      if (downloadListeners.get(webContentsId)?.listener === willDownload) cleanupDownloadListener(webContentsId);
       disposePaintWatch(webContentsId);
       guestLoadFailures.delete(webContentsId);
       const tabId = store.tabIdForWebContents(webContentsId);
@@ -897,6 +898,7 @@ export const createTabLife = (deps: {
     const wc = requireWebContents(tabId);
     if (expired(deadlineAt)) throw new DispatchExpiredError();
     if (PreviewNavigation.needsNavigationProbe(operation)) await control.leaveBusyPage(wc, deadlineAt);
+    else await control.resumeIfFrozen(wc);
     if (expired(deadlineAt)) throw new DispatchExpiredError();
     attempt({ operation, tabId, webContentsId: wc.id }, () => use(wc));
   };
@@ -981,7 +983,9 @@ export const createTabLife = (deps: {
       applyZoom(tabId, () => normalizeZoomFactor(zoomFactor)),
     setAudioMuted,
     openDevTools: async (tabId: string): Promise<void> => {
-      await control.openDevTools(tabId, requireWebContents(tabId));
+      const wc = requireWebContents(tabId);
+      await control.resumeIfFrozen(wc);
+      await control.openDevTools(tabId, wc);
     },
     subscribeOpenLinks: (listener: OpenLinkListener): (() => void) => {
       openLinkListeners.add(listener);

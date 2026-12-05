@@ -880,6 +880,7 @@ mod tests {
                                     attachments: vec![],
                                     client_request_id: format!("k_{w}_{i}"),
                                     starts_run: false,
+                                    model_override: None,
                                 })],
                             )
                             .unwrap();
@@ -1105,6 +1106,7 @@ mod tests {
                         attachments: vec![],
                         client_request_id: format!("cr_{n}"),
                         starts_run: false,
+                        model_override: None,
                     })
                 })
                 .collect();

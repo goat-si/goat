@@ -8,7 +8,7 @@ import { localizeHostError } from "../../../i18n/hostErrors";
 // adds the phone Fleet Switcher Sheet's search, status line and Recent picks (newThreadMachines.ts). Picking a machine
 // loads that machine's projects, providers and Git projects over the host (get_machine_new_thread_options), as before.
 import { Combobox as ComboboxPrimitive } from "@base-ui/react/combobox";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { ComposerControl, ComposerControlChevron } from "../../components/chat/ComposerControl";
 import { ComposerContextLabel } from "../../components/ComposerContextLabel";
@@ -24,7 +24,7 @@ import { findLocalFleetMachine } from "../../../fleet/localMachine.ts";
 import { useClient } from "../../../host/HostProvider.tsx";
 import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../../../i18n/index.ts";
 import { useResolvedKeybindings } from "./keybindingsStore";
-import { clearRemoteNewThreadOptions, GOAT2_SCRATCH_PROJECT_ID, setRemoteNewThreadOptions, targetNewThreadMachine, useListedProjects, useNewThreadDraft } from "./newThreadDraft";
+import { clearRemoteNewThreadOptions, GOAT2_SCRATCH_PROJECT_ID, readNewThreadDraft, setRemoteNewThreadOptions, targetNewThreadMachine, useListedProjects, useNewThreadDraft } from "./newThreadDraft";
 import {
   loadMachineProjects,
   newThreadMachineGroups,
@@ -97,6 +97,7 @@ function MachineProjectsLine({ text }: { readonly text: string | null }) {
 
 export function NewThreadMachinePicker() {
   const client = useClient();
+  const pickerRef = useRef<HTMLDivElement>(null);
   const draft = useNewThreadDraft();
   const { snapshot, live } = useFleetFeed();
   const [retry, setRetry] = useState(0);
@@ -131,6 +132,23 @@ export function NewThreadMachinePicker() {
     ? (rows.find((row) => row.key === machine.nodeId) ?? { ...rows[0], key: machine.nodeId, machine, name: machine.name || machine.nodeId, state: "offline", available: false, running: 0, attention: 0, held: 0, health: "ok" })
     : rows[0];
   const listed = machine && !rows.some((row) => row.key === machine.nodeId) ? [...rows, chosen] : rows;
+  // The dispatcher targets this picker only for a user-assigned composer.cycleHost binding.
+  // Read the draft at dispatch time so quick consecutive presses do not use a stale render.
+  // ratchet-allow react-effect-hooks -- subscribe the mounted picker to the shortcut dispatcher's DOM event
+  useEffect(() => {
+    const cycle = (event: Event) => {
+      if (!(event.target instanceof Node) || !pickerRef.current?.contains(event.target)) return;
+      const available = listed.filter((row) => row.available);
+      if (available.length < 2) return;
+      const current = readNewThreadDraft().machine?.nodeId ?? THIS_MACHINE_KEY;
+      const next = available[(available.findIndex((row) => row.key === current) + 1) % available.length];
+      if (!next) return;
+      setRecent(recordRecentNewThreadMachine(next.key));
+      targetNewThreadMachine(next.machine);
+    };
+    document.addEventListener("goat2:cycle-composer-host", cycle);
+    return () => document.removeEventListener("goat2:cycle-composer-host", cycle);
+  });
   // GOAT 1 shows no machine control while this is the only machine (shouldShowEnvironmentIndicator).
   if (listed.length <= 1) return null;
   const entryOf = (row: NewThreadMachineRow): MachineProjectsEntry | null => (row.machine ? (projectsByMachine.get(row.machine.nodeId) ?? null) : null);
@@ -158,7 +176,7 @@ export function NewThreadMachinePicker() {
     targetNewThreadMachine(row.machine as MachineRef | null);
   };
   const tooltip = shortcut ? chosen.name + " · " + shortcut : chosen.name;
-  return <div className="flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground" data-new-thread-machine-picker="">
+  return <div ref={pickerRef} className="flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground" data-new-thread-machine-picker="">
     <Combobox
       items={allItems}
       filteredItems={groups}
