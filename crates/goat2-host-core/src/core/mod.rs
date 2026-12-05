@@ -16,6 +16,7 @@ pub mod commands;
 #[cfg(test)]
 mod context_screen_tests;
 mod disk_reader;
+pub use disk_reader::DiskReader;
 mod disk_schedule;
 pub(crate) mod fork;
 pub(crate) mod handoff;
@@ -320,7 +321,7 @@ pub struct HostOptions {
     /// data folder's volume and the host's stall recorder.
     pub pressure_sampler: Option<Arc<dyn crate::pressure::Sampler>>,
     /// Override the bounded disk probe and enable disk preflight for deterministic tests.
-    pub disk_reader: Option<Arc<dyn Fn(&std::path::Path) -> Option<(u64, u64)> + Send + Sync>>,
+    pub disk_reader: Option<DiskReader>,
     pub pressure_settings: crate::pressure::Settings,
     pub pressure_interval: Duration,
     /// How long [Host::restart_stale_sessions] waits for each thread's actor to answer; an actor
@@ -5302,14 +5303,14 @@ impl Host {
                         .or_insert_with(|| (path.to_owned(), *free, *total));
                     entry.1 = *free;
                     entry.2 = *total;
-                    if aliases.len() >= 64 && !aliases.contains_key(path) {
-                        if let Some(old) = aliases
+                    if aliases.len() >= 64
+                        && !aliases.contains_key(path)
+                        && let Some(old) = aliases
                             .keys()
                             .find(|p| **p != self.inner.opts.data_dir)
                             .cloned()
-                        {
-                            aliases.remove(&old);
-                        }
+                    {
+                        aliases.remove(&old);
                     }
                     aliases.insert(path.to_owned(), key.clone());
                     Some(key.clone())
@@ -5319,10 +5320,10 @@ impl Host {
             } else {
                 aliases.get(path).cloned()
             };
-        if let (Some(sequence), Some(key)) = (sequence, key.as_ref()) {
-            if volumes.contains_key(key) {
-                versions.insert(key.clone(), sequence);
-            }
+        if let (Some(sequence), Some(key)) = (sequence, key.as_ref())
+            && volumes.contains_key(key)
+        {
+            versions.insert(key.clone(), sequence);
         }
         let Some((representative, _, _)) = key.as_ref().and_then(|key| volumes.get(key)) else {
             return;

@@ -410,7 +410,7 @@ async fn build_local_status(host: &Host) -> PeerHostStatus {
     let mut status = build_peer_host_status_with_telemetry(
         host,
         machine,
-        Some(drain_state.clone()),
+        Some(drain_state),
         relay_telemetry.clone(),
     );
     // The background sampler is the sole reader. Give its first resource sample a bounded

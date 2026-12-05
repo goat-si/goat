@@ -10,6 +10,7 @@ pub type DiskReader = Arc<dyn Fn(&Path) -> Option<(u64, u64)> + Send + Sync>;
 type VolumeReader =
     Arc<dyn Fn(&Path) -> Option<(goat2_fleet::probe::DiskVolumeKey, u64, u64)> + Send + Sync>;
 type ResultValue = Option<(goat2_fleet::probe::DiskVolumeKey, u64, u64)>;
+type PendingReads = HashMap<PathBuf, (u64, watch::Receiver<Option<ResultValue>>)>;
 const MAX_READS: usize = 4;
 const DEADLINE: Duration = Duration::from_secs(10);
 
@@ -19,7 +20,7 @@ pub(super) struct DiskService {
     slots: Arc<Semaphore>,
     deadline: Duration,
     sequence: Arc<std::sync::atomic::AtomicU64>,
-    pending: Arc<Mutex<HashMap<PathBuf, (u64, watch::Receiver<Option<ResultValue>>)>>>,
+    pending: Arc<Mutex<PendingReads>>,
 }
 
 impl DiskService {
