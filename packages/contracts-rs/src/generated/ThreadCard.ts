@@ -12,6 +12,7 @@ import type { IsoDateTime } from "./IsoDateTime.ts";
 import type { LastTitleRegeneration } from "./LastTitleRegeneration.ts";
 import type { LatestRunOutcome } from "./LatestRunOutcome.ts";
 import type { LaunchLineage } from "./LaunchLineage.ts";
+import type { LimitRecovery } from "./LimitRecovery.ts";
 import type { MachineRef } from "./MachineRef.ts";
 import type { NeedsYou } from "./NeedsYou.ts";
 import type { ParentRef } from "./ParentRef.ts";
@@ -82,6 +83,10 @@ fenced?: ThreadFence,
  * a host restart. Absent when none; null is invalid.
  */
 providerWait?: ProviderWait,
+/**
+ * Persisted recovery intent; absent for old cards or when cleared.
+ */
+limitRecovery?: LimitRecovery,
 /**
  * A queued start waits behind an active native turn ([RunStartHold]). In memory only, as
  * `fenced` and `providerWait`: never persisted to disk, overlaid when served, and cleared when

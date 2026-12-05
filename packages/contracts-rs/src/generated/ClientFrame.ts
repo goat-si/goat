@@ -26,9 +26,11 @@ import type { GoatBotAlertsKnown } from "./GoatBotAlertsKnown.ts";
 import type { InheritedHistoryCursor } from "./InheritedHistoryCursor.ts";
 import type { InputId } from "./InputId.ts";
 import type { InputModeKnown } from "./InputModeKnown.ts";
+import type { IsoDateTime } from "./IsoDateTime.ts";
 import type { ItemId } from "./ItemId.ts";
 import type { KeybindingEntry } from "./KeybindingEntry.ts";
 import type { KnownProjectIcon } from "./KnownProjectIcon.ts";
+import type { LimitRecoveryAction } from "./LimitRecoveryAction.ts";
 import type { MachineInterest } from "./MachineInterest.ts";
 import type { MachineRef } from "./MachineRef.ts";
 import type { McpAppRequestBody } from "./McpAppRequestBody.ts";
@@ -611,7 +613,7 @@ machine?: MachineRef, } | { "type": "resolve_request", reqId: string, clientRequ
  * Kind `decision`: the chosen option id (with outcome `decided`). A typed answer is
  * outcome `answered` with `text` and no `optionId` (host status `decisionFreeText`).
  */
-optionId?: string, } | { "type": "retry_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
+optionId?: string, } | { "type": "update_limit_recovery", reqId: string, clientRequestId: string, threadId: ThreadId, expectedRunId: RunId, resetAt: IsoDateTime | null, action: LimitRecoveryAction, machine?: MachineRef, } | { "type": "retry_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).

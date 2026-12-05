@@ -2928,6 +2928,16 @@ export const client_frame__update_bot = {
   "type": "update_bot"
 } satisfies ClientFrame;
 
+export const client_frame__update_limit_recovery = {
+  "action": "resume_now",
+  "clientRequestId": "c",
+  "expectedRunId": "run",
+  "reqId": "r",
+  "resetAt": null,
+  "threadId": "t",
+  "type": "update_limit_recovery"
+} satisfies ClientFrame;
+
 export const client_frame__update_project = {
   "archived": false,
   "autoPull": true,
@@ -8824,6 +8834,22 @@ export const log_event__item_workspace_preparation = {
   "type": "item.completed"
 } satisfies LogEvent;
 
+export const log_event__limit_recovery_updated = {
+  "generation": 1,
+  "previousRequestId": null,
+  "recovery": {
+    "autoResume": true,
+    "generation": 1,
+    "requestId": "request-1",
+    "resetAt": "2026-12-05T13:00:00Z",
+    "runId": "run-1",
+    "snooze": false
+  },
+  "requestId": "request-1",
+  "runId": "run-1",
+  "type": "limit_recovery.updated"
+} satisfies LogEvent;
+
 export const log_event__provider_switched = {
   "contextHandoffId": "handoff-1",
   "fromModelSelection": {
@@ -10517,6 +10543,25 @@ export const log_line__item_workspace_preparation = {
   "seq": 1,
   "type": "item.completed",
   "v": 1
+} satisfies LogLine;
+
+export const log_line__limit_recovery_updated = {
+  "at": "2026-12-05T12:00:00Z",
+  "generation": 1,
+  "previousRequestId": null,
+  "recovery": {
+    "autoResume": true,
+    "generation": 1,
+    "requestId": "request-1",
+    "resetAt": "2026-12-05T13:00:00Z",
+    "runId": "run-1",
+    "snooze": false
+  },
+  "requestId": "request-1",
+  "runId": "run-1",
+  "seq": 2,
+  "type": "limit_recovery.updated",
+  "v": 4
 } satisfies LogLine;
 
 export const log_line__provider_switched = {

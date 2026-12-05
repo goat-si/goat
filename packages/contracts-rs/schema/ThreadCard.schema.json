@@ -346,6 +346,47 @@
       ],
       "type": "string"
     },
+    "LimitRecovery": {
+      "description": "Durable recovery intent for a failed usage-limited run.",
+      "properties": {
+        "autoResume": {
+          "type": "boolean"
+        },
+        "generation": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "resetAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IsoDateTime"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId"
+        },
+        "snooze": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "runId",
+        "generation",
+        "autoResume",
+        "snooze",
+        "requestId"
+      ],
+      "type": "object"
+    },
     "MachineRef": {
       "properties": {
         "name": {
@@ -1530,6 +1571,17 @@
     "launchedBy": {
       "$ref": "#/$defs/LaunchLineage",
       "description": "Who launched this thread (`thread.launch`, remote `task.create`, `ssh.thread_launch`,\nor promotion; v1 `OrchestrationV2ThreadLauncher`, `orchestrationV2.ts:193`).\nDistinct from `parent` (local `task.create` / `thread.start` subagent lineage).\nAbsent when started directly by a person or for local subagents; null is invalid."
+    },
+    "limitRecovery": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LimitRecovery"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Persisted recovery intent; absent for old cards or when cleared."
     },
     "machine": {
       "$ref": "#/$defs/MachineRef",

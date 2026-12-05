@@ -841,6 +841,10 @@
       ],
       "type": "string"
     },
+    "IsoDateTime": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+      "type": "string"
+    },
     "ItemId": {
       "description": "A finished item inside a run (TurnItem id).",
       "type": "string"
@@ -945,6 +949,17 @@
         "epoch"
       ],
       "type": "object"
+    },
+    "LimitRecoveryAction": {
+      "description": "A person's action on a usage-limit recovery record.",
+      "enum": [
+        "resume_at_reset",
+        "cancel_auto_resume",
+        "resume_now",
+        "snooze_until_reset",
+        "wake_now"
+      ],
+      "type": "string"
     },
     "MachineInterest": {
       "anyOf": [
@@ -9211,6 +9226,57 @@
         "threadId",
         "requestId",
         "outcome"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Change recovery for the observed usage-limited run and reset.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/LimitRecoveryAction"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "expectedRunId": {
+          "$ref": "#/$defs/RunId"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "resetAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IsoDateTime"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "update_limit_recovery",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "expectedRunId",
+        "action"
       ],
       "type": "object"
     },

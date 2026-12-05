@@ -4,4 +4,8 @@ import type { MachinePath } from "./MachinePath.ts";
 import type { MachineRef } from "./MachineRef.ts";
 import type { MachineState } from "./MachineState.ts";
 
-export type MachineStatus = { machine: MachineRef, state: MachineState, path?: MachinePath | null, directRoute?: DirectRoute | null, lastSeenAt?: string | null, version?: string | null, };
+export type MachineStatus = { machine: MachineRef, state: MachineState, path?: MachinePath | null, directRoute?: DirectRoute | null, lastSeenAt?: string | null, version?: string | null,
+/**
+ * The currently connected peer accepts usage-limit recovery commands. Absent means false.
+ */
+limitRecoveryCommands?: boolean, };

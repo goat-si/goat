@@ -7,6 +7,7 @@ import type { IsoDateTime } from "./IsoDateTime.ts";
 import type { NativeAgentSummary } from "./NativeAgentSummary.ts";
 import type { PendingHandoff } from "./PendingHandoff.ts";
 import type { QueuedInput } from "./QueuedInput.ts";
+import type { RecoveryRunIdentity } from "./RecoveryRunIdentity.ts";
 import type { RequestOpened } from "./RequestOpened.ts";
 import type { RunId } from "./RunId.ts";
 import type { RunOutcome } from "./RunOutcome.ts";
@@ -43,7 +44,15 @@ import type { ThreadReport } from "./ThreadReport.ts";
  * is in neither the queue nor a hold, so a UI that lists the queue from the fold can show it as
  * sending.
  */
-export type Fold = { report?: ThreadReport, runningChildRegistrations?: Array<ChildRegistration>,
+export type Fold = {
+/**
+ * Latest run identity, retained after completion for recovery updates.
+ */
+latestRecoveryRun?: RecoveryRunIdentity,
+/**
+ * Last update, including a cancellation, to prevent stale writes after a clear.
+ */
+latestRecoveryRequestId?: string, report?: ThreadReport, runningChildRegistrations?: Array<ChildRegistration>,
 /**
  * The run between `run.started` and `run.finished`, if any.
  */

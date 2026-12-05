@@ -1062,6 +1062,24 @@
           ],
           "description": "Outcome of the last finished run, for the `failed` status after later events."
         },
+        "latestRecoveryRequestId": {
+          "description": "Last update, including a cancellation, to prevent stale writes after a clear.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "latestRecoveryRun": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RecoveryRunIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Latest run identity, retained after completion for recovery updates."
+        },
         "nativeAgents": {
           "description": "Store contract (implemented by the thread-store fold, goat2 2e8997e5efd):\nnative history, keyed by (driver, subagentId). Each item.completed, including late\nitems after run.finished, updates itemId, itemOrdinal, runId, status, title, task, model,\nchildThreadId and last seq/at; firstItemId and first seq/at stay fixed. On run.finished the run's\nnon-terminal entries become interrupted.\nKeep the newest 256 by lastSeq; count evictions saturating in nativeAgentsTruncated.\nThe history lives in the in-memory fold and card.json, not the startup card index; the store\nrestores it on first touch. A checkpoint line may carry it (stores up to lane A's\ncheckpoint change) or leave it out; readers take the history from the fold, card.json or\nthread_caught_up, never from a checkpoint line, and a store that resumes from a checkpoint\nwithout it (nativeAgents, nativeAgentsTruncated and nativeAgentsFrom all absent) tracks\nfrom the next folded line (nativeAgentsFrom = that seq). Old data reads empty with\nnativeAgentsFrom absent. Tracking starts at the applied seq when first folded by the\nimplementing store, or 1 for new threads. UI history is partial if nativeAgentsFrom is\nabsent or > 1, or nativeAgentsTruncated > 0.",
           "items": {
@@ -1642,6 +1660,47 @@
         "chore"
       ],
       "type": "string"
+    },
+    "LimitRecovery": {
+      "description": "Durable recovery intent for a failed usage-limited run.",
+      "properties": {
+        "autoResume": {
+          "type": "boolean"
+        },
+        "generation": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "resetAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IsoDateTime"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId"
+        },
+        "snooze": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "runId",
+        "generation",
+        "autoResume",
+        "snooze",
+        "requestId"
+      ],
+      "type": "object"
     },
     "MachineRef": {
       "properties": {
@@ -2482,6 +2541,24 @@
         "text",
         "mode",
         "source"
+      ],
+      "type": "object"
+    },
+    "RecoveryRunIdentity": {
+      "properties": {
+        "generation": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId"
+        }
+      },
+      "required": [
+        "runId",
+        "generation"
       ],
       "type": "object"
     },
@@ -3366,6 +3443,17 @@
         "launchedBy": {
           "$ref": "#/$defs/LaunchLineage",
           "description": "Who launched this thread (`thread.launch`, remote `task.create`, `ssh.thread_launch`,\nor promotion; v1 `OrchestrationV2ThreadLauncher`, `orchestrationV2.ts:193`).\nDistinct from `parent` (local `task.create` / `thread.start` subagent lineage).\nAbsent when started directly by a person or for local subagents; null is invalid."
+        },
+        "limitRecovery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LimitRecovery"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Persisted recovery intent; absent for old cards or when cleared."
         },
         "machine": {
           "$ref": "#/$defs/MachineRef",

@@ -112,6 +112,10 @@ remoteMarkRead?: boolean,
  */
 remoteThreadCommands?: boolean,
 /**
+ * This host accepts person-directed usage-limit recovery commands. Absent means false.
+ */
+limitRecoveryCommands?: boolean,
+/**
  * This host forwards `delete_thread` and `archive_thread` naming another machine to that
  * machine (a host before this field refuses the `machine` field). Omitted when false.
  */

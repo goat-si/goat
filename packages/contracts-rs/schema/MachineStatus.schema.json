@@ -86,6 +86,10 @@
         "null"
       ]
     },
+    "limitRecoveryCommands": {
+      "description": "The currently connected peer accepts usage-limit recovery commands. Absent means false.",
+      "type": "boolean"
+    },
     "machine": {
       "$ref": "#/$defs/MachineRef"
     },
