@@ -37,7 +37,7 @@ vi.mock("node:child_process", { spy: true });
  * pin moves to a version not in `verified`.
  */
 const PINNED_DRIVER_TOOLS = {
-  verified: ["0.73.1-goat.1"],
+  verified: ["0.73.1-goat.2"],
   tools: [
     // `cua-driver list-tools` of the macOS binary.
     "bring_to_front",
@@ -45,6 +45,7 @@ const PINNED_DRIVER_TOOLS = {
     "browser_dialog",
     "browser_download",
     "browser_fill_secret",
+    "browser_key",
     "browser_motion_policy",
     "browser_navigate",
     "browser_pointer",
@@ -148,6 +149,7 @@ describe("cuaDriverManifest", () => {
     });
     expect(unavailable).not.toContain("  browser:");
     expect(unavailable).not.toContain('"browser_click"');
+    expect(unavailable).not.toContain('"browser_key"');
     const empty = cuaDriverCapabilityManifest({
       applications: [],
       browser: { existingProfiles: [], origins: [] },
@@ -164,6 +166,7 @@ describe("cuaDriverManifest", () => {
     );
     expect(available).toContain('    origins:\n      - "https://example.test"');
     expect(available).toContain('    - "browser_click"');
+    expect(available).toContain('    - "browser_key"');
     expect(available).not.toContain("kind: existing_profile");
     expect(available).not.toContain('"browser_download"');
     expect(available).not.toContain('"browser_fill_secret"');

@@ -119,6 +119,7 @@ const scopedBrowserTools = new Set([
   "browser_navigate",
   "browser_click",
   "browser_type",
+  "browser_key",
   "browser_pointer",
   "browser_select",
   "browser_dialog",
