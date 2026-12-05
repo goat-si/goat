@@ -745,12 +745,15 @@ pub(super) fn is_terminal_stream_error(kind: StreamKind, code: Option<&str>) -> 
     if code == Some("payload_too_large") {
         return false;
     }
-    if matches!(
-        kind,
-        StreamKind::PullRequest | StreamKind::VcsStatus | StreamKind::VcsBranch
-    ) {
-        // Keep subscription open across transient poll/refresh errors; stop only on permanent
-        // setup/validation rejections.
+    if matches!(kind, StreamKind::PullRequest) {
+        // Local `serve_pull_request_subscription` keeps the lease open across transient poll
+        // errors (`rate_limited`, `timeout`, `busy`, `not_available`, `internal`, etc.); only
+        // stop forwarding on permanent setup/validation rejections.
+        return matches!(code, Some("thread_not_found" | "not_allowed" | "bad_frame"));
+    }
+    if matches!(kind, StreamKind::VcsStatus | StreamKind::VcsBranch) {
+        // Keep VCS subscriptions open across transient refresh errors; stop on permanent
+        // setup/validation rejections, including a folder that has no repository to watch.
         return matches!(
             code,
             Some(
