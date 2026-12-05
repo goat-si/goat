@@ -30,7 +30,6 @@ pub(crate) enum Admission {
 }
 
 pub(crate) struct PendingApproval {
-    pub thread: ThreadId,
     pub request_id: String,
     pub expires_at_ms: u64,
 }
@@ -184,7 +183,6 @@ pub(crate) async fn pending_approval(
         Ok(())
     })?;
     Ok(Some(PendingApproval {
-        thread,
         request_id,
         expires_at_ms,
     }))
@@ -531,11 +529,20 @@ mod tests {
     use std::{collections::BTreeMap, sync::Arc};
 
     #[cfg(unix)]
+    fn private_scratch() -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in(root)
+            .unwrap()
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn replay_returns_saved_results_and_interrupted_claim_never_reexecutes() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let dir = private_scratch();
         let store = Arc::new(crate::store::LaneAStore::open(dir.path()).unwrap().0);
         let host = Host::open_with_factories(
             crate::core::HostOptions::new(
@@ -655,15 +662,15 @@ mod tests {
             FollowUpMode, LogEvent, ProjectId, ProjectText, RequestId, RequestResolved,
             ThreadChanged, ThreadCreated, ThreadKind,
         };
-        let dir = tempfile::tempdir().unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let dir = private_scratch();
+        use std::os::unix::fs::DirBuilderExt;
         let root = dir.path().join("repo");
         let data = dir.path().join("data");
         let wt = data.join("worktrees/project/checkout");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
-        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut private_dirs = std::fs::DirBuilder::new();
+        private_dirs.recursive(true).mode(0o700);
+        private_dirs.create(&root).unwrap();
+        private_dirs.create(wt.parent().unwrap()).unwrap();
         let git = |args: &[&str]| {
             let result = goat2_host_testkit::git()
                 .args([
@@ -796,7 +803,6 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(pending.thread, owner);
         assert_eq!(pending.request_id, declined.request_id.as_str());
         assert_eq!(pending.expires_at_ms, declined.expires_at_ms);
         let ledger_after = std::fs::metadata(&ledger_path).unwrap();
