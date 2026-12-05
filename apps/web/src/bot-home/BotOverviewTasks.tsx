@@ -16,6 +16,8 @@ import { VisibleSpin } from "./VisibleSpin.tsx";
 import "./botHome.css";
 
 const FONT = '"SF Pro", system-ui, sans-serif';
+/** The run ended because the bot's tools were narrowed (run.finished stoppedBy tools_changed, goat2_p7_host_events S1). */
+const toolsChanged = (card: ThreadCard) => !card.activeRunId && card.latestRunOutcome === "tools_changed";
 /** ThreadCard.pullRequests (wire only, goat2_pr_card_state); absent from hosts that do not send it yet. */
 type TaskCardWithPullRequests = ThreadCard & {
   readonly pullRequests?: ReadonlyArray<{ readonly repository: string; readonly number: number; readonly state: string; readonly watching?: boolean | undefined }>;
@@ -189,11 +191,16 @@ export function BotOverviewTasks({
       return card.activeRunStartedAt ? `${label} · ${duration(card.activeRunStartedAt, nowIso)}` : label;
     }
     if (bucket === "done") {
-      return childTimes?.get(card.id) ?? shortTime(card.updatedAt, now).toLowerCase();
+      const when = childTimes?.get(card.id) ?? shortTime(card.updatedAt, now).toLowerCase();
+      // goat2_p7_host_events S1: narrowing the bot's tools ended this run; the row says so (Work Peek shows the reason).
+      if (toolsChanged(card)) return when ? `${rowLabel(card, bucket)} · ${when}` : rowLabel(card, bucket);
+      return when;
     }
     const when = shortTime(card.updatedAt, now).toLowerCase();
     return when ? `${label} · ${when}` : label;
   };
+  const rowLabel = (card: ThreadCard, bucket: BotTaskBucket): string =>
+    bucket === "done" && toolsChanged(card) ? webT("botHome.tasks.statusToolsChanged") : statusLabel(bucket);
 
   const loadingEmpty = listState === "loading" && sorted.length === 0;
   return (
@@ -217,7 +224,7 @@ export function BotOverviewTasks({
             const key = threadKey(card.id, card.machine);
             const peerName = card.machine?.name?.trim() || null;
             const meta = rowMeta(card, bucket);
-            const label = statusLabel(bucket);
+            const label = rowLabel(card, bucket);
             const metaColor =
               bucket === "needs_you"
                 ? "var(--goat2-accent-blue, #0169CC)"

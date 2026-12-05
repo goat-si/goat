@@ -7218,12 +7218,14 @@ read line
         assert!(error.nothing_sent());
     }
 
+    #[cfg(unix)]
     #[derive(Default)]
     struct Guide {
         shown: std::sync::Mutex<Vec<&'static str>>,
         closed: std::sync::atomic::AtomicUsize,
     }
 
+    #[cfg(unix)]
     #[async_trait]
     impl PermissionGuide for Guide {
         async fn show(
@@ -10933,6 +10935,7 @@ for raw in sys.stdin:
         }
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn unconfirmed_stop_preserves_capture_cancel_dirty_and_fences_driver_until_exit() {
         let dir = tempfile::tempdir().unwrap();
@@ -11042,6 +11045,7 @@ for raw in sys.stdin:
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn cancelling_driver_shutdown_keeps_fence_handle_and_capture_cancel_dirty() {
         let dir = tempfile::tempdir().unwrap();
@@ -11165,6 +11169,7 @@ for raw in sys.stdin:
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn cursor_sync_transport_loss_with_unconfirmed_stop_does_not_spawn_replacement() {
         let dir = tempfile::tempdir().unwrap();
@@ -11450,6 +11455,7 @@ for raw in sys.stdin:
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn screen_binding_cua_bind_by_mention_id_resolves_and_preserves_approval_gate() {
         let dir = tempfile::tempdir().unwrap();

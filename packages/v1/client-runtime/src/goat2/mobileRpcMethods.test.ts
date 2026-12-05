@@ -421,6 +421,159 @@ describe("GOAT 2 mobile RPC methods", () => {
     );
   });
 
+  it("relativizes workspace paths for media-file/workspace-file/draft-workspace-file, forwards offloaded media paths, rejects escapes, and preserves imageDimensions/fileRevision", async () => {
+    const result = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            command: (frame) => {
+              if (frame.type === "workspace_asset_url" || frame.type === "create_asset_url") {
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: {
+                    assetUrl: {
+                      relativeUrl: "/api/assets/tok-meta/diagram.png",
+                      expiresAt: 1_900_000_000_000,
+                      imageDimensions: { width: 1280, height: 720 },
+                      fileRevision: "rev-abc-123",
+                    },
+                  },
+                };
+              }
+              return undefined;
+            },
+          });
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+
+          recordGoat2AttachmentThread(wire, "att-meta", "t-1");
+          recordGoat2ThreadCardMeta(wire, {
+            threadId: "t-1",
+            appliedSeq: 1,
+            cwd: "/repo",
+            projectId: "proj-1",
+          });
+
+          const workspaceMedia = yield* createGoat2AssetUrl(wire, {
+            resource: {
+              _tag: "media-file",
+              threadId: ThreadId.make("t-1"),
+              path: "/repo/docs/diagram.png",
+            },
+          });
+          const offloadedMedia = yield* createGoat2AssetUrl(wire, {
+            resource: {
+              _tag: "media-file",
+              threadId: ThreadId.make("t-1"),
+              path: "/Users/jun/.goat2/threads/t-1/blobs/shot.png",
+            },
+          });
+          const draftInside = yield* createGoat2AssetUrl(wire, {
+            resource: {
+              _tag: "draft-workspace-file",
+              cwd: "/repo",
+              path: "/repo/assets/clip.mp4",
+            },
+          });
+          const attMeta = yield* createGoat2AssetUrl(wire, {
+            resource: { _tag: "attachment", attachmentId: "att-meta" },
+          });
+          const traversalError = yield* Effect.flip(
+            createGoat2AssetUrl(wire, {
+              resource: {
+                _tag: "media-file",
+                threadId: ThreadId.make("t-1"),
+                path: "../etc/passwd",
+              },
+            }),
+          );
+          const draftOutsideError = yield* Effect.flip(
+            createGoat2AssetUrl(wire, {
+              resource: {
+                _tag: "draft-workspace-file",
+                cwd: "/repo",
+                path: "/other/secret.png",
+              },
+            }),
+          );
+          const hostOnlyOutsideError = yield* Effect.flip(
+            createGoat2AssetUrl(wire, {
+              resource: {
+                _tag: "media-file",
+                threadId: ThreadId.make("t-1"),
+                path: "/Users/jun/.goat2/threads/t-1/blobs/shot.png",
+                hostOnly: true,
+              },
+            }),
+          );
+          const leadingBackslashError = yield* Effect.flip(
+            createGoat2AssetUrl(wire, {
+              resource: {
+                _tag: "media-file",
+                threadId: ThreadId.make("t-1"),
+                path: "\\foo\\bar.png",
+              },
+            }),
+          );
+          return {
+            workspaceMedia,
+            offloadedMedia,
+            draftInside,
+            attMeta,
+            traversalError,
+            draftOutsideError,
+            hostOnlyOutsideError,
+            leadingBackslashError,
+            sent: host.sent,
+          };
+        }),
+      ),
+    );
+
+    expect(result.workspaceMedia).toMatchObject({
+      relativeUrl: "/api/assets/tok-meta/diagram.png",
+      sourcePath: "docs/diagram.png",
+      imageDimensions: { width: 1280, height: 720 },
+      fileRevision: "rev-abc-123",
+    });
+    expect(result.offloadedMedia).toMatchObject({
+      sourcePath: "/Users/jun/.goat2/threads/t-1/blobs/shot.png",
+      imageDimensions: { width: 1280, height: 720 },
+      fileRevision: "rev-abc-123",
+    });
+    expect(result.draftInside.sourcePath).toBe("assets/clip.mp4");
+    expect(result.attMeta).toMatchObject({
+      imageDimensions: { width: 1280, height: 720 },
+      fileRevision: "rev-abc-123",
+    });
+    expect(result.traversalError._tag).toBe("AssetWorkspacePathValidationError");
+    expect(result.draftOutsideError._tag).toBe("AssetWorkspacePathValidationError");
+    expect(result.hostOnlyOutsideError._tag).toBe("AssetWorkspacePathValidationError");
+    expect(result.leadingBackslashError._tag).toBe("AssetWorkspacePathValidationError");
+    expect(result.sent).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "workspace_asset_url",
+          cwd: "/repo",
+          relativePath: "docs/diagram.png",
+          threadId: "t-1",
+        }),
+        expect.objectContaining({
+          type: "workspace_asset_url",
+          cwd: "/repo",
+          relativePath: "/Users/jun/.goat2/threads/t-1/blobs/shot.png",
+          threadId: "t-1",
+        }),
+        expect.objectContaining({
+          type: "workspace_asset_url",
+          cwd: "/repo",
+          relativePath: "assets/clip.mp4",
+        }),
+      ]),
+    );
+  });
+
   it("resolves older inline-only tool-output images as data URLs without re-fetching after createGoat2AssetUrl and reports omitted images unavailable", async () => {
     const result = await run(
       Effect.scoped(

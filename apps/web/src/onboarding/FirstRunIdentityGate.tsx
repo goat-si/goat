@@ -2,42 +2,34 @@
 // and the same card as an editor when the account menu or Settings › Account asks for it. Nothing shows on a host
 // without host_status.machineIdentity, on a phone (the host refuses its identity commands), or while Pen is not
 // running here (nothing could be saved).
-import { useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
+import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { WelcomePopup } from "./WelcomePopup.tsx";
 import { useMachineIdentity } from "../identity/machineIdentity.ts";
 import { OnboardingIdentity } from "./OnboardingIdentity.tsx";
 
-let editorOpen = false;
-const editorListeners = new Set<() => void>();
-function setEditorOpen(next: boolean) {
-  if (editorOpen === next) return;
-  editorOpen = next;
-  for (const listener of [...editorListeners]) listener();
-}
+import { closeReplay, readEditor, readReplay, setEditorOpen, subscribeEditor } from "./identityEditorStore.ts";
+export { openIdentityEditor, openWelcomeReplay } from "./identityEditorStore.ts";
 
-/** Opens the owner and machine name editor (account menu pencil, Settings › Account). */
-export function openIdentityEditor(): void {
-  setEditorOpen(true);
-}
-
-function subscribeEditor(listener: () => void) {
-  editorListeners.add(listener);
-  return () => { editorListeners.delete(listener); };
-}
-const readEditor = () => editorOpen;
-
-export function FirstRunIdentityGate() {
+export function FirstRunIdentityGate({ onHome = () => {} }: { readonly onHome?: () => void }) {
   const { state, save } = useMachineIdentity();
   const editing = useSyncExternalStore(subscribeEditor, readEditor, readEditor);
-  if (state.status !== "ready" || state.identity.machineName == null) return null;
-  const identity = state.identity;
-  const mode = identity.needsConfirmation ? "first_run" : editing ? "edit" : null;
+  const replay = useSyncExternalStore(subscribeEditor, readReplay, readReplay);
+  const client = useOptionalHostClient();
+  const [initialFresh, setInitialFresh] = useState<boolean | null>(null);
+  const identity = state.status === "ready" && state.identity.machineName != null ? state.identity : null;
+  // Capture the first host identity: saving it during welcome must not close the remaining steps.
+  if (initialFresh === null && identity) setInitialFresh(identity.needsConfirmation);
+  const fresh = initialFresh ?? identity?.needsConfirmation ?? false;
+  if (client && (replay || (fresh && identity))) return <WelcomePopup client={client} identity={identity} replay={replay} onHome={onHome}
+    onClose={() => { setInitialFresh(false); closeReplay(); }}
+    save={async (input) => { const result = await save(input); return result.ok ? { ok: true } : result; }} />;
+  if (!identity) return null;
+  const mode = editing ? "edit" : null;
   if (mode === null) return null;
   return (
     <div
       data-identity-overlay=""
-      onKeyDown={(e) => {
-        if (e.key === "Escape" && mode === "edit") setEditorOpen(false);
-      }}
       style={{
         position: "fixed",
         inset: 0,

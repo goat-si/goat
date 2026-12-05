@@ -31,6 +31,10 @@ import type {
 } from "./wire.ts";
 
 type FakeCommandFrame = Extract<ClientFrame, { reqId: string; clientRequestId: string }>;
+function isClientSettingsFrame(frame: FakeCommandFrame): frame is Extract<FakeCommandFrame, { type: "client_settings_get" | "client_settings_update" }> {
+  const type = (frame as { type: string }).type;
+  return type === "client_settings_get" || type === "client_settings_update";
+}
 
 type Ev = LogLine extends infer L ? (L extends LogLine ? Omit<L, "v" | "seq" | "at"> : never) : never;
 type StopAgentTarget = Extract<ClientFrame, { type: "stop_agents" }>["targets"][number];
@@ -321,6 +325,7 @@ export class FakeHost implements Transport {
   private restoredWorktrees = new Set<string>();
   private worktreeInventory: WorktreeInventory | null = null;
   private appearance: ClientAppearanceSettings = { themeMode: "system", customThemes: [] };
+  private clientSettings: import("../onboarding/welcomeSettings.ts").WelcomeSettings = {};
   private appearanceSyncSupported = true;
   /** Settings > Shortcuts' custom rules as goat2-host keeps them in <dataDir>/keybindings.json (P6-K). */
   private keybindings: KeybindingEntry[] = [];
@@ -1346,6 +1351,17 @@ export class FakeHost implements Transport {
       return;
     }
     const rawFrame = frame as unknown as Record<string, unknown>;
+    if (isClientSettingsFrame(frame)) {
+      if (rawFrame["type"] === "client_settings_update") {
+        const patch = rawFrame["patch"] as Record<string, unknown>;
+        if (typeof patch["onboardingStartedAt"] === "string") this.clientSettings.onboardingStartedAt = patch["onboardingStartedAt"];
+        if (typeof patch["onboardingCompletedAt"] === "string") this.clientSettings.onboardingCompletedAt = patch["onboardingCompletedAt"];
+        if (patch["defaultModelSelection"] === null) delete this.clientSettings.defaultModelSelection;
+        else if (patch["defaultModelSelection"] !== undefined) this.clientSettings.defaultModelSelection = patch["defaultModelSelection"] as import("../providers/defaultSelection.ts").Selection;
+      }
+      this.emit({ type: "command_result", reqId: rawFrame["reqId"] as string, ok: true, value: { ...this.clientSettings } as unknown as CommandValue });
+      return;
+    }
     if (rawFrame["type"] === "read_appearance" && typeof rawFrame["reqId"] === "string") {
       this.emit({
         type: "command_result",
@@ -1595,7 +1611,7 @@ export class FakeHost implements Transport {
     return { type: "command_result", ok: false, error: { code, reason, message, retryable: false } };
   }
 
-  private run(frame: Exclude<FakeCommandFrame, { type: "terminal_open" | "measure_storage" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" | "workspace_git_status" }>): Omit<CommandResult, "reqId"> {
+  private run(frame: Exclude<FakeCommandFrame, { type: "terminal_open" | "measure_storage" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" | "workspace_git_status" | "client_settings_get" | "client_settings_update" }>): Omit<CommandResult, "reqId"> {
     const now = this.opts.now();
     if ((frame.type === "start_thread" || frame.type === "change_thread") && frame.interactionMode === "plan" && !this.opts.planModeEnabled) {
       return this.fail("not_allowed", "Plan mode is not enabled");
