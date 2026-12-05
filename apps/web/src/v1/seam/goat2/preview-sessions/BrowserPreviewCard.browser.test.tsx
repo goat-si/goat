@@ -43,6 +43,7 @@ const { demoWorld } = await import("../../../../host/demoWorld.ts");
 const { HostProvider } = await import("../../../../host/HostProvider.tsx");
 const { memoryStorage } = await import("../../../../host/outbox.ts");
 const { useRightPanelStore } = await import("../../../rightPanelStore");
+const { acquireBrowserSurface } = await import("../../../browser/browserSurfaceStore");
 const { V1Boundary } = await import("../../V1Boundary");
 const { rightPanelThreadRef, toggleThreadRightPanel } = await import("../rightPanel/V1ThreadRightPanel");
 const { Goat2BrowserHost, goat2RuntimeTabId } = await import("../browser/Goat2BrowserHost");
@@ -256,14 +257,17 @@ const masked = () => maskOf(article()) !== null || article()?.textContent?.inclu
 const shotCard = () => document.querySelector<HTMLElement>('aside[aria-label] article[aria-label^="shot.test"]');
 
 it.each(["working", "stopped"] as const)("never shows a screen-run image in a %s hosted browser card", async (status) => {
-  const { id, fake, client } = await mount({ width: 1600, height: 900 }, 120);
+  const { id, fake, client, runtimeTabId } = await mount({ width: 1600, height: 900 }, 120);
+  // The right panel holds the webview through a non-passive surface lease.
+  const panel = acquireBrowserSurface(runtimeTabId);
+  panel.present({ x: 0, y: 0, width: 300, height: 200 }, true);
   const box = document.createElement("div");
   box.style.cssText = "position:fixed;left:0;top:-2000px;width:300px;height:200px";
   document.body.append(box);
   const root = createRoot(box);
   const card = { id: "fallback-test", threadId: id, tabId: "agent-tab", target: "fallback.test", thread: "Browse", status: "working" as const, kind: "browser" as const, image: `data:image/png;base64,${SHOT_PNG}` };
   const render = (status: "working" | "stopped") => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: true, build: null }}><V1Boundary><PreviewSessionCards cards={[{ ...card, status }]} stopped={false} onStop={() => undefined} onTakeOver={() => undefined} onResume={() => undefined} /></V1Boundary></HostProvider>);
-  cleanups.unshift(() => { root.unmount(); box.remove(); });
+  cleanups.unshift(() => { root.unmount(); panel.release(); box.remove(); });
   render(status);
   fake.emitBrowserTabOwner(id, goat2RuntimeTabId(rightPanelThreadRef(id), "agent-tab"), "agent");
   if (status === "working") await expect.poll(() => ({ native: box.querySelector<HTMLElement>('[data-native-browser-picture]')?.dataset.nativeBrowserPicture ?? null, mask: maskOf(box.querySelector("article")), text: box.textContent })).toMatchObject({ native: "fallback", mask: null });
