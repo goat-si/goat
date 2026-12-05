@@ -2775,28 +2775,36 @@ async fn deleting_a_running_thread_stops_it_and_removes_its_card_everywhere() {
 #[tokio::test]
 async fn deleting_a_thread_whose_engine_is_still_starting_stops_that_start() {
     // P5-T review: a delete during the engine start left the start open (no engine shutdown,
-    // the host's start record kept, host shutdown waited its full budget).
+    // the host's start record kept, host shutdown waited its full budget). Hold the start
+    // explicitly and assert the host's admitted start record settles instead of timing all of
+    // Host::shutdown() against a 1 s wall-clock bound under load.
     let dir = tempfile::tempdir().unwrap();
     let t = open(dir.path(), 1, None).await;
-    t.fake.set_script(FakeScript {
-        auto_finish: false,
-        start_ms: 400,
-        ..FakeScript::default()
-    });
+    t.fake.hold_starts(true);
     let id = start_thread(&t, "starting", Some("go")).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    eventually("the engine is starting", || t.fake.starts_in_flight() == 1).await;
+    assert_eq!(
+        t.host.admitted_starts(),
+        1,
+        "the host recorded the start in flight"
+    );
     assert!(!running(&t, &id), "still starting");
     t.host.delete_thread(&id).await.unwrap();
     assert!(t.host.store().card(&id).is_none());
-    // The start answers after the delete: its engine is shut down, never left running.
+    t.fake.hold_starts(false);
+    // The start answers after the delete: its engine is shut down, its start record is settled,
+    // and it is never left running.
     eventually("the late start was shut down", || shut_down(&t, &id)).await;
-    let started = Instant::now();
-    t.host.shutdown().await;
+    eventually("no start record left open on the host", || {
+        t.host.admitted_starts() == 0
+    })
+    .await;
+    assert_eq!(t.fake.starts_in_flight(), 0, "no start still in flight");
     assert!(
-        started.elapsed() < Duration::from_secs(1),
-        "no start left open: host shutdown took {:?}",
-        started.elapsed()
+        !running(&t, &id),
+        "deleted thread never became a running session"
     );
+    t.host.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
