@@ -89,6 +89,14 @@ pub(crate) fn refusal(host: &Host, card: &ThreadCard) -> Option<String> {
     ))
 }
 
+/// The stop reason for work launched from `thread` when that thread's bot has narrowed tools
+/// (a remote launch that answered after the narrowing, S1b).
+pub(crate) fn narrowed_reason(host: &Host, thread: &goat2_contracts::ThreadId) -> Option<String> {
+    let card = host.inner.store.card(thread)?;
+    let bot = owner(host, &card)?;
+    BotTools::narrowed(None, bot.tools.as_ref()).then(|| stopped_reason(&bot))
+}
+
 /// v1 `stopForBotToolsChange` (`channelBotToolRevocation.ts:7-41`): cancel all work of `bot`
 /// that is dispatching, running or waiting (v1 statuses `dispatching`, `running`,
 /// `waiting_input`): every local thread of the bot (its own thread and its workers) that runs,
@@ -96,7 +104,9 @@ pub(crate) fn refusal(host: &Host, card: &ThreadCard) -> Option<String> {
 /// run ends with `stoppedBy: "tools_changed"` and v1's reason. A start that already passed the
 /// fence is caught either here (it is still starting) or by the second check before its run
 /// begins ([crate::core::actor] `begin_run`). Threads the bot started on other machines are
-/// stopped there in the background. Returns the local threads it cancelled.
+/// cancelled there the same way: the cancels are written down first, tried at once and retried
+/// with backoff until their machine answers ([crate::mcp::remote_dispatch::run_pending_cancels]);
+/// a launch still in flight is cancelled when it answers. Returns the local threads it cancelled.
 pub(crate) async fn stop_running(host: &Host, bot: &BotProfile) -> Vec<goat2_contracts::ThreadId> {
     let reason = stopped_reason(bot);
     let owned: Vec<ThreadCard> = host
@@ -134,15 +144,32 @@ pub(crate) async fn stop_running(host: &Host, bot: &BotProfile) -> Vec<goat2_con
     let origins: HashSet<goat2_contracts::ThreadId> = owned.into_iter().map(|c| c.id).collect();
     let remote = host.inner.remote_dispatch.dispatched_from(&origins);
     if !remote.is_empty() {
+        for d in &remote {
+            host.inner.remote_dispatch.queue_cancel(
+                &d.correlation_id,
+                &reason,
+                Some(StoppedBy::ToolsChanged),
+            );
+        }
         let host = host.clone();
-        let bot_id = bot.bot_id.clone();
         tokio::spawn(async move {
-            for d in remote {
-                if let Err(err) = crate::mcp::remote_dispatch::stop_dispatched(&host, &d).await {
-                    tracing::warn!(bot = %bot_id, peer = %d.remote_peer_name, %err, "could not stop the bot's work on another machine after its tools changed");
-                }
-            }
+            crate::mcp::remote_dispatch::run_pending_cancels(
+                &host,
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .await;
         });
     }
     stopped
+}
+
+/// Try every queued remote cancel of narrowed bots now, whatever its backoff (tests, and a
+/// person's retry).
+pub async fn retry_remote_cancels(host: &Host) {
+    crate::mcp::remote_dispatch::run_pending_cancels(host, i64::MAX).await;
+}
+
+/// How many remote cancels still wait to reach their machine.
+pub fn pending_remote_cancels(host: &Host) -> usize {
+    host.inner.remote_dispatch.pending_cancels().len()
 }

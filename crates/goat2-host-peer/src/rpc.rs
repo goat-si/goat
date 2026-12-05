@@ -202,6 +202,17 @@ pub enum PeerRpcBody {
         caller_thread_id: ThreadId,
         thread_id: ThreadId,
     },
+    /// The launcher's cancel of a thread it launched on this peer (`MESH_CAP_REMOTE_CANCEL`): a
+    /// running run ends interrupted with `reason` and `stoppedBy`, a start under way does not
+    /// happen, queued input stays held. Sent only to a peer that advertises the capability.
+    CancelThread {
+        caller_thread_id: ThreadId,
+        thread_id: ThreadId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stopped_by: Option<goat2_contracts::StoppedBy>,
+    },
     /// Agent-origin `thread.interrupt` of one run of a thread the caller launched on this peer
     /// (`MESH_CAP_REMOTE_STOP`); another run, or none, is left alone.
     InterruptThread {
