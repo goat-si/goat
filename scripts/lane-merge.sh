@@ -499,14 +499,16 @@ for round in 1 2 3 4 5 6 7 8; do
 import re, sys
 
 message, credits = sys.argv[1:]
+normalized = message.replace('\r\n', '\n')
 # The squash suffix (and optional waiver) was appended after WHAT. Move it out
 # of a final trailer paragraph, leaving the original trailer lines intact.
-suffix = re.search(r' \(squash of [^\n]*\)(?:\n\nOwner test waiver: skipped [^\n]*)?$', message)
+suffix = re.search(r' \(squash of [^\n]*\)(?:\n\nOwner test waiver: skipped [^\n]*)?$', normalized)
 trailers = []
 if suffix:
-    before = message[:suffix.start()]
+    before = normalized[:suffix.start()]
     body, sep, paragraph = before.rpartition('\n\n')
-    if sep and all(re.fullmatch(r'[A-Za-z-]+: .+', line) for line in paragraph.split('\n')):
+    if (sep and all(re.fullmatch(r'[A-Za-z-]+: .+', line) for line in paragraph.split('\n'))
+            and any(re.match(r'(?i)^co-authored-by: .+', line) for line in paragraph.split('\n'))):
         trailers = paragraph.split('\n')
         message = body + suffix.group()
 for line in credits.splitlines():

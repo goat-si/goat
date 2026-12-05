@@ -526,6 +526,17 @@ for ref in goat2 goat2~1; do
     ok "trailers: batch $ref preserves and deduplicates" || fail "trailers: batch $ref preserves and deduplicates"
 done
 
+D=$WORK/trailers_crlf; mkdir -p "$D"; fixture "$D"
+run "$D" "$NEW_SCRIPT" "$D/desk" goat2_a "$(printf 'description\r\n\r\n%s' "$TRAILER")"
+expect "trailers: CRLF WHAT merges" 0 '^MERGED goat2_a'
+[ "$(git -C "$D/origin.git" log -1 --format=%B goat2 | git interpret-trailers --parse)" = "$TRAILER" ] &&
+  ok "trailers: CRLF trailer is last" || fail "trailers: CRLF trailer is last"
+run "$D" "$NEW_SCRIPT" "$D/desk" goat2_c 'description\n\nNote: keep in body'
+expect "trailers: note description merges" 0 '^MERGED goat2_c'
+NOTE_SHA=$(sha "$D" goat2_c)
+[ "$(git -C "$D/origin.git" log -1 --format=%B goat2)" = "$(printf 'goat2_c: description\n\nNote: keep in body (squash of goat2_c@%s)' "${NOTE_SHA:0:11}")" ] &&
+  ok "trailers: plain note retains original message" || fail "trailers: plain note retains original message"
+
 echo
 if [ "$FAILS" -gt 0 ]; then echo "test-lane-merge: $FAILS failure(s)"; exit 1; fi
 echo "test-lane-merge: all passed"
