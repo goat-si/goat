@@ -1084,6 +1084,37 @@ pub async fn run(
 mod tests {
     use super::*;
 
+    /// 2025-01-01 00:00 UTC: an mtime far older than any age limit.
+    fn long_ago() -> std::time::SystemTime {
+        std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_735_689_600)
+    }
+
+    /// Sets the mtime of one file or folder with std, so the tests need no Unix `touch`/`find`.
+    fn set_mtime(path: &Path, at: std::time::SystemTime) {
+        let mut open = std::fs::OpenOptions::new();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_WRITE_ATTRIBUTES; FILE_FLAG_BACKUP_SEMANTICS lets a folder be opened.
+            open.access_mode(0x0100).custom_flags(0x0200_0000);
+        }
+        #[cfg(not(windows))]
+        open.read(true);
+        open.open(path)
+            .and_then(|f| f.set_modified(at))
+            .unwrap_or_else(|e| panic!("set mtime of {}: {e}", path.display()));
+    }
+
+    /// `path` and everything under it get `at` as mtime (what `find -exec touch` did).
+    fn set_mtime_tree(path: &Path, at: std::time::SystemTime) {
+        if std::fs::symlink_metadata(path).unwrap().is_dir() {
+            for entry in std::fs::read_dir(path).unwrap() {
+                set_mtime_tree(&entry.unwrap().path(), at);
+            }
+        }
+        set_mtime(path, at);
+    }
+
     // cc-03 P1 on 1c79b2e9ec9: trash is aged by the move time in its name, not by mtime.
     #[test]
     fn trash_is_aged_by_its_move_stamp_and_unstamped_names_stay() {
@@ -1102,11 +1133,7 @@ mod tests {
         for p in [&fresh, &old, &odd] {
             std::fs::create_dir_all(p.join("sub")).unwrap();
             // An old root mtime (a rename keeps it) must not make a fresh entry expire.
-            let status = std::process::Command::new("touch")
-                .args(["-t", "202501010000", &p.to_string_lossy()])
-                .status()
-                .unwrap();
-            assert!(status.success());
+            set_mtime(p, long_ago());
         }
         expire_trash(&trash, now);
         assert!(fresh.exists(), "moved a minute ago");
@@ -1124,14 +1151,7 @@ mod tests {
         std::fs::create_dir_all(wt.join("src/deep")).unwrap();
         std::fs::write(wt.join("src/deep/main.rs"), "fn main() {}").unwrap();
         std::fs::create_dir_all(wt.join("node_modules/pkg")).unwrap();
-        let old = |p: &Path| {
-            let status = std::process::Command::new("find")
-                .arg(p)
-                .args(["-exec", "touch", "-h", "-t", "202501010000", "{}", "+"])
-                .status()
-                .unwrap();
-            assert!(status.success());
-        };
+        let old = |p: &Path| set_mtime_tree(p, long_ago());
         let now = now_ms();
         old(&wt);
         assert!(folder_age_ms(&wt, now).unwrap() > 300 * DAY_MS, "all old");
@@ -1144,13 +1164,8 @@ mod tests {
         // Build and dependency folders are not walked: a fresh file there alone doesn't count.
         old(&wt);
         std::fs::write(wt.join("node_modules/pkg/index.js"), "x").unwrap();
-        let status = std::process::Command::new("touch")
-            .args(["-t", "202501010000"])
-            .arg(wt.join("node_modules"))
-            .arg(wt.join("node_modules/pkg"))
-            .status()
-            .unwrap();
-        assert!(status.success());
+        set_mtime(&wt.join("node_modules"), long_ago());
+        set_mtime(&wt.join("node_modules/pkg"), long_ago());
         assert!(
             folder_age_ms(&wt, now_ms()).unwrap() > 300 * DAY_MS,
             "node_modules skipped"

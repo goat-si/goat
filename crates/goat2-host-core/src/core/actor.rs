@@ -14481,8 +14481,10 @@ kind: project
         })
         .await
         .expect("timed out waiting for declined turn and resend request");
-        let expected_sc_path = data.join("builtin-skills/screen-code/SKILL.md");
-        let expected_cua_path = data.join("builtin-skills/computer-use/SKILL.md");
+        // Joined part by part, as production builds them (native separators on Windows).
+        let builtin = data.join("builtin-skills");
+        let expected_sc_path = builtin.join("screen-code").join("SKILL.md");
+        let expected_cua_path = builtin.join("computer-use").join("SKILL.md");
         assert!(expected_sc_path.is_file());
         assert!(expected_cua_path.is_file());
         let expected_sc_hint = format!(
