@@ -1,3 +1,4 @@
+import { LIVE_VISUAL_KIT_CSS as SHARED_KIT_CSS, LIVE_VISUAL_KIT_SCRIPT } from "@goat/shared/htmlRender";
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import * as ReactNative from "react-native";
 import { Platform, Pressable, View } from "react-native";
@@ -300,6 +301,7 @@ const LIVE_VISUAL_KIT_CSS = [
   "svg,canvas{max-width:100%;display:block}",
   "}",
   "@layer goat-kit{",
+  SHARED_KIT_CSS,
   ".viz-grid,.stat-grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,144px),1fr))}",
   ".card,.stat-card{background:var(--card,transparent);color:var(--card-foreground,var(--foreground,inherit));border:1px solid var(--border,currentColor);border-radius:var(--radius,10px);padding:12px 14px;min-width:0}",
   ".viz-stat,.stat-card{display:flex;flex-direction:column;gap:4px;min-width:0;font-variant-numeric:tabular-nums}",
@@ -406,6 +408,7 @@ export function buildLiveVisualBootstrapShell(
   const encodedSecret = serializeScriptValue(bridgeSecret);
 
   const runtimeScript = `(function(){
+${LIVE_VISUAL_KIT_SCRIPT}
 var secret=${encodedSecret};
 var MAX_BYTES=${WIDGET_STREAM_MAX_BYTES};
 var MIN_H=24,MAX_H=20000,SLACK=4;
@@ -901,26 +904,6 @@ function initAutoTabs(){
   syncStreamingTabs(true);
 }
 
-function initTooltips(){
-  if(tooltipEl)return;
-  tooltipEl=document.createElement("div");
-  tooltipEl.style.cssText="position:fixed;z-index:9999;pointer-events:none;display:none;max-width:240px;padding:6px 10px;border-radius:8px;font-size:12px;background:var(--popover,var(--card));color:var(--popover-foreground,var(--foreground));border:1px solid var(--border)";
-  apply(appendChildFn,document.body,[tooltipEl]);
-  apply(addEventFn,root,["click",function(e){
-    var el=e.target&&e.target.closest?e.target.closest("[data-tooltip]"):null;
-    if(!el){tooltipEl.style.display="none";return;}
-    var text=apply(getAttrFn,el,["data-tooltip"]);
-    if(!text)return;
-    tooltipEl.textContent=text;
-    tooltipEl.style.display="block";
-    var r=el.getBoundingClientRect();
-    var left=Math.max(8,Math.min(window.innerWidth-248,r.left));
-    var top=Math.max(8,r.top-36);
-    tooltipEl.style.left=left+"px";
-    tooltipEl.style.top=top+"px";
-  }]);
-}
-
 function runPendingScripts(scripts){
   if(executedFinal)return;
   executedFinal=true;
@@ -1080,6 +1063,7 @@ function applyPatch(payload){
   var scripts=[];
   sanitizeAndCollectScripts(tpl.content,isFinal,scripts);
   synchronizeChildren(root,tpl.content,isFinal);
+  goatKitInit(root,scheduleMeasure);
   syncStreamingTabs(isFinal);
   var emitFinal=isFinal&&!executedFinal;
   if(isFinal){
@@ -1096,7 +1080,7 @@ function applyPatch(payload){
       }
     }
     runPendingScripts(scripts);
-    initTooltips();
+
   }
   measureAndReport(emitFinal);
 }

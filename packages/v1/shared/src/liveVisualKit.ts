@@ -47,7 +47,7 @@ img,canvas,svg { max-width: 100% }
 .nav.nav-pills { display: inline-flex; flex-wrap: wrap; gap: calc(var(--viz-space) / 2); padding: calc(var(--viz-space) / 2); margin: 0 0 var(--viz-space); list-style: none; background: var(--muted); border-radius: var(--radius) }
 .progress { height: var(--viz-space); overflow: hidden; background: var(--muted); border-radius: 999px }
 .progress-bar { height: 100%; background: var(--viz-series-1) }
-.table-responsive { width: 100%; max-width: 100% }
+.table-responsive { width: 100%; max-width: 100%; overflow-x: auto; touch-action: pan-x pan-y }
 .table-responsive .table { overflow-wrap: anywhere }
 .viz-table-wrap,.viz-scroll-x { max-width: 100%; overflow-x: auto; touch-action: pan-x pan-y }
 .table { width: 100%; border-collapse: collapse; font-size: var(--viz-small) }

@@ -7,73 +7,26 @@ function goatKitInit(root, measure) {
   if (!root) return;
   if (goatKitCleanup) goatKitCleanup();
 
-  var tabSelector = '[data-tab-target], .nav.nav-pills [role="tab"]';
-  function group(tab) {
-    var nav = tab.closest('.nav, [role="tablist"]');
-    return nav && root.contains(nav) ? nav : root;
-  }
-  function tabs(nav) {
-    return Array.prototype.filter.call(nav.querySelectorAll(tabSelector), function(tab) {
-      return group(tab) === nav;
+  Array.prototype.forEach.call(root.querySelectorAll('.nav.nav-pills'), function(nav) {
+    if (!nav.hasAttribute('role')) nav.setAttribute('role', 'tablist');
+    Array.prototype.forEach.call(nav.querySelectorAll('[data-tab-target]'), function(tab) {
+      var target = tab.getAttribute('data-tab-target');
+      var panel = Array.prototype.find.call(root.querySelectorAll('[data-tab-panel]'), function(p) { return p.getAttribute('data-tab-panel') === target; });
+      tab.setAttribute('role', 'tab');
+      if (!tab.id) tab.id = uniqueId('goat-viz-tab-');
+      if (panel) {
+        if (!panel.id) panel.id = uniqueId('goat-viz-panel-');
+        tab.setAttribute('aria-controls', panel.id);
+        if (!panel.hasAttribute('role')) panel.setAttribute('role', 'tabpanel');
+        if (!panel.hasAttribute('aria-labelledby')) panel.setAttribute('aria-labelledby', tab.id);
+      }
     });
-  }
-  function enabled(tab) {
-    return !tab.hasAttribute('disabled') && tab.getAttribute('aria-disabled') !== 'true';
-  }
+  });
   function uniqueId(prefix) {
     var id;
     do { id = prefix + (++goatKitNextId); } while (document.getElementById(id));
     return id;
   }
-  function panelFor(tab) {
-    var id = tab.getAttribute('aria-controls');
-    if (id) {
-      var byId = document.getElementById(id);
-      if (byId && root.contains(byId)) return byId;
-    }
-    var target = tab.getAttribute('data-tab-target');
-    if (target === null) return null;
-    return Array.prototype.find.call(root.querySelectorAll('[data-tab-panel]'), function(panel) {
-      return panel.getAttribute('data-tab-panel') === target;
-    }) || null;
-  }
-  function prepare(tab) {
-    var panel = panelFor(tab);
-    tab.setAttribute('role', 'tab');
-    if (!tab.id) tab.id = uniqueId('goat-viz-tab-');
-    if (panel) {
-      if (!panel.id) panel.id = uniqueId('goat-viz-panel-');
-      tab.setAttribute('aria-controls', panel.id);
-      if (!panel.hasAttribute('role')) panel.setAttribute('role', 'tabpanel');
-      if (!panel.hasAttribute('aria-labelledby')) panel.setAttribute('aria-labelledby', tab.id);
-    }
-  }
-  function select(nav, chosen, focus) {
-    tabs(nav).forEach(function(tab) {
-      var on = tab === chosen;
-      var panel = panelFor(tab);
-      tab.setAttribute('aria-selected', on ? 'true' : 'false');
-      tab.setAttribute('tabindex', on ? '0' : '-1');
-      tab.classList.toggle('active', on);
-      if (panel) panel.hidden = !on;
-    });
-    if (focus && chosen) chosen.focus();
-    measure();
-  }
-  var groups = [];
-  Array.prototype.forEach.call(root.querySelectorAll(tabSelector), function(tab) {
-    var nav = group(tab);
-    if (groups.indexOf(nav) < 0) groups.push(nav);
-    prepare(tab);
-  });
-  groups.forEach(function(nav) {
-    if (nav !== root && !nav.hasAttribute('role')) nav.setAttribute('role', 'tablist');
-    var available = tabs(nav).filter(enabled);
-    var chosen = available.find(function(tab) {
-      return tab.getAttribute('aria-selected') === 'true' || tab.classList.contains('active');
-    }) || available[0] || null;
-    select(nav, chosen, false);
-  });
 
   var tip = null;
   var tipTarget = null;
@@ -93,7 +46,7 @@ function goatKitInit(root, measure) {
     tipTarget = null;
   }
   function show(el) {
-    var text = el && el.getAttribute('data-tooltip');
+    var text = el && (el.getAttribute('data-tooltip') || el.getAttribute('title'));
     if (!text) return;
     if (tipTarget !== el) hide();
     if (!tip) {
@@ -125,8 +78,6 @@ function goatKitInit(root, measure) {
     return el && root.contains(el) ? el : null;
   }
   function onClick(event) {
-    var tab = closest(event, tabSelector);
-    if (tab && enabled(tab)) { event.preventDefault(); select(group(tab), tab, false); }
     var el = closest(event, '[data-tooltip]');
     if (el && (touchTarget === el || (window.matchMedia && window.matchMedia('(hover: none)').matches))) {
       if (touchTarget === el ? touchWasOpen : tipTarget === el) hide();
@@ -136,17 +87,7 @@ function goatKitInit(root, measure) {
   }
   function onKeydown(event) {
     if (event.key === 'Escape') { hide(); return; }
-    var tab = closest(event, tabSelector);
-    if (!tab) return;
-    var nav = group(tab), available = tabs(nav).filter(enabled), index = available.indexOf(tab), next;
-    if (index < 0) return;
-    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (index + 1) % available.length;
-    else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (index + available.length - 1) % available.length;
-    else if (event.key === 'Home') next = 0;
-    else if (event.key === 'End') next = available.length - 1;
-    else return;
-    event.preventDefault();
-    select(nav, available[next], true);
+
   }
   function onPointerDown(event) {
     if (event.pointerType !== 'touch') return;

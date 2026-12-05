@@ -373,7 +373,7 @@ describe("LiveVisualWebView security & navigation invariants", () => {
       const html = `<nav class="nav nav-pills"><button data-tab-target="a">A</button><button data-tab-target="b">B</button></nav>
         <div data-tab-panel="a">First</div><div data-tab-panel="b"><button data-tooltip="Current period">Details</button></div>`;
       win.__goatVizPatch({ html, isFinal: false, seq: 1 });
-      expect(doc.querySelector("button")?.disabled).toBe(true);
+      expect(doc.querySelector("button")?.disabled).toBe(false);
       win.__goatVizPatch({ html, isFinal: true, seq: 2 });
       const [first, second] = doc.querySelectorAll<HTMLButtonElement>('[role="tab"]');
       first!.dispatchEvent(new win.KeyboardEvent("keydown", { key: "End", bubbles: true }));
