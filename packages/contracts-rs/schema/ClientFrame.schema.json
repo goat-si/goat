@@ -5138,6 +5138,9 @@
         "projectId": {
           "$ref": "#/$defs/ProjectId"
         },
+        "repositoryActionsEnabled": {
+          "type": "boolean"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,

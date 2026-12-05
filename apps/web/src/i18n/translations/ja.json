@@ -3250,6 +3250,8 @@
   "settings.projects.scripts.addFailed": "スクリプトを追加できませんでした",
   "settings.projects.scripts.removeConfirm": "スクリプト「{name}」を削除しますか？\n\n「{project}」からこのスクリプトが削除されます。",
   "settings.projects.scripts.removeFailed": "スクリプト「{name}」を削除できませんでした",
+  "settings.projects.scripts.disableRepositoryActions": "このプロジェクトのリポジトリアクションを無効にする",
+  "settings.projects.scripts.repositoryActionsUpdateFailed": "リポジトリアクションを更新できませんでした",
   "settings.projects.scripts.title": "スクリプト",
   "settings.projects.scripts.description": "ワークツリーのセットアップ、完了処理、自動チェック、クイック実行のためにこのプロジェクトに保存されるコマンドです。",
   "settings.projects.scripts.add": "スクリプトを追加",

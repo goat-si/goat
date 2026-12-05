@@ -3250,6 +3250,8 @@
   "settings.projects.scripts.addFailed": "Failed to add script",
   "settings.projects.scripts.removeConfirm": "Remove script \"{name}\"?\n\nThis removes the script from \"{project}\".",
   "settings.projects.scripts.removeFailed": "Failed to remove script \"{name}\"",
+  "settings.projects.scripts.disableRepositoryActions": "Disable repository actions for this project",
+  "settings.projects.scripts.repositoryActionsUpdateFailed": "Failed to update repository actions",
   "settings.projects.scripts.title": "Scripts",
   "settings.projects.scripts.description": "Commands saved on this project for worktree setup, settling, automated checks, and quick runs.",
   "settings.projects.scripts.add": "Add script",

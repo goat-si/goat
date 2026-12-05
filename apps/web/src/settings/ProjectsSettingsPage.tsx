@@ -210,6 +210,11 @@ function ProjectDetails({
     return res.ok;
   };
 
+  const saveRepositoryActions = async (enabled: boolean): Promise<void> => {
+    const body = { type: "update_project" as const, projectId: project.id, repositoryActionsEnabled: enabled };
+    await run(body, webT("settings.projects.scripts.repositoryActionsUpdateFailed"));
+  };
+
   const handleRevealInFinder = () => {
     const reveal = window.goat2Desktop?.revealInFinder;
     if (!reveal) return;
@@ -509,7 +514,7 @@ function ProjectDetails({
       </div>
 
       {/* Scripts */}
-      <ProjectScriptsCard project={project} allScriptIds={allScriptIds} busy={busy} onSaveScripts={saveScripts} />
+      <ProjectScriptsCard project={project} allScriptIds={allScriptIds} busy={busy} onSaveScripts={saveScripts} onSaveRepositoryActions={saveRepositoryActions} />
 
       {/* Live Checkouts & Worktrees */}
       <ProjectCheckoutsCard project={project} />

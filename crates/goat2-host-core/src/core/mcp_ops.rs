@@ -4441,8 +4441,16 @@ impl McpHost for Host {
     async fn authorize_project_update(
         &self,
         caller: &Caller,
-        _: &crate::api::ProjectUpdateArgs,
+        args: &crate::api::ProjectUpdateArgs,
     ) -> Result<(), SurfaceError> {
+        if args.input.repository_actions_enabled.is_some() {
+            return Err(SurfaceError::new(
+                ErrorCode::PermissionDenied,
+                "person_only",
+                "Only a person can change repository actions",
+                false,
+            ));
+        }
         authorize_project_updater(caller).map_err(|error| *error)
     }
 
@@ -4453,6 +4461,13 @@ impl McpHost for Host {
     ) -> SurfaceResult {
         use crate::projects::frames::{FrameAnswer, HostThreads, ProjectFrame};
         use sha2::{Digest, Sha256};
+        if args.input.repository_actions_enabled.is_some() {
+            return err(
+                ErrorCode::PermissionDenied,
+                "person_only",
+                "Only a person can change repository actions",
+            );
+        }
         if let Err(error) = authorize_project_updater(caller) {
             return (*error).into();
         }

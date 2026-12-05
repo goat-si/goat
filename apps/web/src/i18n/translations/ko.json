@@ -3250,6 +3250,8 @@
   "settings.projects.scripts.addFailed": "스크립트를 추가하지 못했어요",
   "settings.projects.scripts.removeConfirm": "\"{name}\" 스크립트를 제거할까요?\n\n\"{project}\" 프로젝트에서 이 스크립트가 빠져요.",
   "settings.projects.scripts.removeFailed": "\"{name}\" 스크립트를 제거하지 못했어요",
+  "settings.projects.scripts.disableRepositoryActions": "이 프로젝트의 저장소 작업 사용 안 함",
+  "settings.projects.scripts.repositoryActionsUpdateFailed": "저장소 작업을 업데이트하지 못했어요",
   "settings.projects.scripts.title": "스크립트",
   "settings.projects.scripts.description": "워크트리 준비, 마무리, 자동 검사, 빠른 실행에 쓰도록 이 프로젝트에 저장한 명령이에요.",
   "settings.projects.scripts.add": "스크립트 추가",

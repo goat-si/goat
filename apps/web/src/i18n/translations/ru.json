@@ -3250,6 +3250,8 @@
   "settings.projects.scripts.addFailed": "Не удалось добавить скрипт",
   "settings.projects.scripts.removeConfirm": "Удалить скрипт «{name}»?\n\nСкрипт будет удалён из «{project}».",
   "settings.projects.scripts.removeFailed": "Не удалось удалить скрипт «{name}»",
+  "settings.projects.scripts.disableRepositoryActions": "Отключить действия репозитория для этого проекта",
+  "settings.projects.scripts.repositoryActionsUpdateFailed": "Не удалось обновить действия репозитория",
   "settings.projects.scripts.title": "Скрипты",
   "settings.projects.scripts.description": "Команды, сохранённые в проекте для настройки рабочего дерева, завершения работы, автоматических проверок и быстрых запусков.",
   "settings.projects.scripts.add": "Добавить скрипт",
