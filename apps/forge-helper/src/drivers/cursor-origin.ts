@@ -48,6 +48,7 @@ export const createCursorOriginAdapter: ProviderAdapterFactory = async (runtime:
   const reads = prReaders(provider, (effect, key, credential, signal) => { input(key, credential); return invoke(effect, credential, signal); });
   return {
     kind: "cursor-origin",
+    getCheckoutInfo: reads.checkout,
     async writePullRequest(method, key, fields, credential, signal) {
       const ref = input(key, credential);
       return runProviderWrite(provider, method, ref, fields, (effect) => invoke(effect, credential, signal, true), (value) => verifyUrl(key, value.url));

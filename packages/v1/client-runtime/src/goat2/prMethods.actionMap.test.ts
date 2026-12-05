@@ -60,6 +60,22 @@ function makePrepared(): PreparedConnection {
 }
 
 describe("phone pull request actions on a GOAT 2 host", () => {
+  it("dispatches PR checkout only when its command is advertised", async () => {
+    const expected = { pullRequest: { number: 7, title: "Fix", url: "https://github.com/a/b/pull/7", baseBranch: "main", headBranch: "fix", state: "open" }, branch: "fix", worktreePath: null, isOnPullRequestHead: true };
+    const host = makeHostDouble({ command: (frame) => frame.type === "git_prepare_pull_request_thread" ? { type: "command_result", ok: true, value: { gitPreparePullRequestThread: expected } } : undefined });
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, { recordIdentity: false, subscribeProvidersOnConnect: false });
+      yield* session.ready;
+      host.push({ type: "host_status", subId: "status" });
+      const input = { cwd: "/repo", reference: "7", mode: "local" as const };
+      const off = yield* Effect.flip(session.client[WS_METHODS.gitPreparePullRequestThread](input));
+      host.push({ type: "host_status", subId: "status", pullRequestMethods: ["git_prepare_pull_request_thread"] });
+      const on = yield* session.client[WS_METHODS.gitPreparePullRequestThread](input);
+      return { off, on };
+    })));
+    expect(isUnknownRequestTagError(result.off, WS_METHODS.gitPreparePullRequestThread)).toBe(true);
+    expect(result.on).toEqual(expected);
+  });
   it("immediately dispatches a PR read when status already advertises it", async () => {
     const at = "2026-11-01T00:00:00Z";
     const activity = { comments: [], commentCount: 0, commentsTruncated: false, reviewThreads: [], commits: [] };

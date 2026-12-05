@@ -6242,6 +6242,34 @@ pub enum ClientFrame {
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
     },
+    #[serde(deserialize_with = "closed_pr_checkout")]
+    #[schemars(extend("additionalProperties" = false))]
+    GitPreparePullRequestThread {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        reference: crate::GitPullRequestReference,
+        mode: crate::GitPreparePullRequestThreadMode,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
 }
 
 impl ClientFrame {
@@ -6540,6 +6568,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::GitCheckoutBranch {
+                client_request_id, ..
+            }
+            | Self::GitPreparePullRequestThread {
                 client_request_id, ..
             }
             | Self::GitInit {
@@ -7070,6 +7101,14 @@ pub struct CommandValue {
     #[schemars(with = "crate::GitCheckoutBranchResult")]
     pub git_checkout_branch: Option<crate::GitCheckoutBranchResult>,
     /// Result of `git_init`. Absent-only; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::GitPreparePullRequestThreadResult")]
+    pub git_prepare_pull_request_thread: Option<Box<crate::GitPreparePullRequestThreadResult>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -10270,6 +10309,50 @@ fn closed_git_create_branch<'de, D: serde::Deserializer<'de>>(
         r.checkout,
         r.thread_id,
         r.cwd_only_intent,
+        r.machine,
+    ))
+}
+
+type GitPreparePullRequestThreadFields = (
+    String,
+    String,
+    crate::ProjectText,
+    crate::GitPullRequestReference,
+    crate::GitPreparePullRequestThreadMode,
+    Option<ThreadId>,
+    Option<crate::MachineRef>,
+);
+fn closed_pr_checkout<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<GitPreparePullRequestThreadFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        reference: crate::GitPullRequestReference,
+        mode: crate::GitPreparePullRequestThreadMode,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
+    }
+    let r = Raw::deserialize(d)?;
+    if let crate::GitPullRequestReference::Text(text) = &r.reference
+        && (text.is_empty() || text.trim() != text || text.chars().any(char::is_control))
+    {
+        return Err(serde::de::Error::custom("invalid pull request reference"));
+    }
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.cwd,
+        r.reference,
+        r.mode,
+        r.thread_id,
         r.machine,
     ))
 }

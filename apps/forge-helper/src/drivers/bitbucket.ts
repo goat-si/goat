@@ -82,6 +82,7 @@ export const createBitbucketAdapter: ProviderAdapterFactory = async (runtime) =>
   const reads = prReaders(api, execute);
   return {
     kind: "bitbucket",
+    getCheckoutInfo: reads.checkout,
     async writePullRequest(method, key, input, credential, signal) {
       const admitted = bound(key, credential);
       if (isMutationMethod(method)) return bitbucketDirectWrite(method, key, input, admitted, signal);

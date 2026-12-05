@@ -8,6 +8,7 @@ import { listCursorAt } from "./list-cursor.ts";
 import type { PullRequestListResult } from "@goat2/contracts-rs";
 import { isMutationMethod, isWriteMethod, isWriteResult, parseWriteRequest, WritePreconditionError } from "./pr-writes.ts";
 import { isContents, isDiff, isTimeline, parseRead, type DiffKey, type ContentsKey } from "./pr-reads.ts";
+import { isCheckoutInfo } from "./checkout-info.ts";
 import { frameDiff, resumeCursor } from "./diff-frame.ts";
 
 export interface ServerOptions {
@@ -42,7 +43,7 @@ interface WriteItem {
 }
 
 function safeCode(cause: unknown): ErrorCode {
-  if (cause instanceof ForgeError && ["bad_request", "unavailable", "unauthenticated", "forbidden", "not_found", "transport", "cancelled", "busy", "rate_limited", "payload_too_large", "origin_viewer_unavailable", "result_unknown", "write_precondition"].includes(cause.code)) return cause.code;
+  if (cause instanceof ForgeError && ["bad_request", "unavailable", "unauthenticated", "forbidden", "not_found", "transport", "cancelled", "busy", "rate_limited", "payload_too_large", "origin_viewer_unavailable", "checkout_unsupported", "result_unknown", "write_precondition"].includes(cause.code)) return cause.code;
   return "transport";
 }
 
@@ -238,7 +239,7 @@ export function createServer(options: ServerOptions) {
           const resume = resumeCursor(params);
           if (credentialFence.contains(resume ? resume.source : params.cursor)) throw new ForgeError("transport");
           complete({ id, result: frameDiff(params, result, id, extra), ...extra });
-        } else if (cause === undefined && ["pr.timeline", "pr.diff", "pr.diff_file_contents"].includes(method) && result !== undefined && Buffer.byteLength(JSON.stringify({ id, result, ...extra }), "utf8") > MAX_FRAME_LENGTH) {
+        } else if (cause === undefined && ["pr.timeline", "pr.diff", "pr.diff_file_contents", "pr.checkout_info"].includes(method) && result !== undefined && Buffer.byteLength(JSON.stringify({ id, result, ...extra }), "utf8") > MAX_FRAME_LENGTH) {
           complete({ id, error: errorFrame("payload_too_large"), ...extra });
         } else complete(cause !== undefined ? { id, error: errorFrame(code, retry), ...extra }
           : result === undefined || credentialFence.contains(result) ? { id, error: errorFrame(isMutationMethod(method) ? "result_unknown" : "transport"), ...extra }
@@ -320,6 +321,22 @@ export function createServer(options: ServerOptions) {
             try { parsePullRequestListRequest({ ...key, cursor: result.nextCursor }); }
             catch { throw new ForgeError("transport"); }
           }
+          return result;
+        });
+      }
+      case "pr.checkout_info": {
+        if (driver === undefined) throw new ForgeError("bad_request");
+        const checkoutDriver = driver;
+        const { key, context } = parsePullRequestRequest(params);
+        hold(context.credential);
+        const run = () => {
+          const operation = checkoutDriver.getCheckoutInfo?.(key, signal, context);
+          if (!operation) throw new ForgeError("unavailable");
+          return operation;
+        };
+        return (isObject(params) && Object.hasOwn(params, "pauses") ? restore(params, context.credential, signal).then(run) : run()).then((value) => {
+          const result: unknown = structuredClone(value);
+          if (!isCheckoutInfo(result) || result.number !== key.number || containsCredential(result, context.credential)) throw new ForgeError("transport");
           return result;
         });
       }
@@ -472,7 +489,7 @@ export function createServer(options: ServerOptions) {
         return;
       }
       const target = pending.get(frame.params.targetId);
-if (target !== undefined && (["pr.get", "pr.detail", "pr.activity", "pr.list", "pr.timeline", "pr.diff", "pr.diff_file_contents", "forge.providers", "credential.gitlab_cli"].includes(target.method) || isWriteMethod(target.method)) && !target.settled) {
+if (target !== undefined && (["pr.get", "pr.detail", "pr.activity", "pr.list", "pr.timeline", "pr.diff", "pr.diff_file_contents", "forge.providers", "credential.gitlab_cli", "pr.checkout_info"].includes(target.method) || isWriteMethod(target.method)) && !target.settled) {
         // One waiting acknowledgement per target keeps reservations bounded by the
         // admission limit; a repeated cancel is refused instead of queued.
         if (target.cancelAcked) { void sendDirect(id, { id, error: errorFrame("busy") }); return; }

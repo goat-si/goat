@@ -62,6 +62,19 @@ pub(crate) async fn execute_peer_panel_frame(
     mut frame: Box<ClientFrame>,
     allow: Option<crate::terminal::client::FrameGuard>,
 ) -> Result<Value, CommandError> {
+    if matches!(
+        &*frame,
+        ClientFrame::GitPreparePullRequestThread {
+            mode: goat2_contracts::GitPreparePullRequestThreadMode::Worktree,
+            ..
+        }
+    ) {
+        return Err(crate::forge::ws::map_forge_error(
+            crate::forge::host::ForgeHostError::Precondition(
+                "A remote peer can prepare a PR only in the thread's existing workspace.".into(),
+            ),
+        ));
+    }
     if panel_machine(&frame).is_some() {
         return Err(command_error(
             Reason::InvalidRequest,
@@ -125,6 +138,7 @@ pub(crate) async fn execute_peer_panel_frame(
         | ClientFrame::GitRunAction { .. }
         | ClientFrame::GitCreateBranch { .. }
         | ClientFrame::GitCheckoutBranch { .. }
+        | ClientFrame::GitPreparePullRequestThread { .. }
         | ClientFrame::GitInit { .. }
         | ClientFrame::PublishRepository { .. }
         | ClientFrame::GitDeleteBranch { .. }
@@ -853,6 +867,7 @@ async fn execute_forge_panel(
         | ClientFrame::GitRunAction { .. }
         | ClientFrame::GitCreateBranch { .. }
         | ClientFrame::GitCheckoutBranch { .. }
+        | ClientFrame::GitPreparePullRequestThread { .. }
         | ClientFrame::GitInit { .. }
         | ClientFrame::PublishRepository { .. }
         | ClientFrame::GitDeleteBranch { .. }) => {
@@ -871,6 +886,7 @@ async fn execute_forge_panel(
                 | ClientFrame::PullRequestSetLabels { cwd, .. }
                 | ClientFrame::GitCreateBranch { cwd, .. }
                 | ClientFrame::GitCheckoutBranch { cwd, .. }
+                | ClientFrame::GitPreparePullRequestThread { cwd, .. }
                 | ClientFrame::GitInit { cwd, .. }
                 | ClientFrame::PublishRepository { cwd, .. }
                 | ClientFrame::GitDeleteBranch { cwd, .. } => cwd.as_str(),
@@ -882,7 +898,11 @@ async fn execute_forge_panel(
                     .ok_or_else(|| {
                         command_error(Reason::NotAvailable, "Thread has no workspace folder.")
                     })?;
-            validate_peer_git_repo_boundary(&ws).await?;
+            // PR checkout checks the Git boundary in its durable command handler, after its
+            // reservation is persisted. Other panel writes retain the check here.
+            if !matches!(&frame, ClientFrame::GitPreparePullRequestThread { .. }) {
+                validate_peer_git_repo_boundary(&ws).await?;
+            }
             let canonical = canonical_project_text(&ws.canonical_cwd)?;
             match &mut frame {
                 ClientFrame::GitPull { cwd, .. }
@@ -899,6 +919,7 @@ async fn execute_forge_panel(
                 | ClientFrame::PullRequestSetLabels { cwd, .. }
                 | ClientFrame::GitCreateBranch { cwd, .. }
                 | ClientFrame::GitCheckoutBranch { cwd, .. }
+                | ClientFrame::GitPreparePullRequestThread { cwd, .. }
                 | ClientFrame::GitInit { cwd, .. }
                 | ClientFrame::PublishRepository { cwd, .. }
                 | ClientFrame::GitDeleteBranch { cwd, .. } => *cwd = canonical,

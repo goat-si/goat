@@ -60,7 +60,15 @@ export const GOAT2_PHONE_PR_WRITE_METHOD_SCOPES: ReadonlyMap<string, AuthEnviron
   ["pullRequests.setReaction", AuthSourceControlWriteScope],
   ["pullRequests.requestReviewers", AuthSourceControlWriteScope],
   ["pullRequests.setLabels", AuthSourceControlWriteScope],
+  [WS_METHODS.gitPreparePullRequestThread, AuthSourceControlWriteScope],
 ]);
+
+/** v1 clientRpcPermissions.ts:354-357: a worktree associated with a thread also operates on it. */
+export function goat2PhonePrCheckoutScopes(input: { readonly mode: "local" | "worktree"; readonly threadId?: string }): readonly AuthEnvironmentScope[] {
+  return input.mode === "worktree" && input.threadId !== undefined
+    ? [AuthSourceControlWriteScope, AuthOrchestrationOperateScope]
+    : [AuthSourceControlWriteScope];
+}
 
 /**
  * Reconciles host-announced `phone_hello.scopes` against the phone socket's frame policy so

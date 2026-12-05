@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 242] = [
+pub const ROOTS: [&str; 243] = [
     "PullRequestPermissionsResult",
     "PullRequestActionInput",
     "PullRequestUpdateInput",
@@ -168,6 +168,7 @@ pub const ROOTS: [&str; 242] = [
     "PullRequestDiffRevision",
     "PullRequestReadArgs",
     "PullRequestDiffArgs",
+    "GitPreparePullRequestThreadArgs",
     "PullRequestOmittedFileStat",
     "PullRequestDiffResult",
     "PullRequestDiffFileContentsArgs",
@@ -476,6 +477,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<PullRequestDiffRevision>(&cfg)?;
         export::<PullRequestReadArgs>(&cfg)?;
         export::<PullRequestDiffArgs>(&cfg)?;
+        export::<GitPreparePullRequestThreadArgs>(&cfg)?;
         export::<PullRequestOmittedFileStat>(&cfg)?;
         export::<PullRequestDiffResult>(&cfg)?;
         export::<PullRequestDiffFileContentsArgs>(&cfg)?;
@@ -969,6 +971,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<PullRequestDiffRevision>(&mut files, "PullRequestDiffRevision");
     schema_file::<PullRequestReadArgs>(&mut files, "PullRequestReadArgs");
     schema_file::<PullRequestDiffArgs>(&mut files, "PullRequestDiffArgs");
+    schema_file::<GitPreparePullRequestThreadArgs>(&mut files, "GitPreparePullRequestThreadArgs");
     schema_file::<PullRequestOmittedFileStat>(&mut files, "PullRequestOmittedFileStat");
     schema_file::<PullRequestDiffResult>(&mut files, "PullRequestDiffResult");
     schema_file::<PullRequestDiffFileContentsArgs>(&mut files, "PullRequestDiffFileContentsArgs");
@@ -1264,6 +1267,7 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "pull_request_diff_revision",
         "pull_request_read_args",
         "pull_request_diff_args",
+        "git_prepare_pull_request_thread_args",
         "pull_request_omitted_file_stat",
         "pull_request_diff_result",
         "pull_request_diff_file_contents_args",

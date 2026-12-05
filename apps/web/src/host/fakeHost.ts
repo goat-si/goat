@@ -1683,6 +1683,7 @@ export class FakeHost implements Transport {
       case "git_pull":
       case "git_create_branch":
       case "git_checkout_branch":
+      case "git_prepare_pull_request_thread":
       case "git_init":
       case "publish_repository":
       case "git_delete_branch":
