@@ -205,6 +205,42 @@ use crate::store::{Appended, StoreResult, ThreadStore};
 use actor::Msg;
 use sched::Scheduler;
 
+/// Runs one code-mode sandbox probe for [Host::start] with the host's probe state and helper path,
+/// and returns its outcome (the runner records it in the state).
+pub type SandboxProbeRunner = Arc<
+    dyn Fn(
+            Arc<crate::screen::win_sandbox::SandboxProbeState>,
+            PathBuf,
+        )
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// The platform start-time probe: Windows sweeps cell profiles left by a crashed host, then runs
+/// the AppContainer first-run probe (once per helper
+/// SHA-256 and OS build, bounded by [crate::screen::win_sandbox::FIRST_RUN_PROBE_DEADLINE]);
+/// Linux and macOS apply their sandbox inside the helper and start no probe.
+fn platform_sandbox_probe() -> Option<SandboxProbeRunner> {
+    #[cfg(windows)]
+    {
+        Some(Arc::new(|state, helper| {
+            Box::pin(async move {
+                crate::screen::win_sandbox::platform::start_time_probe(
+                    &state,
+                    &helper,
+                    crate::screen::win_sandbox::FIRST_RUN_PROBE_DEADLINE,
+                )
+                .await
+            })
+        }))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// Tunables; [HostOptions::new] uses the Part 1 values, tests shrink the timers.
 #[derive(Clone)]
 pub struct HostOptions {
@@ -305,6 +341,9 @@ pub struct HostOptions {
     /// `~/.codex/skills`, `~/.claude/skills`, `~/.agents/skills`) and `~/Applications`. Defaults
     /// to [crate::skills::default_home_dir]. Tests may override to isolate from the host user's `$HOME`.
     pub skills_home_dir: Option<PathBuf>,
+    /// Runs the code-mode sandbox probe at [Host::start]; `None` uses the platform probe (the
+    /// Windows AppContainer first-run probe; other platforms start none). Tests inject one.
+    pub sandbox_probe_runner: Option<SandboxProbeRunner>,
     /// Optional pluggable desktop-apps discovery provider for `list_desktop_apps` (tests inject a
     /// deterministic snapshot without touching the live OS desktop or TCC).
     pub desktop_apps_provider: Option<Arc<dyn crate::cua::desktop_apps::DesktopAppsProvider>>,
@@ -476,6 +515,7 @@ impl HostOptions {
             cua_desk: None,
             preview_frames: None,
             skills_home_dir: crate::skills::default_home_dir(),
+            sandbox_probe_runner: None,
             desktop_apps_provider: None,
             serves_desktop_apps: None,
             soft_delete_receipts: None,
@@ -1396,6 +1436,18 @@ impl Host {
                 ))
             }
         };
+        // The sandbox probe outcome lives in memory only; a file an earlier build wrote to
+        // remember a pass is deleted and never read.
+        let legacy_probe_file = opts
+            .data_dir
+            .join(crate::screen::win_sandbox::LEGACY_PROBE_CACHE_FILE);
+        match std::fs::remove_file(&legacy_probe_file) {
+            Ok(()) => tracing::info!("deleted the old sandbox probe cache file"),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                tracing::warn!(error = %err, "could not delete the old sandbox probe cache file")
+            }
+        }
         let sandbox_probe = Arc::new(crate::screen::win_sandbox::SandboxProbeState::new());
         let held_queues = load_held_queues(&opts.data_dir);
         let pen_links: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>> =
@@ -2010,6 +2062,7 @@ impl Host {
         self.spawn_pressure_monitor();
         self.spawn_route_monitor();
         self.spawn_fleet_work();
+        self.spawn_sandbox_probe();
         self.spawn_upload_sweep();
         if let Some(secrets) = self.secret_requests() {
             self.inner.screen.set_secret_requests(secrets.clone());
@@ -4673,6 +4726,66 @@ impl Host {
     /// Read this machine every pressure interval (v1 HostPressureMonitor: 30 s) and hand the
     /// level to run admission. The first reading is taken at once; a level only rises after
     /// the sustain time, so a fresh host admits runs as before.
+    /// Keep the fleet's work counters (R-E slice F): seeded from the stored cards, then updated per card change; a
+    /// Start the code-mode sandbox probe off the request path. Code mode stays off while it runs
+    /// (gate reason `windows_sandbox_probe_pending`); its outcome is logged to the host log and the
+    /// providers list is republished, so a failure shows as the Auto code-mode note.
+    fn spawn_sandbox_probe(&self) {
+        let runner = self
+            .inner
+            .opts
+            .sandbox_probe_runner
+            .clone()
+            .or_else(platform_sandbox_probe);
+        let Some(runner) = runner else {
+            return;
+        };
+        let state = self.inner.sandbox_probe.clone();
+        state.mark_pending();
+        let probe = runner(state, self.inner.screen.helper_path().to_path_buf());
+        let weak = Arc::downgrade(&self.inner);
+        let task = tokio::spawn(async move {
+            let result = probe.await;
+            let Some(inner) = weak.upgrade() else { return };
+            let host = Host { inner };
+            host.note_sandbox_probe(result);
+        });
+        self.track(&task);
+    }
+
+    fn note_sandbox_probe(&self, result: Result<(), String>) {
+        let tag = crate::screen::win_sandbox::sandbox_tag();
+        match &result {
+            Ok(()) => tracing::info!(sandbox = tag, "code mode sandbox probe passed"),
+            Err(reason) => tracing::warn!(
+                sandbox = tag,
+                %reason,
+                "code mode is off: the sandbox probe failed"
+            ),
+        }
+        if let Some(diag) = self.inner.diagnostics.as_ref() {
+            let (level, message, reason) = match &result {
+                Ok(()) => (
+                    crate::diagnostics::HostLogLevel::Info,
+                    "code mode sandbox probe passed",
+                    None,
+                ),
+                Err(reason) => (
+                    crate::diagnostics::HostLogLevel::Warn,
+                    "code mode is off: the sandbox probe failed",
+                    Some(reason.clone()),
+                ),
+            };
+            diag.host_log().record(
+                level,
+                "sandbox",
+                message,
+                Some(serde_json::json!({ "sandbox": tag, "reason": reason })),
+            );
+        }
+        self.inner.providers.publish(self);
+    }
+
     /// Keep the fleet's work counters (R-E slice F): seeded from the stored cards, then updated per card change; a
     /// lagged card feed starts over from the store (as the snooze wake loop does). Fleet subscribers wake only when
     /// a count changes.
