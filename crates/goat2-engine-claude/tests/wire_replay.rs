@@ -18,6 +18,11 @@ const MODEL: &str = "claude-sonnet-5-5";
 
 fn input(text: &str) -> Vec<EngineInput> {
     vec![EngineInput {
+        authored_text: None,
+        authored_range: None,
+        source_range: None,
+        native_skills: None,
+        kind: goat2_engine_api::EngineInputKind::Prompt,
         input_id: goat2_contracts::InputId::from("input-1"),
         text: text.to_string(),
         attachments: Vec::new(),
@@ -744,6 +749,11 @@ async fn a_steer_held_result_waits_for_the_interrupt_answer() {
 
 fn input_as(id: &str, text: &str) -> Vec<EngineInput> {
     vec![EngineInput {
+        authored_text: None,
+        authored_range: None,
+        source_range: None,
+        native_skills: None,
+        kind: goat2_engine_api::EngineInputKind::Prompt,
         input_id: goat2_contracts::InputId::from(id),
         text: text.to_string(),
         attachments: Vec::new(),

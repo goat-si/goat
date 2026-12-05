@@ -162,7 +162,12 @@ test("mesh-30: 30 machines, 10,000 cards, hide/return, focus burst, drop, overfl
       const inside = (t: number) => t >= p.at && t < until;
       return { name: p.name, at: p.at, longtasks: log.longtasks.filter((l) => inside(l.start)), notificationBanners: log.banners.filter(inside).length, ...p.extra };
     });
-    writeFileSync(OUT!, JSON.stringify(error === null ? { phases: entries } : { phases: entries, error: (error instanceof Error ? error.message : String(error)).replace(/\u001b\[[0-9;]*m/g, "") }, null, 2));
+    // How often the page answered an unreachable /auth/ws-ticket itself (PROBES): nonzero means this run measured the
+    // ?token= connect path, not the ticket path a real host takes. Written beside the phases so a reader of the result
+    // sees it (the gate reads only the phases).
+    const wsTicketFallbacks = log.events.filter((e) => e.name === "ws_ticket_unreachable").length;
+    if (wsTicketFallbacks > 0) console.log(`mesh-30: the host did not answer /auth/ws-ticket ${wsTicketFallbacks} time(s); the page connected with ?token= instead`);
+    writeFileSync(OUT!, JSON.stringify(error === null ? { phases: entries, wsTicketFallbacks } : { phases: entries, wsTicketFallbacks, error: (error instanceof Error ? error.message : String(error)).replace(/\u001b\[[0-9;]*m/g, "") }, null, 2));
     written = true;
   };
   try {

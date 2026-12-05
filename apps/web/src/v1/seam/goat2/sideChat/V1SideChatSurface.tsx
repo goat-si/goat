@@ -10,6 +10,7 @@
 // main thread keeps going.", and the parent status under it; the embedded thread is GOAT 2's thread column, passed in as
 // renderThread where v1 lazy-loads ChatView (:26, 228-238). The close confirm is the PRD's (part3/side-chat.md
 // section 1: ask before closing a side chat with a conversation, with "Don't ask again"), in v1's dialog. Listed in docs/PROVENANCE.md (P3-T side chat).
+import { useWebT, type WebTranslationKey } from "../../../../i18n/index";
 import { ThreadId } from "@goat/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
 import type { ThreadCard } from "@goat2/contracts-rs";
@@ -33,6 +34,17 @@ const PARENT_TONE_CLASSES: Record<SideChatParentTone, { text: string; dot: strin
   error: { text: "text-destructive-foreground", dot: "bg-destructive" },
 };
 
+const PARENT_STATUS_KEYS: Record<string, WebTranslationKey> = {
+  "Needs approval": "sideChat.parentNeedsApproval",
+  "Needs input": "sideChat.parentNeedsInput",
+  Starting: "sideChat.parentStarting",
+  Working: "previewSessions.working",
+  "Goal paused": "sideChat.parentGoalPaused",
+  Interrupted: "sideChat.parentInterrupted",
+  Failed: "botHome.tasks.statusFailed",
+  Idle: "settings.memory.peer.idle",
+};
+
 const IDLE_PARENT = { runtime: null, latestRun: null, hasPendingApprovals: false, hasPendingUserInput: false, goal: null } as const;
 
 export function V1SideChatSurface({
@@ -48,6 +60,7 @@ export function V1SideChatSurface({
   /** Draws the side thread; empty is what its timeline area shows before the first message. */
   readonly renderThread: (threadId: string, empty: ReactNode) => ReactNode;
 }) {
+  const t = useWebT();
   const card = cards[threadId];
   const parentKey = scopedThreadKey(scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(parent.id)));
 
@@ -60,18 +73,20 @@ export function V1SideChatSurface({
   const parentShell = cardShell(parent, cards);
   const parentStatus = sideChatParentStatus(parentShell ?? IDLE_PARENT);
   const parentTone = PARENT_TONE_CLASSES[parentStatus.tone];
+  const statusKey = PARENT_STATUS_KEYS[parentStatus.label];
+  const parentLabel = statusKey ? t(statusKey) : parentStatus.label;
   const empty = (
     <V1Boundary data-side-chat-empty="" style={{ display: "flex", flex: 1, minHeight: 0 }}>
       <div className="m-auto flex flex-col items-center gap-1.5 px-6 text-center">
-        <p className="text-sm text-muted-foreground">Ask on the side. The main thread keeps going.</p>
+        <p className="text-sm text-muted-foreground">{t("sideChat.empty")}</p>
         <span
           role="status"
-          aria-label={"Main thread: " + parentStatus.label}
+          aria-label={t("sideChat.parentAria", { status: parentLabel })}
           className={"inline-flex items-center gap-1 text-2xs " + parentTone.text}
           data-side-chat-parent-status={parentStatus.tone}
         >
           <span aria-hidden className={"size-1.5 rounded-full " + parentTone.dot} />
-          {parentStatus.label}
+          {parentLabel}
         </span>
       </div>
     </V1Boundary>
@@ -91,6 +106,7 @@ export function V1SideChatCloseConfirm() {
 
 /** v1 ChatHeader.tsx:506-522: the header's side chat toggle. */
 export function V1SideChatToggle({ pressed, onToggle, shortcutLabel }: { readonly pressed: boolean; readonly onToggle: () => void; readonly shortcutLabel?: string | null }) {
+  const t = useWebT();
   return (
     <V1Boundary style={{ display: "contents" }}>
       <Tooltip>
@@ -99,7 +115,7 @@ export function V1SideChatToggle({ pressed, onToggle, shortcutLabel }: { readonl
             className="shrink-0 [-webkit-app-region:no-drag]"
             pressed={pressed}
             onPressedChange={onToggle}
-            aria-label="Toggle side chat"
+            aria-label={t("sideChat.toggleAria")}
             variant="ghost"
             size="sm"
           >
@@ -107,7 +123,7 @@ export function V1SideChatToggle({ pressed, onToggle, shortcutLabel }: { readonl
           </Toggle>
         </TooltipTrigger>
         <TooltipPopup side="bottom">
-          Side chat{shortcutLabel ? " (" + shortcutLabel + ")" : ""}
+          {shortcutLabel ? t("sideChat.labelShortcut", { shortcut: shortcutLabel }) : t("sideChat.label")}
         </TooltipPopup>
       </Tooltip>
     </V1Boundary>

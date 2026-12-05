@@ -7,7 +7,14 @@ import {
   type MobileBotSuggestionId,
 } from "./mobileBotSuggestions";
 import { hideMobileBotSuggestion, useMobileBotSuggestedHidden } from "./mobileBotSuggestedHidden";
+import { MobileBotSvgIcon, type MobileBotSvgIconName } from "./MobileBotSvgChips";
 import { useMobileBotComputers } from "./useMobileBotComputers";
+
+const SUGGESTION_ICON: Readonly<Record<MobileBotSuggestionId, MobileBotSvgIconName>> = {
+  "pair-computer": "laptop",
+  "new-routine": "repeat",
+  customize: "sliders",
+};
 
 /**
  * Home's Suggested cards: at most two next steps that lead somewhere real, each with Hide, which
@@ -58,8 +65,16 @@ function SuggestionCard(props: {
 }) {
   const { suggestion } = props;
   return (
-    <View className="gap-1 rounded-2xl border border-border bg-grouped-card px-3 py-3">
-      <Text className="font-medium text-foreground">{suggestion.title}</Text>
+    <View className="gap-1.5 rounded-2xl border border-border bg-grouped-card px-3 py-3">
+      <View className="flex-row items-center gap-2">
+        <MobileBotSvgIcon
+          name={SUGGESTION_ICON[suggestion.id]}
+          size={16}
+          colorClassName="accent-icon"
+          testID={`bot-suggestion-icon-${suggestion.id}`}
+        />
+        <Text className="flex-1 font-medium text-foreground">{suggestion.title}</Text>
+      </View>
       <Text className="text-foreground-muted">{suggestion.body}</Text>
       <View className="flex-row items-center gap-2 pt-1">
         <Pressable

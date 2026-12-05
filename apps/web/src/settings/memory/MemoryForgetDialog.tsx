@@ -1,3 +1,4 @@
+import { HostErrorText } from "../../i18n/HostErrorText";
 import { useEffect, useId, useRef } from "react";
 import { useWebT } from "../../i18n/index.ts";
 import { Button, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
@@ -207,7 +208,7 @@ export function MemoryForgetDialog({
 
         {error ? (
           <div role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}>
-            {error}
+            <HostErrorText message={error} />
           </div>
         ) : null}
 

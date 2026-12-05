@@ -373,7 +373,7 @@ describe("UpdateEverythingDialog", () => {
 
     act(() => {
       transport.replyOk(transport.lastReqId("opencodex_sync"), {
-        homeHost: "local", syncedHosts: ["local", "cc-04"], failedHosts: [], modelsLoaded: 14,
+        homeHost: "local", syncedHosts: ["local", "cc-04"], failedHosts: [], deferredHosts: [], unknownHosts: [], modelsLoaded: 14,
       } satisfies OpenCodexSyncResult);
     });
     await flushMicrotasks();
@@ -388,7 +388,7 @@ describe("UpdateEverythingDialog", () => {
     act(() => {
       transport.replyOk(transport.lastReqId("opencodex_sync"), {
         homeHost: "local", syncedHosts: ["local"],
-        failedHosts: [{ host: "cc-04", error: "SSH unreachable" }], modelsLoaded: 14,
+        failedHosts: [{ host: "cc-04", error: "SSH unreachable" }], deferredHosts: [], unknownHosts: [], modelsLoaded: 14,
       } satisfies OpenCodexSyncResult);
     });
     await flushMicrotasks();
@@ -403,7 +403,7 @@ describe("UpdateEverythingDialog", () => {
         failedHosts: [
           { host: "cc-04", error: "SSH unreachable" },
           { host: "cc-05", error: "Timed out" },
-        ],
+        ], deferredHosts: [], unknownHosts: [],
         modelsLoaded: 14,
       } satisfies OpenCodexSyncResult);
     });

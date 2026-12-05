@@ -5,6 +5,7 @@ import { vi } from "vite-plus/test";
 
 import type { DraftComposerAttachment } from "../../lib/composerImages";
 import type { GoatBotAttachmentPickTarget } from "./GoatBotComposerAttachments";
+import type { MobileBotLiveStatus } from "./mobileBotLiveStatus";
 
 // The GoatBotScreen DOM harness: native modules, the session, the list and the composer, mocked
 // once for the screen's appearance and unread suites.
@@ -14,6 +15,7 @@ const appearance = vi.hoisted(() => ({
 }));
 const screenSession = vi.hoisted(() => ({
   activity: null as GoatBotActivity | null,
+  liveStatus: null as MobileBotLiveStatus | null,
   faceShell: null as unknown,
   rows: [] as GoatBotRow[],
   supportsTaskThreads: false,
@@ -259,6 +261,18 @@ vi.mock("./GoatBotFace", () => ({
       data-avatar-accent={props.accent?.background}
     />
   ),
+}));
+vi.mock("react-native-svg", () => ({
+  default: (props: { testID?: string; width?: number; height?: number; viewBox?: string; children?: ReactNode }) => (
+    <svg data-testid={props.testID} width={props.width} height={props.height} viewBox={props.viewBox}>
+      {props.children}
+    </svg>
+  ),
+  Path: (props: { d?: string }) => <path d={props.d} />,
+}));
+vi.mock("uniwind", () => ({
+  withUniwind: <T,>(component: T) => component,
+  useResolveClassNames: () => ({}),
 }));
 vi.mock("./GoatBotShimmerText", () => ({
   GoatBotShimmerText: (props: { label: string; animate: boolean; style?: unknown }) => (
@@ -652,6 +666,7 @@ vi.mock("./useMobileGoatBotSession", () => ({
       onRetryAvailability: screenSession.retryAvailability,
       replyingSince: null,
       activity: screenSession.activity,
+      liveStatus: screenSession.liveStatus,
       supportsTaskThreads: screenSession.supportsTaskThreads,
       homeConnected: screenSession.homeConnected,
       homeListsWork: screenSession.homeListsWork,

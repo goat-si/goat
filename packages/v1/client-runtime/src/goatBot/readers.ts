@@ -1,3 +1,4 @@
+import * as DateTime from "effect/DateTime";
 import {
   type ChannelKind,
   type ChannelMessageKind,
@@ -192,7 +193,11 @@ export const goatBotItemReaders: GoatBotItemReaders = {
     const meta = item.channel;
     if (meta === undefined) {
       if (item.type !== "user_message") return null;
-      return { tone: "reply", readAt: null, requestKey: item.messageId, replyToKey: null };
+      const readAt =
+        item.runId !== null && item.status === "completed" && item.completedAt !== null
+          ? DateTime.formatIso(item.completedAt)
+          : null;
+      return { tone: "reply", readAt, requestKey: item.messageId, replyToKey: null };
     }
     return {
       tone: MESSAGE_TONE[meta.kind],

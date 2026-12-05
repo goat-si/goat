@@ -1,7 +1,8 @@
 import { useState, type CSSProperties } from "react";
-import type { HostSample } from "@goat2/contracts-rs";
+import type { HostSample, MachineStatus } from "@goat2/contracts-rs";
 import type { FleetMachine } from "@goat/client-runtime/state/fleet";
 import { useWebT } from "../../../../i18n/index.ts";
+import { knownMachinePath } from "../../../../fleet/machinePath.ts";
 import type { Goat2FleetView } from "./fleetAdapter";
 import { FleetFilterBar } from "./FleetFilterBar";
 import { FleetHostMenu } from "./FleetHostMenu";
@@ -74,28 +75,38 @@ function Bar({ value, dim }: { readonly value: number | null; readonly dim: bool
 const line: CSSProperties = { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 };
 
 /**
- * How the host reaches a machine right now: "Direct" or "Relay" (GOAT 1 names the same two routes, HubLinkLines.tsx:14-26
- * @ 916b5ccc1b2), with the relay bytes the host reports. The host sets the path only while a remote is connected, so this
- * machine and a machine that is away show a dash.
+ * How the host reaches a machine right now: "Relay", or "Direct" with its route (GOAT 1 names the same two routes,
+ * HubLinkLines.tsx:14-26 @ 916b5ccc1b2), with the relay bytes the host reports. "direct" without a route is the host's
+ * fallback, not a measurement (fleet/machinePath.ts), so such a machine reads "Connected". The host sets the path only
+ * while a remote is connected, so this machine and a machine that is away show a dash.
  */
 function ConnectionCell({
   machineId,
-  path,
+  status,
   relayBytes,
 }: {
   readonly machineId: string;
-  readonly path: string | null | undefined;
+  readonly status: Pick<MachineStatus, "path" | "directRoute"> | null;
   readonly relayBytes: number | undefined;
 }) {
   const webT = useWebT();
+  const known = status === null ? null : knownMachinePath(status);
   const pathLabel =
-    path === "direct" ? webT("fleet.table.pathDirect") : path === "relay" ? webT("fleet.table.pathRelay") : null;
+    known === "relay"
+      ? webT("fleet.table.pathRelay")
+      : known === "lan"
+        ? webT("fleet.table.pathDirectLan")
+        : known === "tailscale"
+          ? webT("fleet.table.pathDirectTailscale")
+          : status?.path != null
+            ? webT("fleet.table.pathConnected")
+            : null;
   const bytes = relayBytes === undefined ? null : formatRelayBytes(relayBytes);
   return (
     <div
       role="cell"
       data-fleet-host-relay={machineId}
-      data-fleet-path={path ?? undefined}
+      data-fleet-path={known ?? (status?.path != null ? "connected" : undefined)}
       style={{
         ...text(12, 17, MUTED),
         ...line,
@@ -280,7 +291,7 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
 
         <ConnectionCell
           machineId={machine.id}
-          path={answering ? view.records.get(machine.id)?.status.path : null}
+          status={answering ? (view.records.get(machine.id)?.status ?? null) : null}
           relayBytes={relayBytes}
         />
 

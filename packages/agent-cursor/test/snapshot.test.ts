@@ -36,8 +36,7 @@ it("looks per PRD 3-4: resting dims, human input dims the browser and hides nati
 });
 
 it("the hotspot is the arrow's tip and every animation ends", () => {
-  const [x, y] = cursorSpec.arrow.path.replace(/^M/, "").trim().split(/[\s,L]+/).map(Number);
-  expect({ x, y }).toEqual(cursorSpec.arrow.hotspot);
-  expect(Number.isFinite(cursorSpec.phases.thinking.breathe.iterations)).toBe(true);
-  expect(cursorSpec.phases.thinking.breathe.iterations).toBeLessThanOrEqual(4);
+  expect(cursorSpec.arrow.points[0]).toEqual([0, 0]);
+  expect(Number.isFinite(cursorSpec.think.iterations)).toBe(true);
+  expect(cursorSpec.think.iterations).toBeLessThanOrEqual(4);
 });

@@ -179,10 +179,20 @@ struct TestHost {
 }
 
 async fn open_test_host(device: &str, name: &str, with_terminal: bool) -> TestHost {
+    open_test_host_with_forge(device, name, with_terminal, None).await
+}
+
+async fn open_test_host_with_forge(
+    device: &str,
+    name: &str,
+    with_terminal: bool,
+    forge: Option<goat2_host::forge::host::ForgeHostConfig>,
+) -> TestHost {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into());
     opts.memory_sample = Duration::from_secs(3600);
+    opts.forge = forge;
     #[cfg(unix)]
     let core = if with_terminal {
         let c = fake_core::FakeCore::start(vec![]).await;
@@ -229,8 +239,15 @@ struct Mesh {
 
 impl Mesh {
     async fn new(with_terminals: bool) -> Self {
+        Self::new_with_forge_b(with_terminals, None).await
+    }
+
+    async fn new_with_forge_b(
+        with_terminals: bool,
+        forge_b: Option<goat2_host::forge::host::ForgeHostConfig>,
+    ) -> Self {
         let a = open_test_host("device-a", "Mac A", with_terminals).await;
-        let b = open_test_host("device-b", "Mac B", with_terminals).await;
+        let b = open_test_host_with_forge("device-b", "Mac B", with_terminals, forge_b).await;
         let bound = Arc::new(BoundHost {
             host: b.host.clone(),
             binding: Mutex::new(Some("device-a".into())),
@@ -359,6 +376,7 @@ async fn read_until(ws: &mut UiSocket, pred: impl Fn(&Value) -> bool) -> Value {
 async fn host_status_advertises_remote_panels_capability() {
     let mesh = Mesh::new(false).await;
     let mut ws = mesh.connect().await;
+
     send_json(
         &mut ws,
         json!({"type": "subscribe_host_status", "subId": "hs"}),
@@ -371,6 +389,8 @@ async fn host_status_advertises_remote_panels_capability() {
     assert_eq!(frame["remotePanels"], true, "{frame}");
     // backlog P1.md:318: this host keeps checkpoint revert markers (TurnCheckpoint.reverted).
     assert_eq!(frame["checkpointRevertMarkers"], true, "{frame}");
+    // Lane goat2_decision_free_text: this host takes a typed answer to a durable decision.
+    assert_eq!(frame["decisionFreeText"], true, "{frame}");
     mesh.close().await;
 }
 
@@ -905,25 +925,77 @@ async fn remote_terminal_open_stream_input_resize_clear_restart_close_and_owners
 }
 
 #[tokio::test]
+async fn remote_workspace_rebind_cannot_escape_thread_workspace() {
+    let mesh = Mesh::new(false).await;
+    let repo = tempfile::tempdir().unwrap();
+    let sibling_parent = tempfile::tempdir().unwrap();
+    let sibling = sibling_parent.path().join("checkout");
+    git(repo.path(), &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.path().join("README"), "base\n").unwrap();
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-q", "-m", "initial"]);
+    let restricted = repo.path().join("restricted");
+    std::fs::create_dir(&restricted).unwrap();
+    git(
+        repo.path(),
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feature",
+            sibling.to_str().unwrap(),
+        ],
+    );
+    let tid = start_thread_in(&mesh.b.host, &restricted).await;
+    let _known_sibling = start_thread_in(&mesh.b.host, &sibling).await;
+    let before = mesh.b.host.store().card(&tid).unwrap();
+    let mut ws = mesh.connect().await;
+    send_json(&mut ws, json!({"type":"change_thread_workspace", "reqId":"remote-move", "clientRequestId":"remote-move", "threadId":tid.as_str(), "machine":remote_machine(), "workspaceStrategy":{"type":"existing_worktree", "worktreePath":sibling, "branch":"feature"}})).await;
+    let reply = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "remote-move"
+    })
+    .await;
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"]["code"], "unavailable", "{reply}");
+    assert_eq!(reply["error"]["reason"], "remote_unsupported", "{reply}");
+    let after = mesh.b.host.store().card(&tid).unwrap();
+    assert_eq!(after.workspace, before.workspace);
+    assert_eq!(after.resolved_cwd(), before.resolved_cwd());
+    send_json(&mut ws, json!({"type":"workspace_read_file", "reqId":"escape-after", "clientRequestId":"escape-after", "threadId":tid.as_str(), "machine":remote_machine(), "cwd":sibling, "relativePath":"README"})).await;
+    let escaped = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "escape-after"
+    })
+    .await;
+    assert_eq!(escaped["ok"], false, "{escaped}");
+    assert_eq!(escaped["error"]["reason"], "not_allowed", "{escaped}");
+    mesh.close().await;
+}
+
+#[tokio::test]
 async fn remote_git_status_actions_branches_refs_diff_and_role_authorization() {
     let mesh = Mesh::new(false).await;
-    let remote_repo = tempfile::tempdir().unwrap();
-    git(remote_repo.path(), &["init", "-q", "-b", "main"]);
+    let remote_repo = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join(".cache/goat2/scratch/pr_host_methods/review_remote_panel");
+    if remote_repo.exists() {
+        std::fs::remove_dir_all(&remote_repo).unwrap();
+    }
+    std::fs::create_dir_all(&remote_repo).unwrap();
+    git(remote_repo.as_path(), &["init", "-q", "-b", "main"]);
     // Host B's `git_run_action` commits inside this fixture without the test helper's `GIT_*` env
     // vars, so set repo-local identity for CI runners that have no global gitconfig or GECOS name.
-    git(remote_repo.path(), &["config", "user.name", "Test User"]);
+    git(remote_repo.as_path(), &["config", "user.name", "Test User"]);
     git(
-        remote_repo.path(),
+        remote_repo.as_path(),
         &["config", "user.email", "test@example.com"],
     );
-    std::fs::write(remote_repo.path().join("README.md"), "base\n").unwrap();
-    git(remote_repo.path(), &["add", "."]);
-    git(remote_repo.path(), &["commit", "-q", "-m", "initial"]);
-    let base_head = git(remote_repo.path(), &["rev-parse", "HEAD"]);
-    std::fs::write(remote_repo.path().join("README.md"), "modified-on-b\n").unwrap();
+    std::fs::write(remote_repo.as_path().join("README.md"), "base\n").unwrap();
+    git(remote_repo.as_path(), &["add", "."]);
+    git(remote_repo.as_path(), &["commit", "-q", "-m", "initial"]);
+    let base_head = git(remote_repo.as_path(), &["rev-parse", "HEAD"]);
+    std::fs::write(remote_repo.as_path().join("README.md"), "modified-on-b\n").unwrap();
 
-    let remote_tid = start_thread_in(&mesh.b.host, remote_repo.path()).await;
-    let remote_cwd = remote_repo.path().to_str().unwrap();
+    let remote_tid = start_thread_in(&mesh.b.host, remote_repo.as_path()).await;
+    let remote_cwd = remote_repo.as_path().to_str().unwrap();
 
     let mut ws = mesh.connect().await;
 
@@ -949,6 +1021,14 @@ async fn remote_git_status_actions_branches_refs_diff_and_role_authorization() {
     assert_eq!(status["value"]["gitStatus"]["isRepo"], true);
     assert_eq!(status["value"]["gitStatus"]["refName"], "main");
     assert_eq!(status["value"]["gitStatus"]["hasWorkingTreeChanges"], true);
+
+    send_json(&mut ws, json!({"type":"git_prepare_pull_request_thread", "reqId":"remote-pr-worktree", "clientRequestId":"remote-pr-worktree", "cwd":remote_cwd, "threadId":remote_tid.as_str(), "reference":{"host":"github.com","repository":"owner/repo","number":7}, "mode":"worktree", "machine":remote_machine()})).await;
+    let denied = read_until(&mut ws, |v| v["reqId"] == "remote-pr-worktree").await;
+    assert_eq!(denied["error"]["reason"], "failed_precondition", "{denied}");
+    assert_eq!(
+        git(remote_repo.as_path(), &["rev-parse", "HEAD"]),
+        base_head
+    );
 
     // 2. list_refs on Host B
     send_json(
@@ -998,7 +1078,7 @@ async fn remote_git_status_actions_branches_refs_diff_and_role_authorization() {
     .await;
     assert_eq!(br["ok"], true, "{br}");
     assert_eq!(
-        git(remote_repo.path(), &["branch", "--show-current"]),
+        git(remote_repo.as_path(), &["branch", "--show-current"]),
         "feature/remote-test"
     );
 
@@ -1021,7 +1101,27 @@ async fn remote_git_status_actions_branches_refs_diff_and_role_authorization() {
     })
     .await;
     assert_eq!(committed["ok"], true, "{committed}");
-    assert_ne!(git(remote_repo.path(), &["rev-parse", "HEAD"]), base_head);
+    assert_ne!(
+        git(remote_repo.as_path(), &["rev-parse", "HEAD"]),
+        base_head
+    );
+
+    // Checkout also reaches the owner and changes its real checkout.
+    for (req, branch) in [
+        ("g-switch-main", "main"),
+        ("g-switch-feature", "feature/remote-test"),
+    ] {
+        send_json(&mut ws, json!({"type":"git_checkout_branch", "reqId":req, "clientRequestId":req, "cwd":remote_cwd, "branch":branch, "threadId":remote_tid.as_str(), "machine":remote_machine()})).await;
+        let reply = read_until(&mut ws, |v| {
+            v["type"] == "command_result" && v["reqId"] == req
+        })
+        .await;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(
+            git(remote_repo.as_path(), &["branch", "--show-current"]),
+            branch
+        );
+    }
 
     // 4. vcs_diff on Host B (branch vs main)
     send_json(
@@ -1948,15 +2048,23 @@ async fn standalone_remote_terminal_input_before_subscribe_routes_via_rpc() {
 #[tokio::test]
 async fn remote_panel_refuses_symlink_cwd_escape_and_parent_git_repo_above_workspace() {
     let mesh = Mesh::new(true).await;
-    let outer_repo = tempfile::tempdir().unwrap();
-    git(outer_repo.path(), &["init", "-q", "-b", "main"]);
-    std::fs::write(outer_repo.path().join("outer.txt"), "parent\n").unwrap();
-    let sub_ws = outer_repo.path().join("sub");
+    let outer_repo = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join(".cache/goat2/scratch/pr_host_methods/review_peer_boundary");
+    if outer_repo.exists() {
+        std::fs::remove_dir_all(&outer_repo).unwrap();
+    }
+    std::fs::create_dir_all(&outer_repo).unwrap();
+    git(outer_repo.as_path(), &["init", "-q", "-b", "main"]);
+    std::fs::write(outer_repo.as_path().join("outer.txt"), "parent\n").unwrap();
+    let sub_ws = outer_repo.as_path().join("sub");
     std::fs::create_dir_all(&sub_ws).unwrap();
     std::fs::write(sub_ws.join("inside.txt"), "inside\n").unwrap();
-    git(outer_repo.path(), &["add", "."]);
-    git(outer_repo.path(), &["commit", "-q", "-m", "initial outer"]);
-    let head_before = git(outer_repo.path(), &["rev-parse", "HEAD"]);
+    git(outer_repo.as_path(), &["add", "."]);
+    git(
+        outer_repo.as_path(),
+        &["commit", "-q", "-m", "initial outer"],
+    );
+    let head_before = git(outer_repo.as_path(), &["rev-parse", "HEAD"]);
 
     let outside_dir = tempfile::tempdir().unwrap();
     std::fs::write(outside_dir.path().join("secret.txt"), "secret\n").unwrap();
@@ -2035,10 +2143,21 @@ async fn remote_panel_refuses_symlink_cwd_escape_and_parent_git_repo_above_works
     assert_eq!(git_br["ok"], false, "{git_br}");
     assert_eq!(git_br["error"]["reason"], "not_allowed", "{git_br}");
     assert_eq!(
-        git(outer_repo.path(), &["branch", "--show-current"]),
+        git(outer_repo.as_path(), &["branch", "--show-current"]),
         "main"
     );
-    assert_eq!(git(outer_repo.path(), &["rev-parse", "HEAD"]), head_before);
+    assert_eq!(
+        git(outer_repo.as_path(), &["rev-parse", "HEAD"]),
+        head_before
+    );
+
+    send_json(&mut ws, json!({"type":"git_prepare_pull_request_thread", "reqId":"parent-pr-local", "clientRequestId":"c-parent-pr-local", "cwd":sub_str, "threadId":sub_tid.as_str(), "reference":{"host":"github.com","repository":"owner/repo","number":7}, "mode":"local", "machine":remote_machine()})).await;
+    let checkout = read_until(&mut ws, |v| v["reqId"] == "parent-pr-local").await;
+    assert_eq!(checkout["error"]["reason"], "not_allowed", "{checkout}");
+    assert_eq!(
+        git(outer_repo.as_path(), &["rev-parse", "HEAD"]),
+        head_before
+    );
 
     send_json(
         &mut ws,
@@ -2704,6 +2823,125 @@ async fn remote_subscribe_vcs_status_branch_and_refresh_upstream_stream_live() {
 }
 
 #[tokio::test]
+async fn peer_linked_pr_read_only_discloses_authorized_thread() {
+    let mesh = Mesh::new(false).await;
+    let project_a = tempfile::tempdir().unwrap();
+    let project_b = tempfile::tempdir().unwrap();
+    for path in [project_a.path(), project_b.path()] {
+        git(path, &["init", "-q"]);
+    }
+    let mut threads: Vec<(ThreadId, goat2_contracts::ProjectId)> = Vec::new();
+    for (index, cwd) in [project_a.path(), project_b.path(), project_b.path()]
+        .into_iter()
+        .enumerate()
+    {
+        let project_id = if index == 2 {
+            threads[1].1.clone()
+        } else {
+            mesh.b
+                .host
+                .command(ClientFrame::CreateProject {
+                    req_id: format!("project-{index}"),
+                    client_request_id: format!("project-{index}"),
+                    title: goat2_contracts::ProjectText::parse(&format!("Project {index}"))
+                        .unwrap(),
+                    workspace_root: Some(
+                        goat2_contracts::ProjectText::parse(&cwd.to_string_lossy()).unwrap(),
+                    ),
+                    create_workspace_root_if_missing: None,
+                    default_model_selection: None,
+                    scripts: None,
+                })
+                .await
+                .unwrap()
+                .project_created
+                .unwrap()
+                .project
+                .id
+        };
+        let thread_id = mesh
+            .b
+            .host
+            .command(ClientFrame::StartThread {
+                req_id: format!("start-{index}"),
+                client_request_id: format!("start-{index}"),
+                kind: ThreadKind::User,
+                title: Some(format!("Thread {index}")),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                model_selection: Some(ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "m".into(),
+                    options: None,
+                }),
+                runtime_mode: None,
+                cwd: Some(cwd.to_string_lossy().into_owned()),
+                project_id: Some(project_id.clone()),
+                workspace_strategy: None,
+                text: None,
+                mode: None,
+                attachments: None,
+                context_records: None,
+                machine: None,
+                interaction_mode: None,
+            })
+            .await
+            .unwrap()
+            .thread_id
+            .unwrap();
+        let summary = serde_json::from_value(json!({"host":"github.com","repository":"owner/repo","number":42,"url":"https://github.com/owner/repo/pull/42","state":"open","title":"PR","headBranch":"head","baseBranch":"main","isDraft":false,"updatedAt":null,"syncedAt":"2026-12-01T08:00:00Z"})).unwrap();
+        mesh.b
+            .host
+            .forge()
+            .link_thread_pr(thread_id.clone(), cwd.to_path_buf(), summary);
+        threads.push((thread_id, project_id));
+    }
+    mesh.b
+        .host
+        .command(ClientFrame::ArchiveThread {
+            machine: None,
+            req_id: "archive".into(),
+            client_request_id: "archive".into(),
+            thread_id: threads[2].0.clone(),
+            archived: true,
+        })
+        .await
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let local_app = router(Arc::new(mesh.b.host.clone()));
+    let local_server = tokio::spawn(async move {
+        axum::serve(listener, local_app).await.unwrap();
+    });
+    let (mut local, _) =
+        tokio_tungstenite::connect_async(format!("ws://{address}/ws?token=ui-token"))
+            .await
+            .unwrap();
+    send_json(&mut local, json!({"type":"pull_request_linked_threads","reqId":"local-links","clientRequestId":"local-links","cwd":project_a.path(),"threadId":threads[0].0,"pullRequest":{"host":"github.com","repository":"owner/repo","number":42}})).await;
+    let local_reply = read_until(&mut local, |v| v["reqId"] == "local-links").await;
+    assert_eq!(
+        local_reply["value"]["pullRequestLinkedThreads"]["threads"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3,
+        "{local_reply}"
+    );
+    let mut ws = mesh.connect().await;
+    send_json(&mut ws, json!({"type":"pull_request_linked_threads","reqId":"links","clientRequestId":"links","cwd":project_a.path(),"threadId":threads[0].0,"machine":remote_machine(),"pullRequest":{"host":"github.com","repository":"owner/repo","number":42}})).await;
+    let reply = read_until(&mut ws, |v| v["reqId"] == "links").await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    let rows = reply["value"]["pullRequestLinkedThreads"]["threads"]
+        .as_array()
+        .unwrap();
+    assert_eq!(rows.len(), 1, "{reply}");
+    assert_eq!(rows[0]["id"], threads[0].0.as_str());
+    local_server.abort();
+    mesh.close().await;
+}
+
+#[tokio::test]
 async fn remote_publish_repository_reaches_owner() {
     let mesh = Mesh::new(false).await;
     let work = tempfile::tempdir().unwrap();
@@ -2983,6 +3221,352 @@ async fn revoking_control_threads_tears_down_active_vcs_subscriptions_while_keep
     })
     .await;
     assert_eq!(retry_err["code"], "not_allowed", "{retry_err}");
+
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn remote_pr_write_refuses_another_threads_workspace() {
+    let mesh = Mesh::new(false).await;
+    let work = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let tid = start_thread_in(&mesh.b.host, work.path()).await;
+    let mut ws = mesh.connect().await;
+    send_json(&mut ws, json!({"type":"pull_request_comment","reqId":"remote-pr", "clientRequestId":"remote-pr", "cwd":outside.path().to_str().unwrap(), "threadId":tid.as_str(), "machine":remote_machine(), "pullRequest":{"host":"github.com","repository":"owner/repo","number":1}, "input":{"body":"hello"}})).await;
+    let reply = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "remote-pr"
+    })
+    .await;
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"]["reason"], "not_allowed", "{reply}");
+    mesh.close().await;
+}
+
+#[derive(Clone, Copy)]
+enum BrokenPanelReply {
+    Lost,
+    Malformed,
+    MissingError,
+    MalformedInner,
+    Contradictory,
+}
+struct BrokenPanelDialer(BrokenPanelReply);
+#[async_trait]
+impl PeerDialer for BrokenPanelDialer {
+    async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        let (client, server) = tokio::io::duplex(1 << 16);
+        let mode = self.0;
+        tokio::spawn(async move {
+            let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+            let hello = HostFrame::MeshHello {
+                hello: MeshHello {
+                    protocol_version: 1,
+                    min_protocol_version: 1,
+                    capabilities: vec![
+                        "cards".into(),
+                        "remote_dispatch/1".into(),
+                        "ui_remote_panels/1".into(),
+                    ],
+                    host_version: "test".into(),
+                },
+                machine: MachineRef {
+                    node_id: "device-b".into(),
+                    name: "Mac B".into(),
+                },
+            };
+            ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                .await
+                .unwrap();
+            let Some(Ok(Message::Text(request))) = ws.next().await else {
+                return;
+            };
+            let request: Value = serde_json::from_str(&request).unwrap();
+            match mode {
+                BrokenPanelReply::Lost => {}
+                BrokenPanelReply::Malformed => {
+                    let response = PeerRpcResponse::ok(
+                        request["reqId"].as_str().unwrap().into(),
+                        json!({"unexpected":true}),
+                    );
+                    ws.send(Message::Text(
+                        serde_json::to_string(&response).unwrap().into(),
+                    ))
+                    .await
+                    .unwrap();
+                }
+                BrokenPanelReply::MalformedInner => {
+                    let response = PeerRpcResponse::ok(
+                        request["reqId"].as_str().unwrap().into(),
+                        json!({"Ok":"invalid"}),
+                    );
+                    ws.send(Message::Text(
+                        serde_json::to_string(&response).unwrap().into(),
+                    ))
+                    .await
+                    .unwrap();
+                }
+                BrokenPanelReply::Contradictory => {
+                    let response = json!({"reqId":request["reqId"],"ok":true,"value":{"Ok":{}},"error":{"code":"internal","reason":"internal","message":"bad","retryable":false}});
+                    ws.send(Message::Text(response.to_string().into()))
+                        .await
+                        .unwrap();
+                }
+                BrokenPanelReply::MissingError => {
+                    let response = json!({"reqId":request["reqId"],"ok":false});
+                    ws.send(Message::Text(response.to_string().into()))
+                        .await
+                        .unwrap();
+                }
+            }
+        });
+        Ok(OpenedPeerStream {
+            stream: peer_io(Vec::new(), client),
+            peer_node_id: "node-b".into(),
+            peer_name: "Mac B".into(),
+            expect_device: Some("device-b".into()),
+        })
+    }
+}
+
+#[tokio::test]
+async fn ambiguous_remote_pr_write_replies_are_nonretryable_unknown() {
+    let a = open_test_host("device-a", "Mac A", false).await;
+    let machine: MachineRef = serde_json::from_value(remote_machine()).unwrap();
+    for mode in [
+        BrokenPanelReply::Lost,
+        BrokenPanelReply::Malformed,
+        BrokenPanelReply::MissingError,
+        BrokenPanelReply::MalformedInner,
+        BrokenPanelReply::Contradictory,
+    ] {
+        a.host.set_peer_dialer(Arc::new(BrokenPanelDialer(mode)));
+        let frame:ClientFrame=serde_json::from_value(json!({"type":"pull_request_comment","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","machine":remote_machine(),"pullRequest":{"host":"github.com","repository":"owner/repo","number":1},"input":{"body":"hello"}})).unwrap();
+        let err = a.host.remote_panel_rpc(&machine, frame).await.unwrap_err();
+        assert_eq!(err.reason, "unknown_outcome", "{err:?}");
+        assert!(!err.retryable, "{err:?}");
+        assert!(err.message.contains("pull request"), "{err:?}");
+    }
+    a.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn lost_remote_read_remains_retryable() {
+    let a = open_test_host("device-a", "Mac A", false).await;
+    a.host
+        .set_peer_dialer(Arc::new(BrokenPanelDialer(BrokenPanelReply::Lost)));
+    let machine: MachineRef = serde_json::from_value(remote_machine()).unwrap();
+    let frame:ClientFrame=serde_json::from_value(json!({"type":"pull_request_capabilities","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","machine":remote_machine(),"pullRequest":{"host":"github.com","repository":"owner/repo","number":1}})).unwrap();
+    let err = a.host.remote_panel_rpc(&machine, frame).await.unwrap_err();
+    assert_eq!(err.reason, "remote_unreachable");
+    assert!(err.retryable);
+    a.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn lost_remote_nonforge_mutation_keeps_existing_retry_policy() {
+    let a = open_test_host("device-a", "Mac A", false).await;
+    a.host
+        .set_peer_dialer(Arc::new(BrokenPanelDialer(BrokenPanelReply::Lost)));
+    let machine: MachineRef = serde_json::from_value(remote_machine()).unwrap();
+    let frame: ClientFrame = serde_json::from_value(json!({"type":"git_init","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","machine":remote_machine()})).unwrap();
+    let err = a.host.remote_panel_rpc(&machine, frame).await.unwrap_err();
+    assert_eq!(err.reason, "unknown_outcome");
+    assert!(err.retryable);
+    a.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn lost_remote_git_action_and_publish_are_nonretryable_unknown() {
+    let a = open_test_host("device-a", "Mac A", false).await;
+    a.host
+        .set_peer_dialer(Arc::new(BrokenPanelDialer(BrokenPanelReply::Lost)));
+    let machine: MachineRef = serde_json::from_value(remote_machine()).unwrap();
+    for value in [
+        json!({"type":"git_run_action","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","machine":remote_machine(),"action":"commit"}),
+        json!({"type":"git_pull","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","machine":remote_machine()}),
+        json!({"type":"git_prepare_pull_request_thread","reqId":"r","clientRequestId":"c","cwd":"/repo","reference":"7","mode":"local","threadId":"t","machine":remote_machine()}),
+        json!({"type":"publish_repository","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","machine":remote_machine(),"provider":"github","repository":"owner/repo","expectedAccount":"owner","visibility":"private","remoteName":"origin","protocol":"ssh"}),
+    ] {
+        let frame: ClientFrame = serde_json::from_value(value).unwrap();
+        let err = a.host.remote_panel_rpc(&machine, frame).await.unwrap_err();
+        assert_eq!(err.reason, "unknown_outcome", "{err:?}");
+        assert!(!err.retryable, "{err:?}");
+        assert!(err.message.contains("repository"), "{err:?}");
+    }
+    a.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn remote_watch_thread_pull_request_forwards_to_owner() {
+    use goat2_contracts::{PullRequestChecksState, PullRequestState, PullRequestSummary};
+    use goat2_host::forge::host::{ForgeHostConfig, ForgePollCadence};
+    use goat2_host::forge::protocol::{
+        PullRequestActivity as ProtoActivity, PullRequestCheck as ProtoCheck,
+        PullRequestDetail as ProtoDetail,
+    };
+    use goat2_host::forge::{ForgeBackend, ForgeBackendError, ForgeService, PullRequestRef};
+    use std::num::NonZeroU32;
+
+    struct RemoteWatchBackend(ProtoDetail);
+
+    #[async_trait]
+    impl ForgeBackend for RemoteWatchBackend {
+        async fn read_pull_request(
+            &self,
+            _request: &PullRequestRef,
+        ) -> Result<PullRequestSummary, ForgeBackendError> {
+            Ok(self.0.summary.clone())
+        }
+        async fn read_detail(
+            &self,
+            _request: &PullRequestRef,
+        ) -> Result<ProtoDetail, ForgeBackendError> {
+            Ok(self.0.clone())
+        }
+        async fn read_activity(
+            &self,
+            _request: &PullRequestRef,
+        ) -> Result<ProtoActivity, ForgeBackendError> {
+            Ok(ProtoActivity {
+                comments: Vec::new(),
+                comments_truncated: false,
+                review_threads_truncated: false,
+                viewer: "bot-viewer".into(),
+                check_runs: Vec::new(),
+            })
+        }
+    }
+
+    let detail = ProtoDetail {
+        summary: PullRequestSummary {
+            host: "github.com".into(),
+            repository: "owner/repo".into(),
+            number: NonZeroU32::new(42).unwrap(),
+            url: "https://github.com/owner/repo/pull/42".into(),
+            state: PullRequestState::Open,
+            title: "Remote watched PR".into(),
+            head_branch: "feat/remote-watch".into(),
+            base_branch: "main".into(),
+            is_draft: false,
+            updated_at: Some("2026-12-04T09:00:00Z".into()),
+            synced_at: "2026-12-04T09:00:00Z".into(),
+            author: None,
+            additions: Some(4),
+            deletions: Some(1),
+            changed_files: Some(1),
+            review_decision: None,
+            checks_state: Some(PullRequestChecksState::Pending),
+            mergeability: None,
+            rebase_required: None,
+            viewer_review_requested: None,
+            merged_at: None,
+            closed_at: None,
+        },
+        body: Some("Body".into()),
+        head_sha: Some("deadbeef".into()),
+        reviewers: None,
+        checks: Some(vec![ProtoCheck {
+            name: "ci/rust".into(),
+            status: "pending".into(),
+            description: Some("running".into()),
+            url: Some("https://github.com/owner/repo/runs/1".into()),
+            required: Some(true),
+            placeholder: None,
+        }]),
+        merge_capabilities: None,
+    };
+    let forge_b = ForgeHostConfig {
+        service: Some(ForgeService::new(Arc::new(RemoteWatchBackend(detail)))),
+        helper: None,
+        pr_driver: None,
+        text_generator: None,
+        credential_source: None,
+        poll: ForgePollCadence {
+            open_interval: Duration::from_secs(600),
+            checks_pending_interval: Duration::from_secs(600),
+            merged_interval: Duration::from_secs(600),
+        },
+        git: Default::default(),
+    };
+    let mesh = Mesh::new_with_forge_b(false, Some(forge_b)).await;
+    let work = tempfile::tempdir().unwrap();
+    let tid = start_thread_in(&mesh.b.host, work.path()).await;
+    let mut ws = mesh.connect().await;
+
+    // Host A sends watch_thread_pull_request(watching=true) targeting Host B; it must pass
+    // PeerRpcBody::UiThreadPanel (ALLOWED_PANEL_TYPES) and register the watch on Host B.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "watch_thread_pull_request",
+            "reqId": "remote-watch-on",
+            "clientRequestId": "remote-watch-on",
+            "threadId": tid.as_str(),
+            "pullRequest": {
+                "host": "github.com",
+                "repository": "owner/repo",
+                "number": 42
+            },
+            "watching": true,
+            "url": "https://github.com/owner/repo/pull/42",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let watch_on = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "remote-watch-on"
+    })
+    .await;
+    assert_eq!(watch_on["ok"], true, "{watch_on}");
+
+    let card_watching = mesh
+        .b
+        .host
+        .serve_card(mesh.b.host.store().card(&tid).expect("owner card exists"));
+    let prs_on = card_watching
+        .pull_requests
+        .as_deref()
+        .expect("owner card projects watched PR");
+    assert_eq!(prs_on.len(), 1);
+    assert_eq!(prs_on[0].number.get(), 42);
+    assert!(prs_on[0].watching);
+    assert!(prs_on[0].watch_holding);
+
+    // Stopping the watch remotely must also forward cleanly and clear watching on Host B.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "watch_thread_pull_request",
+            "reqId": "remote-watch-off",
+            "clientRequestId": "remote-watch-off",
+            "threadId": tid.as_str(),
+            "pullRequest": {
+                "host": "github.com",
+                "repository": "owner/repo",
+                "number": 42
+            },
+            "watching": false,
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let watch_off = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "remote-watch-off"
+    })
+    .await;
+    assert_eq!(watch_off["ok"], true, "{watch_off}");
+
+    let card_unwatched = mesh
+        .b
+        .host
+        .serve_card(mesh.b.host.store().card(&tid).expect("owner card exists"));
+    let prs_off = card_unwatched
+        .pull_requests
+        .as_deref()
+        .expect("owner card retains linked PR");
+    assert_eq!(prs_off.len(), 1);
+    assert!(!prs_off[0].watching);
+    assert!(!prs_off[0].watch_holding);
 
     mesh.close().await;
 }

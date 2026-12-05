@@ -7,6 +7,7 @@ import {
   remainingPercent,
   type LimitPace,
 } from "@goat/shared/usageLimits";
+import { freshWindows } from "@goat/shared/quotaVerdict";
 import {
   driverDisplayLabel,
   driverToUsageProviderKind,
@@ -72,6 +73,8 @@ export interface QuotaSection {
   readonly checkedAt: string | null;
   readonly windows: ReadonlyArray<QuotaWindowItem>;
   readonly groups: ReadonlyArray<QuotaWindowGroup>;
+  /** Other provider instances signed in to the same account; this section shows the fresher reading. */
+  readonly alsoVia: ReadonlyArray<string>;
 }
 
 export type QuietProviderReason = "unavailable" | "sign_in" | "no_reading";
@@ -197,6 +200,47 @@ function isWindowExhaustedNow(window: ServerProviderUsageWindow, expired: boolea
   return window.usedPercent >= 100;
 }
 
+interface AccountReport {
+  readonly driver: string;
+  readonly email: string | undefined;
+  readonly workspaceId: string | undefined;
+}
+
+/**
+ * The identity GOAT 1 merges limit accounts by: driver + e-mail, then workspace when one is known
+ * (v1 packages/shared/src/usageAccounts.ts:3-46 @ 916b5ccc1b2). GOAT 2's wire carries no credential fingerprint
+ * (account ids never cross it), so an account without an e-mail is never merged.
+ */
+function accountKeyResolver(reports: ReadonlyArray<AccountReport>) {
+  const baseKey = (report: AccountReport): string | null => {
+    const email = report.email?.trim().toLowerCase();
+    return email ? `${report.driver}:${email}` : null;
+  };
+  const workspaces = new Map<string, Set<string>>();
+  for (const report of reports) {
+    const key = baseKey(report);
+    if (key && report.workspaceId) workspaces.set(key, (workspaces.get(key) ?? new Set()).add(report.workspaceId));
+  }
+  return (report: AccountReport): string | null => {
+    const key = baseKey(report);
+    if (!key) return null;
+    if (report.workspaceId) return `${key}:${report.workspaceId}`;
+    const known = workspaces.get(key);
+    if (!known) return key;
+    return known.size === 1 ? `${key}:${[...known][0]}` : null;
+  };
+}
+
+const accountReport = (entry: ServerProviderEntry): AccountReport => ({
+  driver: entry.driver,
+  email: entry.probe.auth.email,
+  workspaceId: entry.probe.auth.workspaceId,
+});
+
+function otherPathName(other: { readonly title: string; readonly instanceId: string }, shown: string): string {
+  return other.title === shown ? other.instanceId : other.title;
+}
+
 export function buildQuotaView(
   entries: ReadonlyArray<ServerProviderEntry>,
   now: number,
@@ -204,6 +248,9 @@ export function buildQuotaView(
 ): QuotaView {
   const sections: QuotaSection[] = [];
   const quiet: QuietProvider[] = [];
+  const sectionKeys: Array<string | null> = [];
+  const quietKeys: Array<string | null> = [];
+  const resolveAccount = accountKeyResolver(entries.filter((entry) => entry.enabled).map(accountReport));
 
   for (const entry of entries) {
     if (!entry.enabled) continue;
@@ -276,9 +323,12 @@ export function buildQuotaView(
 
       const anyExhausted = items.some((item) => item.exhausted);
       const allExpired = items.every((item) => item.expired);
+      // A reading older than 5 minutes is no reading unless it proves exhaustion, and a passed reset clears it
+      // (v1 packages/shared/src/quotaVerdict.ts:17, :57-69; usageLimitsBoard.ts:105-141 @ 916b5ccc1b2).
+      const noCurrentReading = freshWindows(ordered, checkedAt ?? undefined, now).length === 0;
       const status: QuotaSectionStatus = anyExhausted
         ? "exhausted"
-        : usage?.status === "stale" || allExpired
+        : usage?.status === "stale" || allExpired || noCurrentReading
           ? "stale"
           : "live";
 
@@ -295,7 +345,9 @@ export function buildQuotaView(
         checkedAt,
         windows: items,
         groups,
+        alsoVia: [],
       });
+      sectionKeys.push(resolveAccount(accountReport(entry)));
       continue;
     }
 
@@ -350,9 +402,49 @@ export function buildQuotaView(
       message,
       installed: entry.probe.installed,
     });
+    quietKeys.push(resolveAccount(accountReport(entry)));
   }
 
-  sections.sort(
+  // One section per account, as GOAT 1 shows one row per account across logins: the fresher reading wins and the
+  // others are named (v1 usageLimits.ts:168-240, usageLimitsBoard.ts:222-240, UsageLimitsPooled.tsx:94). A quiet
+  // login of an account already listed is not listed again (usageLimitsBoard.ts:287-293); it is named instead.
+  const merged: QuotaSection[] = [];
+  const sectionAt = new Map<string, number>();
+  sections.forEach((section, index) => {
+    const key = sectionKeys[index] ?? null;
+    const at = key === null ? undefined : sectionAt.get(key);
+    if (key === null || at === undefined) {
+      if (key !== null) sectionAt.set(key, merged.length);
+      merged.push(section);
+      return;
+    }
+    const previous = merged[at]!;
+    const fresher = Date.parse(section.checkedAt ?? "") > Date.parse(previous.checkedAt ?? "");
+    const winner = fresher ? section : previous;
+    const other = fresher ? previous : section;
+    merged[at] = {
+      ...winner,
+      alsoVia: [...winner.alsoVia, otherPathName(other, winner.title), ...other.alsoVia],
+    };
+  });
+  const quietShown: QuietProvider[] = [];
+  const quietSeen = new Set<string>();
+  quiet.forEach((item, index) => {
+    const key = quietKeys[index] ?? null;
+    if (key !== null) {
+      const at = sectionAt.get(key);
+      if (at !== undefined) {
+        const section = merged[at]!;
+        merged[at] = { ...section, alsoVia: [...section.alsoVia, otherPathName(item, section.title)] };
+        return;
+      }
+      if (quietSeen.has(key)) return;
+      quietSeen.add(key);
+    }
+    quietShown.push(item);
+  });
+
+  merged.sort(
     (a, b) =>
       (a.status === "exhausted" ? 0 : 1) - (b.status === "exhausted" ? 0 : 1) ||
       providerOrderRank(a.driver) - providerOrderRank(b.driver) ||
@@ -360,7 +452,7 @@ export function buildQuotaView(
       a.instanceId.localeCompare(b.instanceId),
   );
 
-  quiet.sort(
+  quietShown.sort(
     (a, b) =>
       providerOrderRank(a.driver) - providerOrderRank(b.driver) ||
       a.title.localeCompare(b.title) ||
@@ -368,9 +460,9 @@ export function buildQuotaView(
   );
 
   return {
-    sections,
-    quiet,
-    reportingCount: sections.length,
-    eligibleCount: sections.length + quiet.length,
+    sections: merged,
+    quiet: quietShown,
+    reportingCount: merged.length,
+    eligibleCount: merged.length + quietShown.length,
   };
 }

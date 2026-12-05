@@ -10,11 +10,46 @@ import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
 import * as Exit from "effect/Exit";
 import { HttpClient, HttpClientRequest } from "effect/http";
-import { SourceControlHost } from "../../v1/packages/source-control-core/src/server/SourceControlHost.ts";
+import { SourceControlHost, type SourceControlProcessOutput } from "../../v1/packages/source-control-core/src/server/SourceControlHost.ts";
 import * as GitHubHttpClient from "../../v1/packages/source-control-github/src/server/GitHubHttpClient.ts";
 import { makeHttpClient } from "../../src/host/http.ts";
+import { noReplayGitHubHttpLayer } from "../../src/drivers/github-http.ts";
+import { HostRequestContext } from "../../src/host/settings.ts";
 
 const scratch = path.join(homedir(), ".cache/goat2/scratch/forge");
+
+test("socket mutation transport never replays a redirected write", async () => {
+  await mkdir(scratch, { recursive: true });
+  const socket = path.join(scratch, `github-write-redirect-${process.pid}.sock`);
+  let calls = 0;
+  const server = createServer((req, res) => {
+    calls++;
+    if (req.url === "/safe") res.writeHead(302, { location: "/ok" });
+    else if (req.url !== "/ok") res.writeHead(307, { location: "/redirect-target" });
+    res.end("ok");
+  });
+  await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(socket, resolve); });
+  const host = SourceControlHost.of({ process: { run: () => Effect.succeed({ stdout: socket } as SourceControlProcessOutput) } } as unknown as Parameters<typeof SourceControlHost.of>[0]);
+  const scope = Scope.makeUnsafe();
+  try {
+    const built = Scope.provide(scope)(Layer.build(noReplayGitHubHttpLayer.pipe(Layer.provide(Layer.mergeAll(
+      Layer.succeed(SourceControlHost, host), Layer.succeed(HttpClient.HttpClient, makeHttpClient()),
+    )))));
+    const client = Context.get(await Effect.runPromise(built), HttpClient.HttpClient);
+    const read = await Effect.runPromise(client.execute(HttpClientRequest.get("https://api.github.com/safe")));
+    assert.equal(await Effect.runPromise(read.text), "ok");
+    assert.equal(calls, 2);
+    calls = 0;
+    const request = HttpClientRequest.post("https://api.github.com/start").pipe(HttpClientRequest.bodyText("payload"));
+    const result = await Effect.runPromise(Effect.result(client.execute(request).pipe(Effect.provideService(HostRequestContext, { noWriteReplay: true }))));
+    assert.equal(result._tag, "Failure");
+    assert.equal(calls, 1);
+  } finally {
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+    await new Promise<void>((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));
+    await unlink(socket).catch(() => {});
+  }
+});
 
 test("socket transport rejects cross-origin redirects and preserves safe same-origin hops", async () => {
   await mkdir(scratch, { recursive: true });

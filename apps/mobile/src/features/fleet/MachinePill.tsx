@@ -4,6 +4,7 @@ import { Chip } from "../../components/ui/Chip";
 import { useSafeGT } from "../../i18n/safeGT";
 import { cn } from "../../lib/cn";
 import { MOBILE_CHROME_MAX_FONT_SCALE } from "../../lib/typography";
+import { MobileBotSvgIcon } from "../goat-bot/MobileBotSvgChips";
 
 export interface MachinePillProps {
   readonly machineName: string | null;
@@ -54,7 +55,15 @@ export function MachinePill(props: MachinePillProps) {
         label={countText ? `${label} · ${countText}` : label}
         selected={props.active}
         leadingContent={
-          <View testID="machine-status-dot" className={cn("size-2 rounded-full", dotClass)} />
+          <View className="flex-row items-center gap-1.5">
+            <View testID="machine-status-dot" className={cn("size-2 rounded-full", dotClass)} />
+            <MobileBotSvgIcon
+              name={hasMachines && props.machineName === null && props.totalCount > 1 ? "server" : "laptop"}
+              size={14}
+              colorClassName={props.active ? "accent-primary-foreground" : "accent-icon-muted"}
+              testID="machine-pill-icon"
+            />
+          </View>
         }
         trailingIcon="chevron.down"
         glass

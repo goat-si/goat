@@ -1,3 +1,4 @@
+import { webT } from "../../../../i18n/index.ts";
 // Pure skill and slash-command suggestion builders for GOAT 2 composer triggers ($ and /, Web-S2/S3).
 // Adapted from GOAT v1 apps/web/src/components/chat/useComposerMenuItems.ts and
 // composerSlashCommandSearch.ts (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
@@ -54,6 +55,7 @@ export type ComposerSkillCategory =
   | "Built-in skills";
 
 export interface ComposerSkillTriggerItem {
+  readonly pickBehavior?: "provider-text" | "skill-chip" | undefined;
   readonly id: string;
   readonly kind: "skill";
   readonly category: ComposerSkillCategory;
@@ -204,6 +206,7 @@ function catalogEntryToTriggerItem(
   return {
     id: skillItemIdForCatalogEntry(skill),
     kind: "skill",
+    pickBehavior: skill.pickBehavior ?? "skill-chip",
     category,
     name: skill.name,
     displayName,
@@ -388,6 +391,7 @@ export function buildSkillTriggerItems(
         item: {
           id: `skill:global:${skill.name}`,
           kind: "skill",
+          pickBehavior: "provider-text",
           category: "Global skills",
           name: skill.name,
           displayName,
@@ -402,6 +406,7 @@ export function buildSkillTriggerItems(
         item: {
           id: `skill:builtin:${skill.name}`,
           kind: "skill",
+          pickBehavior: "provider-text",
           category: "Built-in skills",
           name: skill.name,
           displayName,
@@ -416,6 +421,7 @@ export function buildSkillTriggerItems(
         item: {
           id: `skill:provider:${skill.name}`,
           kind: "skill",
+          pickBehavior: "provider-text",
           category: "Provider skills",
           name: skill.name,
           displayName,
@@ -491,8 +497,8 @@ export function buildSlashCommandItems(input: {
 }): ReadonlyArray<ComposerSlashCommandTriggerItem> {
   const all: ComposerSlashCommandTriggerItem[] = [];
   if (input.interactionModeEnabled) {
-    all.push({ id: "slash:plan", kind: "slash-command", category: "Commands", command: "plan", label: "/plan", description: "Switch to plan mode" });
-    all.push({ id: "slash:default", kind: "slash-command", category: "Commands", command: "default", label: "/default", description: "Switch to build mode" });
+    all.push({ id: "slash:plan", kind: "slash-command", category: "Commands", command: "plan", label: "/plan", description: webT("composer.slashPlan") });
+    all.push({ id: "slash:default", kind: "slash-command", category: "Commands", command: "default", label: "/default", description: webT("composer.slashBuild") });
   }
   if (input.sideChatAvailable) {
     all.push({
@@ -501,7 +507,7 @@ export function buildSlashCommandItems(input: {
       category: "Commands",
       command: "side",
       label: "/side",
-      description: "Ask a quick question in a side chat",
+      description: webT("composer.slashSide"),
     });
   }
   all.push({
@@ -510,7 +516,7 @@ export function buildSlashCommandItems(input: {
     category: "Commands",
     command: "model",
     label: "/model",
-    description: "Switch model, effort, or speed",
+    description: webT("composer.slashModel"),
   });
   if (input.canFork) {
     all.push({
@@ -519,7 +525,7 @@ export function buildSlashCommandItems(input: {
       category: "Commands",
       command: "fork",
       label: "/fork",
-      description: "Fork this thread into a new conversation",
+      description: webT("composer.slashFork"),
     });
   }
   all.push({
@@ -528,7 +534,7 @@ export function buildSlashCommandItems(input: {
     category: "Commands",
     command: "status",
     label: "/status",
-    description: "Show session status (model, machine, branch, context)",
+    description: webT("composer.slashStatus"),
   });
 
   const q = normalizeTriggerQuery(input.query, SLASH_QUERY_LEADING_PATTERN);
@@ -602,7 +608,7 @@ export function buildProviderSlashCommandItems(input: {
     command,
     provider: providerDriver,
     label: `/${command.name}`,
-    description: command.description ?? command.input?.hint ?? "Run provider command",
+    description: command.description ?? command.input?.hint ?? webT("composer.providerCommand"),
   }));
 
   const positionFiltered = slashCommandItemsForPromptPosition(items, isAtPromptStart);

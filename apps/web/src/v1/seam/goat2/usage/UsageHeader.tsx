@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index.ts";
 import type { UsageProviderKind } from "@goat/contracts";
 import { formatCount, formatTokens } from "@goat/shared/usageFormat";
 import { ChevronDownIcon } from "~/components/solar";
@@ -23,6 +24,8 @@ export interface UsageHeaderProps {
   readonly totalTokens: number;
   readonly threadCount: number;
   readonly countUnit?: "thread" | "session";
+  /** Whether the CLI history totals have arrived ("loading") or the host could not report them. */
+  readonly tokenStatus?: "ready" | "loading" | "unavailable";
   readonly tab: UsageTab;
   readonly onTabChange: (tab: UsageTab) => void;
   readonly presentProviders: ReadonlyArray<UsageProviderKind>;
@@ -40,6 +43,7 @@ export function UsageHeader({
   totalTokens,
   threadCount,
   countUnit = "thread",
+  tokenStatus = "ready",
   tab,
   onTabChange,
   presentProviders,
@@ -49,33 +53,34 @@ export function UsageHeader({
   refreshing,
   onRefresh,
 }: UsageHeaderProps) {
+  const t = useWebT();
   const providerSummary = loading
-    ? "Loading provider limits…"
+    ? t("usage.header.loading")
     : eligibleCount > 0
-      ? `${formatCount(reportingCount)} of ${formatCount(eligibleCount)} providers reporting`
+      ? t("usage.header.reportingOf", { reporting: formatCount(reportingCount), eligible: formatCount(eligibleCount) })
       : reportingCount > 0
-        ? `${formatCount(reportingCount)} ${reportingCount === 1 ? "provider" : "providers"} reporting`
-        : "No providers reporting";
-
-  const unitSingular = countUnit === "session" ? "session" : "thread";
-  const unitPlural = countUnit === "session" ? "sessions" : "threads";
-  const tokenSummary =
-    totalTokens > 0
-      ? `${formatTokens(totalTokens)} tokens · ${formatCount(threadCount)} ${threadCount === 1 ? unitSingular : unitPlural}`
-      : countUnit === "session"
-        ? "No usage in this range"
-        : "No thread tokens yet";
-
+        ? t(reportingCount === 1 ? "usage.header.reportingOne" : "usage.header.reportingOther", { count: formatCount(reportingCount) })
+        : t("usage.header.noProviders");
+  const tokenSummary = tokenStatus === "loading"
+    ? t("usage.tokens.reading")
+    : tokenStatus === "unavailable"
+      ? t("usage.tokens.unavailable")
+      : totalTokens > 0
+    ? t(countUnit === "session"
+        ? (threadCount === 1 ? "usage.header.sessionOne" : "usage.header.sessionOther")
+        : (threadCount === 1 ? "usage.header.threadOne" : "usage.header.threadOther"),
+      { tokens: formatTokens(totalTokens), count: formatCount(threadCount) })
+    : t(countUnit === "session" ? "usage.header.noRangeUsage" : "usage.header.noThreadTokens");
   const visibleProviderCount = presentProviders.filter((kind) => !hiddenProviders.has(kind)).length;
   const hasActiveFilter = visibleProviderCount < presentProviders.length;
   const filterLabel = !hasActiveFilter
-    ? "All providers"
-    : `${formatCount(visibleProviderCount)} of ${formatCount(presentProviders.length)} providers`;
+    ? t("usage.header.allProviders")
+    : t("usage.header.filteredProviders", { visible: formatCount(visibleProviderCount), total: formatCount(presentProviders.length) });
 
   return (
     <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border/70 px-5 py-3.5 sm:px-6">
       <div className="min-w-0 space-y-0.5">
-        <h1 className="text-base font-semibold tracking-tight text-foreground">Usage</h1>
+        <h1 className="text-base font-semibold tracking-tight text-foreground">{t("nav.usage")}</h1>
         <p className="truncate text-xs text-muted-foreground tabular-nums">
           {providerSummary}
           {" · "}
@@ -85,7 +90,7 @@ export function UsageHeader({
 
       <div className="flex flex-wrap items-center gap-2">
         <ToggleGroup
-          aria-label="Usage view"
+          aria-label={t("usage.header.view")}
           variant="segmented"
           value={[tab]}
           onValueChange={(next) => {
@@ -95,8 +100,8 @@ export function UsageHeader({
             }
           }}
         >
-          <Toggle value="remaining">Remaining</Toggle>
-          <Toggle value="tokens">Tokens &amp; cost</Toggle>
+          <Toggle value="remaining">{t("usage.header.remaining")}</Toggle>
+          <Toggle value="tokens">{t("usage.header.tokensCost")}</Toggle>
         </ToggleGroup>
 
         {presentProviders.length >= 2 || hasActiveFilter ? (
@@ -107,7 +112,7 @@ export function UsageHeader({
                   size="sm"
                   variant="outline"
                   data-usage-provider-filter=""
-                  aria-label="Filter providers"
+                  aria-label={t("usage.header.filterProviders")}
                   className="text-xs font-normal"
                 />
               }
@@ -138,7 +143,7 @@ export function UsageHeader({
               {hasActiveFilter ? (
                 <>
                   <MenuSeparator />
-                  <MenuItem onClick={onClearProviderFilters}>Show all providers</MenuItem>
+                  <MenuItem onClick={onClearProviderFilters}>{t("usage.header.showProviders")}</MenuItem>
                 </>
               ) : null}
             </MenuPopup>
@@ -148,7 +153,7 @@ export function UsageHeader({
         <Button
           size="icon-sm"
           variant="ghost"
-          aria-label="Refresh provider limits"
+          aria-label={t("usage.header.refresh")}
           aria-busy={refreshing}
           disabled={refreshing}
           onClick={onRefresh}

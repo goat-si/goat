@@ -17,9 +17,11 @@ import type { ThreadId } from "@goat/contracts";
 import { NewThreadMachinePicker } from "./NewThreadMachinePicker";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import { setGoat2RefsClient } from "../state/vcs";
+import { useWebT } from "../../../i18n/index.ts";
 
 export function NewThreadToolbar() {
   const draft = useNewThreadDraft();
+  const t = useWebT();
   // The machine picker talks to the host; a toolbar rendered without one (tests, previews) shows only this machine.
   const hostClient = useOptionalHostClient();
   if (hostClient) setGoat2RefsClient(hostClient);
@@ -34,7 +36,7 @@ export function NewThreadToolbar() {
     <div data-new-thread-toolbar="" className="pointer-events-auto">
       <ComposerSurface.ContextStrip className="flex-wrap gap-1 text-xs font-normal text-foreground/70 dark:text-muted-foreground">
       {hostClient ? <NewThreadMachinePicker /> : null}
-      {draft.machine ? project.id !== GOAT2_SCRATCH_PROJECT_ID ? <><label className="text-xs text-muted-foreground">Workspace <select aria-label="Workspace" value={draft.workspace.envMode} onChange={(event) => chooseNewThreadEnvMode(event.target.value as "local" | "worktree")} className="rounded border bg-background px-1 py-0.5 text-foreground"><option value="local">Current workspace</option><option value="worktree" disabled={!draft.worktreeProjectIds.includes(project.id)}>New worktree</option></select></label>{draft.workspace.envMode === "worktree" ? <BranchToolbarBranchSelector
+      {draft.machine ? project.id !== GOAT2_SCRATCH_PROJECT_ID ? <><label className="text-xs text-muted-foreground">{t("newThread.workspaceLabel")} <select aria-label={t("newThread.workspaceLabel")} value={draft.workspace.envMode} onChange={(event) => chooseNewThreadEnvMode(event.target.value as "local" | "worktree")} className="rounded border bg-background px-1 py-0.5 text-foreground"><option value="local">{t("newThread.currentWorkspace")}</option><option value="worktree" disabled={!draft.worktreeProjectIds.includes(project.id)}>{t("newThread.newWorktree")}</option></select></label>{draft.workspace.envMode === "worktree" ? <BranchToolbarBranchSelector
         environmentId={EnvironmentId.make(draft.machine.nodeId)}
         threadId={GOAT2_NEW_THREAD_DRAFT_ID as ThreadId}
         draftId={GOAT2_NEW_THREAD_DRAFT_ID as DraftId}
@@ -44,7 +46,7 @@ export function NewThreadToolbar() {
         onStartFromOriginChange={(startFromOrigin) => setNewThreadWorkspace({ startFromOrigin })}
         className="min-w-0 flex-initial"
       /> : null}</> : null : missingProject ? (
-        <span role="status" className="text-sm text-muted-foreground">Project details unavailable</span>
+        <span role="status" className="text-sm text-muted-foreground">{t("newThread.projectDetailsUnavailable")}</span>
       ) : <div className="contents [&>[data-slot=composer-context-strip]]:contents [&>[data-slot=composer-context-strip]]:before:hidden"><BranchToolbar
         environmentId={GOAT2_ENVIRONMENT_ID}
         threadId={GOAT2_NEW_THREAD_DRAFT_ID as ThreadId}

@@ -1,3 +1,4 @@
+import { webT } from "../../../../i18n/index";
 // GOAT 2 Forge client port (P3-G / S12 Web UI half).
 // Bound 1:1 to generated `@goat2/contracts-rs` frames and result types:
 //   - `host_status.forge === true` capability gate (PART1.md rule 6: no lying controls)
@@ -13,6 +14,8 @@
 // thread PR / checks 15s), with in-flight coalescing and invalidation on git push/PR actions
 // or `pull_request_changed` frames.
 import { useSyncExternalStore } from "react";
+import { readFreshLru, writeLru, type CacheEntry } from "./forgeCache.ts";
+import { createPrActionsPort, type PrActionsPort, type PrActionMethod, type PrActionScope } from "./forgePrActionsPort.ts";
 import type {
   ForgeProviderStatus,
   GitActionProgressEvent,
@@ -24,6 +27,10 @@ import type {
   GitStatusResult,
   MachineRef,
   PullRequestDetail,
+  PullRequestActivity,
+  PullRequestDiffResult,
+  PullRequestDiffFileContentsResult,
+  PullRequestDiffRevision,
   PullRequestRef,
   PullRequestSummary,
   PullRequestListResult,
@@ -49,6 +56,7 @@ export {
   getCachedLiveGitStatus,
   getWorkspaceMutationRevision,
   notifyWorkspaceMutation,
+  resolveScopeMachineNodeId,
   subscribeWorkspaceMutation,
   useWorkspaceMutationRevision,
   WORKSPACE_MUTATION_DEBOUNCE_MS,
@@ -115,7 +123,7 @@ export function toForgeReadError(
   const code = error?.code ?? "internal";
   const reason = error?.reason ?? "internal";
   if (reason === "no_answer" || code === "timeout") {
-    return new ForgeReadError(`${fallbackMessage.replace(/\.$/, "")}: timed out waiting for the host.`, {
+    return new ForgeReadError(webT("forge.hostTimeout", { message: fallbackMessage.replace(/[.。]$/, "") }), {
       code,
       reason,
       retryable: true,
@@ -131,7 +139,7 @@ export function toForgeReadError(
   return new ForgeReadError(error?.message || fallbackMessage, { code, reason, retryable });
 }
 
-export interface ForgePort {
+export interface ForgePort extends PrActionsPort {
   /** True only when the host has advertised `host_status.forge === true`. */
   isEnabled(): boolean;
   supportsGitPull?(): boolean;
@@ -151,6 +159,12 @@ export interface ForgePort {
   /** Drops the cached linked PRs of one thread and notifies, after a link or unlink changed them on the host. */
   invalidateThreadPullRequest?(input: { readonly threadId: ThreadId; readonly machine?: MachineRef }): void;
   getPullRequest(input: ForgePullRequestGetInput): Promise<ForgePullRequestGetResult>;
+  supportsPullRequestTimeline?(): boolean;
+  getPullRequestTimeline?(input: ForgePullRequestGetInput): Promise<PullRequestActivity>;
+  supportsPullRequestDiff?(): boolean;
+  supportsPullRequestDiffFileContents?(): boolean;
+  getPullRequestDiff?(input: Omit<CommandBody<"pull_request_diff">, "type"> & { refresh?: boolean }): Promise<PullRequestDiffResult>;
+  getPullRequestDiffFileContents?(input: Omit<CommandBody<"pull_request_diff_file_contents">, "type"> & { refresh?: boolean; cacheRevision?: PullRequestDiffRevision }): Promise<PullRequestDiffFileContentsResult>;
   listPullRequests?(input: Omit<CommandBody<"pull_request_list">, "type">): Promise<PullRequestListResult>;
   subscribePullRequest(
     input: ForgePullRequestSubscribeInput,
@@ -256,19 +270,16 @@ function mergeSummaryIntoThreadStatus(
   };
 }
 
-interface CacheEntry<T> {
-  readonly value: T;
-  readonly expiresAt: number;
-}
-
 function unavailableError(): Error {
-  return new Error("Forge integration is not enabled on this host.");
+  return new Error(webT("pulls.unavailableDescription"));
 }
 
 /** Host-backed ForgePort bound 1:1 to typed `HostClient` commands and `subscribe_pull_request`. */
 export function createHostForgePort(client: HostClient): ForgePort & Required<Pick<ForgePort, "listPullRequests">> {
   let enabled = false;
   let gitPullSupported = false;
+  let prWriteMethods = new Set<string>();
+  let prWriteEpoch = 0;
   let version = 0;
   const listeners = new Set<() => void>();
   const threadCache = new Map<string, CacheEntry<ThreadPullRequestStatus>>();
@@ -277,6 +288,16 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
   const threadGeneration = new Map<string, number>();
   const prCache = new Map<string, CacheEntry<ForgePullRequestGetResult>>();
   const inflight = new Map<string, Promise<unknown>>();
+  const timelineCache = new Map<string, CacheEntry<PullRequestActivity>>();
+  const timelineGeneration = new Map<string, number>();
+  let timelineEpoch = 0;
+  let timelineSupported = false;
+  let diffSupported = false;
+  let contentsSupported = false;
+  let diffEpoch = 0;
+  const diffCache = new Map<string, CacheEntry<PullRequestDiffResult>>();
+  const contentsCache = new Map<string, CacheEntry<PullRequestDiffFileContentsResult>>();
+  let stopStatus: (() => void) | null = null;
   let stopCapability: (() => void) | null = null;
   let stopPullCapability: (() => void) | null = null;
 
@@ -287,6 +308,20 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
 
   const startWatching = () => {
     if (stopCapability !== null) return;
+    if (typeof client.watchHostStatus === "function") stopStatus = client.watchHostStatus((status) => {
+      const nextMethods = new Set(status?.pullRequestMethods ?? []);
+      const methodsChanged = nextMethods.size !== prWriteMethods.size || [...nextMethods].some((name) => !prWriteMethods.has(name));
+      prWriteMethods = nextMethods;
+      if (methodsChanged) { prWriteEpoch++; notify(); }
+      const nextDiff = status?.pullRequestMethods?.includes("pull_request_diff") === true;
+      const nextContents = status?.pullRequestMethods?.includes("pull_request_diff_file_contents") === true;
+      if (diffSupported !== nextDiff || contentsSupported !== nextContents) {
+        diffSupported = nextDiff; contentsSupported = nextContents; diffEpoch++;
+        diffCache.clear(); contentsCache.clear(); notify();
+      }
+      const next = status?.pullRequestMethods?.includes("pull_request_timeline") === true;
+      if (timelineSupported !== next) { timelineSupported = next; timelineCache.clear(); timelineEpoch++; notify(); }
+    });
     if (typeof client.watchHostStatus === "function") {
       stopPullCapability = client.watchHostStatus((status) => {
         const next = status?.gitPull === true;
@@ -297,9 +332,12 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       const next = flag === true;
       if (next !== enabled) {
         enabled = next;
+        prWriteEpoch++;
         if (!next) {
           threadCache.clear();
           prCache.clear();
+          timelineCache.clear();
+          timelineEpoch++; diffEpoch++; diffCache.clear(); contentsCache.clear();
         }
         notify();
       }
@@ -307,12 +345,18 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
   };
 
   const stopWatching = () => {
+    stopStatus?.();
+    stopStatus = null;
+    timelineSupported = false;
+    timelineCache.clear();
+    timelineEpoch++; diffEpoch++; diffSupported = false; contentsSupported = false; diffCache.clear(); contentsCache.clear();
     stopPullCapability?.();
     stopPullCapability = null;
     gitPullSupported = false;
     stopCapability?.();
     stopCapability = null;
     enabled = false;
+    prWriteMethods.clear(); prWriteEpoch++;
     threadCache.clear();
     prCache.clear();
   };
@@ -374,7 +418,29 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     updateCachedThreadsForSummary(detail.summary, detail, explicitThreadCacheKey, machineNodeId);
   }
 
+  const actionPrKey = (scope: PrActionScope) => scopedPrCacheKey(pullRequestKey(scope.pullRequest), resolveScopeMachineNodeId(client, scope).machineNodeId);
+  const actionScopeKey = (scope: PrActionScope) => JSON.stringify([actionPrKey(scope), scope.cwd, scope.threadId ?? null]);
+  const actions = createPrActionsPort(client, {
+    enabled: () => enabled,
+    supports: (method: PrActionMethod) => prWriteMethods.has(method),
+    epoch: () => prWriteEpoch,
+    scopeKey: actionScopeKey,
+    workspaceKey: (scope) => JSON.stringify([resolveScopeMachineNodeId(client, scope).machineNodeId ?? "local", scope.cwd ?? null]),
+    machineKey: (scope) => resolveScopeMachineNodeId(client, scope).machineNodeId ?? "local",
+    machineLabel: (scope) => { const resolved = resolveScopeMachineNodeId(client, scope); return resolved.scopeObj?.machine?.name || resolved.machineNodeId; },
+    generation: (scope) => timelineGeneration.get(actionPrKey(scope)) ?? 0,
+    invalidate: (scope) => {
+      const key = actionPrKey(scope), machine = resolveScopeMachineNodeId(client, scope).machineNodeId;
+      timelineGeneration.set(key, (timelineGeneration.get(key) ?? 0) + 1);
+      prCache.delete(key); timelineCache.delete(key); diffCache.clear(); contentsCache.clear();
+      const prefix = `${machine ?? "local"}\u0000`;
+      const threadKeys = new Set([...threadCache.keys(), ...threadGeneration.keys(), ...(scope.threadId ? [scopedThreadCacheKey(scope.threadId, machine)] : [])]);
+      for (const threadKey of threadKeys) if (threadKey.startsWith(prefix)) { threadCache.delete(threadKey); threadGeneration.set(threadKey, (threadGeneration.get(threadKey) ?? 0) + 1); }
+      notify();
+    },
+  });
   return {
+    ...actions,
     isEnabled: () => enabled,
     getVersion: () => version,
     subscribe(listener) {
@@ -421,7 +487,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
             })
           : await client.gitStatus(input);
         if (!result.ok) {
-          throw toForgeReadError(result.error, "Could not load Git status.");
+          throw toForgeReadError(result.error, webT("forge.statusFailed"));
         }
         const parsed = result.value?.gitStatus;
         if (!parsed) {
@@ -437,8 +503,8 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     async initGit(input) {
       if (!enabled) throw unavailableError();
       const result = await client.gitInit(input);
-      if (!result.ok) throw new Error(result.error?.message ?? "Git initialization failed.");
-      if (!result.value?.gitInit) throw new Error("Invalid git_init response from host.");
+      if (!result.ok) throw new Error(result.error?.message ?? webT("forge.initializationError"));
+      if (!result.value?.gitInit) throw new Error(webT("forge.invalidResponse", { operation: "git_init" }));
       clearCachedLiveGitStatus(client, normalizeWorkspaceKey(input.cwd, resolveScopeMachineNodeId(client, input).machineNodeId));
       return result.value.gitInit;
     },
@@ -446,8 +512,8 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       if (!enabled) throw unavailableError();
       try {
         const result = await client.publishRepository(input, clientRequestId);
-        if (!result.ok) throw new Error(result.error?.message ?? "Repository publishing failed.");
-        if (!result.value?.publishRepository) throw new Error("Invalid publish_repository response from host.");
+        if (!result.ok) throw new Error(result.error?.message ?? webT("forge.publishError"));
+        if (!result.value?.publishRepository) throw new Error(webT("forge.invalidResponse", { operation: "publish_repository" }));
         return result.value.publishRepository;
       } finally { clearCachedLiveGitStatus(client, normalizeWorkspaceKey(input.cwd, resolveScopeMachineNodeId(client, input).machineNodeId)); }
     },
@@ -455,9 +521,9 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       if (!enabled) throw unavailableError();
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);
       const result = await client.gitRunAction(input, undefined, options);
-      if (!result.ok) throw new Error(result.error?.message ?? "Git action failed.");
+      if (!result.ok) throw new Error(result.error?.message ?? webT("forge.gitActionError"));
       const gitAction = result.value?.gitAction;
-      if (!gitAction) throw new Error("Invalid git_run_action response from host.");
+      if (!gitAction) throw new Error(webT("forge.invalidResponse", { operation: "git_run_action" }));
       if (input.action !== "commit") {
         if (input.threadId !== undefined) {
           threadCache.delete(scopedThreadCacheKey(input.threadId, machineNodeId));
@@ -481,8 +547,8 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       if (!enabled || !gitPullSupported) throw unavailableError();
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);
       const result = await client.gitPull(input);
-      if (!result.ok) throw new Error(result.error?.message ?? "Git pull failed.");
-      if (!result.value?.gitPull) throw new Error("Invalid git_pull response from host.");
+      if (!result.ok) throw new Error(result.error?.message ?? webT("forge.gitPullError"));
+      if (!result.value?.gitPull) throw new Error(webT("forge.invalidResponse", { operation: "git_pull" }));
       threadCache.clear();
       prCache.clear();
       clearCachedLiveGitStatus(client, normalizeWorkspaceKey(input.cwd, machineNodeId));
@@ -500,11 +566,12 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         return cached.value;
       }
       const generation = threadGeneration.get(cacheKey) ?? 0;
+      if (!threadGeneration.has(cacheKey)) threadGeneration.set(cacheKey, generation);
       const flightKey = `thread_pull_request:${cacheKey}:g${generation}:${input.refresh ? "1" : "0"}`;
       return coalesced(flightKey, async () => {
         const result = await client.threadPullRequest(input);
         if (!result.ok) {
-          throw new Error(result.error?.message ?? "Could not load thread pull request.");
+          throw new Error(result.error?.message ?? webT("forge.threadPrLoadFailed"));
         }
         const rawStatus: ThreadPullRequestStatus = result.value?.threadPullRequest ?? {
           pullRequest: null,
@@ -541,9 +608,72 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         input.state, input.involvement, input.limit, cursor ? [cursor.updatedBefore, cursor.delivered, cursor.seenAt ?? null, cursor.resumeAfter ?? null, cursor.scopeHash] : null]);
       return coalesced(`pull_request_list:${key}`, async () => {
         const result = await client.pullRequestList(input);
-        if (!result.ok) throw Object.assign(new Error(result.error?.message ?? "Could not load pull requests."), result.error);
-        if (!result.value?.pullRequestList) throw new Error("Invalid pull_request_list response from host.");
+        if (!result.ok) throw Object.assign(new Error(result.error?.message ?? webT("pullRequest.loadFailed")), result.error);
+        if (!result.value?.pullRequestList) throw new Error(webT("forge.invalidResponse", { operation: "pull_request_list" }));
         return result.value.pullRequestList;
+      });
+    },
+    supportsPullRequestDiff: () => enabled && diffSupported,
+    supportsPullRequestDiffFileContents: () => enabled && contentsSupported,
+    async getPullRequestDiff(input) {
+      if (!enabled || !diffSupported) throw unavailableError();
+      const { machineNodeId } = resolveScopeMachineNodeId(client, input);
+      const scope = scopedPrCacheKey(pullRequestKey(input.pullRequest), machineNodeId);
+      const key = JSON.stringify([scope, input.cwd, input.cursor ?? null, input.commit ?? null, input.path ?? null, input.revision?.baseSha ?? null, input.revision?.headSha ?? null]);
+      if (!input.refresh) {
+        const cached = readFreshLru(diffCache, key);
+        if (cached !== undefined) return cached;
+      }
+      const generation = timelineGeneration.get(scope) ?? 0, epoch = diffEpoch;
+      return coalesced(`pull_request_diff:${key}:${generation}:${epoch}:${input.refresh ? 1 : 0}`, async () => {
+        const { refresh: _refresh, ...request } = input;
+        const result = await client.pullRequestDiff(request);
+        if (!result.ok) throw toForgeReadError(result.error, "Could not load pull request diff.");
+        const value = result.value?.pullRequestDiff;
+        if (!value) throw new Error("Invalid pull_request_diff response from host.");
+        if (diffEpoch === epoch && (timelineGeneration.get(scope) ?? 0) === generation) writeLru(diffCache, key, value, 64);
+        return value;
+      });
+    },
+    async getPullRequestDiffFileContents(input) {
+      if (!enabled || !contentsSupported) throw unavailableError();
+      const { machineNodeId } = resolveScopeMachineNodeId(client, input);
+      const scope = scopedPrCacheKey(pullRequestKey(input.pullRequest), machineNodeId);
+      const key = JSON.stringify([scope, input.cwd, input.commit ?? null, input.changeType, input.oldPath, input.newPath, input.cacheRevision?.baseSha ?? null, input.cacheRevision?.headSha ?? null]);
+      if (!input.refresh && (input.commit || input.cacheRevision)) {
+        const cached = readFreshLru(contentsCache, key);
+        if (cached !== undefined) return cached;
+      }
+      const generation = timelineGeneration.get(scope) ?? 0, epoch = diffEpoch;
+      return coalesced(`pull_request_diff_file_contents:${key}:${generation}:${epoch}:${input.refresh ? 1 : 0}`, async () => {
+        const { refresh: _refresh, cacheRevision: _cacheRevision, ...request } = input;
+        const result = await client.pullRequestDiffFileContents(request);
+        if (!result.ok) throw toForgeReadError(result.error, "Could not load pull request file contents.");
+        const value = result.value?.pullRequestDiffFileContents;
+        if (!value) throw new Error("Invalid pull_request_diff_file_contents response from host.");
+        if ((input.commit || input.cacheRevision) && diffEpoch === epoch && (timelineGeneration.get(scope) ?? 0) === generation) writeLru(contentsCache, key, value, 256);
+        return value;
+      });
+    },
+    supportsPullRequestTimeline: () => enabled && timelineSupported,
+    async getPullRequestTimeline(input) {
+      if (!enabled || !timelineSupported) throw unavailableError();
+      const { machineNodeId } = resolveScopeMachineNodeId(client, input);
+      const key = scopedPrCacheKey(pullRequestKey(input.pullRequest), machineNodeId);
+      const cached = timelineCache.get(key);
+      if (!input.refresh && cached && cached.expiresAt > Date.now()) return cached.value;
+      const generation = timelineGeneration.get(key) ?? 0;
+      const epoch = timelineEpoch;
+      return coalesced(`pull_request_timeline:${key}:${epoch}:${generation}:${input.refresh ? 1 : 0}`, async () => {
+        const { refresh: _refresh, includeDetail: _includeDetail, ...request } = input;
+        const result = await client.pullRequestTimeline(request);
+        if (!result.ok) throw toForgeReadError(result.error, "Could not load pull request timeline.");
+        const activity = result.value?.pullRequestTimeline;
+        if (!activity) throw new Error("Invalid pull_request_timeline response from host.");
+        if (timelineEpoch === epoch && (timelineGeneration.get(key) ?? 0) === generation) {
+          timelineCache.set(key, { value: activity, expiresAt: Date.now() + PR_DETAIL_CACHE_TTL_MS });
+        }
+        return activity;
       });
     },
     async getPullRequest(input) {
@@ -560,16 +690,17 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       ) {
         return cached.value;
       }
-      const flightKey = `pull_request_get:${key}:${input.includeDetail ? "1" : "0"}:${input.refresh ? "1" : "0"}`;
+      const generation = timelineGeneration.get(key) ?? 0;
+      const flightKey = `pull_request_get:${key}:${generation}:${input.includeDetail ? "1" : "0"}:${input.refresh ? "1" : "0"}`;
       return coalesced(flightKey, async () => {
         const result = await client.pullRequestGet(input);
         if (!result.ok) {
-          throw Object.assign(new Error(result.error?.message ?? "Could not load pull request."), result.error);
+          throw Object.assign(new Error(result.error?.message ?? webT("forge.prLoadFailed")), result.error);
         }
         const detail = result.value?.pullRequestDetail;
         const summary = result.value?.pullRequest ?? detail?.summary;
         if (!summary) {
-          throw new Error("Invalid pull_request_get response from host.");
+          throw new Error(webT("forge.invalidResponse", { operation: "pull_request_get" }));
         }
         const answer: ForgePullRequestGetResult = {
           summary,
@@ -577,6 +708,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         };
         const ttl =
           summary.state === "merged" ? PR_MERGED_DETAIL_CACHE_TTL_MS : PR_DETAIL_CACHE_TTL_MS;
+        if ((timelineGeneration.get(key) ?? 0) !== generation) throw new Error("Pull request changed while loading. Refresh and try again.");
         prCache.set(key, { value: answer, expiresAt: Date.now() + ttl });
         updateCachedThreadsForSummary(summary, detail, undefined, machineNodeId);
         return answer;
@@ -588,6 +720,10 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       return client.subscribePullRequest(
         input,
         (detail) => {
+          const key = scopedPrCacheKey(pullRequestKey(summaryToRef(detail.summary)), machineNodeId);
+          timelineCache.delete(key);
+          diffCache.clear(); contentsCache.clear();
+          timelineGeneration.set(key, (timelineGeneration.get(key) ?? 0) + 1);
           cachePrDetail(detail, undefined, machineNodeId);
           cb(detail);
           notify();
@@ -605,9 +741,11 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         ...(scope?.machine ? { machine: scope.machine } : {}),
       });
       if (!result.ok) {
-        throw new Error(result.error?.message ?? "Could not load forge providers.");
+        throw new Error(result.error?.message ?? webT("forge.providersLoadFailed"));
       }
-      return result.value?.forgeProviders ?? [];
+      const providers = result.value?.forgeProviders ?? [];
+      actions.observePrProviders?.({ ...(cwd ? { cwd } : {}), ...(scope?.threadId ? { threadId: scope.threadId } : {}), ...(scope?.machine ? { machine: scope.machine } : {}) }, providers);
+      return providers;
     },
   };
 }

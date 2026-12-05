@@ -9,10 +9,28 @@ import type { HandoffTimelineRun } from "../../../components/chat/V2LifecycleRow
 import { ThreadStatusLine } from "../../../components/chat/ThreadStatusLine.tsx";
 import { AlarmClockIcon, CircleCheckIcon } from "../../../components/solar/index.tsx";
 import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
-import { formatRelativeTimeLabel } from "../../../timestampFormat.ts";
 import { useUiStateStore } from "../../uiStateStore.ts";
 import { cardShell, effectiveWokeAt } from "../sidebar/cardShell.ts";
 import type { Goat2RunSummary } from "./projectThread.ts";
+import { useWebT, useWebLocale, webT, type WebLocale } from "../../../../i18n/index.ts";
+
+function localizedElapsed(iso: string, nowMs: number, locale: WebLocale): string {
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) return "";
+  const seconds = Math.max(0, Math.floor((nowMs - parsed) / 1000));
+  if (seconds < 60) return webT("providers.ago.justNow");
+  const minutes = Math.floor(seconds / 60);
+  const unit = minutes < 60 ? "minute" : minutes < 1440 ? "hour" : "day";
+  const amount = unit === "minute" ? minutes : unit === "hour" ? Math.floor(minutes / 60) : Math.floor(minutes / 1440);
+  return new Intl.RelativeTimeFormat(locale, { style: "narrow", numeric: "always" }).format(-amount, unit);
+}
+
+function localizedSnoozeDuration(label: string, locale: WebLocale): string {
+  const match = /^(\d+)([mhd])$/.exec(label);
+  if (!match) return label;
+  const unit = match[2] === "m" ? "minute" : match[2] === "h" ? "hour" : "day";
+  return new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "narrow" }).format(Number(match[1]));
+}
 
 function readClockMinuteIso(nowDate: Date): string {
   return `${nowDate.toISOString().slice(0, 16)}:00.000Z`;
@@ -140,6 +158,8 @@ export function useThreadStatusLineNode(input: {
   const hostNow = useOptionalHostNow();
   const threadLastVisitedAtById = useUiStateStore((s) => s.threadLastVisitedAtById);
   const [busyAction, setBusyAction] = useState<"unsnooze" | "unsettle" | null>(null);
+  const t = useWebT();
+  const locale = useWebLocale();
 
   const card = input.card;
   if (!card) return null;
@@ -191,9 +211,9 @@ export function useThreadStatusLineNode(input: {
     return (
       <ThreadStatusLine
         icon={<AlarmClockIcon />}
-        label={snoozeWake && snoozeWake !== "now" ? `Snoozed, ${snoozeWake} left` : "Snoozed"}
+        label={snoozeWake && snoozeWake !== "now" ? t("timeline.status.snoozedLeft", { time: localizedSnoozeDuration(snoozeWake, locale) }) : t("timeline.status.snoozed")}
         clockMinute={nowMinute}
-        actionLabel={busyAction === "unsnooze" ? "Waking..." : "Wake now"}
+        actionLabel={busyAction === "unsnooze" ? t("timeline.status.waking") : t("timeline.status.wakeNow")}
         actionDisabled={!canOperate || busyAction === "unsnooze"}
         onAction={handleWakeNow}
       />
@@ -221,9 +241,9 @@ export function useThreadStatusLineNode(input: {
     return (
       <ThreadStatusLine
         icon={<CircleCheckIcon />}
-        label={settledAt ? `Settled ${formatRelativeTimeLabel(settledAt, nowDate.getTime())}` : "Settled"}
+        label={settledAt ? t("timeline.status.settledAt", { time: localizedElapsed(settledAt, nowDate.getTime(), locale) }) : t("timeline.status.settled")}
         clockMinute={nowMinute}
-        actionLabel={busyAction === "unsettle" ? "Un-settling..." : "Un-settle"}
+        actionLabel={busyAction === "unsettle" ? t("timeline.status.unsettling") : t("timeline.status.unsettle")}
         actionDisabled={!canOperate || busyAction === "unsettle"}
         onAction={handleUnsettle}
       />
@@ -234,8 +254,8 @@ export function useThreadStatusLineNode(input: {
     return (
       <ThreadStatusLine
         icon={<AlarmClockIcon />}
-        label="Woke from snooze"
-        actionLabel="Dismiss"
+        label={t("timeline.status.wokeFromSnooze")}
+        actionLabel={t("thread.dismiss")}
         onAction={() => useUiStateStore.getState().markThreadVisited(visitedKey, rawWokeAt)}
       />
     );

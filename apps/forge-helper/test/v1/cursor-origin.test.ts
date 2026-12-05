@@ -13,6 +13,21 @@ const snapshot = (value: string) => ({ provider: "cursor-origin", origin: "https
 const key = { cwd: process.cwd(), host: "origin.cursor.com", repository: "acme/repo", number: 7 };
 const pull = (account: string) => ({ number: 7, title: account, webUrl: "https://cursor.com/codebase/acme/repo/pull/7", state: "open", head: { ref: "feature", sha: "head" }, base: { ref: "main", sha: "base" }, author: account === "noauthor" ? null : { user: { id: account, handle: account, displayName: account } }, updatedAt: "2026-01-01T00:00:00Z", body: `body ${account}` });
 
+test("Origin comment writes do not replay redirects", async (t) => {
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (request.method === "POST") calls++;
+    return new Response("", { status: 307, headers: { location: "https://api.cursor.com/replayed" } });
+  });
+  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} } as never) });
+  try {
+    const adapter = await createCursorOriginAdapter(runtime);
+    await assert.rejects(adapter.writePullRequest!("pr.comment", key, { body: "hello" }, snapshot("synthetic-A"), new AbortController().signal));
+    assert.equal(calls, 1);
+  } finally { await runtime.dispose(); }
+});
+
 test("Origin actual driver isolates leases, never invokes unbound CLI and refuses redirects and 401", async () => {
   const sent: Array<{ url: string; auth: string | undefined }> = [];
   let evilRequests = 0; let redirectCode = 302;
