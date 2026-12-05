@@ -140,6 +140,19 @@ async fn clone_registers_only_after_success_and_replays() {
     let clone = &done["clones"][0];
     assert_eq!(clone["percent"], 100);
     let pid = clone["projectId"].as_str().unwrap().to_owned();
+    h.send(json!({"type":"get_project_clone","reqId":"get","clientRequestId":"get","cloneId":id}))
+        .await;
+    let current = h.until(|f| f["reqId"] == "get").await;
+    assert_eq!(current["value"]["projectCloneSnapshot"]["cloneId"], id);
+    assert_eq!(current["value"]["projectCloneSnapshot"]["phase"], "done");
+    h.send(json!({"type":"subscribe_project_clones","subId":"targeted","cloneId":id}))
+        .await;
+    let current = h.until(|f| f["subId"] == "targeted").await;
+    assert_eq!(current["clones"].as_array().unwrap().len(), 1);
+    assert_eq!(current["clones"][0]["cloneId"], id);
+    h.send(json!({"type":"get_project_clone","reqId":"missing","clientRequestId":"missing","cloneId":"missing"})).await;
+    let missing = h.until(|f| f["reqId"] == "missing").await;
+    assert_eq!(missing["error"]["reason"], "project_clone_not_found");
     assert_eq!(
         std::fs::read_to_string(root.join("clone/README.md")).unwrap(),
         "hello\n"

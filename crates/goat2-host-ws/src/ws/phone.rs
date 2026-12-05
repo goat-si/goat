@@ -1127,6 +1127,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::SubscribeProjectClones { .. }
         | ClientFrame::CloneProject { .. }
         | ClientFrame::CancelProjectClone { .. }
+        | ClientFrame::GetProjectClone { .. }
         | ClientFrame::OpencodexSync { .. }
         | ClientFrame::LinkThreadPullRequest { .. }
         | ClientFrame::UnlinkThreadPullRequest { .. }

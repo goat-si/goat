@@ -88,6 +88,7 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::SubscribeProjectClones { .. } => "SubscribeProjectClones",
         crate::api::Command::CloneProject { .. } => "CloneProject",
         crate::api::Command::CancelProjectClone { .. } => "CancelProjectClone",
+        crate::api::Command::GetProjectClone { .. } => "GetProjectClone",
         crate::api::Command::CreateProject { .. } => "CreateProject",
         crate::api::Command::UpdateProject { .. } => "UpdateProject",
         crate::api::Command::DeleteProject { .. } => "DeleteProject",

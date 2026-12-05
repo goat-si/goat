@@ -464,6 +464,60 @@ fn remote() -> Value {
     json!({"nodeId":"device-b", "name":"stale display name"})
 }
 
+/// A path shared by both processes must still be opened in the selected owner's
+/// project store, even when the local store already has a project at that path.
+#[tokio::test]
+async fn remote_project_browse_and_open_do_not_touch_local_project() {
+    let mesh = Mesh::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("remote-child")).unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let root = root.to_str().unwrap();
+    let mut ws = mesh.connect().await;
+
+    send(&mut ws, json!({"type":"open_project_folder","reqId":"local","clientRequestId":"same-key","workspaceRoot":root})).await;
+    let local = command_result(&mut ws, "local").await;
+    assert_eq!(local["ok"], true, "{local}");
+    let local_id = local["value"]["projectOpened"]["project"]["id"].clone();
+
+    send(&mut ws, json!({"type":"browse_directory","reqId":"browse","clientRequestId":"browse-key","partialPath":format!("{root}/"),"machine":remote()})).await;
+    let browse = receive(&mut ws).await;
+    assert_eq!(browse["type"], "command_result", "{browse}");
+    assert_eq!(browse["ok"], true, "{browse}");
+    assert!(
+        browse["value"]["directoryBrowse"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["name"] == "remote-child")
+    );
+
+    send(&mut ws, json!({"type":"open_project_folder","reqId":"owner","clientRequestId":"same-key","workspaceRoot":root,"machine":remote()})).await;
+    let opened = command_result(&mut ws, "owner").await;
+    assert_eq!(opened["ok"], true, "{opened}");
+    assert_eq!(
+        opened["value"]["projectOpened"]["created"], true,
+        "{opened}"
+    );
+    assert_eq!(
+        opened["value"]["projectOpened"]["machine"]["nodeId"], "device-b",
+        "{opened}"
+    );
+
+    send(&mut ws, json!({"type":"open_project_folder","reqId":"local-again","clientRequestId":"local-again","workspaceRoot":root})).await;
+    let local_again = command_result(&mut ws, "local-again").await;
+    assert_eq!(
+        local_again["value"]["projectOpened"]["created"], false,
+        "{local_again}"
+    );
+    assert_eq!(
+        local_again["value"]["projectOpened"]["project"]["id"],
+        local_id
+    );
+    drop(ws);
+    mesh.close().await;
+}
+
 #[tokio::test]
 async fn remote_replay_live_page_and_unsubscribe() {
     let mesh = Mesh::new().await;
@@ -1816,6 +1870,12 @@ async fn an_older_owner_gets_the_update_reason_and_no_thread_command() {
     assert_eq!(refused["error"]["reason"], "remote_outdated", "{refused}");
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(frames.load(Ordering::SeqCst), 0, "nothing was sent");
+    // Project add requires its own capability: an older owner must not see
+    // the path, and the origin must not browse or open it locally instead.
+    send(&mut ws, json!({"type":"browse_directory","reqId":"old-project","clientRequestId":"old-project-key","partialPath":"/","machine":remote()})).await;
+    let refused = command_result(&mut ws, "old-project").await;
+    assert_eq!(refused["error"]["reason"], "remote_outdated", "{refused}");
+    assert_eq!(frames.load(Ordering::SeqCst), 0, "no project RPC sent");
     // Nor its live preview (ui_remote_panels.preview/1 is missing).
     send(&mut ws, json!({"type":"subscribe_preview_frames","subId":"pf","threadId":"t-remote","machine":remote()})).await;
     let refused = loop {

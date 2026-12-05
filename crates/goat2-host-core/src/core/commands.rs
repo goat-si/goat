@@ -1990,6 +1990,28 @@ async fn handle_merge_back_inner(
     conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
     restrict_workspace: bool,
 ) -> CommandReply {
+    let project_target = match &frame {
+        Command::OpenProjectFolder { machine: Some(machine), .. }
+        | Command::BrowseDirectory { machine: Some(machine), .. }
+        | Command::CloneProject { machine: Some(machine), .. }
+        | Command::CancelProjectClone { machine: Some(machine), .. }
+        | Command::GetProjectClone { machine: Some(machine), .. } => Some(machine.clone()),
+        _ => None,
+    };
+    if let Some(machine) = project_target {
+        if caller_run.is_some() {
+            return Err(command_error(Reason::NotAllowed, "Agents cannot send remote project commands"));
+        }
+        if crate::mcp::remote_dispatch::resolve_target_machine(host, &machine).is_some() {
+            return crate::mcp::remote_dispatch::ui_project_add(host, &machine, frame).await;
+        }
+        match &mut frame {
+            Command::OpenProjectFolder { machine, .. } | Command::BrowseDirectory { machine, .. }
+            | Command::CloneProject { machine, .. } | Command::CancelProjectClone { machine, .. }
+            | Command::GetProjectClone { machine, .. } => *machine = None,
+            _ => unreachable!(),
+        }
+    }
     let command_label = super::command_lock::command_label(&frame);
     if caller_run.is_none()
         && let Err(error) = require_local_thread_for_command(host, &frame)
@@ -4362,6 +4384,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::CreateProject { .. }
         | Command::CloneProject { .. }
         | Command::CancelProjectClone { .. }
+        | Command::GetProjectClone { .. }
         | Command::DeleteProject { .. }
         | Command::GetTurnItem { .. }
         | Command::HandoffWorktree { .. }
@@ -7420,6 +7443,23 @@ async fn execute_8(
                 ..Default::default()
             })
         }
+        Command::GetProjectClone { clone_id, .. } => {
+            let rx = host.watch_project_clones();
+            let snapshot = rx.borrow().iter().find(|clone| clone.clone_id == clone_id).cloned();
+            match snapshot {
+                Some(snapshot) => Ok(CommandValue {
+                    project_clone_snapshot: Some(Box::new(snapshot)),
+                    ..Default::default()
+                }),
+                None => Err(Refused::passing_error(CommandError {
+                    code: goat2_contracts::AgentSurfaceErrorCode::NotFound,
+                    reason: "project_clone_not_found".into(),
+                    message: "Project clone was not found or has been evicted.".into(),
+                    retryable: false,
+                    details: None,
+                })),
+            }
+        }
         Command::ChangeThreadWorkspace {
             thread_id,
             workspace_strategy,
@@ -10145,6 +10185,10 @@ impl WsHost for Host {
 
     async fn command(&self, command: Command) -> CommandReply {
         handle(self, command).await
+    }
+
+    async fn remote_project_command(&self, machine: &goat2_contracts::MachineRef, command: Command) -> CommandReply {
+        crate::mcp::remote_dispatch::ui_project_add(self, machine, command).await
     }
 
     async fn command_from_connection(

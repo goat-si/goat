@@ -1167,6 +1167,7 @@ pub(crate) struct PeerRpcClient {
     supports_ui_new_thread_options: bool,
     supports_ui_list_refs: bool,
     supports_ui_thread_control: bool,
+    supports_ui_project_add: bool,
     supports_ui_remote_panels: bool,
     supports_ui_remote_settings: bool,
     supports_ui_mark_read: bool,
@@ -1401,6 +1402,11 @@ async fn open_and_handshake_peer_rpc(
         supports_ui_new_thread_options,
         supports_ui_list_refs,
         supports_ui_thread_control,
+        supports_ui_project_add: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROJECT_ADD),
         supports_ui_remote_panels,
         supports_ui_remote_settings,
         supports_ui_mark_read,
@@ -5351,6 +5357,93 @@ pub async fn handle_peer_rpc_with_access(
             )
             .await
         }
+        PeerRpcBody::UiProjectAdd { mut frame } => {
+            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ManageSettings)) {
+                return PeerRpcResponse::err(
+                    req_id,
+                    ErrorCode::PermissionDenied,
+                    "not_allowed",
+                    "Peer is not permitted to add projects on this machine",
+                    false,
+                );
+            }
+            // Do not trust in-memory callers to have passed the closed wire deserializer.
+            let permitted = match &mut frame {
+                goat2_contracts::ClientFrame::BrowseDirectory {
+                    machine,
+                    client_request_id,
+                    ..
+                }
+                | goat2_contracts::ClientFrame::OpenProjectFolder {
+                    machine,
+                    client_request_id,
+                    ..
+                }
+                | goat2_contracts::ClientFrame::CloneProject {
+                    machine,
+                    client_request_id,
+                    ..
+                }
+                | goat2_contracts::ClientFrame::CancelProjectClone {
+                    machine,
+                    client_request_id,
+                    ..
+                }
+                | goat2_contracts::ClientFrame::GetProjectClone {
+                    machine,
+                    client_request_id,
+                    ..
+                } if machine.is_none() => {
+                    *client_request_id = format!("{}:ui-project:{client_request_id}", peer.node_id);
+                    true
+                }
+                _ => false,
+            };
+            if !permitted {
+                return PeerRpcResponse::err(
+                    req_id,
+                    ErrorCode::InvalidRequest,
+                    "invalid_request",
+                    "Invalid project add request",
+                    false,
+                );
+            }
+            if let goat2_contracts::ClientFrame::BrowseDirectory {
+                client_request_id, ..
+            } = &frame
+            {
+                let mut args = serde_json::to_value(&frame).unwrap_or(Value::Null);
+                if let Some(object) = args.as_object_mut() {
+                    object.remove("reqId");
+                }
+                if let Err(error) = WsHost::reserve_read(host, client_request_id, args).await {
+                    return encode_ui_reply(req_id, Err(error));
+                }
+            }
+            let reply = match frame {
+                goat2_contracts::ClientFrame::BrowseDirectory {
+                    partial_path, cwd, ..
+                } => {
+                    match tokio::task::spawn_blocking(move || {
+                        goat2_host_assets::files::browse::browse(&partial_path, cwd.as_deref())
+                    })
+                    .await
+                    {
+                        Ok(Ok(listing)) => Ok(goat2_contracts::CommandValue {
+                            directory_browse: Some(listing),
+                            ..Default::default()
+                        }),
+                        Ok(Err(e)) => Err(e.to_command_error()),
+                        Err(_) => Err(crate::api::command_error(
+                            crate::api::Reason::Internal,
+                            "browsing did not finish",
+                        )),
+                    }
+                }
+                other => Box::pin(WsHost::command(host, other)).await,
+            };
+            return encode_ui_reply(req_id, reply);
+        }
         PeerRpcBody::UiThreadControl { frame } => {
             if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
                 return PeerRpcResponse::err(
@@ -6114,6 +6207,113 @@ fn caller_authority_ended() -> Option<goat2_contracts::CommandError> {
             crate::api::Reason::NotAllowed,
             "This device's access to this machine ended before the request was sent; nothing was sent",
         )
+    })
+}
+
+pub(crate) async fn ui_project_add(
+    host: &Host,
+    machine: &MachineRef,
+    mut frame: goat2_contracts::ClientFrame,
+) -> crate::api::CommandReply {
+    let convert = |result: SurfaceResult| match result {
+        SurfaceResult::Error { error } => goat2_contracts::CommandError {
+            code: error.code,
+            reason: error.reason,
+            message: error.message,
+            retryable: error.retryable,
+            details: error.details,
+        },
+        _ => crate::api::command_error(crate::api::Reason::Internal, "Invalid peer error"),
+    };
+    let outdated = || goat2_contracts::CommandError {
+        code: ErrorCode::FailedPrecondition,
+        reason: "remote_outdated".into(),
+        message: format!("Update GOAT 2 on {}", machine.name),
+        retryable: false,
+        details: None,
+    };
+    let client = open_and_handshake_peer_rpc(&host.inner.remote_dispatch, &machine.node_id)
+        .await
+        .map_err(|result| {
+            let error = convert(result);
+            if error.reason == "remote_outdated" {
+                outdated()
+            } else {
+                error
+            }
+        })?;
+    if client.peer_device_id != machine.node_id {
+        return Err(crate::api::command_error(
+            crate::api::Reason::IdentityChanged,
+            "The remote machine identity changed",
+        ));
+    }
+    if !client.supports_ui_project_add {
+        return Err(outdated());
+    }
+    match &mut frame {
+        goat2_contracts::ClientFrame::BrowseDirectory {
+            machine: target, ..
+        }
+        | goat2_contracts::ClientFrame::OpenProjectFolder {
+            machine: target, ..
+        }
+        | goat2_contracts::ClientFrame::CloneProject {
+            machine: target, ..
+        }
+        | goat2_contracts::ClientFrame::CancelProjectClone {
+            machine: target, ..
+        }
+        | goat2_contracts::ClientFrame::GetProjectClone {
+            machine: target, ..
+        } if target.as_ref() == Some(machine) => *target = None,
+        _ => {
+            return Err(crate::api::command_error(
+                crate::api::Reason::InvalidRequest,
+                "Invalid project add target",
+            ));
+        }
+    }
+    if let Some(ended) = caller_authority_ended() {
+        return Err(ended);
+    }
+    let (response, _, _) = send_peer_rpc(client, PeerRpcBody::UiProjectAdd { frame })
+        .await
+        .map_err(|_| {
+            let mut error = crate::api::command_error(
+                crate::api::Reason::UnknownOutcome,
+                "The remote machine may have applied this command; retry with the same request key",
+            );
+            error.retryable = true;
+            error
+        })?;
+    if !response.ok {
+        let error = response.error.ok_or_else(|| {
+            crate::api::command_error(
+                crate::api::Reason::UnknownOutcome,
+                "The remote machine returned no result",
+            )
+        })?;
+        return Err(goat2_contracts::CommandError {
+            code: error.code,
+            reason: error.reason,
+            message: error.message,
+            retryable: error.retryable,
+            details: None,
+        });
+    }
+    let reply: crate::api::CommandReply =
+        serde_json::from_value(response.value.unwrap_or(Value::Null)).map_err(|_| {
+            crate::api::command_error(
+                crate::api::Reason::UnknownOutcome,
+                "The remote machine returned an invalid result",
+            )
+        })?;
+    reply.map(|mut value| {
+        if let Some(opened) = &mut value.project_opened {
+            opened.machine = Some(machine.clone());
+        }
+        value
     })
 }
 

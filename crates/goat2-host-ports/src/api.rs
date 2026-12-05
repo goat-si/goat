@@ -104,6 +104,17 @@ pub trait WsHost: Send + Sync + 'static {
     /// Run one UI command (a [Command] frame for which [is_command] is true). Deduped by
     /// `clientRequestId`; the caller answers with the current frame's `reqId`.
     async fn command(&self, command: Command) -> CommandReply;
+    /// Forward an explicitly targeted project-add command to its owner.
+    async fn remote_project_command(
+        &self,
+        _machine: &goat2_contracts::MachineRef,
+        _command: Command,
+    ) -> CommandReply {
+        Err(command_error(
+            Reason::NotAvailable,
+            "Remote project commands are unavailable",
+        ))
+    }
     /// Run one UI command attributed to a specific UI WebSocket connection (used by
     /// `open_machine` and `set_machine_interest` to fold and clean up per-connection interest).
     async fn command_from_connection(

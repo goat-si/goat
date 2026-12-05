@@ -1553,6 +1553,20 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             Ok(taken) => { let (tx, host) = (tx.clone(), app.host.clone()); tokio::spawn(async move { send(&tx, crate::forge::ws::serve_read(&*host, taken).await) }); continue; }
                             Err(frame) => frame,
                         };
+                        let clone_machine = match &frame {
+                            ClientFrame::CloneProject { machine, .. } | ClientFrame::CancelProjectClone { machine, .. } => machine.as_ref(),
+                            _ => None,
+                        };
+                        if remote_thread::is_remote(&*app.host, clone_machine) {
+                            let machine = clone_machine.expect("remote machine").clone();
+                            let Some(req_id) = req_id else { error(&tx,None,None,"bad_frame","missing reqId"); continue; };
+                            let host = app.host.clone(); let tx = tx.clone();
+                            tokio::spawn(async move {
+                                let reply = host.remote_project_command(&machine, frame).await;
+                                send(&tx, match reply { Ok(value) => HostFrame::command_ok(req_id, value), Err(err) => HostFrame::command_err(req_id, err) });
+                            });
+                            continue;
+                        }
                         if is_command(&frame) && !matches!(frame, ClientFrame::CloneProject { .. } | ClientFrame::CancelProjectClone { .. }) {
                             // A machine the UI shows keeps a warm thread stream (warm_thread.rs); the command itself
                             // still sets the Pen link interest below.
@@ -1765,17 +1779,40 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
                                 }
                             }
-                            ClientFrame::SubscribeProjectClones { sub_id } => {
+                            ClientFrame::SubscribeProjectClones { sub_id, machine, clone_id } => {
                                 subs.remove(&sub_id);
+                                if remote_thread::is_remote(&*app.host, machine.as_ref()) {
+                                    let Some(clone_id) = clone_id else { error(&tx,Some(sub_id),None,"bad_frame","Remote clone subscriptions require cloneId"); continue; };
+                                    let machine = machine.expect("remote machine"); let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone();
+                                    let handle=tokio::spawn(async move {
+                                        let mut sequence=None;
+                                        loop {
+                                            let request_id = uuid::Uuid::new_v4().to_string();
+                                            let frame=ClientFrame::GetProjectClone { req_id:request_id.clone(), client_request_id:request_id, clone_id:clone_id.clone(), machine:Some(machine.clone()) };
+                                            let reply=tokio::time::timeout(std::time::Duration::from_secs(15), host.remote_project_command(&machine,frame)).await;
+                                            let snapshot=match reply {
+                                                Ok(Ok(value)) => match value.project_clone_snapshot { Some(snapshot) => *snapshot, None => { error(&tx.unbounded(),Some(id.clone()),None,"remote_invalid_response","Remote host omitted the clone snapshot"); break; } },
+                                                Ok(Err(err)) => { error(&tx.unbounded(),Some(id.clone()),None,&err.reason,err.message); break; },
+                                                Err(_) => { error(&tx.unbounded(),Some(id.clone()),None,"remote_unreachable","Remote clone snapshot request timed out"); break; }
+                                            };
+                                            if snapshot.clone_id != clone_id { error(&tx.unbounded(),Some(id.clone()),None,"remote_invalid_response","Remote host returned a different clone"); break; }
+                                            let terminal = snapshot.phase != goat2_contracts::ProjectClonePhase::Running;
+                                            if sequence.is_none_or(|previous| snapshot.sequence > previous) { sequence=Some(snapshot.sequence); send(&tx.unbounded(),HostFrame::ProjectClones { sub_id:id.clone(), clones:vec![snapshot] }); }
+                                            if terminal { break; }
+                                            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                                        }
+                                    });
+                                    subs.insert(sub_id,Sub::new(handle,None,live)); continue;
+                                }
                                 let Some(mut rx)=app.host.watch_project_clones() else { error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"); continue; }; let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone();
-                                let handle=tokio::spawn(async move { loop { let clones=rx.borrow_and_update().clone(); send(&tx.unbounded(), HostFrame::ProjectClones { sub_id:id.clone(), clones }); if rx.changed().await.is_err() { break; } } });
+                                let handle=tokio::spawn(async move { loop { let clones=rx.borrow_and_update().clone(); let clones=if let Some(clone_id)=clone_id.as_ref() { let filtered:Vec<_>=clones.into_iter().filter(|clone| &clone.clone_id==clone_id).collect(); if filtered.is_empty() { error(&tx.unbounded(),Some(id.clone()),None,"project_clone_not_found","Project clone was not found or has been evicted"); break; } filtered } else { clones }; send(&tx.unbounded(), HostFrame::ProjectClones { sub_id:id.clone(), clones }); if rx.changed().await.is_err() { break; } } });
                                 subs.insert(sub_id, Sub::new(handle,None,live));
                             }
-                            ClientFrame::CloneProject { req_id, client_request_id, remote_url, destination_path, title, protocol } => {
+                            ClientFrame::CloneProject { req_id, client_request_id, remote_url, destination_path, title, protocol, .. } => {
                                 let host=app.host.clone(); let tx=tx.clone();
                                 tokio::spawn(async move { let req=crate::projects::StartProjectCloneRequest { client_request_id, remote_url, destination_path, title, protocol }; let frame=match host.start_project_clone(req) { Ok(started) => HostFrame::command_ok(req_id, goat2_contracts::CommandValue { project_clone_started:Some(Box::new(started)), ..Default::default() }), Err(e) => HostFrame::command_err(req_id, *e) }; send(&tx,frame); });
                             }
-                            ClientFrame::CancelProjectClone { req_id, client_request_id: _, clone_id } => {
+                            ClientFrame::CancelProjectClone { req_id, client_request_id: _, clone_id, .. } => {
                                 let host=app.host.clone(); let tx=tx.clone();
                                 tokio::spawn(async move { let action=host.cancel_project_clone(&clone_id).await; let frame=if let Some(action)=action { HostFrame::command_ok(req_id, goat2_contracts::CommandValue { project_clone_action:Some(action), ..Default::default() }) } else { HostFrame::command_err(req_id, goat2_contracts::CommandError { code:goat2_contracts::AgentSurfaceErrorCode::Unavailable, reason:"not_available".into(), message:"Project cloning is unavailable.".into(), retryable:false, details:None }) }; send(&tx,frame); });
                             }

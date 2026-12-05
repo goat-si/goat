@@ -95,6 +95,11 @@ pub(crate) fn handle(
     conn: &mut Conn,
     spawn_sub: &mut dyn FnMut(String, JoinHandle<()>, Option<Arc<AtomicBool>>),
 ) -> Option<ClientFrame> {
+    if matches!(&frame, ClientFrame::BrowseDirectory { machine: Some(machine), .. }
+        if !host.this_machine().is_some_and(|local| local.node_id == machine.node_id))
+    {
+        return Some(frame);
+    }
     // A file read or asset URL reserves its clientRequestId with its arguments (lane C, as
     // handoff_take_over) before it runs: the same key with other arguments, or another command's,
     // is a conflict; an identical repeat reads afresh.
