@@ -731,11 +731,6 @@
     "Linked to this thread",
     "Showing pull requests linked to this thread."
   ],
-  "apps/web/src/v1/seam/goat2/forge/pullRequestPresentation.tsx": [
-    "Details",
-    "Show less",
-    "Show all ({})"
-  ],
   "apps/web/src/v1/seam/goat2/forkOperation.ts": [
     "Fork outcome unknown",
     "Check the thread list for the fork. This fork remains blocked while its outcome is unknown.",
