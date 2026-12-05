@@ -350,6 +350,25 @@ test("an overflowed subscription is replaced by a fresh port on the next request
   assert.equal(h.portsMade(), 2, "the next request subscribes afresh");
 });
 
+test("overflow fences the host's ownership by closing the relay", async () => {
+  const h = harness();
+  const socket = h.attach();
+  socket.receive({ type: "screen_tab_request", id: ID, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "observe", tabRef: REF } });
+  h.port.emit({ kind: "overflow", dropped: 1 });
+  await settle();
+  assert.equal(socket.closed, true);
+});
+
+test("a failed state send closes the relay so the host loses ownership evidence", async () => {
+  const h = harness();
+  const socket = h.attach();
+  socket.receive({ type: "screen_tab_request", id: ID, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "observe", tabRef: REF } });
+  await settle();
+  socket.send = () => { throw new Error("closed"); };
+  h.port.emit({ kind: "state", ref: REF, surfaceGeneration: 1, controller: "human", nav: { phase: "idle", canGoBack: false, canGoForward: false } });
+  assert.equal(socket.closed, true);
+});
+
 test("no capability, no credential: a host without host_status.screenRelay never gets the attach", () => {
   const h = harness();
   h.relay.update({ wsUrl: "ws://127.0.0.1:3873/ws", token: "t", credential: CREDENTIAL });
