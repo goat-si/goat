@@ -952,8 +952,7 @@ async fn a_card_that_never_reached_slack_is_posted_by_the_next_scan() {
     };
     wait_for(|| (cards(&h) >= 1).then_some(())).await;
     let request_id = wait_for(|| open_requests(&h, &thread).pop()).await;
-    // The next scan of the conversation (any card change, or this one) posts it again.
-    scan_thread(&h.host, &rt, thread.as_str()).await;
+    // Nothing else changes in the conversation: the card's own backoff posts it again.
     wait_for(|| rt.agent.card(&request_id)).await;
     assert_eq!(
         failures.load(std::sync::atomic::Ordering::SeqCst),
@@ -1018,4 +1017,86 @@ async fn a_bound_bots_card_falls_back_to_its_name_before_the_text_without_custom
     );
     assert!(!rt.agent.customize_ok(DEFAULT_CONNECTION_ID));
     h.host.shutdown().await;
+}
+
+/// The stream's record is on disk before chat.stopStream goes out. A stop whose outcome is
+/// unknown keeps it (the answer is not posted again); a stop Slack refuses drops it (the outbox
+/// posts the answer).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_stream_record_is_written_before_the_stop_and_kept_unless_slack_refuses_it() {
+    let (h, rt, lease_seq) = connected(held()).await;
+    let store = rt.conversations().clone();
+    let watched: Arc<Mutex<Option<String>>> = Arc::default();
+    let recorded_before_stop: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let stop_answer: Arc<Mutex<Option<SlackTransportError>>> = Arc::default();
+    {
+        let store = store.clone();
+        let (watched, seen, stop_answer) = (
+            watched.clone(),
+            recorded_before_stop.clone(),
+            stop_answer.clone(),
+        );
+        answer_with(&h, move |method, _| match method {
+            "slack/stream_start" => Some(Ok(
+                json!({ "channelId": CHANNEL, "ts": "1700001400.000100" }),
+            )),
+            "slack/stream_append" => Some(Ok(json!({ "ok": true }))),
+            "slack/stream_stop" => {
+                let thread = watched.lock().unwrap().clone().unwrap_or_default();
+                seen.lock()
+                    .unwrap()
+                    .push(!store.streamed(&thread).unwrap().is_empty());
+                Some(match stop_answer.lock().unwrap().clone() {
+                    Some(err) => Err(err),
+                    None => Ok(json!({ "ok": true })),
+                })
+            }
+            _ => None,
+        });
+    }
+    // Unknown outcome (the helper timed out holding the stop): never posted again.
+    *stop_answer.lock().unwrap() = Some(SlackTransportError::Timeout(Duration::from_secs(20)));
+    let first = ask_bot(&h, &rt, lease_seq, "EvStop1x", "1700001410.000100").await;
+    *watched.lock().unwrap() = Some(first.as_str().to_owned());
+    let seq = stream_answer(&h, &first, "item-unknown", "Checked. Unknown stop.").await;
+    wait_for(|| scanned_past(&rt, &first, seq).then_some(())).await;
+    flush_once(&rt, DEFAULT_CONNECTION_ID, lease_seq).await;
+    assert_eq!(posts_of(&h, "Checked. Unknown stop."), 0);
+
+    // Refused (Slack answered an error): the outbox posts the whole answer.
+    *stop_answer.lock().unwrap() = Some(slack_refusal("message_not_found"));
+    let second = ask_bot(&h, &rt, lease_seq, "EvStop2x", "1700001420.000100").await;
+    *watched.lock().unwrap() = Some(second.as_str().to_owned());
+    stream_answer(&h, &second, "item-refused", "Checked. Refused stop.").await;
+    wait_for(|| (posts_of(&h, "Checked. Refused stop.") == 1).then_some(())).await;
+
+    assert_eq!(
+        *recorded_before_stop.lock().unwrap(),
+        [true, true],
+        "each record was on disk before its stop went out"
+    );
+    assert!(store.streamed(first.as_str()).unwrap().is_empty());
+    assert!(store.streamed(second.as_str()).unwrap().is_empty());
+    h.host.shutdown().await;
+}
+
+/// Streams one answer (a delta, its stream, the item and the turn's end) and returns the seq of
+/// the result line that repeats it.
+async fn stream_answer(h: &Harness, thread: &ThreadId, item: &str, full: &str) -> u64 {
+    let item = ItemId::new(item);
+    let (starts, stops) = (
+        h.calls("slack/stream_start").len(),
+        h.calls("slack/stream_stop").len(),
+    );
+    say(h, thread, &item, full).await;
+    wait_for(|| (h.calls("slack/stream_start").len() > starts).then_some(())).await;
+    complete(h, thread, &item, full).await;
+    wait_for(|| (h.calls("slack/stream_stop").len() > stops).then_some(())).await;
+    wait_for(|| {
+        lines(h, thread).into_iter().find_map(|l| match l.event {
+            LogEvent::UserNotified(ref n) if n.text == full => Some(l.seq),
+            _ => None,
+        })
+    })
+    .await
 }

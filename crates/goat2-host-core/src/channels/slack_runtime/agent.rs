@@ -154,6 +154,8 @@ struct Inner {
     carded: HashMap<String, String>,
     /// Requests a click is resolving now: a second click meanwhile does nothing.
     resolving: HashSet<String>,
+    /// Posts of a request's card that surely never left (with its thread), for the backoff.
+    card_attempts: HashMap<String, (String, u32)>,
 }
 
 /// The agent-surface state of one host's Slack runtime. In memory: a restart starts clean, and
@@ -801,10 +803,12 @@ async fn flush(host: &Host, rt: &Arc<SlackRuntime>, thread_id: &str, live: &mut 
     rescan(host, rt, thread_id);
 }
 
-/// The item ended: its stream stops with the rest of its text. A stream that showed the whole
-/// item (or may have: a stop whose outcome is unknown, like the outbox's ambiguous rows) is
-/// recorded durably for its run before the outbox scan may go on, so the outbox never posts that
-/// text again, not even after a restart.
+/// The item ended: its stream stops with the rest of its text. The whole item is recorded
+/// durably for its run BEFORE the stop goes out, and the record is dropped only when the stop
+/// was surely refused. So the outbox never posts that text again, even after a crash during or
+/// after the stop: a stop whose outcome is unknown (or never learned) counts as shown, like the
+/// outbox's ambiguous rows. A stream cut before its item ended (no record) is followed by the
+/// whole answer from the outbox.
 async fn finish(host: &Host, rt: &Arc<SlackRuntime>, thread_id: &str, live: LiveText) {
     let Some(ts) = live.ts.clone() else {
         return;
@@ -812,18 +816,30 @@ async fn finish(host: &Host, rt: &Arc<SlackRuntime>, thread_id: &str, live: Live
     if live.broken {
         stop_stream(rt, thread_id, &live, &ts, None).await;
     } else {
+        let record = match live.run_id.clone() {
+            Some(run_id) => {
+                let store = rt.conversations.clone();
+                let (id, text) = (thread_id.to_owned(), live.text.clone());
+                tokio::task::spawn_blocking(move || {
+                    store.record_streamed(&id, &run_id, &text, now_ms(), STREAMED_KEEP_MS)
+                })
+                .await
+                .ok()
+                .and_then(Result::ok)
+            }
+            None => None,
+        };
+        if record.is_none() {
+            tracing::debug!(thread = %thread_id, "Slack stream not recorded; the outbox posts its text");
+        }
         let tail = (live.sent < live.text.len()).then(|| live.text[live.sent..].to_owned());
-        if stop_stream(rt, thread_id, &live, &ts, tail).await != Stopped::Refused
-            && let Some(run_id) = live.run_id.clone()
+        if stop_stream(rt, thread_id, &live, &ts, tail).await == Stopped::Refused
+            && let Some(id) = record
         {
             let store = rt.conversations.clone();
-            let (id, text) = (thread_id.to_owned(), live.text.clone());
-            let recorded = tokio::task::spawn_blocking(move || {
-                store.record_streamed(&id, &run_id, &text, now_ms(), STREAMED_KEEP_MS)
-            })
-            .await;
-            if !matches!(recorded, Ok(Ok(()))) {
-                tracing::debug!(thread = %thread_id, "Slack stream not recorded; the outbox posts its text");
+            let forgotten = tokio::task::spawn_blocking(move || store.forget_streamed(id)).await;
+            if !matches!(forgotten, Ok(Ok(()))) {
+                tracing::debug!(thread = %thread_id, "Slack stream record not dropped; its text stays covered");
             }
         }
     }
@@ -1322,6 +1338,13 @@ pub(crate) fn reconcile_cards(
         thread != &conversation.thread_id
             || open.iter().any(|r| r.request_id.as_str() == request_id)
     });
+    {
+        let mut inner = rt.agent.lock();
+        inner.card_attempts.retain(|request_id, (thread, _)| {
+            thread != &conversation.thread_id
+                || open.iter().any(|r| r.request_id.as_str() == request_id)
+        });
+    }
     for request in open {
         if matches!(
             request.kind,
@@ -1392,31 +1415,48 @@ fn request_opened(
         .await;
         match posted {
             CardPost::Posted(card) => {
-                owner
-                    .agent
-                    .lock()
-                    .cards
-                    .insert(request_id.clone(), card.clone());
+                {
+                    let mut inner = owner.agent.lock();
+                    inner.cards.insert(request_id.clone(), card.clone());
+                    inner.card_attempts.remove(&request_id);
+                }
                 // Closed while the post was on its way (and no click is resolving it): the card
                 // loses its buttons now, since the scan that read the close found no card.
-                let reading = owner.reading_store(host.inner.store.clone());
-                let tid = thread_id.clone();
-                let open = tokio::task::spawn_blocking(move || reading.store().fold(&tid))
-                    .await
-                    .ok()
-                    .flatten()
-                    .is_some_and(|fold| {
-                        fold.open_requests
-                            .iter()
-                            .any(|r| r.request_id.as_str() == request_id)
-                    });
-                if !open {
+                if !request_open(&host, &owner, &thread_id, &request_id).await {
                     request_resolved(&owner, &connection_id, lease_seq, &request_id);
                 }
             }
-            // Surely not in Slack: the next scan of the conversation tries again.
-            CardPost::NotSent => {
-                owner.agent.lock().carded.remove(&request_id);
+            // Surely not in Slack: a scan of the conversation posts it again (any card change,
+            // or this backoff, as Slack's retry-after asks), while the request is open.
+            CardPost::NotSent { retry_after_ms } => {
+                let attempt = {
+                    let mut inner = owner.agent.lock();
+                    inner.carded.remove(&request_id);
+                    let entry = inner
+                        .card_attempts
+                        .entry(request_id.clone())
+                        .or_insert_with(|| (thread_id.as_str().to_owned(), 0));
+                    entry.1 += 1;
+                    entry.1
+                };
+                if attempt > CARD_RETRIES {
+                    tracing::debug!(thread = %thread_id, "Slack request card not posted after retries; the next change of the conversation tries again");
+                    return;
+                }
+                let backoff = CARD_RETRY_BASE
+                    .saturating_mul(1 << (attempt - 1).min(6))
+                    .min(CARD_RETRY_MAX);
+                let delay = retry_after_ms
+                    .map(Duration::from_millis)
+                    .unwrap_or(backoff)
+                    .min(CARD_RETRY_MAX);
+                let rescan_host = host.clone();
+                let rescan_rt = owner.clone();
+                let id = thread_id.as_str().to_owned();
+                owner.spawn_owned(async move {
+                    tokio::time::sleep(delay).await;
+                    super::flow::scan_thread(&rescan_host, &rescan_rt, &id).await;
+                });
             }
             // Slack refused it for good, the outcome is unknown (never posted twice), or the
             // request needs GOAT to answer it.
@@ -1425,9 +1465,34 @@ fn request_opened(
     });
 }
 
+/// A card that surely never reached Slack is tried again at most this often on its own.
+const CARD_RETRIES: u32 = 8;
+const CARD_RETRY_BASE: Duration = Duration::from_secs(1);
+const CARD_RETRY_MAX: Duration = Duration::from_secs(60);
+
+/// The request is still open in the thread (a fresh read of its fold).
+async fn request_open(
+    host: &Host,
+    rt: &SlackRuntime,
+    thread_id: &ThreadId,
+    request_id: &str,
+) -> bool {
+    let reading = rt.reading_store(host.inner.store.clone());
+    let tid = thread_id.clone();
+    tokio::task::spawn_blocking(move || reading.store().fold(&tid))
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|fold| {
+            fold.open_requests
+                .iter()
+                .any(|r| r.request_id.as_str() == request_id)
+        })
+}
+
 pub(crate) enum CardPost {
     Posted(Card),
-    NotSent,
+    NotSent { retry_after_ms: Option<u64> },
     Settled,
 }
 
@@ -1529,7 +1594,9 @@ pub(crate) async fn post_card(
                 }),
                 None => CardPost::Settled,
             },
-            Some("retryable") => CardPost::NotSent,
+            Some("retryable") => CardPost::NotSent {
+                retry_after_ms: answer.get("retryAfterMs").and_then(Value::as_u64),
+            },
             outcome => {
                 tracing::debug!(connection = %connection_id, ?outcome, "Slack request card not posted");
                 CardPost::Settled
@@ -1539,7 +1606,9 @@ pub(crate) async fn post_card(
             SlackTransportError::NotSent(_)
             | SlackTransportError::Unavailable(_)
             | SlackTransportError::Refused(_),
-        ) => CardPost::NotSent,
+        ) => CardPost::NotSent {
+            retry_after_ms: None,
+        },
         Err(err) => {
             debug_failure("request card", rt, connection_id, &err);
             CardPost::Settled
@@ -1726,6 +1795,7 @@ pub(crate) async fn interaction(
         user,
     };
     let outcome = resolve_click(host, rt, &conversation, &actor, &click).await;
+    let refused = matches!(outcome, Clicked::Refused);
     let (card, text) = {
         let mut inner = rt.agent.lock();
         inner.resolving.remove(&request_id);
@@ -1737,9 +1807,18 @@ pub(crate) async fn interaction(
                 inner.cards.remove(&request_id),
                 "This request is no longer open.".to_owned(),
             ),
-            Clicked::Stale | Clicked::Refused => return,
+            Clicked::Stale | Clicked::Refused => (None, String::new()),
         }
     };
+    if text.is_empty() {
+        // A scan that read the request closed while this click was resolving left the card to
+        // the click; a refused click hands it back.
+        let thread_id = ThreadId::new(conversation.thread_id.clone());
+        if refused && !request_open(host, rt, &thread_id, &request_id).await {
+            request_resolved(rt, connection_id, lease_seq, &request_id);
+        }
+        return;
+    }
     settle_card(
         rt,
         connection_id,
