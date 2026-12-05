@@ -157,7 +157,7 @@ export interface AgentCursorFrameEvent {
 }
 export type BrowserOwnerEvent = FrameOf<HostFrame, "browser_tab_owner" | "browser_tab_owners_caught_up"> | { type: "browser_tab_owners_reset"; threadId: string | null };
 
-type VcsAnswer = FrameOf<HostFrame, "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" | "error">;
+type VcsAnswer = FrameOf<HostFrame, "vcs_commits" | "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" | "error">;
 
 export interface CacheSnapshot extends Pick<HostState, "cards" | "bots"> {
   /** Last lines of recently shown threads, so a cold start draws them at once. */
@@ -975,7 +975,7 @@ export class HostClient {
       const threads = { ...state.threads };
       for (const threadId of this.watched.keys()) {
         const prev = threads[threadId] ?? emptyThread(threadId, null);
-        threads[threadId] = { ...prev, subId: `thread-${++this.subCounter}`, caughtUp: false, pageReqId: null, subscriptionError: null };
+        threads[threadId] = { ...prev, subId: `thread-${++this.subCounter}`, caughtUp: false, pageReqId: null, subscriptionError: null, subscriptionErrorCode: null };
       }
       state = { ...state, threads };
       this.setState(state);
@@ -1269,6 +1269,7 @@ export class HostClient {
       return;
     }
     if (
+      frame.type === "vcs_commits" ||
       frame.type === "vcs_diff" ||
       frame.type === "vcs_patch" ||
       frame.type === "vcs_diff_file_contents" ||
@@ -1626,7 +1627,7 @@ export class HostClient {
     for (const [threadId, view] of Object.entries(s.threads)) {
       if (view.subscriptionError !== REMOTE_MACHINE_UNAVAILABLE || !view.subId || !this.watched.has(threadId)) continue;
       if (!s.cards[threadId]?.machine) continue;
-      (threads ??= { ...s.threads })[threadId] = this.subscribeThreadView({ ...view, subscriptionError: null });
+      (threads ??= { ...s.threads })[threadId] = this.subscribeThreadView({ ...view, subscriptionError: null, subscriptionErrorCode: null });
     }
     if (threads) this.setState({ ...this.snapshot.state, threads });
   }
@@ -2067,7 +2068,7 @@ export class HostClient {
     if (n === 0) {
       const subId = `thread-${++this.subCounter}`;
       const prev = this.snapshot.state.threads[threadId];
-      let view = prev ? { ...prev, subId, caughtUp: false, subscriptionError: null } : emptyThread(threadId, subId);
+      let view = prev ? { ...prev, subId, caughtUp: false, subscriptionError: null, subscriptionErrorCode: null } : emptyThread(threadId, subId);
       if (this.snapshot.connection === "open") view = this.subscribeThreadView(view);
       this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: view } });
     }
@@ -2202,6 +2203,18 @@ export class HostClient {
     return {};
   }
 
+  /** Commits authored in a thread or one of its turns. */
+  async vcsCommits(input: Omit<FrameOf<ClientFrame, "vcs_commits">, "type" | "reqId">): Promise<FrameOf<HostFrame, "vcs_commits">["list"]> {
+    const target = this.resolveThreadTarget(input.threadId, input.machine);
+    const frame = await this.vcsRequest({
+      type: "vcs_commits", reqId: newId(), ...input,
+      threadId: target.threadId,
+      ...(target.machine ? { machine: target.machine } : {}),
+    });
+    if (frame.type !== "vcs_commits") throw new Error("The host answered with the wrong frame.");
+    return frame.list;
+  }
+
   /** A thread's Changes tab list for one scope, without patches (lane P3-D, `vcs_diff`). */
   async vcsDiff(input: Omit<FrameOf<ClientFrame, "vcs_diff">, "type" | "reqId">): Promise<DiffList> {
     const target = this.resolveThreadTarget(input.threadId, input.machine);
@@ -2249,7 +2262,7 @@ export class HostClient {
   }
 
   private vcsRequest(
-    frame: FrameOf<ClientFrame, "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents">,
+    frame: FrameOf<ClientFrame, "vcs_commits" | "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents">,
   ): Promise<VcsAnswer> {
     if (this.snapshot.connection !== "open") return Promise.reject(new Error("Not connected to the host."));
     if (frame.machine && !this.remotePanels) {
@@ -3254,6 +3267,8 @@ export class HostClient {
   getRemoteThreadContextSupported(): boolean | null { return this.remoteThreadContextSupported; }
   /** S5c-C1b host_status.botModelPolicy: send modelOverride / approvedFallbacks only while this is true. */
   watchBotModelPolicyCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "botModelPolicy"); }
+  /** host_status.botTools (goat2_p7_host_events S1): the host keeps BotProfile.tools and takes update_bot.tools. */
+  watchBotToolsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "botTools"); }
   /** Live `subscribe_pull_request` / `pull_request_changed` subscription (P3-G / S12). */
   subscribePullRequest(
     input: {

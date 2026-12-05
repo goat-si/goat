@@ -17,7 +17,8 @@ import { hasMissingPendingRequestCard } from "../state/threadPendingRequestCache
 import { makeGoat2RpcSession } from "./session.ts";
 import { subscribeGoat2ProviderUpdates } from "./providersConfig.ts";
 import { presentRunStartHold, presentRunStop } from "../state/threadExecution.ts";
-import { recordGoat2ThreadCard } from "./threadRegistry.ts";
+import { getGoat2AttachmentThread, recordGoat2ThreadCard } from "./threadRegistry.ts";
+import { createGoat2AssetUrl } from "./mediaMethods.ts";
 import { threadSupportsProviderHandoff } from "../state/threadWorkflows.ts";
 import { registerGoat2Methods } from "./shellMethod.ts";
 import {
@@ -605,6 +606,7 @@ describe("subscribeGoat2Thread", () => {
       ).pipe(Effect.timeout("10 seconds")),
     );
     expect(subErr).toBeInstanceOf(OrchestrationV2GetThreadProjectionError);
+    expect(subErr).toMatchObject({ cause: { code: "denied" } });
 
     // 4. Wire drop -> propagates Goat2WireClosedError
     const dropHost = makeHostDouble({
@@ -2471,6 +2473,387 @@ describe("subscribeGoat2Thread provider switch lock on resume", () => {
       type: "stop_held_turn",
       threadId: "t-1",
       nativeTurnId: "native-other",
+    });
+  });
+
+  it("emits live screen_cell completions in log-seq order (even with host ordinal 0) and registers screen_cell image attachment threads across live and resumed streams", async () => {
+    const cursorStore = createGoat2ThreadCursorStore();
+    const host1 = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [
+          { type: "thread_event", threadId: "t-1", line: createdLine(1) },
+          {
+            type: "thread_event",
+            threadId: "t-1",
+            line: line(2, {
+              type: "item.completed",
+              runId: "run-1",
+              item: {
+                ...baseItem("ans-1", 1, "run-1"),
+                type: "assistant_message",
+                messageId: "ans-1",
+                text: "First turn reply",
+                streaming: false,
+              },
+              engineLocator: null,
+              v: 1,
+              seq: 2,
+              at: AT,
+            }),
+          },
+          {
+            type: "thread_event",
+            threadId: "t-1",
+            line: line(3, {
+              type: "item.completed",
+              runId: "run-1",
+              item: {
+                // Real GOAT 2 host persists ScreenCell with ordinal 0 (mcp_ops.rs:2108).
+                ...baseItem("sc-replay", 0, "run-1"),
+                type: "screen_cell",
+                cellStatus: "completed",
+                action: "observe",
+                engine: "aside",
+                durationMs: 120,
+                images: [
+                  {
+                    attachmentId: "sc-replay.0",
+                    mimeType: "image/png",
+                    width: 1280,
+                    height: 800,
+                    byteLen: 4096,
+                  },
+                ],
+              },
+              engineLocator: null,
+              v: 1,
+              seq: 3,
+              at: AT,
+            }),
+          },
+          { type: "thread_caught_up", threadId: "t-1", cursor: { epoch: "ep-1", seq: 3 } },
+        ],
+      },
+      command: (frame) => {
+        if (frame.type === "create_asset_url") {
+          return {
+            type: "command_result",
+            ok: true,
+            value: {
+              assetUrl: {
+                relativeUrl: `/api/assets/tok/${frame.attachmentId}.png`,
+                expiresAt: 1_900_000_000_000,
+              },
+            },
+          };
+        }
+        return undefined;
+      },
+    });
+
+    const first = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host1.socket);
+          const q = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+          const fiber = yield* Effect.forkChild(
+            Stream.runForEach(
+              subscribeGoat2Thread(wire, { threadId: TID }, { cursorStore }),
+              (item) => Queue.offer(q, item),
+            ),
+          );
+
+          const snap = yield* Queue.take(q);
+          const sync = yield* Queue.take(q);
+          const replayThread = getGoat2AttachmentThread(wire, "sc-replay.0");
+          const replayAsset = yield* createGoat2AssetUrl(wire, {
+            resource: { _tag: "attachment", attachmentId: "sc-replay.0" },
+          });
+
+          const sub = host1.sent.find((f) => f.type === "subscribe_thread");
+          if (!sub || sub.type !== "subscribe_thread") throw new Error("missing subscribe_thread");
+
+          host1.push({
+            type: "thread_event",
+            subId: sub.subId,
+            threadId: "t-1",
+            line: line(4, {
+              type: "item.completed",
+              runId: "run-2",
+              item: {
+                // Host-realistic ordinal: 0 after an earlier ordinal: 1 item.
+                ...baseItem("sc-live", 0, "run-2"),
+                type: "screen_cell",
+                cellStatus: "completed",
+                action: "observe",
+                engine: "aside",
+                durationMs: 240,
+                images: [
+                  {
+                    attachmentId: "sc-live.0",
+                    mimeType: "image/png",
+                    width: 1280,
+                    height: 800,
+                    byteLen: 8192,
+                  },
+                ],
+              },
+              engineLocator: null,
+              v: 1,
+              seq: 4,
+              at: AT2,
+            }),
+          });
+
+          const liveSnap = yield* Queue.take(q);
+          const liveThread = getGoat2AttachmentThread(wire, "sc-live.0");
+          const liveAsset = yield* createGoat2AssetUrl(wire, {
+            resource: { _tag: "attachment", attachmentId: "sc-live.0" },
+          });
+
+          yield* Fiber.interrupt(fiber);
+          return { snap, sync, replayThread, replayAsset, liveSnap, liveThread, liveAsset };
+        }),
+      ).pipe(Effect.timeout("5 seconds")),
+    );
+
+    expect(first.replayThread).toBe(TID);
+    expect(first.replayAsset.relativeUrl).toBe("/api/assets/tok/sc-replay.0.png");
+    expect(first.liveSnap.kind).toBe("snapshot");
+    if (first.liveSnap.kind !== "snapshot") throw new Error("expected snapshot for live screen_cell");
+    // Must stay at the end of visibleTurnItems (log-seq order), never teleporting before ans-1 (ordinal 1).
+    const orderedIds = first.liveSnap.projection.visibleTurnItems.map((row) => String(row.item.id));
+    expect(orderedIds).toEqual(["ans-1", "sc-replay", "sc-live"]);
+    expect(first.liveSnap.projection.turnItems.at(-1)).toMatchObject({
+      type: "dynamic_tool",
+      id: "sc-live",
+      toolName: "screen_run",
+    });
+    expect(first.liveThread).toBe(TID);
+    expect(first.liveAsset.relativeUrl).toBe("/api/assets/tok/sc-live.0.png");
+
+    const afterSequence = first.liveSnap.snapshotSequence;
+    expect(afterSequence).toBeGreaterThan(0);
+
+    // Reconnecting on a fresh wire resuming from cursorStore must still register screen_cell images.
+    const host2 = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [
+          { type: "thread_caught_up", threadId: "t-1", cursor: { epoch: "ep-1", seq: 4 } },
+        ],
+      },
+      command: (frame) => {
+        if (frame.type === "create_asset_url") {
+          return {
+            type: "command_result",
+            ok: true,
+            value: {
+              assetUrl: {
+                relativeUrl: `/api/assets/resumed/${frame.attachmentId}.png`,
+                expiresAt: 1_900_000_000_000,
+              },
+            },
+          };
+        }
+        return undefined;
+      },
+    });
+
+    const resumed = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host2.socket);
+          const q = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+          const fiber = yield* Effect.forkChild(
+            Stream.runForEach(
+              subscribeGoat2Thread(wire, { threadId: TID, afterSequence }, { cursorStore }),
+              (item) => Queue.offer(q, item),
+            ),
+          );
+          const syncItem = yield* Queue.take(q);
+          expect(syncItem.kind).toBe("synchronized");
+          const resumedAsset = yield* createGoat2AssetUrl(wire, {
+            resource: { _tag: "attachment", attachmentId: "sc-live.0" },
+          });
+          yield* Fiber.interrupt(fiber);
+          return resumedAsset;
+        }),
+      ).pipe(Effect.timeout("5 seconds")),
+    );
+
+    expect(resumed.relativeUrl).toBe("/api/assets/resumed/sc-live.0.png");
+  });
+
+  it("registers attachment threads for html.render, mcp_app (including outputOmitted + outputMeta), dynamic_tool output image blocks, and clean-resumed running items", async () => {
+    const cursorStore = createGoat2ThreadCursorStore();
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [
+          {
+            type: "thread_event",
+            threadId: "t-1",
+            line: line(1, {
+              type: "item.completed",
+              runId: "r-1",
+              item: {
+                ...baseItem("dt-html", 1, "r-1"),
+                type: "dynamic_tool",
+                toolName: "goat.html_render",
+                input: null,
+                outputOmitted: true,
+                outputMeta: {
+                  htmlRender: { attachmentId: "att-html-1", title: "Chart" },
+                },
+              },
+              engineLocator: null,
+              v: 1,
+              seq: 1,
+              at: AT,
+            }),
+          },
+          {
+            type: "thread_event",
+            threadId: "t-1",
+            line: line(2, {
+              type: "item.completed",
+              runId: "r-1",
+              item: {
+                ...baseItem("dt-app", 2, "r-1"),
+                type: "dynamic_tool",
+                toolName: "demo.widget",
+                input: null,
+                outputOmitted: true,
+                outputMeta: {
+                  goatMcpApp: {
+                    attachmentId: "att-app-1",
+                    server: "demo",
+                    tool: "widget",
+                    resourceUri: "ui://demo/widget",
+                  },
+                },
+              },
+              engineLocator: null,
+              v: 1,
+              seq: 2,
+              at: AT,
+            }),
+          },
+          {
+            type: "thread_event",
+            threadId: "t-1",
+            line: line(3, {
+              type: "item.completed",
+              runId: "r-1",
+              item: {
+                ...baseItem("dt-img", 3, "r-1"),
+                type: "dynamic_tool",
+                toolName: "image_gen.imagegen",
+                input: null,
+                output: [{ type: "image", mimeType: "image/png", attachmentId: "timg-gen-1" }],
+              },
+              engineLocator: null,
+              v: 1,
+              seq: 3,
+              at: AT,
+            }),
+          },
+          {
+            type: "item_started",
+            threadId: "t-1",
+            item: {
+              ...baseItem("sc-running", 4, "r-1"),
+              status: "running",
+              completedAt: null,
+              type: "screen_cell",
+              cellStatus: "running",
+              action: "observe",
+              engine: "aside",
+              durationMs: 120,
+              images: [
+                {
+                  attachmentId: "sc-running.0",
+                  mimeType: "image/png",
+                  width: 640,
+                  height: 400,
+                  byteLen: 1024,
+                },
+              ],
+            },
+          },
+          { type: "thread_caught_up", threadId: "t-1", cursor: { epoch: "ep-dt", seq: 3 } },
+        ],
+      },
+    });
+
+    const first = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host.socket);
+          const q = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+          const fiber = yield* Effect.forkChild(
+            Stream.runForEach(
+              subscribeGoat2Thread(wire, { threadId: TID }, { cursorStore }),
+              (item) => Queue.offer(q, item),
+            ),
+          );
+          const snap = yield* Queue.take(q); // snapshot
+          yield* Queue.take(q); // synchronized
+          const found = {
+            html: getGoat2AttachmentThread(wire, "att-html-1"),
+            app: getGoat2AttachmentThread(wire, "att-app-1"),
+            img: getGoat2AttachmentThread(wire, "timg-gen-1"),
+            running: getGoat2AttachmentThread(wire, "sc-running.0"),
+          };
+          yield* Fiber.interrupt(fiber);
+          return { found, afterSequence: snap.kind === "snapshot" ? snap.snapshotSequence : 0 };
+        }),
+      ).pipe(Effect.timeout("5 seconds")),
+    );
+
+    expect(first.found).toEqual({
+      html: TID,
+      app: TID,
+      img: TID,
+      running: TID,
+    });
+
+    // Clean resume on a fresh wire (zero missed events) must re-register lines + running items.
+    const host2 = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [
+          { type: "thread_caught_up", threadId: "t-1", cursor: { epoch: "ep-dt", seq: 3 } },
+        ],
+      },
+    });
+    const resumed = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host2.socket);
+          const q = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+          const fiber = yield* Effect.forkChild(
+            Stream.runForEach(
+              subscribeGoat2Thread(wire, { threadId: TID, afterSequence: first.afterSequence }, { cursorStore }),
+              (item) => Queue.offer(q, item),
+            ),
+          );
+          yield* Queue.take(q); // synchronized
+          const found = {
+            html: getGoat2AttachmentThread(wire, "att-html-1"),
+            app: getGoat2AttachmentThread(wire, "att-app-1"),
+            img: getGoat2AttachmentThread(wire, "timg-gen-1"),
+            running: getGoat2AttachmentThread(wire, "sc-running.0"),
+          };
+          yield* Fiber.interrupt(fiber);
+          return found;
+        }),
+      ).pipe(Effect.timeout("5 seconds")),
+    );
+
+    expect(resumed).toEqual({
+      html: TID,
+      app: TID,
+      img: TID,
+      running: TID,
     });
   });
 });

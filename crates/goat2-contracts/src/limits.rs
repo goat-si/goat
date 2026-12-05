@@ -99,6 +99,8 @@ pub const CARD_TITLE_MAX_CHARS: usize = 200;
 pub const NEEDS_YOU_SUMMARY_MAX_CHARS: usize = 200;
 /// `ThreadCard.lastExcerpt`, in characters.
 pub const CARD_EXCERPT_MAX_CHARS: usize = 280;
+/// `ThreadCard.latestRunReason`, in characters.
+pub const LATEST_RUN_REASON_MAX_CHARS: usize = 280;
 /// Maximum wire-only linked pull requests projected on one `ThreadCard`.
 pub const CARD_PULL_REQUESTS_MAX: usize = 32;
 /// `child.reported.summary`, in UTF-8 bytes (8 KB).

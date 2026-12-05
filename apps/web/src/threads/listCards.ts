@@ -1,4 +1,4 @@
-import { changedCardKeys } from "../host/cardRevisions.ts";
+import { changedCardKeys, publishCardRevision } from "../host/cardRevisions.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import type { UiState } from "../ui-state/uiState.ts";
@@ -119,7 +119,10 @@ export function createListCardsProjector(readChanges: (previous: Cards, next: Ca
         last.marks.positions === marks.positions && last.marks.firstSeen === marks.firstSeen &&
         last.marks.hostReadState === marks.hostReadState) {
       const keys = readChanges(last.cards, cards);
-      if (keys) projection = updateList(last, keys, cards, ui);
+      if (keys) {
+        projection = updateList(last, keys, cards, ui);
+        if (projection && projection.rows !== last.rows) publishCardRevision(last.rows, projection.rows, new Set(keys));
+      }
     }
     projection ??= rebuildList(cards, ui, marks, manual, show, live);
     last = { ...projection, cards, readFromDisplayedCards, marks, threadId: ui.threadId, manual, show };

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@goat/contracts";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -19,13 +19,11 @@ const mocks = vi.hoisted(() => ({
   summaryCount: 0,
   threadShells: [] as Array<Record<string, unknown>>,
   workspaceEnvironments: [] as Array<Record<string, unknown>>,
-  inboxState: {
-    loadingRefs: [] as Array<{ environmentId: EnvironmentId; threadId: ThreadId }>,
-    errors: [] as Array<{
-      ref: { environmentId: EnvironmentId; threadId: ThreadId };
-      message: string;
-    }>,
-    unlistedApprovals: 0,
+  inboxState: { loadingRefs: [], errors: [], unlistedApprovals: 0 } as {
+    loadingRefs: ScopedThreadRef[];
+    errors: Array<{ ref: ScopedThreadRef; message: string; code?: string }>;
+    unlistedApprovals: number;
+    overflowRefs?: ScopedThreadRef[];
   },
   queue: [] as Array<Record<string, unknown>>,
   errorsById: {} as Record<string, string>,
@@ -390,6 +388,44 @@ describe("InboxTabScreen 30-machine Grouped Inbox", () => {
     expect(banner?.textContent).toContain("Linux Box unreachable");
     expect(banner?.textContent).toContain("Mac mini asleep");
 
+    act(() => root.unmount());
+  });
+
+  it("opens an overflow row on the owning machine without a detail subscription", () => {
+    const ref = { environmentId: EnvironmentId.make("env-mac"), threadId: ThreadId.make("goat2-remote:peer:overflow-task") };
+    mocks.inboxState = { ...mocks.inboxState, overflowRefs: [ref] };
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    act(() => root.render(<InboxTabScreen onOpenAccountMenu={() => {}} />));
+    expect(host.textContent).toContain("overflow-task");
+    const button = [...host.querySelectorAll("button")].find((el) => el.textContent === "Open thread");
+    expect(button).toBeDefined();
+    act(() => button!.click());
+    expect(mocks.selectDetail).toHaveBeenCalledWith({ name: "Thread", params: ref });
+    act(() => root.unmount());
+  });
+
+  it("shows an outdated remote without expanding a banner and removes it when resolved", () => {
+    mocks.queue = [{
+      id: "local-item", kind: "approval",
+      ref: { environmentId: EnvironmentId.make("env-mac"), threadId: ThreadId.make("t-1") },
+      routing: { routedTo: "person", threadTitle: "Local thread" },
+      request: { requestId: "req-1", appName: "Local approval", requestKind: "command" },
+    }];
+    mocks.inboxState = {
+      loadingRefs: [],
+      errors: [{ ref: { environmentId: EnvironmentId.make("env-mac"), threadId: ThreadId.make("goat2-remote:peer-1:t-1") }, message: "old", code: "remote_outdated" }],
+      unlistedApprovals: 0,
+    };
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    act(() => root.render(<InboxTabScreen onOpenAccountMenu={() => {}} />));
+    expect(host.textContent).toContain("Update GOAT 2 on peer-1");
+    expect(host.textContent).toContain("Local approval");
+    expect(host.querySelector('[data-testid="inbox-unreachable-banner"]')).toBeNull();
+    mocks.inboxState = { loadingRefs: [], errors: [], unlistedApprovals: 0 };
+    act(() => root.render(<InboxTabScreen onOpenAccountMenu={() => {}} />));
+    expect(host.textContent).not.toContain("Update GOAT 2 on peer-1");
     act(() => root.unmount());
   });
 

@@ -1,6 +1,7 @@
 // WeakMap-indexed selectors over HostState.cards / bots (keeps repeated reads O(1) at 30-machine / 1,000+ thread scale).
 import type { BotProfile, ThreadCard } from "./wire.ts";
 import type { HostState } from "./store.ts";
+import { cardRevision } from "./cardRevisions.ts";
 import { collectKnownRemoteNodeIds, resolveLauncherOwnerKey, threadKey } from "./threadIdentity.ts";
 
 /** The thread's workspace preparation failed: no run exists and waiting input starts none until retry. */
@@ -83,10 +84,49 @@ export interface BotRowData {
 }
 
 interface CardIndex {
-  readonly cardsByBot: Map<string, ThreadCard>;
   readonly workersByParent: Map<string, ThreadCard[]>;
   readonly sortedWorkersByParent: Map<string, ThreadCard[]>;
-  readonly botRowsByBots: WeakMap<Record<string, BotProfile>, BotRowData[]>;
+}
+
+interface BotIndex {
+  readonly cardsByBot: Map<string, ThreadCard>;
+  readonly botKeys: Set<string>;
+  readonly rows: WeakMap<Record<string, BotProfile>, BotRowData[]>;
+}
+// Tokens link only one publication back; index values never contain a raw card map or a prior index.
+const botIndexes = new WeakMap<object, WeakRef<BotIndex>>();
+const botIndexesByCards = new WeakMap<Record<string, ThreadCard>, { token: object; index: BotIndex }>();
+function getBotIndex(cards: Record<string, ThreadCard>): BotIndex {
+  const rev = cardRevision(cards);
+  const cached = botIndexesByCards.get(cards);
+  if (cached?.token === rev.token) return cached.index;
+  const previous = rev.previous && botIndexes.get(rev.previous)?.deref();
+  let cardsByBot: Map<string, ThreadCard>;
+  let botKeys: Set<string>;
+  if (previous && rev.ids && rev.ids.every((key) => previous.botKeys.has(key) === Boolean(cards[key]?.kind === "bot" && cards[key]?.botId))) {
+    botKeys = previous.botKeys;
+    if (rev.ids.some((key) => botKeys.has(key))) {
+      cardsByBot = new Map();
+      for (const key of botKeys) {
+        const card = cards[key];
+        if (card?.kind === "bot" && card.botId) cardsByBot.set(card.botId, card);
+      }
+    } else cardsByBot = previous.cardsByBot;
+  } else {
+    cardsByBot = new Map();
+    botKeys = new Set();
+    for (const key in cards) {
+      const card = cards[key];
+      if (card?.kind === "bot" && card.botId) {
+        botKeys.add(key);
+        cardsByBot.set(card.botId, card);
+      }
+    }
+  }
+  const index = { cardsByBot, botKeys, rows: new WeakMap<Record<string, BotProfile>, BotRowData[]>() };
+  botIndexes.set(rev.token, new WeakRef(index));
+  botIndexesByCards.set(cards, { token: rev.token, index });
+  return index;
 }
 
 const cardIndexCache = new WeakMap<Record<string, ThreadCard>, CardIndex>();
@@ -95,7 +135,6 @@ const EMPTY_WORKERS: ThreadCard[] = Object.freeze([]) as unknown as ThreadCard[]
 function getCardIndex(cards: Record<string, ThreadCard>): CardIndex {
   let index = cardIndexCache.get(cards);
   if (index) return index;
-  const cardsByBot = new Map<string, ThreadCard>();
   const workersByParent = new Map<string, ThreadCard[]>();
   const knownRemoteNodes = collectKnownRemoteNodeIds(cards);
   const addWorker = (ownerKey: string, card: ThreadCard) => {
@@ -110,7 +149,6 @@ function getCardIndex(cards: Record<string, ThreadCard>): CardIndex {
   for (const id in cards) {
     const c = cards[id];
     if (!c) continue;
-    if (c.kind === "bot" && c.botId) cardsByBot.set(c.botId, c);
     if (!c.archivedAt) {
       const parentId = c.parent?.threadId ?? null;
       const launchedBy = c.launchedBy ?? null;
@@ -121,18 +159,16 @@ function getCardIndex(cards: Record<string, ThreadCard>): CardIndex {
     }
   }
   index = {
-    cardsByBot,
     workersByParent,
     sortedWorkersByParent: new Map(),
-    botRowsByBots: new WeakMap(),
   };
   cardIndexCache.set(cards, index);
   return index;
 }
 
 export function botRows(state: HostState): BotRowData[] {
-  const index = getCardIndex(state.cards);
-  const cached = index.botRowsByBots.get(state.bots);
+  const index = getBotIndex(state.cards);
+  const cached = index.rows.get(state.bots);
   if (cached) return cached;
   const { cardsByBot } = index;
   const ids = new Set<string>();
@@ -157,7 +193,7 @@ export function botRows(state: HostState): BotRowData[] {
       card,
     });
   }
-  index.botRowsByBots.set(state.bots, rows);
+  index.rows.set(state.bots, rows);
   return rows;
 }
 
