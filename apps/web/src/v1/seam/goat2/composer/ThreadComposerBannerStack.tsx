@@ -23,11 +23,11 @@ import {
   branchMismatchBannerItem,
   childInputBannerItem,
   goalBannerItem,
-  runStopBannerItem,
   startHoldBannerItem,
 } from "../../../components/chat/ThreadActivityBanners";
 import { Button } from "../../../components/ui/button";
 import { presentProviderWait } from "./providerWait.ts";
+import { runStopBannerItem } from "./runStopBannerItem.ts";
 import {
   branchMismatchKey,
   deriveChildInputShells,
