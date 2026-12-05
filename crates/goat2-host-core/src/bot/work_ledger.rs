@@ -1066,6 +1066,8 @@ pub struct Book {
     /// Changed since the last write (progress clocks are written on the next tick).
     pub(crate) dirty: bool,
     pub(crate) ledger: WorkLedger,
+    /// Workers whose start is under way in this process ([LaneHold]); not stored.
+    pub(crate) starting: BTreeMap<ThreadId, u32>,
 }
 
 pub fn path(host: &Host) -> PathBuf {
@@ -1202,54 +1204,153 @@ fn admission_on_in_test(_host: &Host) -> bool {
 
 /// A lane of the bot's ledger held by one local child start ([admit_child_start]). Dropped
 /// before its worker exists (a refusal or an error before [LaneHold::bind]: nothing was made),
-/// it frees the lane. Once bound the lane is the worker's: freed only by
-/// [LaneHold::failed] (the worker certainly never got its task) or by the supervisor, when the
-/// worker's run ends, or when it never accepted any input within the stall window
-/// ([super::watchdog::tick]). A call cancelled while its first input is under way leaves the
-/// outcome unknown: the input may still start the worker, so the lane stays held (GOAT 1
-/// `ChannelChildWork.ts` markUnknown).
+/// it frees the lane. Once bound the worker is marked as starting ([starting]: the supervisor
+/// never releases it, [super::watchdog]) until the start settles:
+/// - [LaneHold::started]: the worker accepted its task; the lane is its own.
+/// - [LaneHold::failed], or dropped before [LaneHold::sending] (a call cancelled before its task
+///   went): nothing reaches the worker from this start; the lane is freed.
+/// - dropped after [LaneHold::sending] (cancelled while the task was under way, outcome unknown,
+///   GOAT 1 `ChannelChildWork.ts` markUnknown): the task may be queued for the worker. The lane
+///   stays held until the worker answered a later message (its queue drained,
+///   [drain_then_settle]); then it is freed only if the worker accepted no input.
+///
+/// A lane is freed only while no other start of the same worker is under way. A replayed child
+/// that already holds its lane gets a hold that is not `admitted`: it only marks its start.
 pub(crate) struct LaneHold {
     host: Host,
     bot: BotId,
     request_id: String,
     child: Option<ThreadId>,
+    admitted: bool,
+    sending: bool,
     settled: bool,
+}
+
+impl Book {
+    fn mark(&mut self, child: &ThreadId) {
+        *self.starting.entry(child.clone()).or_default() += 1;
+    }
+
+    fn unmark(&mut self, child: &ThreadId) {
+        if let Some(n) = self.starting.get_mut(child) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                self.starting.remove(child);
+            }
+        }
+    }
+
+    fn write(&mut self, host: &Host) {
+        match self.ledger.save(&path(host)) {
+            Ok(()) => self.dirty = false,
+            Err(err) => {
+                tracing::warn!(%err, "bot work ledger not written; the next tick writes it");
+                self.dirty = true;
+            }
+        }
+    }
+}
+
+/// Whether a start of `child` is under way in this process ([LaneHold]).
+#[cfg(test)]
+pub(crate) fn starting(host: &Host, child: &ThreadId) -> bool {
+    book(host).starting.contains_key(child)
+}
+
+/// Settle one start of `child`, under the ledger's lock: an `admitted` lane is freed when no
+/// other start of the worker is under way, its entry is still live with no run seen and
+/// `free()` (read now, inside the lock) holds. The start's mark goes either way.
+fn settle_start(host: &Host, child: &ThreadId, admitted: bool, free: impl FnOnce() -> bool) {
+    let mut book = book(host);
+    let alone = book.starting.get(child).copied().unwrap_or(0) <= 1;
+    let unstarted = book
+        .ledger
+        .entry_for_thread(child)
+        .is_some_and(|e| e.state == WorkState::Running && e.run.is_none());
+    if admitted && alone && unstarted && free() {
+        let now = super::watchdog::now_ms();
+        if let Some(p) = book.ledger.ended(child, true, now) {
+            super::watchdog::enqueue_promotion(&mut book.ledger, p, now);
+        }
+        book.write(host);
+    }
+    book.unmark(child);
+}
+
+/// A start dropped while its task was under way: once `child` answered a later message every
+/// message queued before it was handled (an actor takes its messages in order). If the worker
+/// then has no accepted input, its task never went and an admitted lane is freed; otherwise the
+/// worker runs and its run's end frees the lane. Either way the start is settled.
+fn drain_then_settle(host: &Host, child: ThreadId, admitted: bool) {
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        book(host).unmark(&child);
+        return;
+    };
+    let host2 = host.clone();
+    let task = runtime.spawn(async move {
+        let _ = crate::core::commands::ask(&host2, &child, |tx| {
+            crate::core::actor::Msg::CancelWatchWakes(Vec::new(), tx)
+        })
+        .await;
+        settle_start(&host2, &child, admitted, || {
+            host2
+                .store()
+                .fold(&child)
+                .is_none_or(|f| f.counters.inputs == 0)
+        });
+    });
+    host.track(&task);
 }
 
 impl LaneHold {
     /// The worker exists (made, not yet sent its task).
     pub(crate) fn bind(&mut self, child: &ThreadId) {
-        let now = super::watchdog::now_ms();
-        let (bot, request_id) = (&self.bot, self.request_id.as_str());
-        change_or_later(&self.host, |l| l.bind_request(bot, request_id, child, now));
+        let mut book = book(&self.host);
+        book.mark(child);
+        if self.admitted {
+            let now = super::watchdog::now_ms();
+            book.ledger
+                .bind_request(&self.bot, &self.request_id, child, now);
+            book.write(&self.host);
+        }
         self.child = Some(child.clone());
+    }
+
+    /// The worker's task is about to be queued for it: from here a cancelled call leaves the
+    /// outcome unknown.
+    pub(crate) fn sending(&mut self) {
+        self.sending = true;
     }
 
     /// The worker accepted its task: the lane is its own.
     pub(crate) fn started(mut self) {
         self.settled = true;
+        if let Some(child) = &self.child {
+            settle_start(&self.host, child, self.admitted, || false);
+        }
     }
 
-    /// The start failed for certain (the worker, if made, never got its task): the lane goes
-    /// to the next queued piece.
+    /// The start failed for certain (the worker, if made, never got its task or refused it):
+    /// an admitted lane goes to the next queued piece.
     pub(crate) fn failed(mut self) {
         self.settled = true;
         self.release();
     }
 
     fn release(&self) {
-        let now = super::watchdog::now_ms();
-        let (bot, request_id) = (&self.bot, self.request_id.as_str());
-        let child = self.child.as_ref();
-        change_or_later(&self.host, |l| {
-            let freed = match child {
-                Some(child) => l.ended(child, true, now),
-                None => l.abandon_request(bot, request_id, now),
-            };
-            if let Some(p) = freed {
-                super::watchdog::enqueue_promotion(l, p, now);
+        match &self.child {
+            Some(child) => settle_start(&self.host, child, self.admitted, || true),
+            None if self.admitted => {
+                let now = super::watchdog::now_ms();
+                let (bot, request_id) = (&self.bot, self.request_id.as_str());
+                change_or_later(&self.host, |l| {
+                    if let Some(p) = l.abandon_request(bot, request_id, now) {
+                        super::watchdog::enqueue_promotion(l, p, now);
+                    }
+                });
             }
-        });
+            None => {}
+        }
     }
 }
 
@@ -1258,11 +1359,13 @@ impl Drop for LaneHold {
         if self.settled {
             return;
         }
-        if let Some(child) = &self.child {
-            tracing::debug!(%child, "bot worker start outcome unknown; its lane stays held");
-            return;
+        match self.child.clone() {
+            Some(child) if self.sending => {
+                tracing::debug!(%child, "bot worker start cancelled while its task was under way; its lane waits for the worker's queue");
+                drain_then_settle(&self.host, child, self.admitted);
+            }
+            _ => self.release(),
         }
-        self.release();
     }
 }
 
@@ -1320,6 +1423,8 @@ pub(crate) fn admit_child_start(
                 bot: bot.bot_id,
                 request_id,
                 child: None,
+                admitted: true,
+                sending: false,
                 settled: false,
             }));
         }
@@ -1372,8 +1477,9 @@ pub(crate) fn admit_child_start(
 
 /// A keyed retry that finds its child made but never sent its task (a crash or a cancelled call
 /// between the steps, or a lane the supervisor released since): the child takes a lane before
-/// its task goes, unless it holds one already. Same answers as [admit_child_start], keyed by the
-/// child's title.
+/// its task goes. Same answers as [admit_child_start], keyed by the child's title. A child that
+/// holds its lane already gets a hold that only marks its start ([starting]), so the
+/// supervisor does not release that lane while the task is under way.
 pub(crate) fn admit_replayed_child(
     host: &Host,
     caller_thread: &ThreadId,
@@ -1381,12 +1487,64 @@ pub(crate) fn admit_replayed_child(
     task: &str,
     client_request_id: Option<&str>,
 ) -> Result<Option<LaneHold>, Box<crate::api::SurfaceResult>> {
-    if !admission_on(host) || with(host, |l| l.has_live(&child.id)) {
+    if !admission_on(host) {
         return Ok(None);
+    }
+    let Some(bot) =
+        super::registry::bot_of_thread(host, caller_thread).filter(|b| b.archived_at.is_none())
+    else {
+        return Ok(None);
+    };
+    // Checked and marked under one lock: the supervisor's release ([super::watchdog]) checks
+    // the mark under the same lock, so it cannot free the lane in between.
+    let held = {
+        let mut book = book(host);
+        let live = book.ledger.has_live(&child.id);
+        if live {
+            book.mark(&child.id);
+        }
+        live
+    };
+    if held {
+        return Ok(Some(LaneHold {
+            host: host.clone(),
+            bot: bot.bot_id,
+            request_id: String::new(),
+            child: Some(child.id.clone()),
+            admitted: false,
+            sending: false,
+            settled: false,
+        }));
     }
     let hold = admit_child_start(host, caller_thread, &child.title, task, client_request_id)?;
     Ok(hold.map(|mut hold| {
         hold.bind(&child.id);
         hold
     }))
+}
+
+/// The supervisor's release of an admitted worker that never got its task: under one lock, the
+/// worker must not be starting ([starting]), its entry must still be live with no run seen, and
+/// `never_ran` (read from the store now, inside the lock) must hold. A start marks the worker
+/// under the same lock before its task can go, so it cannot slip in between. Returns whether the
+/// lane was freed.
+pub(crate) fn release_if_never_started(
+    host: &Host,
+    thread: &ThreadId,
+    now_ms: i64,
+    never_ran: impl FnOnce() -> bool,
+) -> bool {
+    let mut book = book(host);
+    let unstarted = book
+        .ledger
+        .entry_for_thread(thread)
+        .is_some_and(|e| e.state == WorkState::Running && e.run.is_none());
+    if book.starting.contains_key(thread) || !unstarted || !never_ran() {
+        return false;
+    }
+    if let Some(p) = book.ledger.ended(thread, true, now_ms) {
+        super::watchdog::enqueue_promotion(&mut book.ledger, p, now_ms);
+    }
+    book.write(host);
+    true
 }

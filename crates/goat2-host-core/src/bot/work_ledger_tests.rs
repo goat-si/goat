@@ -2374,11 +2374,14 @@ fn a_retry_gets_its_first_decision_and_a_promoted_piece_is_claimed_once() {
 
 // --- Review round 1 (P1s) -------------------------------------------------------------------
 
-/// R1 P1-1: a start whose outcome is unknown (the call went away after its worker was made,
-/// while its first input was under way) keeps its lane; the supervisor frees it only once the
-/// stall window shows the worker never got its task.
+/// R1 P1-1 / R2 P1: a worker's lane is freed only with proof its task can no longer arrive. A
+/// start under way keeps it (the supervisor never releases a starting worker); a call that went
+/// away with the task queued for the worker keeps it until the worker's queue drained (here the
+/// task is accepted, so the worker keeps it); a call cancelled before its task went frees it at
+/// once; a worker no start is under way for (as after a restart) is freed by the supervisor
+/// once the stall window shows it never got a task.
 #[tokio::test]
-async fn an_unknown_start_outcome_keeps_its_lane_until_the_worker_proves_it_never_started() {
+async fn a_lane_is_freed_only_once_the_workers_task_can_no_longer_arrive() {
     let dir = tempfile::tempdir().unwrap();
     let host = test_host(dir.path()).await;
     work_ledger::ADMISSION_ON
@@ -2386,48 +2389,98 @@ async fn an_unknown_start_outcome_keeps_its_lane_until_the_worker_proves_it_neve
         .unwrap()
         .insert(dir.path().to_path_buf());
     let now = watchdog::now_ms();
-    let (b, bot_thread, idle) = worker(&host, "Cancelled start");
+    let (b, bot_thread, slow) = worker(&host, "Slow start");
     work_ledger::with(&host, |l| l.set_max_lanes(&b, 1));
-    let mut hold =
-        work_ledger::admit_child_start(&host, &bot_thread, "Cancelled start", "do it", Some("k1"))
-            .unwrap()
-            .expect("a lane");
-    hold.bind(&idle.id);
-    drop(hold);
-    work_ledger::with(&host, |l| {
-        assert_eq!(l.running(&b), 1, "unknown outcome: the lane stays held");
-        assert_eq!(
-            l.entry_for_thread(&idle.id).map(|e| e.state),
-            Some(WorkState::Running)
-        );
-    });
-    let Err(queued) =
-        work_ledger::admit_child_start(&host, &bot_thread, "Next", "do next", Some("k2"))
-    else {
+    let state = |t: &ThreadId| work_ledger::with(&host, |l| l.entry_for_thread(t).map(|e| e.state));
+    let admit = |title: &str, key: &str| {
+        work_ledger::admit_child_start(&host, &bot_thread, title, "do it", Some(key))
+    };
+
+    // 1. A start suspended after its worker was made (before its task went): held past the
+    //    stall window.
+    let mut hold = admit("Slow start", "k1").unwrap().expect("a lane");
+    hold.bind(&slow.id);
+    let Err(queued) = admit("Next", "k2") else {
         panic!("the only lane is held");
     };
     assert_eq!(ok_value(*queued)["admission"], "QUEUED");
-
-    watchdog::tick(&host, now + MIN);
+    watchdog::tick(&host, now + 16 * MIN);
     assert_eq!(
-        work_ledger::with(&host, |l| l.running(&b)),
-        1,
+        state(&slow.id),
+        Some(WorkState::Running),
+        "a start under way"
+    );
+
+    // 2. Its task is queued for the worker, then the call goes away before the answer.
+    hold.sending();
+    let (tx, _answer) = tokio::sync::oneshot::channel();
+    let task = crate::core::actor::NewInput {
+        context_records: Vec::new(),
+        caller_run: None,
+        from: InputSource::System,
+        created_by: None,
+        sender_thread_id: Some(bot_thread.clone()),
+        creation_source: None,
+        kind: None,
+        source: None,
+        request_hash: None,
+        target_boundary: None,
+        text: "do it".into(),
+        attachments: Vec::new(),
+        mode: None,
+        client_request_id: format!("mcp:{}:start", slow.id),
+    };
+    assert!(host.send(&slow.id, crate::core::actor::Msg::Input(task, tx)));
+    drop(hold);
+    assert_eq!(
+        state(&slow.id),
+        Some(WorkState::Running),
+        "outcome unknown: held"
+    );
+    // Bounded wait for the worker's queue to drain (the hold's settle task).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while work_ledger::starting(&host, &slow.id) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the start never settled"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(host.store().fold(&slow.id).unwrap().counters.inputs > 0);
+    watchdog::tick(&host, now + 40 * MIN);
+    assert_eq!(
+        state(&slow.id),
+        Some(WorkState::Running),
+        "the task arrived: the worker keeps its lane"
+    );
+
+    // 3. A call cancelled before its task went frees the lane at once.
+    work_ledger::with(&host, |l| l.set_max_lanes(&b, 2));
+    let (_, _, cancelled) = worker(&host, "Cancelled start");
+    let mut hold = admit("Cancelled start", "k3").unwrap().expect("a lane");
+    hold.bind(&cancelled.id);
+    drop(hold);
+    assert_eq!(state(&cancelled.id), None, "nothing can reach it: freed");
+    assert!(!work_ledger::starting(&host, &cancelled.id));
+
+    // 4. A worker with no start under way (its start died with an earlier process) that never
+    //    got a task: the supervisor frees it past the stall window.
+    //    (The freed lane of step 3 went to the queued "Next": a third lane for this one.)
+    work_ledger::with(&host, |l| l.set_max_lanes(&b, 3));
+    let (_, _, orphan) = worker(&host, "Orphan start");
+    let mut hold = admit("Orphan start", "k4").unwrap().expect("a lane");
+    hold.bind(&orphan.id);
+    std::mem::forget(hold);
+    host.inner.bot.work.lock().unwrap().starting.clear();
+    let later = watchdog::now_ms();
+    watchdog::tick(&host, later + MIN);
+    assert_eq!(
+        state(&orphan.id),
+        Some(WorkState::Running),
         "inside the stall window"
     );
-    // Past it, still no input accepted and no run: its task never went.
-    let alerts = watchdog::tick(&host, now + 16 * MIN);
-    assert!(
-        !alerts.iter().any(
-            |a| matches!(a, WatchdogAlert::Stalled { thread_id: Some(t), .. } if t == &idle.id)
-        ),
-        "{alerts:?}"
-    );
-    work_ledger::with(&host, |l| {
-        assert!(l.entry_for_thread(&idle.id).is_none(), "lane freed");
-        assert!(l.outbox.iter().any(
-            |o| matches!(&o.notice, Notice::Promoted { promotion } if promotion.work_key == "next")
-        ));
-    });
+    watchdog::tick(&host, later + 16 * MIN);
+    assert_eq!(state(&orphan.id), None, "never got a task: freed");
     work_ledger::ADMISSION_ON.lock().unwrap().remove(dir.path());
     host.shutdown().await;
 }

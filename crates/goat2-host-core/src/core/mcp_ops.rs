@@ -4401,7 +4401,7 @@ impl McpHost for Host {
             }
             // A bot's child that still has to get its task takes a lane of the bot's work ledger
             // first (GOAT2_BOT_WATCHDOG), unless it holds one: a replay never bypasses it.
-            let lane = if input.is_none() {
+            let mut lane = if input.is_none() {
                 match crate::bot::work_ledger::admit_replayed_child(
                     self,
                     &caller.thread_id,
@@ -4487,6 +4487,9 @@ impl McpHost for Host {
                     mode: None,
                     client_request_id: start_key,
                 };
+                if let Some(lane) = lane.as_mut() {
+                    lane.sending();
+                }
                 if let Err(r) = ask(self, &existing.id, |tx| Msg::Input(first, tx)).await {
                     record_child_not_started(self, &caller.thread_id, &existing, &r.message);
                     if let Some(lane) = lane {
@@ -4728,6 +4731,9 @@ impl McpHost for Host {
                 "not_allowed",
                 "this bot is archived; restore it before sending messages",
             );
+        }
+        if let Some(lane) = lane.as_mut() {
+            lane.sending();
         }
         if let Err(r) = ask(self, &child.id, |tx| Msg::Input(input, tx)).await {
             record_child_not_started(self, &caller.thread_id, &child, &r.message);

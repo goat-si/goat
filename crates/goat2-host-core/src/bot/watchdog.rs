@@ -1032,9 +1032,12 @@ pub fn tick(host: &Host, now_ms: i64) -> Vec<WatchdogAlert> {
     alerts
 }
 
-/// A worker the ledger admitted and bound before its first input ([work_ledger::LaneHold]) whose
-/// start was cancelled with the outcome unknown keeps its lane; once the stall window has passed
-/// and it has still accepted no input and shows no run, its task never went: the lane is freed.
+/// A worker the ledger admitted and bound before its first input ([work_ledger::LaneHold]) keeps
+/// its lane while any start of it is under way in this process (and a start dropped mid-send
+/// keeps it until the worker's queue drained). One that is past the stall window, not starting,
+/// with no input accepted and no run, can get its task from nowhere any more (a start from
+/// before a restart died with its process): the lane is freed
+/// ([work_ledger::release_if_never_started]).
 fn release_unstarted(host: &Host, now_ms: i64) {
     let candidates: Vec<ThreadId> = work_ledger::with(host, |l| {
         let stall_ms = l.config.stall_ms;
@@ -1049,29 +1052,19 @@ fn release_unstarted(host: &Host, now_ms: i64) {
             .filter_map(|e| e.thread_id.clone())
             .collect()
     });
-    let mut freed = false;
     for thread in candidates {
-        let never_ran = host
-            .store()
-            .card(&thread)
-            .is_some_and(|c| c.active_run_id.is_none())
-            && host
-                .store()
-                .fold(&thread)
-                .is_some_and(|f| f.counters.inputs == 0);
-        if !never_ran {
-            continue;
-        }
-        tracing::info!(%thread, "bot worker never got its task; its lane is freed");
-        work_ledger::with(host, |l| {
-            if let Some(p) = l.ended(&thread, true, now_ms) {
-                enqueue_promotion(l, p, now_ms);
-            }
+        let freed = work_ledger::release_if_never_started(host, &thread, now_ms, || {
+            host.store()
+                .card(&thread)
+                .is_some_and(|c| c.active_run_id.is_none())
+                && host
+                    .store()
+                    .fold(&thread)
+                    .is_some_and(|f| f.counters.inputs == 0)
         });
-        freed = true;
-    }
-    if freed {
-        persist(host, true);
+        if freed {
+            tracing::info!(%thread, "bot worker never got its task; its lane is freed");
+        }
     }
 }
 
