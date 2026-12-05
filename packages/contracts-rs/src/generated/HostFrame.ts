@@ -17,6 +17,7 @@ import type { DiffList } from "./DiffList.ts";
 import type { DiffPatch } from "./DiffPatch.ts";
 import type { Epoch } from "./Epoch.ts";
 import type { FleetMachineSummary } from "./FleetMachineSummary.ts";
+import type { FleetMachineUsage } from "./FleetMachineUsage.ts";
 import type { FleetSnapshot } from "./FleetSnapshot.ts";
 import type { Fold } from "./Fold.ts";
 import type { GitActionProgressEvent } from "./GitActionProgressEvent.ts";
@@ -72,7 +73,7 @@ import type { VcsStatusUpdateKind } from "./VcsStatusUpdateKind.ts";
  * would be is replaced by an `error` frame with code `payload_too_large` (a subscription) or a
  * `command_result` error (a command), never sent cut.
  */
-export type HostFrame = { "type": "project_clones", subId: string, clones: Array<ProjectCloneSnapshot>, } | { "type": "storage_cleanup_report", subId: string, report?: StorageCleanupReport, } | { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "fleet_summary", subId: string, seq: number, machines: Array<FleetMachineSummary>, alertCount: number, } | { "type": "fleet_delta", subId: string, seq: number, updated?: Array<FleetMachineSummary>, removed?: Array<string>, alertCount?: number, } | { "type": "memory_status", subId: string, status: MemoryStatusSnapshot, } | { "type": "usage", subId: string, snapshot: UsageLedgerSnapshot, } | { "type": "host_status", subId: string,
+export type HostFrame = { "type": "project_clones", subId: string, clones: Array<ProjectCloneSnapshot>, } | { "type": "storage_cleanup_report", subId: string, report?: StorageCleanupReport, } | { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "fleet_summary", subId: string, seq: number, machines: Array<FleetMachineSummary>, alertCount: number, } | { "type": "fleet_delta", subId: string, seq: number, updated?: Array<FleetMachineSummary>, removed?: Array<string>, alertCount?: number, } | { "type": "fleet_usage", subId: string, seq: number, machines: Array<FleetMachineUsage>, } | { "type": "fleet_usage_delta", subId: string, seq: number, updated?: Array<FleetMachineUsage>, removed?: Array<string>, } | { "type": "memory_status", subId: string, status: MemoryStatusSnapshot, } | { "type": "usage", subId: string, snapshot: UsageLedgerSnapshot, } | { "type": "host_status", subId: string,
 /**
  * True when the selected source-control text generator is ready.
  */
@@ -170,6 +171,12 @@ checkpointRevertMarkers?: boolean,
  * this is true. Omitted when false.
  */
 remotePreview?: boolean,
+/**
+ * This host serves `subscribe_fleet_usage` (lane goat2_p6_fleet_usage): every machine's
+ * provider limits, with account keys on them. Clients show the fleet view only then.
+ * Omitted when false.
+ */
+fleetUsage?: boolean,
 /**
  * True when this host can keep the machine awake while agents work (C5-35; v1 environment
  * capability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and

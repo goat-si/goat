@@ -406,6 +406,10 @@ fn parse_auth_status_with_meta(text: &str) -> AuthProbeStatus {
     let method = non_empty("authMethod").filter(|method| *method != "none");
     result.auth_type = method.map(str::to_owned);
     result.email = non_empty("email").map(str::to_owned);
+    // The organization the login works in (lane goat2_p6_fleet_usage): with the email it names the
+    // account whose limits these are, so one email in two organizations stays two accounts (v1
+    // read the same id from the Claude config, ClaudeDriver.ts:270).
+    result.workspace_id = non_empty("orgId").map(str::to_owned);
     result.label = non_empty("subscriptionType")
         .or_else(|| non_empty("orgName"))
         .map(str::to_owned);

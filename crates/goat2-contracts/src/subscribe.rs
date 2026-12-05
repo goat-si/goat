@@ -578,6 +578,16 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         sub_id: String,
     },
+    /// Subscribe to every machine's provider limits (lane goat2_p6_fleet_usage): `fleet_usage` with
+    /// every machine that has a reading, then `fleet_usage_delta` with only the machines whose
+    /// readings changed or that left. Served when `host_status.fleetUsage` is true.
+    #[serde(deserialize_with = "closed_subscribe_fleet_usage")]
+    #[schemars(extend("additionalProperties" = false))]
+    SubscribeFleetUsage {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        sub_id: String,
+    },
     /// Subscribe to this machine's paired phones (R-D, docs/design/mesh-phones.md): `phones` with the whole list on
     /// subscribe and on every change, `phone_pairing` when a phone is waiting for the person, `phone_pairing_ended`
     /// for every pairing's outcome (answered here, answered in another window, expired, full). On every subscribe
@@ -7110,6 +7120,32 @@ pub enum HostFrame {
         #[schemars(with = "u32")]
         alert_count: Option<u32>,
     },
+    /// Every machine's provider limits for `subscribe_fleet_usage`, sent once on subscribe (lane
+    /// goat2_p6_fleet_usage); never stored. Machines sorted by node id.
+    FleetUsage {
+        sub_id: String,
+        #[serde(with = "crate::serde_util::safe_u64")]
+        #[ts(as = "u64")]
+        #[schemars(with = "u64")]
+        seq: u64,
+        machines: Vec<crate::FleetMachineUsage>,
+    },
+    /// The machines whose limits changed since the last `fleet_usage` / `fleet_usage_delta` of this
+    /// subscription (`updated`, each whole) and the node ids that no longer have readings
+    /// (`removed`); never stored. `seq` goes up by one per frame.
+    FleetUsageDelta {
+        sub_id: String,
+        #[serde(with = "crate::serde_util::safe_u64")]
+        #[ts(as = "u64")]
+        #[schemars(with = "u64")]
+        seq: u64,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(optional, as = "Option<Vec<crate::FleetMachineUsage>>")]
+        updated: Vec<crate::FleetMachineUsage>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(optional, as = "Option<Vec<String>>")]
+        removed: Vec<String>,
+    },
     /// Live memory subsystem and Pen sync status snapshot, sent on subscribe and on change.
     MemoryStatus {
         sub_id: String,
@@ -7234,6 +7270,12 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_preview: bool,
+        /// This host serves `subscribe_fleet_usage` (lane goat2_p6_fleet_usage): every machine's
+        /// provider limits, with account keys on them. Clients show the fleet view only then.
+        /// Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        fleet_usage: bool,
         /// True when this host can keep the machine awake while agents work (C5-35; v1 environment
         /// capability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and
         /// Windows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when
@@ -8457,6 +8499,7 @@ closed_frame!(closed_set_machine_interest, (String, String, crate::MachineRef, M
 }, |r: Raw| (r.req_id, r.client_request_id, r.machine, r.level));
 closed_frame!(closed_subscribe_fleet, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_fleet_summary, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
+closed_frame!(closed_subscribe_fleet_usage, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 fn screen_relay_version_out<S: serde::Serializer>(version: &u8, s: S) -> Result<S::Ok, S::Error> {
     if *version != crate::screen_relay::SCREEN_RELAY_VERSION {
         return Err(serde::ser::Error::custom("invalid client frame"));

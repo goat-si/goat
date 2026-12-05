@@ -3812,6 +3812,7 @@ fn execute_part(frame: &Command) -> u8 {
         Command::RemoveGlobalSkill { .. }
         | Command::SubscribeFleet { .. }
         | Command::SubscribeFleetSummary { .. }
+        | Command::SubscribeFleetUsage { .. }
         | Command::SubscribePhones { .. }
         | Command::SubscribeStorageCleanup { .. }
         | Command::SubscribeProviders { .. }
@@ -9479,6 +9480,51 @@ impl WsHost for Host {
         // alerts only the host knows: refused mesh hellos (R-D S16), sorted by key
         snapshot.alerts = self.inner.identity_alerts.list();
         Some(Ok(snapshot))
+    }
+
+    fn fleet_usage(&self) -> Option<Result<Vec<goat2_contracts::FleetMachineUsage>, String>> {
+        let machine = match self.inner.machine.get()? {
+            Ok(machine) => machine.clone(),
+            Err(reason) => return Some(Err(reason.clone())),
+        };
+        // This machine from its own providers list (account keys filled by the providers
+        // module), the others from their last mesh status (no new connection).
+        let local = self
+            .inner
+            .providers
+            .current()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|entry| {
+                Some(goat2_contracts::FleetProviderUsage {
+                    instance_id: entry.instance_id.as_str().to_owned(),
+                    driver: entry.driver,
+                    display_name: entry.display_name,
+                    usage: entry.usage?,
+                })
+            });
+        let mut machines: Vec<_> = goat2_fleet::usage::machine_usage(
+            machine.clone(),
+            goat2_contracts::MachineState::Online,
+            None,
+            local,
+        )
+        .into_iter()
+        .collect();
+        if let Some(links) = self.inner.pen_links.lock().expect("pen links").clone() {
+            machines.extend(
+                links
+                    .fleet_usage_machines()
+                    .into_iter()
+                    .filter(|remote| remote.machine.node_id != machine.node_id),
+            );
+        }
+        machines.sort_by(|a, b| a.machine.node_id.cmp(&b.machine.node_id));
+        Some(Ok(machines))
+    }
+
+    fn serves_fleet_usage(&self) -> bool {
+        true
     }
 
     fn current_providers(&self) -> crate::providers::ProviderList {

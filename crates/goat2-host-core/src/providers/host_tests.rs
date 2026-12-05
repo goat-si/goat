@@ -1751,6 +1751,8 @@ mod probe_full_usage_tests {
     struct ScriptedUsageFactory {
         next_usage: Mutex<ProbeUsageUpdate>,
         hold: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
+        /// The signed-in email the probe reports (None: none).
+        email: Mutex<Option<String>>,
     }
 
     impl ScriptedUsageFactory {
@@ -1758,6 +1760,7 @@ mod probe_full_usage_tests {
             Self {
                 next_usage: Mutex::new(initial),
                 hold: Mutex::new(None),
+                email: Mutex::new(None),
             }
         }
 
@@ -1794,11 +1797,15 @@ mod probe_full_usage_tests {
                 release.notified().await;
             }
             let usage = self.next_usage.lock().unwrap().clone();
+            let auth = match self.email.lock().unwrap().clone() {
+                Some(email) => serde_json::json!({ "status": "authenticated", "email": email }),
+                None => serde_json::json!({ "status": "authenticated" }),
+            };
             let probe: ProviderProbeResult = serde_json::from_value(serde_json::json!({
                 "installed": true,
                 "version": "1.0.0",
                 "status": "ready",
-                "auth": { "status": "authenticated" },
+                "auth": auth,
                 "models": [],
                 "checkedAt": "2026-11-30T00:00:00Z"
             }))
@@ -1858,6 +1865,126 @@ mod probe_full_usage_tests {
         assert!(list.iter().any(|e| e.instance_id.as_str() == "codex"));
         // A second caller gets the published list at once.
         assert!(host.providers_ready(Duration::ZERO).await.is_some());
+    }
+
+    /// Lane goat2_p6_fleet_usage review r2 P1: a probe naming another email (a CLI sign-in outside
+    /// GOAT) drops the previous account's limits; the probe's own reading lands keyed with the new
+    /// account, and a session of the old login can no longer report into it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_login_changed_outside_goat_drops_the_previous_accounts_limits() {
+        let dir = crate::server::test_support::private_tempdir();
+        let path = dir.path().to_path_buf();
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        };
+        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
+        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let factory = Arc::new(ScriptedUsageFactory::new(ProbeUsageUpdate::Unchanged));
+        *factory.email.lock().unwrap() = Some("dev@example.com".into());
+        let host = Host::open(opts, Arc::new(store), factory.clone(), stall).unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let _rx = host.watch_providers();
+        let start = Instant::now();
+        while host.current_providers().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let providers = &host.inner.providers;
+        let codex = ProviderInstanceId::new("codex");
+        let old_epoch = providers.usage_epoch("codex");
+        let live = |at: &str, percent: f64| ProviderUsageSnapshot {
+            provider_instance_id: codex.clone(),
+            account_id: Some("acct-dev".into()),
+            ..usage_snap(at, percent)
+        };
+        providers.record_usage(
+            &host,
+            Some(&codex),
+            old_epoch,
+            super::UsageProducer::new("thread_old".into(), 1),
+            live("2026-11-30T01:00:00Z", 67.0),
+        );
+        let wire = |host: &Host| {
+            host.current_providers()
+                .unwrap()
+                .into_iter()
+                .find(|e| e.instance_id.as_str() == "codex")
+                .unwrap()
+                .usage
+        };
+        let dev = goat2_contracts::usage_account_identity(
+            "codex",
+            Some("dev@example.com"),
+            Some("acct-dev"),
+        )
+        .unwrap();
+        assert_eq!(
+            wire(&host).unwrap().account_key.as_deref(),
+            Some(dev.key.as_str())
+        );
+
+        // Signed in as ops@ in the CLI; the next probe says so and brings the new login's reading.
+        *factory.email.lock().unwrap() = Some("ops@example.com".into());
+        factory.set_usage(ProbeUsageUpdate::Snapshot(ProviderUsageSnapshot {
+            account_id: Some("acct-ops".into()),
+            ..usage_snap("2026-11-30T02:00:00Z", 5.0)
+        }));
+        providers.refresh(&host, Some("codex")).await.unwrap();
+        let after = wire(&host).expect("the new login's own reading");
+        let ops = goat2_contracts::usage_account_identity(
+            "codex",
+            Some("ops@example.com"),
+            Some("acct-ops"),
+        )
+        .unwrap();
+        assert_eq!(after.account_key.as_deref(), Some(ops.key.as_str()));
+        assert_eq!(after.windows[0].used_percent, 5.0);
+        assert_ne!(providers.usage_epoch("codex"), old_epoch);
+
+        // A session of the old login reporting late is dropped.
+        providers.record_usage(
+            &host,
+            Some(&codex),
+            old_epoch,
+            super::UsageProducer::new("thread_old".into(), 1),
+            live("2026-11-30T02:30:00Z", 90.0),
+        );
+        let still = wire(&host).unwrap();
+        assert_eq!(still.windows[0].used_percent, 5.0);
+        assert_eq!(still.account_key.as_deref(), Some(ops.key.as_str()));
+
+        // The same email again (another probe) changes nothing.
+        providers.refresh(&host, Some("codex")).await.unwrap();
+        assert_eq!(
+            wire(&host).unwrap().account_key.as_deref(),
+            Some(ops.key.as_str())
+        );
+
+        // Signed in as a third login whose first read failed: nothing of ops@ is kept or keyed
+        // with the new email (review r2: an unavailable read must not keep the old good one).
+        *factory.email.lock().unwrap() = Some("third@example.com".into());
+        factory.set_usage(ProbeUsageUpdate::Snapshot(ProviderUsageSnapshot {
+            provider_instance_id: codex.clone(),
+            account_id: None,
+            checked_at: "2026-11-30T03:00:00Z".into(),
+            windows: Vec::new(),
+            status: Some(goat2_contracts::ProviderUsageStatus::Unavailable),
+            status_detail: None,
+        }));
+        providers.refresh(&host, Some("codex")).await.unwrap();
+        let third = wire(&host).expect("the unavailable read of the new login");
+        assert_eq!(
+            third.status,
+            Some(goat2_contracts::ProviderUsageStatus::Unavailable)
+        );
+        assert!(third.windows.is_empty());
+        assert_eq!(
+            third.account_key, None,
+            "no account id yet for this Codex login"
+        );
+        host.shutdown().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
