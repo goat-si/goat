@@ -10,3 +10,7 @@ Source audit at GOAT 2 `91612e634` and GOAT 1 `origin/dev@98ff572b9`. The relay 
 | S4 | PR reads landed in `9f333005c` and `9d37699aa`. The helper validates selected commits against timeline membership at `apps/forge-helper/src/drivers/pr-reads.ts:48`. Local authored SHAs are computed at `checkpoint/authored.rs:247` and absent from `DiffScope`. | Verify PR reads, then implement local thread and turn commit listing and issued single-commit patch reads. GOAT 1 exposes PR commits at `packages/contracts/src/pullRequest.ts:708` and filters authored SHAs for checkpoint paths at `apps/server/src/vcs/checkpointAuthoredPaths.ts:180`. |
 
 The landing desk owns integration. Each changed slice requires red/green proof, independent host/contract review and verification after merging the current integration tip. This lane records the desk's squash SHA before cleanup.
+
+Baseline verification at `91612e634` ran `cargo test --locked -p goat2-host-forge --lib git_actions::`. All 102 selected tests passed, including pull, push and upstream count tests.
+
+The client adapter baseline passed all 14 tests in `gitMethods.test.ts` and `gitPullCapability.test.ts` via `pnpm --filter @goat/client-runtime test src/goat2/gitMethods.test.ts src/goat2/gitPullCapability.test.ts`. The PR baseline passed all 5 tests in `src/goat2/prMethods.reads.test.ts` using the same runner. Both helper suites passed (4 each), using the package test command's Node imports for `test/pr-reads.test.ts` and `test/v1/pr-reads.test.ts`.
