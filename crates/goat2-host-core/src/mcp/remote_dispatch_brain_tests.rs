@@ -198,6 +198,7 @@ async fn pair(fence_cap: bool) -> Pair {
         MESH_CAP_REMOTE_DISPATCH.to_owned(),
         MESH_CAP_REMOTE_DISPATCH_INTERACTION.to_owned(),
         MESH_CAP_REMOTE_DISPATCH_LINEAGE.to_owned(),
+        goat2_host_peer::peer::MESH_CAP_REMOTE_RESEND.to_owned(),
     ];
     if fence_cap {
         caps.push(goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE.to_owned());
@@ -607,4 +608,46 @@ async fn a_receiver_write_after_its_confirmation_ran_out_creates_nothing() {
     assert!(reply.ok, "{reply:?}");
     assert_eq!(p.receiver_cards(), before + 1);
     p.shutdown().await;
+}
+
+/// Desk A train 41b: a remote thread.resend of the Pool's main bot (it resends or drops the held
+/// input of a thread on the peer) carries the bot's brain fence, and a peer that cannot check
+/// fences gets nothing.
+#[tokio::test]
+async fn a_pooled_main_bots_remote_resend_carries_its_fence() {
+    let args = |key: &str| crate::api::ThreadResendArgs {
+        thread_id: ThreadId::new("thr_on_receiver"),
+        host: Some(RECEIVER.into()),
+        choice: goat2_host_api::ResendChoice::Resend,
+        client_request_id: key.into(),
+    };
+    let p = pair(true).await;
+    let fence = held(&p.sender).unwrap();
+    // The receiver confirms the fence, then answers for the thread (unknown there): only the
+    // frame on the wire matters here.
+    let _ = thread_resend_remote(&p.sender, &p.bot, RECEIVER, args("resend-1")).await;
+    let wire = p
+        .seen
+        .lock()
+        .unwrap()
+        .last()
+        .cloned()
+        .expect("the resend was sent");
+    assert_eq!(wire["body"]["op"], "resend_thread");
+    assert_eq!(wire["brainFence"]["machine"], SENDER);
+    assert_eq!(wire["brainFence"]["fence"], fence.fence);
+    p.shutdown().await;
+
+    let q = pair(false).await;
+    let refused = thread_resend_remote(&q.sender, &q.bot, RECEIVER, args("resend-2")).await;
+    assert_eq!(
+        reason(&refused),
+        Some("brain_fence_unsupported"),
+        "{refused:?}"
+    );
+    assert!(
+        q.seen.lock().unwrap().is_empty(),
+        "nothing reached the peer"
+    );
+    q.shutdown().await;
 }
