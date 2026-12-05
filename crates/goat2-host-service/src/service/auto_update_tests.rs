@@ -189,6 +189,18 @@ struct FakeHost {
     /// Threads working on other machines, by target id.
     remote_busy: Mutex<HashMap<String, u32>>,
     holds: AtomicU64,
+    /// Admission holds not yet released.
+    open_holds: Arc<AtomicU64>,
+    /// Ends the last detached updater this fake started.
+    updater_done: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+}
+
+struct HoldGuard(Arc<AtomicU64>);
+
+impl Drop for HoldGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl FakeHost {
@@ -206,6 +218,8 @@ impl FakeHost {
             run_slips_in: Mutex::new(false),
             remote_busy: Mutex::new(HashMap::new()),
             holds: AtomicU64::new(0),
+            open_holds: Arc::new(AtomicU64::new(0)),
+            updater_done: Mutex::new(None),
         }
     }
     fn later(&self, ms: u64) {
@@ -231,9 +245,11 @@ impl AutoUpdateHost for FakeHost {
     fn replaces_own_server(&self) -> bool {
         self.replaces_server
     }
-    fn start_server_replacement(&self, version: &str) -> Result<Option<UpdaterDone>, String> {
+    fn start_server_replacement(&self, version: &str) -> Result<UpdaterDone, String> {
         self.replacements.lock().unwrap().push(version.to_owned());
-        Ok(None)
+        let (sender, done) = tokio::sync::oneshot::channel();
+        *self.updater_done.lock().unwrap() = Some(sender);
+        Ok(done)
     }
     fn now_ms(&self) -> u64 {
         self.now.load(Ordering::SeqCst)
@@ -243,7 +259,8 @@ impl AutoUpdateHost for FakeHost {
             return None;
         }
         self.holds.fetch_add(1, Ordering::SeqCst);
-        Some(Box::new(()))
+        self.open_holds.fetch_add(1, Ordering::SeqCst);
+        Some(Box::new(HoldGuard(Arc::clone(&self.open_holds))))
     }
     async fn machine_busy(&self, target_id: &str) -> Option<u32> {
         self.remote_busy.lock().unwrap().get(target_id).copied()
@@ -895,6 +912,7 @@ fn the_automatic_replacement_restarts_a_server_no_service_manager_runs() {
         std::path::Path::new("/h/goat2-host"),
         std::path::Path::new("/d"),
         "goat2-v0.5.0",
+        1_796_452_286_577,
     );
     assert!(argv.iter().any(|a| a == "--restart-unmanaged"), "{argv:?}");
     let mut args = argv[2..].to_vec();
@@ -904,4 +922,70 @@ fn the_automatic_replacement_restarts_a_server_no_service_manager_runs() {
     ]);
     let parsed = crate::update::Options::parse(args).unwrap();
     assert!(parsed.yes && parsed.restart_unmanaged);
+}
+/// Review R2 (2026-12-05): admission reopened on a 10/30 min timer while the detached updater
+/// could still stop the server. It now stays closed until the updater has ended, and a lost
+/// watcher holds until the cap that outlasts the updater's own deadline.
+#[tokio::test(start_paused = true)]
+async fn admission_stays_closed_until_the_detached_updater_ends() {
+    let fleet = Arc::new(FakeFleet {
+        targets: vec![target("local", true)],
+        ..FakeFleet::default()
+    });
+    fleet
+        .servers
+        .lock()
+        .unwrap()
+        .insert("local".into(), server("0.4.0", "0.5.0"));
+    let host = Arc::new(FakeHost::new(true));
+    let runner = runner(&fleet, &host, None);
+    assert_eq!(
+        runner.run_round().await.outcome,
+        FleetAutoUpdateOutcome::Updating
+    );
+    assert_eq!(host.open_holds.load(Ordering::SeqCst), 1);
+
+    // Long past the old 10 and 30 min timers, the updater still runs: admission stays closed.
+    tokio::time::advance(Duration::from_secs(40 * 60)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(host.open_holds.load(Ordering::SeqCst), 1);
+
+    // The updater ends: admission reopens.
+    host.updater_done
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap()
+        .send(())
+        .unwrap();
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(host.open_holds.load(Ordering::SeqCst), 0);
+
+    // A watcher that is lost (its sender dropped) holds until the cap, never at once.
+    let host = Arc::new(FakeHost::new(true));
+    let runner = super::AutoUpdateRunner::new(
+        Arc::new(FleetUpdater::new(
+            Arc::clone(&fleet) as Arc<dyn FleetBackend>
+        )),
+        Arc::clone(&host) as Arc<dyn AutoUpdateHost>,
+        None,
+    );
+    runner.run_round().await;
+    drop(host.updater_done.lock().unwrap().take());
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        host.open_holds.load(Ordering::SeqCst),
+        1,
+        "not released on a lost watcher"
+    );
+    tokio::time::advance(SERVER_HOLD).await;
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(host.open_holds.load(Ordering::SeqCst), 0);
+    assert!(SERVER_HOLD > UPDATER_DEADLINE + Duration::from_secs(4 * 60));
 }

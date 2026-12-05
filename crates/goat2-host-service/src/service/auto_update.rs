@@ -40,10 +40,10 @@ pub trait AutoUpdateHost: Send + Sync + 'static {
     /// Whether this host may replace its own server: it runs as the background service. A
     /// desktop app's host is updated by the app.
     fn replaces_own_server(&self) -> bool;
-    /// Starts replacing this machine's server with `version`, detached from this process. The
-    /// receiver, when there is one, resolves once that updater process has ended (it may never,
-    /// when the replacement restarts this host first).
-    fn start_server_replacement(&self, version: &str) -> Result<Option<UpdaterDone>, String>;
+    /// Starts replacing this machine's server with `version`, detached from this process, with
+    /// [UPDATER_DEADLINE] as its deadline. The receiver resolves once that updater has ended (it
+    /// may never, when the replacement restarts this host first); a lost watcher drops its sender.
+    fn start_server_replacement(&self, version: &str) -> Result<UpdaterDone, String>;
     fn now_ms(&self) -> u64;
     /// Closes admission of new runs, then answers the hold only when no thread works under it
     /// (GOAT 1 closes admission and rechecks idle before a replacement,
@@ -57,11 +57,16 @@ pub trait AutoUpdateHost: Send + Sync + 'static {
 /// Resolves when a detached server updater has ended.
 pub type UpdaterDone = tokio::sync::oneshot::Receiver<()>;
 
-/// The longest a server replacement keeps admission closed while this host is still alive. It
-/// normally ends with the restart; a detached updater this host can watch releases it when it
-/// ends, so the hold never lapses while that updater may still stop this server. GOAT 1 bounds its
-/// detached replacement script the same way (sshRuntimeAutoUpdate.ts:51-53, 30 min).
-pub const SERVER_HOLD: Duration = Duration::from_secs(30 * 60);
+/// After this long the detached updater never begins stopping or restarting a server
+/// (`goat2-host update --not-after-ms`); it may still stage and switch launchers. GOAT 1 bounds its
+/// detached replacement script too (sshRuntimeAutoUpdate.ts:51-53).
+pub const UPDATER_DEADLINE: Duration = Duration::from_secs(45 * 60);
+/// How long a server replacement keeps admission closed while this host is still alive: until the
+/// detached updater has ended, and at most this long. It is the updater's deadline plus what a
+/// stop or restart begun just before it may take (a 30 s stop, 90 s for the new version to answer
+/// and 90 s for the previous binary, crate::update::restart_unmanaged), with room to spare, so
+/// admission never reopens while that updater may still stop this server.
+pub const SERVER_HOLD: Duration = Duration::from_secs(60 * 60);
 /// How long a round waits for this machine's own check to finish (FleetUpdater answers after a
 /// 15 s soft budget with `checkingMore`; the probe goes on and a later call joins it).
 pub const LOCAL_CHECK_PATIENCE: Duration = Duration::from_secs(60);
@@ -527,18 +532,17 @@ impl AutoUpdateRunner {
                     outcomes.push((server, false));
                 }
                 Ok(done) => {
+                    // Admission stays closed until the updater ends; a lost watcher (Err) or an
+                    // updater still running holds until [SERVER_HOLD], past its own deadline.
+                    let cap = tokio::time::Instant::now() + SERVER_HOLD;
                     tokio::spawn(async move {
-                        let ended = async {
-                            match done {
-                                Some(done) => {
-                                    let _ = done.await;
-                                }
-                                None => std::future::pending::<()>().await,
-                            }
-                        };
                         tokio::select! {
-                            () = ended => {}
-                            () = tokio::time::sleep(SERVER_HOLD) => {}
+                            ended = done => {
+                                if ended.is_err() {
+                                    tokio::time::sleep_until(cap).await;
+                                }
+                            }
+                            () = tokio::time::sleep_until(cap) => {}
                         }
                         drop(hold);
                     });
@@ -929,18 +933,22 @@ fn held_state(
 /// The command that replaces this machine's server: the running `goat2-host` binary's own
 /// `update --yes` (the path `goat2-host update` documents), on this build's release source.
 /// `--restart-unmanaged` lets it restart a server no service manager runs (a cloud VM's keepalive
-/// loop or a plain `serve`), which would otherwise only get its launcher switched.
+/// loop or a plain `serve`), which would otherwise only get its launcher switched;
+/// `--not-after-ms` is its [UPDATER_DEADLINE].
 #[must_use]
 pub fn server_update_argv(
     exe: &std::path::Path,
     data_dir: &std::path::Path,
     version: &str,
+    not_after_ms: u64,
 ) -> Vec<String> {
     vec![
         exe.to_string_lossy().into_owned(),
         "update".to_owned(),
         "--yes".to_owned(),
         "--restart-unmanaged".to_owned(),
+        "--not-after-ms".to_owned(),
+        not_after_ms.to_string(),
         "--version".to_owned(),
         version.to_owned(),
         "--data-dir".to_owned(),
@@ -951,15 +959,18 @@ pub fn server_update_argv(
 /// Starts [server_update_argv] so it outlives the service restart it triggers: on Linux in its
 /// own transient systemd user unit when `systemd-run` is there (the host's unit uses
 /// `KillMode=mixed`, which would end a child left in its cgroup), else in its own process group; on
-/// Windows as a detached process outside the scheduled task's job. Output goes to `log`.
+/// Windows as a detached process outside the scheduled task's job. Output goes to `log`. The
+/// receiver resolves when the updater has ended: the process itself, or its systemd unit (read with
+/// `systemctl --user show`; a read that fails never counts as ended).
 pub fn start_detached_server_update(
     exe: &std::path::Path,
     data_dir: &std::path::Path,
     version: &str,
     log: &std::path::Path,
-) -> Result<Option<UpdaterDone>, String> {
+    not_after_ms: u64,
+) -> Result<UpdaterDone, String> {
     use std::process::{Command, Stdio};
-    let argv = server_update_argv(exe, data_dir, version);
+    let argv = server_update_argv(exe, data_dir, version, not_after_ms);
     let out = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -970,10 +981,11 @@ pub fn start_detached_server_update(
     let user_manager = std::env::var_os("XDG_RUNTIME_DIR")
         .is_some_and(|dir| std::path::Path::new(&dir).join("bus").exists());
     let in_unit = cfg!(target_os = "linux") && user_manager && which("systemd-run").is_some();
+    let unit = format!("goat2-auto-update-{}", std::process::id());
     let mut cmd = if in_unit {
         let mut c = Command::new("systemd-run");
         c.args(["--user", "--collect", "--quiet", "--unit"])
-            .arg(format!("goat2-auto-update-{}", std::process::id()))
+            .arg(&unit)
             .arg("--")
             .args(&argv);
         c
@@ -1000,16 +1012,41 @@ pub fn start_detached_server_update(
     // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
     let child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
         .map_err(|e| format!("could not start the server update: {e}"))?;
-    // Reap it if this host is still alive when it ends; never wait on it here. The receiver
-    // reports the updater's end, except under systemd-run, whose client returns at once while the
-    // update runs on in its own unit (then only [SERVER_HOLD] bounds the hold).
+    // Reap it if this host is still alive when it ends; never wait on it here. Under systemd-run
+    // the client returns at once while the update runs on in its own unit: watch that unit.
     let (ended, done) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
         let mut child = child;
         let _ = child.wait();
-        let _ = ended.send(());
+        if !in_unit || wait_for_unit_end(&unit, SERVER_HOLD) {
+            let _ = ended.send(());
+        }
     });
-    Ok((!in_unit).then_some(done))
+    Ok(done)
+}
+
+/// Polls a transient user unit until it is no longer active (a collected unit reads `inactive`).
+/// True once it ended; false when `limit` passed first. A failed read is not an end.
+fn wait_for_unit_end(unit: &str, limit: Duration) -> bool {
+    use std::process::{Command, Stdio};
+    let deadline = std::time::Instant::now() + limit;
+    while std::time::Instant::now() < deadline {
+        let mut cmd = Command::new("systemctl");
+        cmd.args(["--user", "show", "-p", "ActiveState", "--value", unit])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let state = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+            .and_then(std::process::Child::wait_with_output)
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned());
+        if matches!(state.as_deref(), Some("inactive" | "failed")) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_secs(5));
+    }
+    false
 }
 
 fn which(program: &str) -> Option<std::path::PathBuf> {

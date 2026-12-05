@@ -30,6 +30,11 @@ pub struct Options {
     /// (crate::service::auto_update::server_update_argv); GOAT 1 replaced its client-launched SSH
     /// runtime the same way (apps/server/src/cloud/sshRuntimeAutoUpdate.ts:604-665).
     pub restart_unmanaged: bool,
+    /// `--not-after-ms <unix ms>`: past this time the update never starts stopping or restarting
+    /// a server (it still stages and switches launchers). The automatic update passes it so the
+    /// host's admission hold, which outlasts this deadline, never lapses while this process may
+    /// still stop the server.
+    pub not_after_ms: Option<u64>,
 }
 
 impl Options {
@@ -59,6 +64,7 @@ impl Options {
             yes: false,
             stage_only: false,
             restart_unmanaged: false,
+            not_after_ms: None,
         };
         let mut explicit_base = false;
         let mut args = args.into_iter();
@@ -67,6 +73,13 @@ impl Options {
                 "--yes" => o.yes = true,
                 "--stage-only" => o.stage_only = true,
                 "--restart-unmanaged" => o.restart_unmanaged = true,
+                "--not-after-ms" => {
+                    let raw = args.next().ok_or("--not-after-ms needs a value")?;
+                    o.not_after_ms = Some(
+                        raw.parse()
+                            .map_err(|_| format!("--not-after-ms: not a time: {raw}"))?,
+                    );
+                }
                 "--archive" => {
                     o.archive = Some(args.next().ok_or("--archive needs a value")?.into())
                 }
@@ -1489,6 +1502,8 @@ pub fn run(options: &Options) -> Result<String, String> {
         switch()?;
         let server = &status["server"];
         if options.restart_unmanaged && server["running"] == true && server["owner"] == "service" {
+            refuse_past_deadline(options.not_after_ms, now_unix_ms())
+                .map_err(|e| format!("{installed} {e}"))?;
             let pid = server["pid"]
                 .as_u64()
                 .and_then(|pid| u32::try_from(pid).ok())
@@ -1558,6 +1573,10 @@ pub fn run(options: &Options) -> Result<String, String> {
     } else {
         "goat2-host"
     });
+    if options.yes {
+        refuse_past_deadline(options.not_after_ms, now_unix_ms())
+            .map_err(|e| format!("{pending} {e}"))?;
+    }
     let restarted = restart_if_approved(
         options.yes,
         io::stdin().is_terminal() && io::stdout().is_terminal(),
@@ -1626,6 +1645,22 @@ fn restart_if_approved(
         Ok(true)
     } else {
         Ok(false)
+    }
+}
+
+fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// Past `not_after_ms` an update never begins stopping or restarting a server.
+fn refuse_past_deadline(not_after_ms: Option<u64>, now_ms: u64) -> Result<(), String> {
+    match not_after_ms {
+        Some(deadline) if now_ms > deadline => Err(
+            "The automatic update ran past its deadline; the server was not restarted.".to_owned(),
+        ),
+        _ => Ok(()),
     }
 }
 
@@ -1830,6 +1865,23 @@ mod unmanaged_tests {
         .unwrap_err();
         assert!(err.contains("needs --yes"), "{err}");
     }
+
+    #[test]
+    fn an_update_past_its_deadline_never_restarts_a_server() {
+        assert!(refuse_past_deadline(None, u64::MAX).is_ok());
+        assert!(refuse_past_deadline(Some(1_000), 1_000).is_ok());
+        let late = refuse_past_deadline(Some(1_000), 1_001).unwrap_err();
+        assert!(late.contains("past its deadline"), "{late}");
+        let parsed = Options::parse(vec![
+            "--yes".into(),
+            "--not-after-ms".into(),
+            "1796452286577".into(),
+            "--base-url".into(),
+            "https://example.com/releases/".into(),
+        ])
+        .unwrap();
+        assert_eq!(parsed.not_after_ms, Some(1_796_452_286_577));
+    }
 }
 
 /// What restarting a service-owned server that no service manager runs needs; tests fake it.
@@ -1976,7 +2028,8 @@ impl UnmanagedHost for LiveUnmanaged {
                 DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB,
             );
         }
-        cmd.spawn()
+        // Only the spawn runs under the spawn lock (goat2_engine_api::spawn_guard).
+        goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
             .map(|_| ())
             .map_err(|e| format!("could not start {}: {e}", exe.display()))
     }
@@ -2495,6 +2548,7 @@ mod tests {
             yes: false,
             stage_only: true,
             restart_unmanaged: false,
+            not_after_ms: None,
         };
 
         let staged = stage_and_publish(&opts).unwrap();
@@ -2523,6 +2577,7 @@ mod tests {
             yes: false,
             stage_only: true,
             restart_unmanaged: false,
+            not_after_ms: None,
         };
         let err = stage_and_publish(&bad_opts).unwrap_err();
         assert!(err.contains("checksum mismatch"), "{err}");
@@ -2599,6 +2654,7 @@ mod tests {
             yes: false,
             stage_only: true,
             restart_unmanaged: false,
+            not_after_ms: None,
         };
         assert!(stage_and_publish(&missing_key).is_err());
         assert!(
@@ -2652,6 +2708,7 @@ mod tests {
             yes: false,
             stage_only: true,
             restart_unmanaged: false,
+            not_after_ms: None,
         };
         assert!(stage_and_publish(&unsigned_opts).is_err());
         assert!(
@@ -2681,6 +2738,7 @@ mod tests {
             yes: false,
             stage_only: true,
             restart_unmanaged: false,
+            not_after_ms: None,
         };
         let err = stage_and_publish(&tampered_archive_opts).unwrap_err();
         assert!(err.contains("checksum mismatch"), "{err}");
@@ -2711,6 +2769,7 @@ mod tests {
             yes: false,
             stage_only: true,
             restart_unmanaged: false,
+            not_after_ms: None,
         };
         assert!(stage_and_publish(&tampered_sums_opts).is_err());
         assert!(
@@ -2731,6 +2790,7 @@ mod tests {
             yes: false,
             stage_only: true,
             restart_unmanaged: false,
+            not_after_ms: None,
         };
         let staged = stage_and_publish(&valid_opts).unwrap();
         assert_eq!(staged.version, "9.9.9");
@@ -2926,6 +2986,7 @@ mod tests {
             yes: false,
             stage_only: true,
             restart_unmanaged: false,
+            not_after_ms: None,
         })
         .unwrap();
         assert_eq!(staged.version, "1");
@@ -2959,6 +3020,7 @@ mod tests {
                 yes: false,
                 stage_only: true,
                 restart_unmanaged: false,
+                not_after_ms: None,
             })
             .is_err()
         );
@@ -3141,6 +3203,7 @@ mod tests {
             yes: false,
             stage_only: true,
             restart_unmanaged: false,
+            not_after_ms: None,
         })
         .unwrap();
         assert_eq!(staged.version, release_tag);
@@ -3193,6 +3256,7 @@ mod tests {
             yes: false,
             stage_only: true,
             restart_unmanaged: false,
+            not_after_ms: None,
         })
         .unwrap_err();
         assert!(err.contains("goat2-acp-mcp-bridge"), "{err}");
@@ -3210,6 +3274,7 @@ mod tests {
             yes: false,
             stage_only: true,
             restart_unmanaged: false,
+            not_after_ms: None,
         })
         .unwrap_err();
         assert!(
