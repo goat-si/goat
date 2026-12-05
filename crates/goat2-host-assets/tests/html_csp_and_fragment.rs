@@ -3,6 +3,8 @@
 
 use std::path::Path;
 
+use goat2_host_testkit as _;
+
 use goat2_host_assets::assets::{HTML_CSP, response_headers};
 use goat2_host_assets::html_render::{
     BOOTSTRAP, CHART_RUNTIME_JS, Source, bootstrap_shell, needs_chart_runtime, prepare, render,
