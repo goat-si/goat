@@ -748,7 +748,7 @@ fn memory_v2_limits_types_and_backward_compat_status_snapshot() {
     assert_eq!(limits::MEMORY_HISTORY_GLOBAL_MAX_BYTES, 16 * 1024 * 1024);
     assert_eq!(limits::MEMORY_HISTORY_AUTOSAVE_COALESCE_SECS, 300);
     assert_eq!(limits::MEMORY_WATCHER_DEBOUNCE_MS, 750);
-    assert_eq!(limits::MEMORY_SEMANTIC_IDLE_UNLOAD_SECS, 600);
+    assert_eq!(limits::MEMORY_SEMANTIC_IDLE_UNLOAD_SECS, 180);
     assert_eq!(limits::MEMORY_DREAM_INTERVAL_SECS, 24 * 3_600);
     assert_eq!(limits::MEMORY_DREAM_MIN_SESSIONS, 5);
     assert_eq!(limits::MEMORY_DREAM_MAX_ENTRIES_PER_RUN, 200);

@@ -1,0 +1,146 @@
+//! RSS probe for the Bekko embedder on the host's own path (PERF-P0-01): `BekkoModelManager`
+//! prewarm, embeddings through `with_ready_embedder` (8 recall-sized queries, then 1,200-character
+//! chunks, the memory chunker's size, in index batches of 32), unload; two cycles, RSS after each step.
+//!
+//! cargo run -p goat2-host-memory --example bekko_rss --release -- <data dir> <text dir> [chunks]
+//!
+//! <data dir> holds models/bekko-embedding-v1-a8m/<rev>/ as the host installs it (a copy of a host's
+//! data dir; the model files must be regular files); <text dir> is any folder of text/JSONL files
+//! (e.g. thread logs) whose string values become chunks. Linux only (reads /proc/self/status).
+//! PROBE_TRIM=1 calls malloc_trim(0) before every reading (live set instead of RSS).
+
+use std::path::{Path, PathBuf};
+
+use std::sync::Arc;
+
+use goat2_host_memory::BekkoModelManager;
+use goat2_memory::semantic::OrtBekkoInferenceBackend;
+
+fn status_kb(key: &str) -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    status
+        .lines()
+        .find_map(|l| l.strip_prefix(key))
+        .and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok())
+        .unwrap_or(0)
+}
+
+fn report(step: &str) {
+    if std::env::var_os("PROBE_TRIM").is_some() {
+        goat2_host_kit::heap::release_free_heap();
+    }
+    println!(
+        "{:>8.1} MB rss {:>8.1} MB peak  {step}",
+        status_kb("VmRSS:") as f64 / 1024.0,
+        status_kb("VmHWM:") as f64 / 1024.0
+    );
+}
+
+fn collect_strings(value: &serde_json::Value, out: &mut String) {
+    match value {
+        serde_json::Value::String(s) if s.chars().count() > 40 => {
+            out.push_str(s);
+            out.push('\n');
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|v| collect_strings(v, out)),
+        serde_json::Value::Object(map) => map.values().for_each(|v| collect_strings(v, out)),
+        _ => {}
+    }
+}
+
+fn gather_text(dir: &Path, out: &mut String, budget: usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
+        if out.len() >= budget {
+            return;
+        }
+        if path.is_dir() {
+            gather_text(&path, out, budget);
+        } else if let Ok(body) = std::fs::read_to_string(&path) {
+            for line in body.lines() {
+                match serde_json::from_str::<serde_json::Value>(line) {
+                    Ok(v) => collect_strings(&v, out),
+                    Err(_) => {
+                        out.push_str(line);
+                        out.push('\n');
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let data_dir = PathBuf::from(
+        args.next()
+            .expect("usage: bekko_rss <data dir> <text dir> [chunks]"),
+    );
+    let text_dir = PathBuf::from(
+        args.next()
+            .expect("usage: bekko_rss <data dir> <text dir> [chunks]"),
+    );
+    let chunks: usize = args.next().map_or(2000, |v| v.parse().expect("chunks"));
+
+    let mut corpus = String::new();
+    gather_text(&text_dir, &mut corpus, chunks * 1_300);
+    let chars: Vec<char> = corpus.chars().collect();
+    let texts: Vec<String> = chars
+        .chunks(1_200)
+        .take(chunks)
+        .map(|c| c.iter().collect())
+        .collect();
+    let queries: Vec<String> = texts
+        .iter()
+        .take(8)
+        .map(|t| t.chars().take(80).collect())
+        .collect();
+    println!("{} chunks of <= 1200 chars", texts.len());
+    report("start");
+
+    let mgr = BekkoModelManager::new(data_dir, true);
+    assert!(
+        mgr.is_installed_on_disk(),
+        "no installed Bekko model under the data dir"
+    );
+    mgr.set_inference_backend(Arc::new(OrtBekkoInferenceBackend::new()));
+    let embed = |batch: &[String]| {
+        mgr.with_ready_embedder(|emb| emb.expect("warm embedder").embed(batch).expect("embed"));
+    };
+    for cycle in 1..=2 {
+        let t0 = std::time::Instant::now();
+        let status = mgr.prewarm();
+        assert!(mgr.is_vector_ready(), "prewarm failed: {:?}", status.error);
+        report(&format!(
+            "cycle {cycle}: loaded ({} ms)",
+            t0.elapsed().as_millis()
+        ));
+        embed(&queries);
+        report(&format!("cycle {cycle}: 8 search queries embedded"));
+        let t0 = std::time::Instant::now();
+        for batch in texts.chunks(32) {
+            embed(batch);
+        }
+        report(&format!(
+            "cycle {cycle}: {} chunks indexed ({} ms)",
+            texts.len(),
+            t0.elapsed().as_millis()
+        ));
+        if std::env::var_os("PROBE_REBUILD_TRIM").is_some() {
+            // The same call rebuild_vectors_unlocked makes when its embedding work ends.
+            goat2_host_kit::heap::release_free_heap();
+            report(&format!("cycle {cycle}: vector rebuild's closing trim"));
+        }
+        mgr.unload();
+        report(&format!("cycle {cycle}: unloaded"));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        goat2_host_kit::heap::release_free_heap();
+        report("after malloc_trim(0)");
+    }
+}

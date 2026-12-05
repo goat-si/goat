@@ -22,7 +22,10 @@ mod windows;
 use crate::MemoryError;
 use crate::semantic::{BEKKO_EMBEDDING_DIM, BekkoInferenceBackend, l2_normalize};
 
-const EMBED_MICRO_BATCH_SIZE: usize = 16;
+/// Windows per ONNX run. Each run pads to its longest window and attention grows with
+/// batch x seq^2, so 16 x 512-token windows peaked at 818 MB; 4 peaks at 461 MB and indexes as fast
+/// on CPU (600 chunks: 25 s vs 23 s; PERF-P0-01, docs/lanes/goat2_perf_host_memory.md).
+const EMBED_MICRO_BATCH_SIZE: usize = 4;
 const ONE_MIB: u64 = 1024 * 1024;
 const RUNTIME_OVERHEAD_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -259,6 +262,15 @@ impl BekkoInferenceBackend for OrtBekkoInferenceBackend {
             .map_err(|err| {
                 MemoryError::IndexUnavailable(format!(
                     "failed to configure ONNX Runtime intra-op threads: {err}"
+                ))
+            })?
+            // No CPU memory arena: ONNX Runtime's arena keeps its high-water mark until the
+            // session is dropped (+354 MB after indexing 600 chunks); without it each run frees
+            // its tensors (PERF-P0-01).
+            .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])
+            .map_err(|err| {
+                MemoryError::IndexUnavailable(format!(
+                    "failed to disable the ONNX Runtime CPU memory arena: {err}"
                 ))
             })?
             .commit_from_file(model_path)

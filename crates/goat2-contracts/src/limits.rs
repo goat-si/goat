@@ -328,7 +328,9 @@ pub const MEMORY_RECALL_DEADLINE_MS: u64 = 120;
 pub const MEMORY_HISTORY_GLOBAL_MAX_BYTES: u64 = 16 * 1024 * 1024;
 pub const MEMORY_HISTORY_AUTOSAVE_COALESCE_SECS: u64 = 300;
 pub const MEMORY_WATCHER_DEBOUNCE_MS: u64 = 750;
-pub const MEMORY_SEMANTIC_IDLE_UNLOAD_SECS: u64 = 600;
+/// Bekko unloads this long after its last embedding call, even while engine sessions run
+/// (PERF-P0-01: loaded it held 245 MB live on Linux, 600+ MB with ONNX Runtime's arena).
+pub const MEMORY_SEMANTIC_IDLE_UNLOAD_SECS: u64 = 180;
 pub const MEMORY_DREAM_INTERVAL_SECS: u64 = 24 * 3_600;
 pub const MEMORY_DREAM_MIN_SESSIONS: u32 = 5;
 pub const MEMORY_DREAM_MAX_ENTRIES_PER_RUN: usize = 200;

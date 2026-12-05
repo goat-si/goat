@@ -248,3 +248,118 @@ fn to_wire_snapshot_caps_sessions_at_fifty() {
     assert_eq!(wire.all.by_session.len(), MAX_WIRE_SESSIONS);
     assert_eq!(wire.all.totals.event_count, 75);
 }
+
+/// Polls `cond` every 20 ms for up to 10 s (bounded; never a fixed sleep before reading state).
+async fn eventually(mut cond: impl FnMut() -> bool) -> bool {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while tokio::time::Instant::now() < deadline {
+        if cond() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    cond()
+}
+
+/// PERF-P0-02: with no subscriber, the parsed events are dropped once the ledger sat unused for
+/// the release delay. The cached snapshot stays, and the next scan reopens the ledger from the
+/// cursor file without losing or double-counting events.
+#[tokio::test]
+async fn idle_ledger_is_released_without_subscribers_and_reopens_from_the_cursor_file() {
+    let home = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let now_ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+    write_codex_session(home.path(), "sess-a", &now_ts, 400, 100);
+
+    let cfg = UsageLedgerConfig::new(home.path(), Some(data.path().to_path_buf()));
+    let svc = UsageLedgerService::with_refresh_interval(cfg, Duration::from_millis(200));
+    svc.set_release_after(Duration::from_millis(100));
+    svc.start_background();
+
+    // A subscriber keeps the ledger resident well past the release delay.
+    let mut rx = svc.subscribe();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while rx.borrow_and_update().all.totals.event_count != 1 {
+            rx.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("initial scan published");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(svc.ledger_resident(), "a subscribed ledger stays resident");
+
+    drop(rx);
+    assert!(
+        eventually(|| !svc.ledger_resident()).await,
+        "with no subscriber the idle ledger is released"
+    );
+    assert_eq!(
+        svc.snapshot().all.totals.event_count,
+        1,
+        "the cached snapshot survives"
+    );
+
+    // A fresh query with no subscriber (a peer's /mesh/usage) reopens the ledger from the cursor
+    // file, and the idle loop releases it again afterwards.
+    write_codex_session(home.path(), "sess-b", &now_ts, 200, 50);
+    let snap = svc.query(true).await;
+    assert_eq!(
+        snap.all.totals.event_count, 2,
+        "reopened from the cursor file, no double count"
+    );
+    assert_eq!(snap.all.totals.total_tokens, 750);
+    assert!(
+        eventually(|| !svc.ledger_resident()).await,
+        "a ledger opened by a query with no subscriber is released again"
+    );
+    assert_eq!(svc.query(true).await.all.totals.total_tokens, 750);
+    svc.shutdown();
+}
+
+/// A ledger that holds the only copy of its events (no cursor file) or of its prices (no pricing
+/// cache or overrides file) is never released.
+#[tokio::test]
+async fn ledger_without_its_files_on_disk_is_never_released() {
+    let home = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let now_ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+    write_codex_session(home.path(), "sess-a", &now_ts, 400, 100);
+
+    let no_cursor = UsageLedgerConfig::new(home.path(), None);
+    let mut no_cache = UsageLedgerConfig::new(home.path(), Some(data.path().join("a")));
+    no_cache.pricing_cache_path = None;
+    let mut no_overrides = UsageLedgerConfig::new(home.path(), Some(data.path().join("b")));
+    no_overrides.pricing_overrides_path = None;
+    for cfg in [no_cursor, no_cache, no_overrides] {
+        let svc = UsageLedgerService::with_refresh_interval(cfg, Duration::from_millis(200));
+        svc.set_release_after(Duration::from_millis(50));
+        svc.start_background();
+        assert_eq!(svc.query(true).await.all.totals.event_count, 1);
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert!(svc.ledger_resident());
+        svc.shutdown();
+    }
+}
+
+/// A ledger whose cursor file cannot be written keeps its events in memory instead of losing them.
+#[tokio::test]
+async fn ledger_with_an_unsaved_cursor_is_kept() {
+    let home = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let now_ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+    write_codex_session(home.path(), "sess-a", &now_ts, 400, 100);
+    // A directory where the cursor file belongs makes every save fail.
+    std::fs::create_dir_all(data.path().join("usage-ledger-cursor.json").join("blocker")).unwrap();
+
+    let cfg = UsageLedgerConfig::new(home.path(), Some(data.path().to_path_buf()));
+    let svc = UsageLedgerService::with_refresh_interval(cfg, Duration::from_millis(200));
+    svc.set_release_after(Duration::from_millis(50));
+    svc.start_background();
+    assert_eq!(svc.query(true).await.all.totals.event_count, 1);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(
+        svc.ledger_resident(),
+        "events the disk lacks stay in memory"
+    );
+    svc.shutdown();
+}

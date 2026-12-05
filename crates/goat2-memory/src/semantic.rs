@@ -105,7 +105,7 @@ pub trait BekkoInferenceBackend: Send + Sync {
     }
     /// Loads the verified ONNX model and `tokenizer.json`, returning estimated resident RAM bytes.
     fn load(&self, model_path: &Path, tokenizer_path: &Path) -> Result<u64, MemoryError>;
-    /// Unloads the in-memory session (used by the 10-minute idle auto-unload lifecycle).
+    /// Unloads the in-memory session (used by the host's idle auto-unload).
     fn unload(&self);
     /// Returns `true` while the inference session is loaded and ready to embed.
     fn is_loaded(&self) -> bool;
@@ -258,7 +258,7 @@ impl BekkoOnnxEmbedder {
         }
     }
 
-    /// Unloads the attached ONNX inference session (10-minute idle auto-unload lifecycle),
+    /// Unloads the attached ONNX inference session (the host's idle auto-unload),
     /// transitioning from `ReadyWarm` to `ReadyUnloaded`.
     pub fn unload(&mut self) {
         if let Some(backend) = &self.backend {

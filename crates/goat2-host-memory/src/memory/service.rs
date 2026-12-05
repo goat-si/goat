@@ -51,7 +51,7 @@ use super::watcher::{
 const PERIODIC_GC_INTERVAL: Duration = Duration::from_secs(60);
 /// Relative path of the per-device tombstone purge ACK tracker.
 const TOMBSTONE_ACKS_REL_PATH: &str = ".sync/tombstone_acks.json";
-/// Idle reaper poll interval for Bekko 10-minute auto-unload.
+/// Idle reaper poll interval for the Bekko idle auto-unload.
 const BEKKO_IDLE_REAPER_INTERVAL: Duration = Duration::from_secs(30);
 /// Maximum tombstones retained in `.sync/tombstone_acks.json` (pending tombstones are prioritized
 /// and oldest fully-acked tombstones are pruned above this cap).
@@ -317,6 +317,8 @@ fn rebuild_vectors_unlocked(
         }
     })();
     let duration_ms = started.elapsed().as_millis() as u64;
+    // ONNX Runtime freed each run's tensors to glibc, which keeps them (PERF-P0-01).
+    goat2_host_kit::heap::release_free_heap();
     build_status.duration_ms = Some(duration_ms.min(u32::MAX as u64) as u32);
     build_status.outcome = match &result {
         Ok(VectorRebuildOutcome::Committed { .. }) => "committed",
@@ -479,13 +481,13 @@ impl MemoryService {
 
     /// Records that an engine session started, keeping the Bekko embedder warm while active and
     /// triggering a non-blocking single-flight background prewarm if artifacts are already on disk
-    /// (recovering automatically after a 10-minute idle auto-unload).
+    /// (recovering automatically after an idle auto-unload).
     pub fn on_session_started(&self) {
         self.model_manager.on_session_started();
         self.maybe_schedule_background_prewarm();
     }
 
-    /// Records that an engine session ended, starting the 10-minute idle auto-unload countdown when 0 active.
+    /// Records that an engine session ended (the idle auto-unload counts from the last embedding call).
     pub fn on_session_ended(&self) {
         self.model_manager.on_session_ended();
     }
@@ -1509,7 +1511,7 @@ impl MemoryService {
             }
         });
 
-        // Bekko `a8m` 10-minute idle auto-unload reaper.
+        // Bekko `a8m` idle auto-unload reaper.
         drop(
             self.model_manager
                 .start_idle_reaper(BEKKO_IDLE_REAPER_INTERVAL),
@@ -4126,7 +4128,7 @@ mod tests {
         )
         .expect("open service");
 
-        // Prewarm -> ReadyWarm, then simulate 10-minute idle unload -> ReadyUnloaded.
+        // Prewarm -> ReadyWarm, then simulate an idle unload -> ReadyUnloaded.
         let warm = svc
             .handle_semantic_action("prewarm")
             .await
