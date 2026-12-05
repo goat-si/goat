@@ -52,9 +52,95 @@ use crate::util::new_id;
 
 /// True when a queued input is locally authored by a person or explicitly sent by an agent via
 /// GOAT tools, and therefore allowed to carry `$skill` expansions and structured composer context.
-fn is_trusted_context_input(q: &QueuedInput) -> bool {
+pub(super) fn is_trusted_context_input(q: &QueuedInput) -> bool {
     matches!(q.source, InputSource::User)
         || matches!(q.created_by, Some(goat2_contracts::Actor::Agent))
+}
+
+/// True when the queued text is its author's own words, so a `$name` in it may run a provider's
+/// native skill: a local person's message, or one a local GOAT agent sent naming its own thread.
+/// A peer's launch or send and an outside MCP client's message name no local sender thread, and
+/// a peer's text carries host-added notes (the reporting note, the sender note), so their
+/// mentions never dispatch natively; the host still injects its own skills for them.
+pub(super) fn is_native_skill_author(q: &QueuedInput) -> bool {
+    match q.created_by {
+        Some(goat2_contracts::Actor::Agent) => q.sender_thread_id.is_some(),
+        _ => matches!(q.source, InputSource::User),
+    }
+}
+
+#[cfg(test)]
+mod native_skill_author_tests {
+    use super::*;
+
+    fn queued(
+        source: InputSource,
+        created_by: Option<goat2_contracts::Actor>,
+        sender: Option<&str>,
+    ) -> QueuedInput {
+        QueuedInput {
+            input_id: InputId::new("input"),
+            text: "check with $review".into(),
+            mode: InputMode::Followup,
+            source,
+            attachments: vec![],
+            context_records: vec![],
+            created_by,
+            sender_thread_id: sender.map(ThreadId::from),
+            creation_source: None,
+        }
+    }
+
+    #[test]
+    fn only_local_people_and_local_agents_author_native_skill_mentions() {
+        use goat2_contracts::Actor;
+        let authored = |q: &QueuedInput| {
+            super::super::side_chat::queued_engine_input(q, "")
+                .authored_text
+                .is_some()
+        };
+        // A person typing in this host's composer.
+        assert!(authored(&queued(InputSource::User, None, None)));
+        // A local agent's thread.start / thread.send names its own thread.
+        assert!(authored(&queued(
+            InputSource::User,
+            Some(Actor::Agent),
+            Some("thr_local")
+        )));
+        assert!(authored(&queued(
+            InputSource::System,
+            Some(Actor::Agent),
+            Some("thr_local")
+        )));
+        // A peer's remote launch (remote_dispatch.rs: User + Agent, no local sender) and a
+        // peer's remote send (System + Agent, no local sender, sender note in the text).
+        assert!(!authored(&queued(
+            InputSource::User,
+            Some(Actor::Agent),
+            None
+        )));
+        assert!(!authored(&queued(
+            InputSource::System,
+            Some(Actor::Agent),
+            None
+        )));
+    }
+}
+
+fn prepare_turn_source(
+    input: &mut crate::engine::EngineInput,
+    original: &str,
+) -> (Option<std::ops::Range<usize>>, bool) {
+    let range = input
+        .source_range
+        .clone()
+        .filter(|range| input.text.get(range.clone()) == Some(original));
+    let can_dispatch = range.is_some() && input.verified_authored_range().ok().flatten().is_some();
+    if !can_dispatch {
+        input.authored_range = None;
+        input.authored_text = None;
+    }
+    (range, can_dispatch)
 }
 
 pub(super) fn effective_card_plan(host: &Host, card: &ThreadCard) -> bool {
@@ -1074,11 +1160,18 @@ fn portable_fork_input(
     let text = super::fork::history::portable_context(store, lineage, &lines, None)
         .map_err(|err| err.message.clone())?;
     Ok(Some(crate::engine::EngineInput {
+        authored_text: None,
+        authored_range: None,
+        source_range: None,
+        native_skills: None,
         input_id: InputId::new(new_id("fork_context")),
         text,
         attachments: Vec::new(),
     }))
 }
+
+/// How long a turn waits for the engine's native skill list before it goes out as written.
+const NATIVE_SKILL_DISCOVERY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Test-only fault injection: the next preparation task of each listed thread panics.
 #[cfg(test)]
@@ -5190,6 +5283,7 @@ impl Actor {
         let pgen = self.pgen;
         let spec_cwd = engine.cwd.clone();
         let spec = SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: self.id.clone(),
             engine,
             resume: if rotate.is_some() || pending_handoff_fresh {
@@ -5254,6 +5348,7 @@ impl Actor {
             // Read before the settings: a write in between makes this session's rate limits stale
             // (dropped), never the other way round.
             let usage_epoch = host.inner.providers.usage_epoch(&instance);
+            let provider_catalog_epoch = host.inner.providers.workspace_epoch(&instance);
             let mut approval_guards: Vec<
                 crate::secrets::approval_values::ApprovalValueRegistration,
             > = Vec::new();
@@ -5270,6 +5365,7 @@ impl Actor {
             let result = match host.inner.providers.factory_for_start(&instance) {
                 Ok((factory, mut target, driver)) => {
                     let mut spec = spec;
+                    spec.provider_catalog_epoch = provider_catalog_epoch;
                     let has_goat_tools = !spec.mcp.url.is_empty();
                     let screen_capable = factory.screen_approval_identity();
                     spec.mcp.bearer_token = host.issue_token(&spec.thread_id, pgen, screen_capable);
@@ -5853,6 +5949,29 @@ impl Actor {
         if batch.is_empty() || inputs.is_empty() {
             return;
         }
+        // Capture the trusted original before skill bodies, sender notes, screen context, or
+        // side-chat/fork material can be interpreted as part of the author's message.
+        let snapshot = if let Some(session) = self.session.as_ref() {
+            // Discovery failing or stalling (a hung network folder) leaves the input as written,
+            // with no native dispatch: the turn never waits on it past the deadline.
+            tokio::time::timeout(
+                NATIVE_SKILL_DISCOVERY_DEADLINE,
+                session.session.native_skill_snapshot(),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten()
+        } else {
+            None
+        };
+        let native_names: Vec<String> = snapshot
+            .as_ref()
+            .map(|s| s.0.iter().map(|s| s.name.clone()).collect())
+            .unwrap_or_default();
+        for input in inputs.iter_mut() {
+            input.native_skills = snapshot.clone();
+        }
         let settings = self.host.inner.settings.get();
         let skills = self.host.inner.skills.clone();
         let data_dir = self.host.inner.opts.data_dir.clone();
@@ -5898,15 +6017,11 @@ impl Actor {
                 &trusted_record_slices,
             )
             .await;
-        let pairs: Vec<(
-            QueuedInput,
-            String,
-            std::collections::HashMap<String, crate::screen::ResolvedRemoteThreadContext>,
-        )> = batch
+        let pairs: Vec<_> = batch
             .iter()
             .zip(inputs.iter())
             .zip(resolved_remote_threads)
-            .map(|((q, eng), resolved)| (q.clone(), eng.text.clone(), resolved))
+            .map(|((q, eng), resolved)| (q.clone(), eng.clone(), resolved))
             .collect();
         let transformed = tokio::task::spawn_blocking(move || {
             let effective_cwd =
@@ -5927,54 +6042,68 @@ impl Actor {
             };
             pairs
                 .into_iter()
-                .map(|(q, eng_text, resolved_threads)| {
-                    let prefix_len = if eng_text.ends_with(&q.text) {
-                        eng_text.len() - q.text.len()
+                .map(|(q, mut eng, resolved_threads)| {
+                    let (range, can_dispatch) = prepare_turn_source(&mut eng, &q.text);
+                    let allow = is_trusted_context_input(&q);
+                    let eligible: Vec<String> = goat2_engine_api::native_skill_mentions(&q.text)
+                        .into_iter()
+                        .filter(|(_, name)| {
+                            can_dispatch && native_names.iter().any(|native| native == name)
+                        })
+                        .map(|(_, name)| name.to_owned())
+                        .collect();
+                    let skill_text = if allow {
+                        skills.turn_skill_prefix_excluding(
+                            &q.text,
+                            &ctx,
+                            crate::mcp::listed,
+                            &eligible,
+                        )
                     } else {
-                        0
+                        String::new()
                     };
-                    let leading_prefix = &eng_text[..prefix_len];
-                    // Only locally authored user prompts (`InputSource::User`) or explicit
-                    // agent-sent prompts may trigger `$skill` injection; remote Slack messages
-                    // (`InputSource::Slack`), child completion wakes (`InputSource::Child`), and
-                    // host-generated system wakes (`InputSource::System` with `created_by: None`)
-                    // embed untrusted text and must never expand `$skill` tokens.
-                    let allow_skills = is_trusted_context_input(&q);
-                    let with_skills = if allow_skills {
-                        skills.prepare_turn_text(&q.text, &ctx, crate::mcp::listed)
-                    } else {
-                        q.text.clone()
-                    };
-                    let with_context = if allow_skills
+                    let note = super::instructions::with_message_sender_note(
+                        &super::instructions::MessageSender::from_queued(&q),
+                        "",
+                    );
+                    let mut added = String::new();
+                    if !note.is_empty() {
+                        added.push_str(&note);
+                        added.push_str("\n\n");
+                    }
+                    if !skill_text.is_empty() {
+                        added.push_str(&skill_text);
+                        added.push_str("\n\n");
+                    }
+                    let insertion = range.as_ref().map_or(0, |range| range.start);
+                    eng.text.insert_str(insertion, &added);
+                    if let Some(authored) = &mut eng.authored_range {
+                        authored.start += added.len();
+                        authored.end += added.len();
+                    }
+                    eng.source_range =
+                        range.map(|range| range.start + added.len()..range.end + added.len());
+                    if allow
                         && !q.context_records.is_empty()
                         && let Some(block) =
                             crate::screen::format_context_records_for_prompt_with_threads(
                                 &q.context_records,
                                 &resolved_threads,
-                            ) {
-                        if with_skills.is_empty() {
-                            block
-                        } else {
-                            format!("{with_skills}\n\n{block}")
+                            )
+                    {
+                        if !eng.text.is_empty() {
+                            eng.text.push_str("\n\n");
                         }
-                    } else {
-                        with_skills
-                    };
-                    let sender = super::instructions::MessageSender::from_queued(&q);
-                    let framed =
-                        super::instructions::with_message_sender_note(&sender, &with_context);
-                    if leading_prefix.is_empty() {
-                        framed
-                    } else {
-                        format!("{leading_prefix}{framed}")
+                        eng.text.push_str(&block);
                     }
+                    eng
                 })
-                .collect::<Vec<String>>()
+                .collect::<Vec<_>>()
         })
         .await;
         if let Ok(texts) = transformed {
-            for (eng, text) in inputs.iter_mut().zip(texts) {
-                eng.text = text;
+            for (eng, updated) in inputs.iter_mut().zip(texts) {
+                *eng = updated;
             }
         }
     }
@@ -6331,7 +6460,7 @@ impl Actor {
                         if inputs[0].text.is_empty() {
                             inputs[0].text = delta_block;
                         } else {
-                            inputs[0].text = format!("{delta_block}\n\n{}", inputs[0].text);
+                            inputs[0].prepend_context(&format!("{delta_block}\n\n"));
                         }
                         pending_caps_update = Some(current_caps);
                     }
@@ -6559,7 +6688,7 @@ impl Actor {
             if let Some((_, pending)) = brief.as_mut()
                 && let Some(first) = inputs.first_mut()
             {
-                pending.withhold_notes(&mut first.text);
+                pending.withhold_notes_in(first);
             }
         }
         #[cfg(test)]
@@ -6701,7 +6830,7 @@ impl Actor {
                             if let Some((_, pending)) = brief.as_mut()
                                 && let Some(first) = inputs.first_mut()
                             {
-                                pending.withhold_notes(&mut first.text);
+                                pending.withhold_notes_in(first);
                             }
                             if stopped_during_start.load(std::sync::atomic::Ordering::SeqCst) {
                                 TurnStartResult::Declined {
@@ -7207,6 +7336,7 @@ impl Actor {
             EngineEvent::TurnFinished { .. }
             | EngineEvent::TurnStarted { .. }
             | EngineEvent::ProviderUsage { .. }
+            | EngineEvent::ProviderCatalog { .. }
             | EngineEvent::SessionRequestOpened { .. }
             | EngineEvent::RequestClosed { .. }
             | EngineEvent::ContinuationRequested { .. }
@@ -7744,6 +7874,32 @@ impl Actor {
                     epoch,
                     crate::providers::UsageProducer::new(self.id.clone(), pgen),
                     usage,
+                );
+            }
+            EngineEvent::ProviderCatalog {
+                instance_id,
+                session_id,
+                config_epoch,
+                slash_commands,
+                skills,
+            } => {
+                let Some(session) = self.session.as_ref() else {
+                    return;
+                };
+                if session.provider_instance_id != instance_id.as_str()
+                    || session.engine_ref.id != session_id
+                {
+                    return;
+                }
+                self.host.inner.providers.record_live_catalog(
+                    &self.host,
+                    instance_id.as_str(),
+                    &session.cwd,
+                    config_epoch,
+                    crate::providers::UsageProducer::new(self.id.clone(), session.pgen),
+                    session_id,
+                    slash_commands,
+                    skills,
                 );
             }
             EngineEvent::AuthRequired {
@@ -10465,6 +10621,90 @@ fn resend_blocked_in(fold: &goat2_contracts::Fold) -> bool {
             .open_requests
             .iter()
             .any(|r| r.kind == RequestKind::Resend)
+}
+
+#[cfg(test)]
+mod authored_input_tests {
+    use super::*;
+
+    fn queued(source: InputSource, text: &str) -> QueuedInput {
+        QueuedInput {
+            input_id: "input".into(),
+            text: text.into(),
+            mode: InputMode::Followup,
+            source,
+            attachments: vec![],
+            context_records: vec![],
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
+        }
+    }
+
+    #[test]
+    fn authored_text_excludes_reference_context_and_untrusted_inputs() {
+        let user = queued(InputSource::User, "Question $chosen");
+        let system = queued(InputSource::System, "Wake $untrusted");
+        let child = queued(
+            InputSource::Child {
+                thread_id: "child".into(),
+            },
+            "Report $child",
+        );
+        let mut inputs = [
+            crate::core::side_chat::queued_engine_input(
+                &user,
+                "<parent_thread>Question $chosen</parent_thread>\n",
+            ),
+            crate::core::side_chat::queued_engine_input(&system, ""),
+            crate::core::side_chat::queued_engine_input(&child, ""),
+        ];
+        assert_eq!(inputs[0].authored_text.as_deref(), Some("Question $chosen"));
+        assert_eq!(inputs[1].authored_text, None);
+        assert_eq!(inputs[2].authored_text, None);
+        // Subsequent injected or appended content cannot change the captured original.
+        inputs[0]
+            .text
+            .push_str("\n<goat_skill>$injected</goat_skill>");
+        assert_eq!(inputs[0].authored_text.as_deref(), Some("Question $chosen"));
+        assert_eq!(
+            inputs[0]
+                .verified_authored_range()
+                .unwrap()
+                .map(|r| &inputs[0].text[r]),
+            Some("Question $chosen")
+        );
+    }
+
+    #[test]
+    fn batched_unicode_ranges_ignore_duplicate_injected_suffix() {
+        let one = queued(InputSource::User, "한글 $review");
+        let two = queued(InputSource::User, "둘 $finish");
+        let mut inputs = [
+            crate::core::side_chat::queued_engine_input(&one, "한글 $review\n"),
+            crate::core::side_chat::queued_engine_input(&two, "둘 $finish\n"),
+        ];
+        inputs[0].text.push_str("\n한글 $review");
+        inputs[1].text.push_str("\n둘 $finish");
+        for (input, expected) in inputs.iter().zip(["한글 $review", "둘 $finish"]) {
+            let range = input.verified_authored_range().unwrap().unwrap();
+            assert_eq!(&input.text[range.clone()], expected);
+            assert!(range.end < input.text.len());
+        }
+    }
+
+    #[test]
+    fn unmapped_source_disables_native_dispatch_without_discarding_the_prompt() {
+        let original = queued(InputSource::User, "ordinary $review");
+        let mut input = crate::core::side_chat::queued_engine_input(&original, "context\n");
+        let prompt = input.text.clone();
+        input.source_range = Some(0..7);
+        let (range, can_dispatch) = prepare_turn_source(&mut input, &original.text);
+        assert_eq!(range, None);
+        assert!(!can_dispatch);
+        assert_eq!(input.text, prompt);
+        assert_eq!(input.verified_authored_range(), Ok(None));
+    }
 }
 
 #[cfg(test)]
