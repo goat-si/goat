@@ -323,6 +323,7 @@ pub(super) struct CheckoutUndo {
     pub tracking: Option<(String, Option<String>, String)>,
     pub created_worktree: Option<PathBuf>,
     pub branch_config: Option<(String, String, String)>,
+    pub branch_marker: Option<(String, String)>,
     pub advanced_existing: bool,
     pub lease: Option<std::sync::Arc<crate::worktree::lease::WorkspaceLease>>,
     pub allowed_worktree: Option<WorktreeAccess>,
@@ -344,6 +345,7 @@ impl Drop for CheckoutUndo {
                 tracking: self.tracking.clone(),
                 created_worktree: self.created_worktree.clone(),
                 branch_config: self.branch_config.clone(),
+                branch_marker: self.branch_marker.clone(),
                 advanced_existing: self.advanced_existing,
                 lease: self.lease.clone(),
                 allowed_worktree: self.allowed_worktree.clone(),
@@ -370,6 +372,7 @@ impl CheckoutUndo {
             tracking: None,
             created_worktree: None,
             branch_config: None,
+            branch_marker: None,
             advanced_existing: false,
             lease: None,
             allowed_worktree: None,
@@ -503,6 +506,12 @@ impl CheckoutUndo {
                 ));
             }
         }
+        if let Some((key, value)) = &self.branch_marker
+            && can_remove_branch
+            && !unset_owned_value(git, cwd, key, value).await
+        {
+            recovery.push(format!("Inspect the PR ownership marker {key}."));
+        }
         if let Some((branch, remote, merge)) = &self.branch_config
             && can_remove_branch
         {
@@ -576,6 +585,28 @@ impl CheckoutUndo {
         self.cleanup = None;
         recovery
     }
+}
+
+pub(super) async fn mark_branch(
+    git: &Git,
+    cwd: &Path,
+    branch: &str,
+    info: &CheckoutInfo,
+    undo: &mut CheckoutUndo,
+) -> Result<(), ForgeHostError> {
+    let key = format!("branch.{branch}.goatPullRequest");
+    let value = pr_marker(info)?;
+    if optional_output(git, cwd, &["config", "--get-all", &key])
+        .await?
+        .is_some()
+    {
+        return Err(ForgeHostError::Precondition(
+            "The branch already has a PR ownership marker.".into(),
+        ));
+    }
+    run_git(git, cwd, &["config", "--add", &key, &value]).await?;
+    undo.branch_marker = Some((key, value));
+    Ok(())
 }
 
 pub(super) async fn apply_upstream(

@@ -413,7 +413,7 @@ async fn checkout_local(
     info: &CheckoutInfo,
 ) -> Result<(String, bool), ForgeHostError> {
     ensure_no_tracked_changes(git, cwd, info.number.get()).await?;
-    let branch_name = choose_branch(
+    let mut branch_name = choose_branch(
         git,
         cwd,
         info.number.get(),
@@ -421,11 +421,13 @@ async fn checkout_local(
         info.is_cross_repository,
     )
     .await?;
+    if branch_exists(git, cwd, &branch_name).await?
+        && !branch_matches_pr(git, cwd, &branch_name, info).await?
+    {
+        branch_name = unrelated_branch_alternative(git, cwd, info).await?;
+    }
     let branch = &branch_name;
     validate_branch(git, cwd, branch).await?;
-    if branch_exists(git, cwd, branch).await? && !branch_matches_pr(git, cwd, branch, info).await? {
-        return Err(ForgeHostError::Precondition("The local branch is not tracking this pull request's head; choose another branch before checking it out here.".into()));
-    }
     let expected_ref = format!("refs/pull/{}/head", info.number);
     let gitlab_ref = format!("refs/merge-requests/{}/head", info.number);
     if info.head_ref != expected_ref && info.head_ref != gitlab_ref {
@@ -455,6 +457,7 @@ async fn checkout_local(
                 });
             }
             undo.created_branch = Some((branch.clone(), heads.target.clone()));
+            transaction::mark_branch(git, cwd, &branch, info, &mut undo).await?;
         }
         if undo.original_branch.as_deref() != Some(branch) {
             undo.switched_to = Some(branch.clone());
@@ -468,14 +471,14 @@ async fn checkout_local(
         .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
         if existing && !branch_matches_pr(git, cwd, branch, info).await? {
             return Err(ForgeHostError::Precondition(
-                "The branch no longer tracks this pull request's head.".into(),
+                "The branch no longer belongs to this pull request.".into(),
             ));
         }
         transaction::apply_upstream(git, cwd, info, branch, &heads, !existing, &mut undo).await?;
         if existing {
             if !branch_matches_pr(git, cwd, branch, info).await? {
                 return Err(ForgeHostError::Precondition(
-                    "The branch no longer tracks this pull request's head.".into(),
+                    "The branch no longer belongs to this pull request.".into(),
                 ));
             }
             undo.advanced_existing = true;
@@ -596,39 +599,48 @@ async fn branch_exists(git: &Git, cwd: &Path, branch: &str) -> Result<bool, Forg
     Ok(transaction::ref_oid(git, cwd, &reference).await?.is_some())
 }
 
-/// An existing branch is reusable only if its upstream is the PR head repository and branch.
+/// The GOAT-owned marker identifies a PR; an upstream alone does not prove ownership.
+fn pr_marker(info: &CheckoutInfo) -> Result<String, ForgeHostError> {
+    let url = url::Url::parse(&info.url)
+        .map_err(|_| ForgeHostError::InvalidRequest("Invalid pull request URL.".into()))?;
+    let host = url
+        .host_str()
+        .ok_or_else(|| ForgeHostError::InvalidRequest("Invalid pull request URL.".into()))?;
+    let authority = match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    };
+    let path = url.path().trim_end_matches('/');
+    let suffixes = [
+        format!("/pull/{}", info.number),
+        format!("/pulls/{}", info.number),
+        format!("/-/merge_requests/{}", info.number),
+    ];
+    let repo = suffixes
+        .iter()
+        .find_map(|suffix| path.strip_suffix(suffix))
+        .map(|s| s.trim_start_matches('/'))
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ForgeHostError::InvalidRequest("Invalid pull request URL.".into()))?;
+    Ok(format!("{authority}/{repo}#{}", info.number))
+}
+
 async fn branch_matches_pr(
     git: &Git,
     cwd: &Path,
     branch: &str,
     info: &CheckoutInfo,
 ) -> Result<bool, ForgeHostError> {
-    let remote_key = format!("branch.{branch}.remote");
-    let merge_key = format!("branch.{branch}.merge");
-    let remote = transaction::optional_output(git, cwd, &["config", "--get", &remote_key])
-        .await?
-        .map(|value| value.trim().to_owned())
-        .unwrap_or_default();
-    let merge = transaction::optional_output(git, cwd, &["config", "--get", &merge_key])
-        .await?
-        .map(|value| value.trim().to_owned())
-        .unwrap_or_default();
-    if remote.is_empty() || merge != format!("refs/heads/{}", info.head_branch) {
-        return Ok(false);
-    }
-    if !info.is_cross_repository {
-        return Ok(remote == primary_remote(git, cwd).await?);
-    }
-    let Some(expected_repo) = info.head_repository_name_with_owner.as_deref() else {
-        return Ok(false);
-    };
-    let remote_url = remote_config_url(git, cwd, &remote).await?;
-    let Some((host, repo)) = parse_checkout_origin(&remote_url) else {
-        return Ok(false);
-    };
-    let url = url::Url::parse(&info.url)
-        .map_err(|_| ForgeHostError::InvalidRequest("Invalid pull request URL.".into()))?;
-    Ok(url_matches_host(&url, &host) && repo.eq_ignore_ascii_case(expected_repo))
+    let key = format!("branch.{branch}.goatPullRequest");
+    let values =
+        transaction::optional_output(git, cwd, &["config", "--null", "--get-all", &key]).await?;
+    let marker = pr_marker(info)?;
+    let mut values = values
+        .as_deref()
+        .unwrap_or("")
+        .split('\0')
+        .filter(|s| !s.is_empty());
+    Ok(values.next() == Some(marker.as_str()) && values.next().is_none())
 }
 
 async fn unrelated_branch_alternative(
@@ -864,10 +876,11 @@ async fn checkout_worktree(
                 });
             }
             undo.created_branch = Some((branch.clone(), heads.target.clone()));
+            transaction::mark_branch(git, cwd, &branch, info, &mut undo).await?;
         }
         if existing && !branch_matches_pr(git, cwd, &branch, info).await? {
             return Err(ForgeHostError::Precondition(
-                "The branch no longer tracks this pull request's head.".into(),
+                "The branch no longer belongs to this pull request.".into(),
             ));
         }
         transaction::apply_upstream(git, cwd, info, &branch, &heads, !existing, &mut undo).await?;
@@ -922,7 +935,7 @@ async fn checkout_worktree(
         if status.is_empty() {
             if existing && !branch_matches_pr(git, cwd, &branch, info).await? {
                 return Err(ForgeHostError::Precondition(
-                    "The branch no longer tracks this pull request's head.".into(),
+                    "The branch no longer belongs to this pull request.".into(),
                 ));
             }
             if existing {

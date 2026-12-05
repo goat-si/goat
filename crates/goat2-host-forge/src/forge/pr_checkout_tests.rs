@@ -449,6 +449,14 @@ async fn checkout_refuses_a_worktree_outside_its_allocated_folder() {
     git(&root, &["config", "branch.pr-head.remote", "origin"]);
     git(
         &root,
+        &[
+            "config",
+            "branch.pr-head.goatPullRequest",
+            "example.test/team/repo#7",
+        ],
+    );
+    git(
+        &root,
         &["config", "branch.pr-head.merge", "refs/heads/pr-head"],
     );
     let outside = root.join("outside");
@@ -596,11 +604,9 @@ async fn unrelated_same_name_branch_is_never_advanced_or_retracked() {
         head_ref: "refs/pull/7/head".into(),
         head_repository_clone_url: None,
     };
-    let local = checkout_local(&Git::default(), &root, &info).await;
-    assert!(
-        matches!(local, Err(ForgeHostError::Precondition(_))),
-        "{local:?}"
-    );
+    let (local_branch, _) = checkout_local(&Git::default(), &root, &info).await.unwrap();
+    assert_ne!(local_branch, "pr-head");
+    git(&root, &["switch", "-q", "-"]);
     assert_eq!(git(&root, &["rev-parse", "pr-head"]), before);
     let managed = root.join("managed");
     std::fs::create_dir(&managed).unwrap();
@@ -983,3 +989,139 @@ async fn rollback_retains_a_worktree_claimed_by_another_thread() {
 
 #[path = "pr_checkout_lock_tests.rs"]
 mod lock_tests;
+
+fn publish_upstream(root: &Path) {
+    git(root, &["push", "-q", "origin", "source:refs/heads/pr-head"]);
+}
+
+#[tokio::test]
+async fn provenance_unmarked_matching_upstream_local_is_not_reused() {
+    let (root, info) = unpublished_head("provenance_local_upstream");
+    publish_upstream(&root);
+    git(&root, &["branch", "pr-head"]);
+    git(&root, &["config", "branch.pr-head.remote", "origin"]);
+    git(
+        &root,
+        &["config", "branch.pr-head.merge", "refs/heads/pr-head"],
+    );
+    let before = git(&root, &["rev-parse", "pr-head"]);
+    let (branch, on_head) = checkout_local(&Git::default(), &root, &info).await.unwrap();
+    assert_ne!(branch, "pr-head");
+    assert!(on_head);
+    assert_eq!(git(&root, &["rev-parse", "pr-head"]), before);
+    assert_eq!(
+        git(&root, &["config", "branch.pr-head.remote"]).trim(),
+        "origin"
+    );
+    assert_eq!(
+        git(
+            &root,
+            &["config", &format!("branch.{branch}.goatPullRequest")]
+        )
+        .trim(),
+        "example.test/team/repo#7"
+    );
+}
+
+#[tokio::test]
+async fn provenance_unmarked_matching_upstream_worktree_is_not_reused() {
+    let (root, info) = unpublished_head("provenance_unmarked_worktree");
+    publish_upstream(&root);
+    git(&root, &["branch", "pr-head"]);
+    git(&root, &["config", "branch.pr-head.remote", "origin"]);
+    git(
+        &root,
+        &["config", "branch.pr-head.merge", "refs/heads/pr-head"],
+    );
+    let managed = root.join("managed");
+    let common = git(
+        &root,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    );
+    let old_path = managed.join(root.file_name().unwrap()).join(
+        crate::worktree::names::generated_worktree_name("pr-head", common.trim()),
+    );
+    std::fs::create_dir_all(old_path.parent().unwrap()).unwrap();
+    git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            old_path.to_str().unwrap(),
+            "pr-head",
+        ],
+    );
+    let before = git(&old_path, &["rev-parse", "HEAD"]);
+    let (branch, path, on_head) = checkout_worktree(
+        &Git::default(),
+        &root,
+        &info,
+        &managed,
+        std::sync::Arc::new(|_| true),
+    )
+    .await
+    .unwrap();
+    assert_ne!(branch, "pr-head");
+    assert_ne!(path, old_path);
+    assert!(on_head);
+    assert_eq!(git(&old_path, &["rev-parse", "HEAD"]), before);
+    assert_eq!(
+        git(
+            &root,
+            &["config", &format!("branch.{branch}.goatPullRequest")]
+        )
+        .trim(),
+        "example.test/team/repo#7"
+    );
+    let (again, same_path, _) = checkout_worktree(
+        &Git::default(),
+        &root,
+        &info,
+        &managed,
+        std::sync::Arc::new(|_| true),
+    )
+    .await
+    .unwrap();
+    assert_eq!((again, same_path), (branch, path));
+}
+
+#[tokio::test]
+async fn provenance_distinguishes_pull_requests_with_the_same_head() {
+    let (root, first) = unpublished_head("provenance_shared_head");
+    publish_upstream(&root);
+    git(&root, &["push", "-q", "origin", "source:refs/pull/8/head"]);
+    let mut second = first.clone();
+    second.number = NonZeroU32::new(8).unwrap();
+    second.url = "https://example.test/team/repo/pull/8".into();
+    second.head_ref = "refs/pull/8/head".into();
+    let (branch1, _) = checkout_local(&Git::default(), &root, &first)
+        .await
+        .unwrap();
+    let first_head = git(&root, &["rev-parse", &branch1]);
+    let (branch2, _) = checkout_local(&Git::default(), &root, &second)
+        .await
+        .unwrap();
+    assert_ne!(branch1, branch2);
+    assert_eq!(git(&root, &["rev-parse", &branch1]), first_head);
+    assert_eq!(
+        git(
+            &root,
+            &["config", &format!("branch.{branch1}.goatPullRequest")]
+        )
+        .trim(),
+        "example.test/team/repo#7"
+    );
+    assert_eq!(
+        git(
+            &root,
+            &["config", &format!("branch.{branch2}.goatPullRequest")]
+        )
+        .trim(),
+        "example.test/team/repo#8"
+    );
+    let (reused, _) = checkout_local(&Git::default(), &root, &first)
+        .await
+        .unwrap();
+    assert_eq!(reused, branch1);
+}
