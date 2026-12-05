@@ -712,6 +712,7 @@ async fn remote_clone_subscription_replays_owner_snapshot_and_project() {
         "{opened}"
     );
     drop(ws);
+    *mesh.dialer.binding.lock().unwrap() = Some("node-b".into());
     let mut ws = mesh.connect().await;
     send(&mut ws, json!({"type":"subscribe_project_clones","subId":"reconnect","machine":remote(),"cloneId":id})).await;
     let replay = loop {
@@ -721,6 +722,16 @@ async fn remote_clone_subscription_replays_owner_snapshot_and_project() {
         }
     };
     assert_eq!(replay["clones"][0]["phase"], "done", "{replay}");
+    send(&mut ws, json!({"type":"get_machine_new_thread_options","reqId":"clone-options","clientRequestId":"clone-options","machine":remote()})).await;
+    let options = command_result(&mut ws, "clone-options").await;
+    assert_eq!(options["ok"], true, "{options}");
+    assert!(options["value"]["machineNewThreadOptions"]["projects"]
+        .as_array().unwrap().iter().any(|project| project["id"] == project_id
+            && project["workspaceRoot"] == dest.display().to_string()), "{options}");
+    send(&mut ws, json!({"type":"cancel_project_clone","reqId":"cancel-done","clientRequestId":"cancel-done","cloneId":id,"machine":remote()})).await;
+    let cancelled = command_result(&mut ws, "cancel-done").await;
+    assert_eq!(cancelled["ok"], true, "{cancelled}");
+    assert_eq!(cancelled["value"]["projectCloneAction"]["applied"], false, "{cancelled}");
     send(&mut ws, json!({"type":"subscribe_project_clones","subId":"missing","machine":remote(),"cloneId":"evicted-or-missing"})).await;
     let missing = loop {
         let frame = receive(&mut ws).await;
