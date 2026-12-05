@@ -1728,19 +1728,23 @@ async fn handle_merge_back_inner(
     ) {
         Box::pin(local_machine_start(host, &mut frame)).await;
     }
-    let explicit_mode = match &frame {
+    // Plan off (HostOptions::plan_mode_enabled): refuse Plan from any client; an explicit default is what every
+    // current client sends and stays accepted.
+    let plan_requested = match &frame {
         Command::StartThread {
             interaction_mode, ..
         }
         | Command::ChangeThread {
             interaction_mode, ..
-        } => interaction_mode.is_some(),
+        } => interaction_mode
+            .as_ref()
+            .is_some_and(|mode| !matches!(mode, goat2_contracts::ProviderInteractionMode::Default)),
         _ => false,
     };
-    if explicit_mode && !host.inner.opts.plan_mode_enabled {
+    if plan_requested && !host.inner.opts.plan_mode_enabled {
         return Err(command_error(
             Reason::NotAllowed,
-            "interaction mode is not enabled",
+            "Plan mode is not enabled",
         ));
     }
     // A secret answer bypasses DedupeCache, in_flight, and command_lock completely (docs/structure/71
@@ -3733,7 +3737,8 @@ fn execute_part(frame: &Command) -> u8 {
         Command::ResumeQueue { .. }
         | Command::SendInput { .. }
         | Command::StopAgents { .. }
-        | Command::StopThread { .. } => 3,
+        | Command::StopThread { .. }
+        | Command::StopHeldTurn { .. } => 3,
         Command::ArchiveThread { .. }
         | Command::DeleteThread { .. }
         | Command::ListDeleteReceipts { .. }
@@ -5778,6 +5783,21 @@ async fn execute_3(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             .await
         }
         Command::StopThread { thread_id, .. } => {
+            if let Some(run_id) = host.stop_pending_start(&thread_id).await {
+                // Fire Msg::Stop without awaiting a reply so StopThread never deadlocks behind
+                // `begin_run -> session.start_turn` while holding `command_lock`.
+                let _ = host.send(
+                    &thread_id,
+                    Msg::Stop {
+                        hold: true,
+                        reply: None,
+                    },
+                );
+                return Ok(CommandValue {
+                    run_id: Some(run_id),
+                    ..thread_value(&thread_id)
+                });
+            }
             let run_id = ask(host, &thread_id, |tx| Msg::Stop {
                 hold: true,
                 reply: Some(tx),
@@ -5785,6 +5805,17 @@ async fn execute_3(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             .await?;
             Ok(CommandValue {
                 run_id,
+                ..thread_value(&thread_id)
+            })
+        }
+        Command::StopHeldTurn {
+            thread_id,
+            native_turn_id,
+            ..
+        } => {
+            let outcome = host.stop_held_turn(&thread_id, &native_turn_id).await?;
+            Ok(CommandValue {
+                stop_held_turn_outcome: Some(outcome),
                 ..thread_value(&thread_id)
             })
         }
@@ -8908,7 +8939,7 @@ impl WsHost for Host {
         Some(Host::soft_delete_receipts_enabled(self))
     }
     fn overlaid_threads(&self) -> Vec<ThreadId> {
-        self.fenced_threads()
+        self.overlaid_threads()
     }
     fn read_refreshed_since(&self, card_seq: u64) -> Vec<ThreadId> {
         Host::read_refreshed_since(self, card_seq)
@@ -9402,6 +9433,7 @@ impl WsHost for Host {
             .collect_snapshot(opts, pressure, disk, admission, Some(&self.inner.stall))
             .await;
         snapshot.folders_not_responding = folders_not_responding;
+        snapshot.mcp_servers = Some(self.mcp_telemetry_snapshot().await);
         Some(snapshot)
     }
 
@@ -10712,7 +10744,10 @@ mod dedupe_tests {
         .unwrap();
         let (store, _) = LaneAStore::open(dir.path()).unwrap();
         let host = Host::open(
-            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            HostOptions {
+                plan_mode_enabled: true,
+                ..HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into())
+            },
             Arc::new(store),
             Arc::new(FakeEngine::new(FakeScript::default())),
             StallRecorder::open(dir.path()).unwrap(),
@@ -10741,24 +10776,69 @@ mod dedupe_tests {
     }
 
     #[tokio::test]
-    async fn interaction_mode_disabled_accepts_omission_and_refuses_explicit_values() {
+    async fn plan_mode_off_by_default_refuses_plan_and_serves_saved_plan_threads_as_default() {
+        // Owner 2026-12-05: Plan mode is off. The default host refuses Plan from any client, accepts an explicit
+        // default (what current clients send) and omission, and a thread saved in Plan loads and runs as default.
         use crate::api::WsHost;
         use crate::core::HostOptions;
         use crate::engine::fake::{FakeEngine, FakeScript};
         use crate::stall::StallRecorder;
         use crate::store::LaneAStore;
         use std::sync::Arc;
+        let plan_capable = || {
+            let fake = FakeEngine::new(FakeScript::default());
+            fake.set_supports_plan_mode(true);
+            fake.set_probe(Ok(serde_json::from_value(serde_json::json!({"installed":true,"version":"1.0.0","status":"ready","auth":{"status":"authenticated","type":"chatgpt"},"models":[],"checkedAt":"2026-11-29T00:00:00Z"})).unwrap()));
+            fake
+        };
         let dir = tempfile::tempdir().unwrap();
+        let saved = {
+            let (store, _) = LaneAStore::open(dir.path()).unwrap();
+            let mut opts =
+                HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
+            opts.plan_mode_enabled = true;
+            let host = Host::open(
+                opts,
+                Arc::new(store),
+                Arc::new(plan_capable()),
+                StallRecorder::open(dir.path()).unwrap(),
+            )
+            .unwrap();
+            host.start(&[]).await.unwrap();
+            let start = serde_json::json!({"type":"start_thread","reqId":"r","clientRequestId":"saved-plan","kind":"user","interactionMode":"plan","modelSelection":{"instanceId":"codex","model":"m"}});
+            let thread = host
+                .command(serde_json::from_value(start).unwrap())
+                .await
+                .unwrap()
+                .thread_id
+                .unwrap();
+            assert!(host.is_thread_in_plan_mode(&thread));
+            host.shutdown().await;
+            thread
+        };
         let (store, _) = LaneAStore::open(dir.path()).unwrap();
-        let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
-        opts.plan_mode_enabled = false;
+        let opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
+        assert!(!opts.plan_mode_enabled);
         let host = Host::open(
             opts,
             Arc::new(store),
-            Arc::new(FakeEngine::new(FakeScript::default())),
+            Arc::new(plan_capable()),
             StallRecorder::open(dir.path()).unwrap(),
         )
         .unwrap();
+        host.start(&[]).await.unwrap();
+        assert_eq!(
+            host.store().card(&saved).unwrap().engine.interaction_mode,
+            Some(goat2_contracts::ProviderInteractionMode::Plan)
+        );
+        assert!(!host.is_thread_in_plan_mode(&saved));
+        assert_eq!(
+            host.serve_card(host.store().card(&saved).unwrap())
+                .interaction_mode
+                .unwrap()
+                .as_str(),
+            "default"
+        );
         let start = serde_json::json!({"type":"start_thread","reqId":"r","clientRequestId":"start", "kind":"user", "modelSelection":{"instanceId":"codex","model":"m"}});
         let thread = host
             .command(serde_json::from_value(start.clone()).unwrap())
@@ -10766,22 +10846,39 @@ mod dedupe_tests {
             .unwrap()
             .thread_id
             .unwrap();
-        for mode in ["default", "plan"] {
-            let mut request = start.clone();
-            request["clientRequestId"] = serde_json::json!(format!("start-{mode}"));
-            request["interactionMode"] = serde_json::json!(mode);
-            assert!(
-                host.command(serde_json::from_value(request).unwrap())
-                    .await
-                    .is_err()
-            );
-            let change = serde_json::json!({"type":"change_thread","reqId":"r","clientRequestId":format!("change-{mode}"),"threadId":thread,"interactionMode":mode});
-            assert!(
-                host.command(serde_json::from_value(change).unwrap())
-                    .await
-                    .is_err()
-            );
+        let mut explicit_default = start.clone();
+        explicit_default["clientRequestId"] = serde_json::json!("start-default");
+        explicit_default["interactionMode"] = serde_json::json!("default");
+        let default_thread = host
+            .command(serde_json::from_value(explicit_default).unwrap())
+            .await
+            .unwrap()
+            .thread_id
+            .unwrap();
+        assert!(!host.is_thread_in_plan_mode(&default_thread));
+        let mut plan = start.clone();
+        plan["clientRequestId"] = serde_json::json!("start-plan");
+        plan["interactionMode"] = serde_json::json!("plan");
+        let refused = host
+            .command(serde_json::from_value(plan).unwrap())
+            .await
+            .unwrap_err();
+        assert_eq!(refused.reason, "not_allowed");
+        assert_eq!(refused.message, "Plan mode is not enabled");
+        for target in [&thread, &saved] {
+            let change = serde_json::json!({"type":"change_thread","reqId":"r","clientRequestId":format!("plan-{target}"),"threadId":target,"interactionMode":"plan"});
+            let refused = host
+                .command(serde_json::from_value(change).unwrap())
+                .await
+                .unwrap_err();
+            assert_eq!(refused.reason, "not_allowed");
+            let change = serde_json::json!({"type":"change_thread","reqId":"r","clientRequestId":format!("default-{target}"),"threadId":target,"interactionMode":"default"});
+            host.command(serde_json::from_value(change).unwrap())
+                .await
+                .unwrap();
+            assert!(!host.is_thread_in_plan_mode(target));
         }
+        host.shutdown().await;
     }
 
     #[tokio::test]

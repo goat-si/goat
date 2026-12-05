@@ -58,12 +58,13 @@ fn is_trusted_context_input(q: &QueuedInput) -> bool {
 }
 
 pub(super) fn effective_card_plan(host: &Host, card: &ThreadCard) -> bool {
-    crate::core::is_plan_mode_card(card)
-        || (card.engine.interaction_mode.is_none()
-            && host
-                .inner
-                .providers
-                .instance_launch_args_is_plan_mode(&card.engine.provider_instance_id))
+    host.inner.opts.plan_mode_enabled
+        && (crate::core::is_plan_mode_card(card)
+            || (card.engine.interaction_mode.is_none()
+                && host
+                    .inner
+                    .providers
+                    .instance_launch_args_is_plan_mode(&card.engine.provider_instance_id)))
 }
 
 /// Fail closed for persisted or legacy Plan cards whose selected provider cannot enforce Plan.
@@ -967,6 +968,54 @@ pub(crate) async fn acquire_fork_head(
     Ok(guard)
 }
 
+/// Poll a turn-start future once synchronously so engines submit their start command before
+/// yielding, then watch `stopped_during_start` / `start_stop_notify` and re-send
+/// `session.interrupt("")` if Stop raced between `begin_start_dispatch` and first poll.
+async fn await_start_with_stop_watch(
+    session: &dyn EngineSession,
+    stopped_during_start: &std::sync::atomic::AtomicBool,
+    start_stop_notify: &tokio::sync::Notify,
+    start_fut: impl std::future::Future<Output = TurnStartResult>,
+) -> TurnStartResult {
+    tokio::pin!(start_fut);
+    let first_poll = std::future::poll_fn(|cx| {
+        std::task::Poll::Ready(std::future::Future::poll(start_fut.as_mut(), cx))
+    })
+    .await;
+    match first_poll {
+        std::task::Poll::Ready(res) => res,
+        std::task::Poll::Pending => {
+            let mut reinterrupted = false;
+            if stopped_during_start.load(std::sync::atomic::Ordering::SeqCst) {
+                reinterrupted = true;
+                let _ = session.interrupt("").await;
+            }
+            loop {
+                if reinterrupted {
+                    break start_fut.await;
+                }
+                let notified = start_stop_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if stopped_during_start.load(std::sync::atomic::Ordering::SeqCst) {
+                    reinterrupted = true;
+                    let _ = session.interrupt("").await;
+                    continue;
+                }
+                tokio::select! {
+                    res = &mut start_fut => break res,
+                    () = &mut notified => {
+                        if stopped_during_start.load(std::sync::atomic::Ordering::SeqCst) {
+                            reinterrupted = true;
+                            let _ = session.interrupt("").await;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// What keeps a started thread from moving to another provider now (the store's
 /// `provider.switched` rules, C5-24 / lane A), as the person reads it; None when it can move.
 /// `runless`: also the open runless engine requests (checked after the old session ended, which
@@ -1113,6 +1162,35 @@ pub struct StartedSessionCapabilities {
     screen_capable: bool,
     provider_instance_id: String,
     initial_caps: crate::skills::builtin::SessionCapabilityMask,
+    /// The servers this session was given, for MCP telemetry; published once it registers.
+    mcp_config: Option<crate::diagnostics::McpSessionConfig>,
+}
+
+/// Reduces a session's MCP servers to a telemetry config (names and keyed digests only).
+fn mcp_telemetry_config(
+    telemetry: &crate::diagnostics::McpTelemetry,
+    driver_kind: &str,
+    has_goat_tools: bool,
+    servers: &[crate::engine::ResolvedExternalMcpServer],
+) -> crate::diagnostics::McpSessionConfig {
+    use crate::diagnostics::{McpLaunch, McpServerLaunch};
+    let launches: Vec<McpServerLaunch> = servers
+        .iter()
+        .map(|s| McpServerLaunch {
+            name: s.name.clone(),
+            provider_name: s.provider_name.clone(),
+            launch: match &s.transport {
+                crate::engine::ExternalMcpTransport::Stdio { command, args, .. } => {
+                    McpLaunch::Stdio {
+                        command: command.clone(),
+                        args: args.clone(),
+                    }
+                }
+                crate::engine::ExternalMcpTransport::Http { .. } => McpLaunch::Http,
+            },
+        })
+        .collect();
+    telemetry.session_config(driver_kind, has_goat_tools, &launches)
 }
 
 struct Session {
@@ -1769,6 +1847,10 @@ impl Actor {
                     reason: goat2_contracts::FenceReason::LogWriteFailed,
                 });
             }
+            rt.start_hold = None;
+            rt.start_hold_pending_run = None;
+            rt.pending_start = None;
+            rt.run_stop = None;
         });
         // Read after the fence is recorded: a card published meanwhile is served with it too.
         if first && let Some(card) = self.host.inner.store.card(&self.id) {
@@ -3423,6 +3505,9 @@ impl Actor {
                     let (turn, run_id) = (run.turn_id.clone(), run.run_id.clone());
                     self.host.runtime_update(&self.id, |rt| rt.stopping = true);
                     self.stop_wait_children(&run_id);
+                    if !turn.is_empty() {
+                        self.host.set_run_stop(&self.id, &run_id, false);
+                    }
                     self.interrupt_or_fence(&turn).await;
                 }
             }
@@ -4691,6 +4776,7 @@ impl Actor {
                     self.pgen += 1;
                     self.host.revoke_tokens(&self.id);
                 }
+                self.host.clear_start_hold_pending(&self.id, None);
                 self.phase = Phase::Idle;
                 self.withdraw_starts();
             }
@@ -5374,6 +5460,12 @@ impl Actor {
                         spec.external_mcp_servers = resolved.servers;
                         approval_guards = resolved.approval_guards;
                     }
+                    started_caps.mcp_config = Some(mcp_telemetry_config(
+                        &host.inner.mcp_telemetry,
+                        &driver,
+                        has_goat_tools,
+                        &spec.external_mcp_servers,
+                    ));
                     let current = host.inner.store.card(&spec.thread_id);
                     let refusal = if let Some(card) = current.as_ref() {
                         if card.engine.provider_instance_id != spec.engine.provider_instance_id {
@@ -5567,6 +5659,14 @@ impl Actor {
                     drop(permit);
                     return;
                 }
+                if let Some(config) = capabilities.mcp_config.clone() {
+                    self.host.inner.mcp_telemetry.session_registered(
+                        self.id.as_str(),
+                        pgen,
+                        config,
+                        chrono::Utc::now().timestamp_millis(),
+                    );
+                }
                 self.host.engine_groups_changed();
                 let (
                     provided_receipt_recorded,
@@ -5628,6 +5728,9 @@ impl Actor {
                         exited |= matches!(event, EngineEvent::Exited { .. });
                         if let EngineEvent::TurnStarted { run_id, turn } = &event {
                             host.bind_start_gate(&thread, pgen, run_id, &turn.id);
+                        }
+                        if let EngineEvent::StartHoldChanged { run_id, hold } = &event {
+                            host.publish_start_hold(&thread, pgen, run_id, hold.clone());
                         }
                         if tx.send(Msg::Engine { pgen, event }).is_err() {
                             return;
@@ -6247,6 +6350,10 @@ impl Actor {
                 rt.busy = true;
                 rt.active_run = Some(run_id.clone());
                 rt.stopping = false;
+                rt.start_hold = None;
+                rt.start_hold_pending_run = None;
+                rt.pending_start = None;
+                rt.run_stop = None;
                 rt.screen_turn_id = None;
                 rt.screen_binding_hints = binding_hints;
                 rt.run_slot = Some(slot);
@@ -6254,6 +6361,12 @@ impl Actor {
                 rt.process_generation = pgen;
             });
         }
+        let (stopped_during_start, start_stop_notify) = self.host.set_start_hold_pending(
+            &self.id,
+            pgen,
+            Some(&run_id),
+            Some(Arc::clone(&session)),
+        );
         let delivered = |outcome: DeliveryOutcome| {
             input_ids
                 .iter()
@@ -6337,12 +6450,28 @@ impl Actor {
                 };
                 let prior_chunks = prior_recalled_chunks.clone();
                 let mut dedup_set = prior_recalled_chunks;
-                if let Some(recalled) = crate::memory::recall::recall_for_turn(
-                    &self.host.inner.memory,
-                    &recall_req,
-                    &mut dedup_set,
-                )
-                .await
+                let recalled_opt = if stopped_during_start.load(std::sync::atomic::Ordering::SeqCst)
+                {
+                    None
+                } else {
+                    let notified = start_stop_notify.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    if stopped_during_start.load(std::sync::atomic::Ordering::SeqCst) {
+                        None
+                    } else {
+                        tokio::select! {
+                            biased;
+                            () = &mut notified => None,
+                            recalled = crate::memory::recall::recall_for_turn(
+                                &self.host.inner.memory,
+                                &recall_req,
+                                &mut dedup_set,
+                            ) => recalled,
+                        }
+                    }
+                };
+                if let Some(recalled) = recalled_opt
                     && let Some(last_input) = inputs.last_mut()
                 {
                     recall_fence = Some((last_input.text.clone(), prior_chunks));
@@ -6455,27 +6584,63 @@ impl Actor {
         } else {
             match portable {
                 Err(reason) => TurnStartResult::Declined { reason },
-                // A native compaction cannot deliver pending fork history.
+                // The fork history must reach the engine before it can be marked delivered. Native
+                // compaction carries no prompt, so do not send the history and command as model text
+                // or record the history as delivered without sending it.
                 Ok(Some(_)) if native_compact => TurnStartResult::Declined {
                     reason: "Send a regular message to deliver the fork history before compacting this thread.".into(),
                 },
                 Ok(_) => {
+                    if let Some(hook) = self.host.inner.opts.before_start_dispatch_hook.clone() {
+                        hook(&self.id, &run_id).await;
+                    }
                     let sent = if memory_gate.is_some() {
                         inputs.clone()
                     } else {
                         Vec::new()
                     };
-                    let first = match &continuation {
-                        Some(key) => {
-                            session
-                                .start_continuation_gated(key, inputs, &settings, memory_gate.clone())
-                                .await
+                    let first = if !self.host.begin_start_dispatch(&self.id, &run_id) {
+                        // Stop arrived before engine dispatch was armed: never send the input to
+                        // the engine; finish cleanly as Interrupted (Person) with the input held
+                        // queued.
+                        TurnStartResult::Declined {
+                            reason: "stopped".into(),
                         }
-                        None => {
-                            session
-                                .start_turn_gated(inputs, &settings, memory_gate.clone())
-                                .await
+                    } else {
+                        if let Some(hook) =
+                            self.host.inner.opts.after_start_dispatch_arm_hook.clone()
+                        {
+                            hook(&self.id, &run_id).await;
                         }
+                        await_start_with_stop_watch(
+                            session.as_ref(),
+                            &stopped_during_start,
+                            &start_stop_notify,
+                            async {
+                                match &continuation {
+                                    Some(key) => {
+                                        session
+                                            .start_continuation_gated(
+                                                key,
+                                                inputs,
+                                                &settings,
+                                                memory_gate.clone(),
+                                            )
+                                            .await
+                                    }
+                                    None => {
+                                        session
+                                            .start_turn_gated(
+                                                inputs,
+                                                &settings,
+                                                memory_gate.clone(),
+                                            )
+                                            .await
+                                    }
+                                }
+                            },
+                        )
+                        .await
                     };
                     match first {
                         // P0-01.8 (v1 #3973): memory was turned off after the check above but
@@ -6511,11 +6676,27 @@ impl Actor {
                             {
                                 pending.withhold_notes(&mut first.text);
                             }
-                            match &continuation {
-                                Some(key) => {
-                                    session.start_continuation(key, inputs, &settings).await
+                            if stopped_during_start.load(std::sync::atomic::Ordering::SeqCst) {
+                                TurnStartResult::Declined {
+                                    reason: "stopped".into(),
                                 }
-                                None => session.start_turn(inputs, &settings).await,
+                            } else {
+                                await_start_with_stop_watch(
+                                    session.as_ref(),
+                                    &stopped_during_start,
+                                    &start_stop_notify,
+                                    async {
+                                        match &continuation {
+                                            Some(key) => {
+                                                session
+                                                    .start_continuation(key, inputs, &settings)
+                                                    .await
+                                            }
+                                            None => session.start_turn(inputs, &settings).await,
+                                        }
+                                    },
+                                )
+                                .await
                             }
                         }
                         first => first,
@@ -6523,6 +6704,8 @@ impl Actor {
                 }
             }
         };
+        self.host.clear_start_hold_pending(&self.id, Some(&run_id));
+        let stopped_by_person = stopped_during_start.load(std::sync::atomic::Ordering::SeqCst);
         // Declined, refused or unknown: the turn never ran for GOAT, so held calls are refused.
         // Accepted alone binds nothing: TurnStarted (or the turn's end) settles the gate.
         if !matches!(result, TurnStartResult::Accepted { .. }) {
@@ -6635,6 +6818,8 @@ impl Actor {
                     .map(|q| q.text.clone())
                     .collect();
                 let wait = self.new_wait(&run_id);
+                let accepted_run_id = run_id.clone();
+                let accepted_turn_id = turn_id.clone();
                 self.phase = Phase::Running(ActiveRun {
                     wait,
                     run_id,
@@ -6645,16 +6830,53 @@ impl Actor {
                     signins: Vec::new(),
                     usage: None,
                     steered: Vec::new(),
-                    stopping: false,
+                    stopping: stopped_by_person,
                     no_cascade: false,
                     cascade_hold: false,
-                    interrupted_by: None,
+                    interrupted_by: stopped_by_person.then(|| {
+                        Box::new(InterruptedBy {
+                            reason: None,
+                            stopped_by: Some(goat2_contracts::StoppedBy::Person),
+                        })
+                    }),
                     steers: RunSteers::default(),
                     digest_capture: Box::new(RunDigestCapture {
                         user_messages: run_user_messages,
                         touched_paths: Vec::new(),
                     }),
                 });
+                if stopped_by_person {
+                    self.set_held(true);
+                    self.host.set_run_stop(&self.id, &accepted_run_id, false);
+                    self.interrupt_or_fence(&accepted_turn_id).await;
+                }
+            }
+            TurnStartResult::Declined { .. } | TurnStartResult::RefusedUnowned { .. }
+                if stopped_by_person =>
+            {
+                if let Some((engine_ref, _)) = brief {
+                    self.brief_due = Some(engine_ref);
+                }
+                let run_id_for_report = run_id.clone();
+                let mut events = delivered(DeliveryOutcome::Declined);
+                events.push(LogEvent::RunFinished(RunFinished {
+                    stopped_by: Some(goat2_contracts::StoppedBy::Person),
+                    token_usage: None,
+                    run_id,
+                    outcome: RunOutcome::Interrupted,
+                    reason: Some("stopped".to_owned()),
+                }));
+                self.end_unstarted_run(&run_id_for_report, |_| events).await;
+                self.set_held(true);
+                drop(permit);
+                self.phase = Phase::Idle;
+                self.after_run(
+                    Some(run_id_for_report),
+                    ChildResultStatus::Interrupted,
+                    Some("stopped"),
+                )
+                .await;
+                self.apply_deferred_bot_switch().await;
             }
             TurnStartResult::RefusedUnowned { reason } => {
                 crate::bot::inputs_dropped(&self.host, &run_id, &input_ids);
@@ -6821,6 +7043,9 @@ impl Actor {
                 });
                 self.finish_run(RunOutcome::KnownUnknown, Some(reason))
                     .await;
+                if stopped_by_person {
+                    self.set_held(true);
+                }
                 // A continuation is never resent: a resend would go out as a fresh prompt (the
                 // engine's key is spent). Its resend request is dropped at once.
                 if let Some(run_id) = dropped_continuation {
@@ -6861,6 +7086,7 @@ impl Actor {
             }
         });
         if changed && let Some(card) = self.host.inner.store.card(&self.id) {
+            self.host.note_read_refreshed(&self.id);
             let _ = self
                 .host
                 .inner
@@ -6959,6 +7185,7 @@ impl Actor {
             | EngineEvent::ContinuationRequested { .. }
             | EngineEvent::ContinuationWithdrawn { .. }
             | EngineEvent::NativeCodeModeDetected { .. }
+            | EngineEvent::StartHoldChanged { .. }
             // Session-level, never a sign of the run's model output.
             | EngineEvent::GoalUpdated { .. }
             | EngineEvent::Exited { .. } => return,
@@ -7187,6 +7414,19 @@ impl Actor {
                     tracing::warn!(thread = %self.id, "item for a turn this session did not start: dropped");
                     return;
                 };
+                // MCP telemetry counts each accepted tool item once (PERF-P0-09).
+                if let TurnItemBody::DynamicTool {
+                    tool_name: Some(tool_name),
+                    ..
+                } = &item.body
+                {
+                    self.host.inner.mcp_telemetry.record_tool_call(
+                        self.id.as_str(),
+                        self.session.as_ref().map(|s| s.pgen),
+                        item.id.as_str(),
+                        tool_name,
+                    );
+                }
                 let mut item = *item;
                 item.run_id = Some(run_id.clone());
                 item.thread_id = self.id.clone();
@@ -7604,6 +7844,7 @@ impl Actor {
                     source,
                 );
             }
+            EngineEvent::StartHoldChanged { .. } => {}
         }
     }
 
@@ -7921,6 +8162,10 @@ impl Actor {
                 rt.run_slot = None;
                 rt.screen_binding_hints = crate::screen::ScreenBindingHints::default();
             }
+            rt.start_hold = None;
+            rt.start_hold_pending_run = None;
+            rt.pending_start = None;
+            rt.run_stop = None;
             // A late TurnStarted must not republish the ended run.
             if let Some(gate) = rt.start_gate.take_if(|g| g.run_id == *run_id) {
                 rt.screen_binding_hints = crate::screen::ScreenBindingHints::default();
@@ -7988,6 +8233,10 @@ impl Actor {
         self.host.runtime_update(&self.id, |rt| {
             rt.active_run = None;
             rt.stopping = false;
+            rt.start_hold = None;
+            rt.start_hold_pending_run = None;
+            rt.pending_start = None;
+            rt.run_stop = None;
             rt.run_slot = None;
             rt.screen_binding_hints = crate::screen::ScreenBindingHints::default();
             if let Some(gate) = rt.start_gate.take() {
@@ -8743,6 +8992,7 @@ impl Actor {
         if !already && turn_id.is_empty() {
             self.finish_run(RunOutcome::Interrupted, reason).await;
         } else if !already {
+            self.host.set_run_stop(&self.id, &run_id, false);
             self.interrupt_or_fence(&turn_id).await;
         }
         InterruptOutcome {
@@ -8805,6 +9055,7 @@ impl Actor {
                     self.pgen += 1;
                     self.host.revoke_tokens(&self.id);
                 }
+                self.host.clear_start_hold_pending(&self.id, None);
                 self.phase = Phase::Idle;
                 // The start does not happen: its inputs stay queued under the hold.
                 self.withdraw_starts();
@@ -8830,6 +9081,7 @@ impl Actor {
                     self.finish_run(RunOutcome::Interrupted, Some("stopped".to_owned()))
                         .await;
                 } else {
+                    self.host.set_run_stop(&self.id, &run_id, false);
                     self.interrupt_or_fence(&turn_id).await;
                 }
                 Some(run_id)
@@ -8869,6 +9121,7 @@ impl Actor {
                     self.pgen += 1;
                     self.host.revoke_tokens(&self.id);
                 }
+                self.host.clear_start_hold_pending(&self.id, None);
                 self.phase = Phase::Idle;
                 self.withdraw_starts();
                 CancelTaskOutcome {
@@ -8917,6 +9170,7 @@ impl Actor {
                         )
                         .await;
                     } else {
+                        self.host.set_run_stop(&self.id, &run_id, false);
                         self.interrupt_or_fence(&turn_id).await;
                     }
                 }
@@ -9781,6 +10035,21 @@ impl Actor {
             );
         }
         self.host.revoke_tokens(&self.id);
+        let mut refreshed = false;
+        self.host.runtime_update(&self.id, |rt| {
+            rt.session_alive = false;
+            rt.start_hold_pending_run = None;
+            rt.pending_start = None;
+            if rt.start_hold.take().is_some() {
+                refreshed = true;
+            }
+            if rt.run_stop.take().is_some() {
+                refreshed = true;
+            }
+        });
+        if refreshed {
+            self.host.refresh_overlay_card(&self.id);
+        }
     }
 
     /// PRD providers P9: the live session runs a program that changed since it started
@@ -9855,6 +10124,11 @@ impl Actor {
         self.drop_session();
         // Events from the stopped process are ignored from here on.
         self.pgen += 1;
+        let pgen = self.pgen;
+        self.host.runtime_update(&self.id, |rt| {
+            rt.session_alive = false;
+            rt.process_generation = pgen;
+        });
     }
 }
 
@@ -10843,7 +11117,10 @@ mod fork_guard_tests {
         ]
         .into();
         let host = Host::open_with_factories(
-            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            HostOptions {
+                plan_mode_enabled: true,
+                ..HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into())
+            },
             store.clone(),
             factories,
             StallRecorder::open(dir.path()).unwrap(),

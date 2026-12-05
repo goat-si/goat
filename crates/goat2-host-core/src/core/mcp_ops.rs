@@ -530,7 +530,11 @@ fn normalize_runtime_mode(mode: &goat2_contracts::RuntimeMode) -> goat2_contract
 
 impl Host {
     /// Host-authoritative check for whether `thread_id` is currently in read-only Plan mode.
+    /// Always false while Plan is off (HostOptions::plan_mode_enabled): a thread saved in Plan runs as default.
     pub fn is_thread_in_plan_mode(&self, thread_id: &ThreadId) -> bool {
+        if !self.inner.opts.plan_mode_enabled {
+            return false;
+        }
         let Some(card) = self.inner.store.card(thread_id) else {
             return false;
         };
@@ -543,6 +547,11 @@ impl Host {
         self.inner
             .providers
             .instance_launch_args_is_plan_mode(&card.engine.provider_instance_id)
+    }
+
+    /// `is_plan_mode_card` under the host switch: false for every card while Plan is off.
+    pub(crate) fn card_in_plan_mode(&self, card: &ThreadCard) -> bool {
+        self.inner.opts.plan_mode_enabled && crate::core::is_plan_mode_card(card)
     }
 
     /// Writes commit only while the caller's run is still the thread's active run (the MCP
@@ -4219,11 +4228,13 @@ impl McpHost for Host {
     }
 
     async fn thread_start(&self, caller: &Caller, args: ThreadStartMcpInput) -> SurfaceResult {
-        if args.interaction_mode.is_some() && !self.inner.opts.plan_mode_enabled {
+        if args.interaction_mode == Some(goat2_contracts::ChildInteractionMode::Plan)
+            && !self.inner.opts.plan_mode_enabled
+        {
             return err(
                 ErrorCode::PermissionDenied,
                 "not_allowed",
-                "interaction mode is not enabled",
+                "Plan mode is not enabled",
             );
         }
         if args.mode == Some(StartMode::Wait)
@@ -11921,6 +11932,8 @@ mod paging_tests {
             machine: None,
             fenced: None,
             provider_wait: None,
+            start_hold: None,
+            run_stop: None,
             handoff_pending: None,
             bot_work_kind: None,
         }

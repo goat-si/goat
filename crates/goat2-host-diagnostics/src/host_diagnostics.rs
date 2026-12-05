@@ -86,6 +86,10 @@ pub struct HostDiagnosticsSnapshot {
     pub folders_not_responding: Vec<goat2_contracts::HostFolderNotResponding>,
     pub host_log: HostLogStats,
     pub recent_logs: Vec<HostLogEntry>,
+    /// Per-server MCP telemetry (PERF-P0-09). The host fills it; [HostDiagnostics::collect_snapshot]
+    /// leaves it None.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_servers: Option<crate::McpTelemetrySnapshot>,
 }
 
 struct Inner {
@@ -231,6 +235,7 @@ impl HostDiagnostics {
             folders_not_responding: Vec::new(),
             host_log: host_log_stats,
             recent_logs,
+            mcp_servers: None,
         }
     }
 }

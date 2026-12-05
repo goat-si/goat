@@ -1943,6 +1943,20 @@ export class FakeHost implements Transport {
         this.stopRun(t);
         return this.ok({ threadId: t.card.id });
       }
+      case "stop_held_turn": {
+        const t = this.world.threads[frame.threadId];
+        if (!t) return this.fail("thread_not_found", "No such thread.");
+        if (
+          t.card.startHold?.reason === "unowned_turn" &&
+          t.card.startHold.nativeTurnId === frame.nativeTurnId
+        ) {
+          const { startHold: _sh, ...rest } = t.card;
+          t.card = rest;
+          this.touch(t, {});
+          return this.ok({ threadId: t.card.id, stopHeldTurnOutcome: "stopping" });
+        }
+        return this.ok({ threadId: t.card.id, stopHeldTurnOutcome: "none" });
+      }
       case "stop_agents": {
         // Like the contract's decoder: each agent once (a child by threadId, a native subagent by driver + subagentId).
         const keys = frame.targets.map((t) => (t.kind === "thread" ? `t:${t.threadId}` : `n:${t.driver}:${t.subagentId}`));
