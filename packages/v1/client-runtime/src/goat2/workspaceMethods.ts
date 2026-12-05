@@ -88,6 +88,12 @@ function mapFileFailure(error: unknown): ProjectFileFailure {
     if (KNOWN_FILE_FAILURES.has(error.reason)) return error.reason as ProjectFileFailure;
     if (error.reason === "not_a_file" || error.reason === "is_directory") return "path_not_file";
     if (error.reason === "outside_workspace") return "workspace_path_outside_root";
+    if (
+      (error.code === "not_found" || error.reason === "not_found") &&
+      error.reason !== "thread_not_found"
+    ) {
+      return "deleted_on_disk";
+    }
   }
   return "operation_failed";
 }

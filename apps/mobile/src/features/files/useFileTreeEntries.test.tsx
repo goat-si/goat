@@ -718,4 +718,37 @@ describe("file tree workspace state", () => {
     screen.render();
     expect(screen.current.entries.map((entry) => entry.path)).toEqual(["src"]);
   });
+
+  it("joins and strips rootDirectoryPath for remote or subdirectory folder browsing", async () => {
+    using screen = setup();
+    screen.rootQuery.data = {
+      entries: [
+        { kind: "file", path: "/Users/studio/.codex/skills/aside-jun/SKILL.md" },
+        { kind: "directory", path: "/Users/studio/.codex/skills/aside-jun/references" },
+      ],
+      truncated: false,
+    };
+    screen.render({
+      cwd: "/Users/studio/repo",
+      rootDirectoryPath: "/Users/studio/.codex/skills/aside-jun",
+      threadId: "goat2-remote:studio:t-1",
+    });
+    expect(screen.current.entries).toEqual([
+      { kind: "file", path: "SKILL.md" },
+      { kind: "directory", path: "references" },
+    ]);
+    screen.load("references");
+    expect(screen.requests.at(-1)?.query.input).toMatchObject({
+      cwd: "/Users/studio/repo",
+      directoryPath: "/Users/studio/.codex/skills/aside-jun/references",
+      threadId: "goat2-remote:studio:t-1",
+    });
+    await screen.succeed(screen.requests.length - 1, [
+      { kind: "file", path: "/Users/studio/.codex/skills/aside-jun/references/codemode.md" },
+    ]);
+    expect(screen.current.entries).toContainEqual({
+      kind: "file",
+      path: "references/codemode.md",
+    });
+  });
 });

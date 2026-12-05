@@ -304,4 +304,128 @@ describe("GOAT 2 workspace methods", () => {
     expect(e3).toBeInstanceOf(FilesystemBrowseError);
     expect(e3.pathMissing).toBe(true);
   });
+
+  it("reads outside-repo host files, reports path_not_file for outside-repo folders, and preserves not_found/permission/too_large error fidelity", async () => {
+    const outsideFolder = "/Users/jun/.codex/skills/aside-jun";
+    const outsideFile = `${outsideFolder}/SKILL.md`;
+    const host = makeHostDouble({
+      command: (frame) => {
+        if (frame.type !== "workspace_read_file") return { type: "command_result", ok: true };
+        if (frame.relativePath === outsideFile) {
+          return {
+            type: "command_result",
+            ok: true,
+            value: {
+              workspaceFile: {
+                relativePath: outsideFile,
+                contents: "# Aside Skill\n",
+                byteLength: 14,
+                truncated: false,
+              },
+            },
+          };
+        }
+        if (frame.relativePath === outsideFolder) {
+          return {
+            type: "command_result",
+            ok: false,
+            error: {
+              code: "failed_precondition",
+              reason: "path_not_file",
+              message: "The path is not a file.",
+              retryable: false,
+            },
+          };
+        }
+        if (frame.relativePath === "/Users/jun/missing.md") {
+          return {
+            type: "command_result",
+            ok: false,
+            error: {
+              code: "not_found",
+              reason: "not_found",
+              message: "File not found.",
+              retryable: false,
+            },
+          };
+        }
+        if (frame.relativePath === "/etc/restricted.key") {
+          return {
+            type: "command_result",
+            ok: false,
+            error: {
+              code: "permission_denied",
+              reason: "permission_denied",
+              message: "Permission denied.",
+              retryable: false,
+            },
+          };
+        }
+        return {
+          type: "command_result",
+          ok: false,
+          error: {
+            code: "invalid_request",
+            reason: "payload_too_large",
+            message: "File too large.",
+            retryable: false,
+          },
+        };
+      },
+    });
+
+    const out = await run(
+      scoped(
+        (_h, wire) =>
+          Effect.gen(function* () {
+            yield* wire.hello;
+            host.push({ type: "host_status", remotePanels: true });
+            const fileOk = yield* readGoat2WorkspaceFile(wire, {
+              cwd: "/Users/jun/Developer/goat2",
+              relativePath: outsideFile,
+              threadId: "goat2-remote:studio:t-1",
+            });
+            const folderErr = yield* Effect.flip(
+              readGoat2WorkspaceFile(wire, {
+                cwd: "/Users/jun/Developer/goat2",
+                relativePath: outsideFolder,
+              }),
+            );
+            const missingErr = yield* Effect.flip(
+              readGoat2WorkspaceFile(wire, {
+                cwd: "/Users/jun/Developer/goat2",
+                relativePath: "/Users/jun/missing.md",
+              }),
+            );
+            const permErr = yield* Effect.flip(
+              readGoat2WorkspaceFile(wire, {
+                cwd: "/Users/jun/Developer/goat2",
+                relativePath: "/etc/restricted.key",
+              }),
+            );
+            const largeErr = yield* Effect.flip(
+              readGoat2WorkspaceFile(wire, {
+                cwd: "/Users/jun/Developer/goat2",
+                relativePath: "/tmp/huge.log",
+              }),
+            );
+            return { fileOk, folderErr, missingErr, permErr, largeErr };
+          }),
+        host,
+      ),
+    );
+
+    expect(out.fileOk.contents).toBe("# Aside Skill\n");
+    expect(host.sent.find((f) => f.type === "workspace_read_file")).toMatchObject({
+      relativePath: outsideFile,
+      threadId: "t-1",
+      machine: { nodeId: "studio", name: "studio" },
+    });
+    expect(out.folderErr).toBeInstanceOf(ProjectReadFileError);
+    expect(out.folderErr.failure).toBe("path_not_file");
+    expect(out.missingErr).toBeInstanceOf(ProjectReadFileError);
+    expect(out.missingErr.failure).toBe("deleted_on_disk");
+    expect(out.permErr).toBeInstanceOf(ProjectReadFileError);
+    expect(out.largeErr).toBeInstanceOf(ProjectReadFileError);
+  });
 });

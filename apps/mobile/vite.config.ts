@@ -71,6 +71,7 @@ const reactTests = [
   "src/features/threads/use-setup-details.test.tsx",
   "src/components/ProjectFavicon.test.tsx",
   "src/features/files/useFileTreeEntries.test.tsx",
+  "src/features/files/ThreadFileScreen.folder.test.tsx",
   "src/features/home/home-route-visibility.test.tsx",
   "src/features/threads/McpAppFullscreenScreen.test.tsx",
   "src/features/threads/ComposerCommandPopover.search-error.test.tsx",

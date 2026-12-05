@@ -18,10 +18,15 @@ import { useTimelineThreadId } from "../../goat2/timeline/threadContext.ts";
 // watched folder changes (a burst asks once). A failed ask keeps the last colours.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { EnvironmentId, ProjectEntry } from "@goat/contracts";
+import {
+  joinWorkspaceDirectoryPath,
+  stripWorkspaceDirectoryPrefix,
+} from "../../goat2/files/fileReadError.ts";
 import { useEffect, useRef, useState } from "react";
 
 import { useClient, useHostSelector } from "../../../../host/HostProvider.tsx";
 import type { WorkspaceWatchFrame } from "../../../../host/client.ts";
+import { findThreadCard } from "../../../../host/threadIdentity.ts";
 import { readExpandedDirectories } from "../../../components/files/fileTreeExpansion";
 
 type Watch = ReturnType<ReturnType<typeof useClient>["watchWorkspace"]>;
@@ -47,9 +52,25 @@ export function openWatchSet(expanded: readonly string[], listed: (path: string)
   return [...new Set(["", ...[...open].filter((path) => path !== "" && listed(path) && shown(path))])].sort();
 }
 
-export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
+export function useDirectoryEntries(
+  environmentId: EnvironmentId,
+  cwd: string,
+  options?: { readonly hostFolder?: boolean; readonly workspaceRoot?: string },
+) {
   const client = useClient();
   const threadId = useTimelineThreadId();
+  const hostFolder = options?.hostFolder === true;
+  const workspaceRoot = options?.workspaceRoot ?? cwd;
+  const isRemoteThread =
+    threadId !== null &&
+    findThreadCard(client.getSnapshot().state.cards, threadId)?.machine != null;
+  // Local outside-repo host folders omit `threadId` so worktree threads are not rejected by
+  // `check_thread_read_cwd`; remote outside-repo host folders keep `threadId` + the thread's
+  // workspace `cwd` and pass the folder in `directoryPath` so the host routes to the owning machine.
+  const listCwd = hostFolder && isRemoteThread ? workspaceRoot : cwd;
+  const baseDirectory = hostFolder && isRemoteThread ? cwd : "";
+  const listScope =
+    threadId && (!hostFolder || isRemoteThread) ? { threadId } : undefined;
   const connection = useHostSelector((s) => s.connection, Object.is);
   const [directories, setDirectories] = useState(new Map<string, readonly ProjectEntry[]>());
   const [errors, setErrors] = useState(new Map<string, string>());
@@ -80,6 +101,7 @@ export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
   const gitStatusRunning = useRef(false);
   const gitStatusAgain = useRef(false);
   const askGitStatus = () => {
+    if (hostFolder) return;
     if (gitStatusRunning.current) {
       gitStatusAgain.current = true;
       return;
@@ -118,7 +140,10 @@ export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
     const request = (async () => {
       if (running.current >= 4) await new Promise<void>((resolve) => waiting.current.push(resolve));
       else running.current++;
-      const result = active.current ? await client.workspaceListEntries(cwd, directoryPath, threadId ? { threadId } : undefined) : undefined;
+      const wireDirectoryPath = joinWorkspaceDirectoryPath(baseDirectory, directoryPath);
+      const result = active.current
+        ? await client.workspaceListEntries(listCwd, wireDirectoryPath, listScope)
+        : undefined;
       const next = waiting.current.shift();
       if (next) next();
       else running.current--;
@@ -128,7 +153,17 @@ export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
         if (!active.current || !result) return;
         const listing = result.ok ? result.value?.workspaceListing : undefined;
         if (listing) {
-          const children = listing.entries.filter(
+          const normalizedEntries =
+            baseDirectory.length === 0
+              ? listing.entries
+              : listing.entries.flatMap((entry) => {
+                  const stripped = stripWorkspaceDirectoryPrefix(entry.path, baseDirectory);
+                  if (stripped.length === 0 || (stripped === entry.path && entry.path.startsWith("/"))) {
+                    return [];
+                  }
+                  return stripped === entry.path ? [entry] : [{ ...entry, path: stripped }];
+                });
+          const children = normalizedEntries.filter(
             (entry) =>
               entry.path.slice(0, Math.max(0, entry.path.lastIndexOf("/"))) === directoryPath,
           ) as unknown as readonly ProjectEntry[];
@@ -241,11 +276,15 @@ export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
 
   const subscribe = () => {
     watch.current?.close();
+    if (hostFolder && isRemoteThread) {
+      watch.current = null;
+      return;
+    }
     watch.current = client.watchWorkspace(
       cwd,
       watched.current,
       (frame) => receiveRef.current(frame),
-      threadId ? { threadId } : undefined,
+      listScope,
     );
   };
   useEffect(() => {

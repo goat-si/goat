@@ -150,7 +150,10 @@ class ScriptedHost implements Transport {
   threadScope = false;
   writeFrames: Array<Extract<ClientFrame, { type: "workspace_write_file" }>> = [];
   entries: Array<{ path: string; kind: "file" | "directory" }> = [{ path: "a.txt", kind: "file" }];
+  entriesByCwd = new Map<string, Array<{ path: string; kind: "file" | "directory" }>>();
+  listFrames: Array<Extract<ClientFrame, { type: "workspace_list_entries" }>> = [];
   files = new Map<string, string>();
+  fileErrors = new Map<string, { code: string; reason: string; message: string }>();
   reads: string[] = [];
   writes: Array<{ path: string; contents: string }> = [];
   assets: string[] = [];
@@ -178,32 +181,37 @@ class ScriptedHost implements Transport {
     if (frame.type === "subscribe_host_status") {
       this.emit({ type: "host_status", subId: frame.subId, ...(this.threadScope ? { workspaceFilesThreadScope: true } : {}) } as HostFrame);
     } else if (frame.type === "workspace_list_entries") {
+      this.listFrames.push(frame);
+      const entries = this.entriesByCwd.get(frame.cwd) ?? this.entries;
       this.emit(
         this.failRoot && frame.directoryPath === ""
           ? { type: "command_result", reqId: frame.reqId, ok: false, error: { code: "not_found", reason: "workspace_root_not_found", message: "Workspace root does not exist", retryable: false } }
-          : { type: "command_result", reqId: frame.reqId, ok: true, value: { workspaceListing: { entries: this.entries, truncated: false } } },
+          : { type: "command_result", reqId: frame.reqId, ok: true, value: { workspaceListing: { entries, truncated: false } } },
       );
     } else if (frame.type === "workspace_read_file") {
       const file = this.files.get(frame.relativePath);
+      const customError = this.fileErrors.get(frame.relativePath);
       this.reads.push(frame.relativePath);
       this.emit(
-        file === undefined
-          ? { type: "command_result", reqId: frame.reqId, ok: false, error: { code: "internal", reason: "operation_failed", message: "The file operation failed.", retryable: false } }
-          : {
-              type: "command_result",
-              reqId: frame.reqId,
-              ok: true,
-              value: {
-                workspaceFile: {
-                  relativePath: frame.relativePath,
-                  contents: file,
-                  byteLength: file.length,
-                  truncated: false,
-                  version: "v1",
-                  textFormat: { encoding: "utf-8", lineEnding: "lf", hasBom: false },
+        customError !== undefined
+          ? { type: "command_result", reqId: frame.reqId, ok: false, error: { ...customError, retryable: false } }
+          : file === undefined
+            ? { type: "command_result", reqId: frame.reqId, ok: false, error: { code: "internal", reason: "operation_failed", message: "The file operation failed.", retryable: false } }
+            : {
+                type: "command_result",
+                reqId: frame.reqId,
+                ok: true,
+                value: {
+                  workspaceFile: {
+                    relativePath: frame.relativePath,
+                    contents: file,
+                    byteLength: file.length,
+                    truncated: false,
+                    version: "v1",
+                    textFormat: { encoding: "utf-8", lineEnding: "lf", hasBom: false },
+                  },
                 },
               },
-            },
       );
     } else if (frame.type === "workspace_write_file") {
       this.writeFrames.push(frame);
@@ -617,4 +625,47 @@ it("toggles the file tree on Mod+\\ only when focus is inside the visible Files 
   surfaceRoot.dispatchEvent(hiddenEvent);
   expect(hiddenEvent.defaultPrevented).toBe(false);
   expect(treeOpen(box)).toBe(true);
+});
+
+it("opens outside-repo folders without threadId, opens their files in the viewer, and maps file errors clearly", async () => {
+  const folder = "/Users/jun/.codex/skills/aside-jun";
+  const fileInFolder = `${folder}/SKILL.md`;
+  const missingFile = "/Users/jun/.codex/skills/missing.md";
+  const host = new ScriptedHost();
+  host.entries = [{ path: "README.md", kind: "file" }];
+  host.entriesByCwd.set(folder, [{ path: "SKILL.md", kind: "file" }]);
+  host.fileErrors.set(folder, {
+    code: "failed_precondition",
+    reason: "path_not_file",
+    message: "The path is not a file.",
+  });
+  host.fileErrors.set(missingFile, {
+    code: "not_found",
+    reason: "deleted_on_disk",
+    message: "Not found.",
+  });
+  host.files.set(fileInFolder, "# Aside Skill Docs\n");
+
+  const box = mountScripted(host, { initialPath: folder, initialRevealId: 1 });
+  await expect
+    .poll(() => host.listFrames.some((f) => f.cwd === folder), { timeout: 10_000 })
+    .toBe(true);
+  const hostFolderList = host.listFrames.find((f) => f.cwd === folder)!;
+  expect(hostFolderList.threadId).toBeUndefined();
+  expect(hostFolderList.directoryPath).toBe("");
+
+  await expect.poll(() => clickRow(box, "SKILL.md"), { timeout: 10_000 }).toBe(true);
+  await expect.poll(() => host.reads, { timeout: 10_000 }).toContain(fileInFolder);
+  const viewer = () => box.querySelector<HTMLElement>("[data-files-file]");
+  await expect.poll(() => deepText(viewer()), { timeout: 10_000 }).toContain("Aside Skill Docs");
+
+  // Missing outside-repo file shows a clear human message, never the generic read text or raw tag.
+  box.rerender({ initialPath: missingFile, initialRevealId: 2 });
+  await expect
+    .poll(() => viewer()?.textContent?.includes("This file does not exist on this computer."), {
+      timeout: 10_000,
+    })
+    .toBe(true);
+  expect(viewer()?.textContent).not.toContain("Failed to read workspace file");
+  expect(viewer()?.textContent).not.toContain("deleted_on_disk");
 });

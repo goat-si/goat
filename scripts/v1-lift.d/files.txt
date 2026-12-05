@@ -1,5 +1,5 @@
 # P3-F Files tab tree (docs/lanes/PART3.md P3-F, PRD part3/files.md). v1 @ 916b5ccc1b2, verbatim.
-adapted:apps/web/src/components/files/FileBrowserPanel.tsx 302eb439556daa718f8c89042b76445f0960492ff854f75bb6a8ec6156b93d2f
+adapted:apps/web/src/components/files/FileBrowserPanel.tsx b5b061fa7a0d26e9a054c07ab7b46b1618e7b7bf182b8ed144d4bd766a96becd
 apps/web/src/components/files/FileShortcutsHelp.tsx
 apps/web/src/components/files/fileContentsCopy.ts
 apps/web/src/components/files/filePath.ts
@@ -42,7 +42,7 @@ apps/web/src/components/files/fileContentRevision.ts
 apps/web/src/components/files/fileEditorDismissal.ts
 apps/web/src/components/files/fileLineReveal.ts
 apps/web/src/components/files/fileLinkReveal.ts
-apps/web/src/components/files/filePreviewMode.ts
+adapted:apps/web/src/components/files/filePreviewMode.ts de96a5ef6b99a3382e0ad3d972a72f01b4fa9f9d5e7a4f5ee73d114bfaf059be  # GOAT 2 S4b (IMG_3236): map all file read failure tags to clear messages via shared seam formatter
 apps/web/src/components/files/selectRenderedContent.ts
 adapted:apps/web/src/components/files/useFileSaveCoordinator.ts 979eed98cdd27cb96b3ba072661c031467c537dd8a0bf3ccc2cbc37ca77661d7  # GOAT 2 DF3 2367d73141 (P0): workspace file writes are thread-bound; the save sends its threadId and refuses without a thread
 apps/web/src/components/media/MediaActions.tsx

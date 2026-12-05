@@ -69,9 +69,32 @@ const FAILURES = new Set<string>([
   "operation_failed",
 ]);
 
-type HostError = { readonly reason?: string; readonly message?: string } | undefined;
-const failureOf = (error: HostError): ProjectFileFailure =>
-  (error?.reason && FAILURES.has(error.reason) ? error.reason : "operation_failed") as ProjectFileFailure;
+type HostError = { readonly code?: string; readonly reason?: string; readonly message?: string } | undefined;
+const failureOf = (error: HostError): ProjectFileFailure => {
+  if (error?.reason && FAILURES.has(error.reason)) return error.reason as ProjectFileFailure;
+  if (error?.reason === "not_a_file" || error?.reason === "is_directory") return "path_not_file";
+  if (error?.reason === "outside_workspace") return "workspace_path_outside_root";
+  if (
+    (error?.code === "not_found" || error?.reason === "not_found") &&
+    error?.reason !== "thread_not_found"
+  ) {
+    return "deleted_on_disk";
+  }
+  return "operation_failed";
+};
+
+const FILE_ERROR_CODES = new Set(["not_found", "permission_denied", "payload_too_large", "failed_precondition"]);
+const FILE_ERROR_REASONS = new Set([
+  "not_found",
+  "permission_denied",
+  "not_authorized",
+  "not_allowed",
+  "payload_too_large",
+  "too_large",
+  "not_a_file",
+  "is_directory",
+  "outside_workspace",
+]);
 
 function connected(): HostClient {
   // A Files tab installs its client; without one (a timeline plan's "Save to workspace") the timeline's client serves.
@@ -94,13 +117,17 @@ export async function readWorkspaceFile(input: {
   } as Parameters<HostClient["workspaceReadFile"]>[0]);
   const file = answer.ok ? answer.value?.workspaceFile : undefined;
   if (!file) {
-    if (answer.error?.reason && !FAILURES.has(answer.error.reason) && answer.error.message) {
+    const isMappedFileError =
+      (answer.error?.reason && (FAILURES.has(answer.error.reason) || FILE_ERROR_REASONS.has(answer.error.reason))) ||
+      (answer.error?.code && FILE_ERROR_CODES.has(answer.error.code) && answer.error?.reason !== "thread_not_found");
+    if (answer.error?.reason && !isMappedFileError && answer.error.message) {
       throw new Error(answer.error.message);
     }
     throw new ProjectReadFileError({
       cwd: input.cwd,
       relativePath: input.relativePath,
       failure: failureOf(answer.error),
+      ...(answer.error ? { cause: answer.error } : {}),
     });
   }
   const { offset: _offset, nextOffset: _nextOffset, ...result } = file as typeof file & {
