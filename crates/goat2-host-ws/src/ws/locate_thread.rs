@@ -17,8 +17,55 @@ use std::{
 use tokio::time::{Instant, timeout, timeout_at};
 use tokio_tungstenite::tungstenite::Message;
 
+/// Machines a [ThreadLocation] names in owners or unreachable (the contract's wire cap, subscribe.rs).
 const MAX_PEERS: usize = 16;
 const CACHE_CAP: usize = 512;
+/// Overall wall-clock budget for one locate fan-out.
+const LOCATE_DEADLINE: Duration = Duration::from_secs(8);
+/// Per-machine probe budget (dial, hello, one thread answer).
+const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Probes run at once: one per 12 candidates, between 4 and 8, so 100 machines are asked in about 13 rounds without
+/// queueing far past the host's dial gate (goat2_mesh::connect, one slot per 16 peers, at least 4).
+fn probe_concurrency(candidates: usize) -> usize {
+    candidates.div_ceil(12).clamp(4, 8)
+}
+
+/// The order machines are asked in, best first: a machine whose card projection already knows the thread, then
+/// machines with running or waiting work, then online ones, then the rest; within a rank the most recently seen
+/// first, then node id. A fleet of 100 is asked in this order inside [LOCATE_DEADLINE] instead of being refused.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct ProbeRank {
+    rank: u8,
+    newest_first: std::cmp::Reverse<Option<String>>,
+    node_id: String,
+}
+
+fn fleet_rank(entry: &goat2_contracts::FleetMachine) -> ProbeRank {
+    let busy = entry
+        .work
+        .as_ref()
+        .map(|w| w.running.saturating_add(w.attention) > 0)
+        .or_else(|| {
+            entry
+                .sample
+                .as_ref()
+                .map(|s| s.admission.running.saturating_add(s.admission.waiting) > 0)
+        })
+        .unwrap_or(false);
+    let rank = if busy {
+        1
+    } else if entry.status.state == goat2_contracts::MachineState::Online {
+        2
+    } else {
+        3
+    };
+    ProbeRank {
+        rank,
+        newest_first: std::cmp::Reverse(entry.status.last_seen_at.clone()),
+        node_id: entry.status.machine.node_id.clone(),
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Cache(Mutex<VecDeque<(ThreadId, Instant, ThreadLocation)>>);
@@ -170,11 +217,12 @@ async fn locate(
             unreachable: None,
         });
     }
-    let mut candidates = BTreeMap::new();
+    let mut candidates: BTreeMap<String, (ProbeRank, MachineRef)> = BTreeMap::new();
     if let Some(Ok(fleet)) = host.fleet() {
         for entry in fleet.machines {
+            let rank = fleet_rank(&entry);
             let machine = entry.status.machine;
-            candidates.insert(machine.node_id.clone(), machine);
+            candidates.insert(machine.node_id.clone(), (rank, machine));
         }
     }
     let mut owners = Vec::new();
@@ -184,7 +232,12 @@ async fn locate(
             if held {
                 owners.push(machine.clone());
             }
-            candidates.insert(machine.node_id.clone(), machine);
+            let rank = ProbeRank {
+                rank: 0,
+                newest_first: std::cmp::Reverse(None),
+                node_id: machine.node_id.clone(),
+            };
+            candidates.insert(machine.node_id.clone(), (rank, machine));
         }
     }
     if owners.is_empty()
@@ -201,32 +254,26 @@ async fn locate(
     if let Some(local) = host.this_machine() {
         candidates.remove(&local.node_id);
     }
-    let mut candidates: Vec<_> = candidates.into_values().collect();
-    let unasked = if candidates.len() > MAX_PEERS {
-        candidates.split_off(MAX_PEERS)
-    } else {
-        Vec::new()
-    };
-    if unasked.len() > MAX_PEERS {
-        return Err(goat2_contracts::CommandError {
-            code: goat2_contracts::AgentSurfaceErrorCode::ResourceExhausted,
-            reason: "too_many_machines".into(),
-            message: "Too many linked machines to locate this thread safely".into(),
-            retryable: true,
-            details: None,
-        });
-    }
+    // Every candidate is asked, best first (a fleet of 100: no refusal, no fixed first 16); what the deadline leaves
+    // unanswered is reported as unreachable, best ranked first within the wire cap.
+    let mut candidates: Vec<(ProbeRank, MachineRef)> = candidates.into_values().collect();
+    candidates.sort_by(|a, b| a.0.cmp(&b.0));
+    let order: BTreeMap<String, ProbeRank> = candidates
+        .iter()
+        .map(|(rank, m)| (m.node_id.clone(), rank.clone()))
+        .collect();
+    let concurrency = probe_concurrency(candidates.len());
     let mut pending: BTreeMap<_, _> = candidates
         .iter()
-        .map(|m| (m.node_id.clone(), m.clone()))
+        .map(|(_, m)| (m.node_id.clone(), m.clone()))
         .collect();
     let dialer = host.peer_dialer();
-    let mut results = stream::iter(candidates.into_iter().map(|machine| {
+    let mut results = stream::iter(candidates.into_iter().map(|(_, machine)| {
         let dialer = dialer.clone();
         let id = id.clone();
         async move {
             let held = match dialer {
-                Some(dialer) => timeout(Duration::from_secs(3), probe(&*dialer, &machine, &id))
+                Some(dialer) => timeout(PROBE_TIMEOUT, probe(&*dialer, &machine, &id))
                     .await
                     .ok()
                     .flatten(),
@@ -235,9 +282,9 @@ async fn locate(
             (machine, held)
         }
     }))
-    .buffer_unordered(4);
-    let deadline = Instant::now() + Duration::from_secs(8);
-    let mut unreachable = unasked;
+    .buffer_unordered(concurrency);
+    let deadline = Instant::now() + LOCATE_DEADLINE;
+    let mut unreachable = Vec::new();
     while let Ok(Some((machine, held))) = timeout_at(deadline, results.next()).await {
         pending.remove(&machine.node_id);
         match held {
@@ -248,6 +295,7 @@ async fn locate(
     }
     drop(results);
     unreachable.extend(pending.into_values());
+    unreachable.sort_by(|a, b| order.get(&a.node_id).cmp(&order.get(&b.node_id)));
     unreachable.truncate(MAX_PEERS);
     let result = fold(id, owners, unreachable);
     cache.put(&result);
@@ -349,6 +397,65 @@ mod tests {
         let one = fold(id("t"), vec![machine("a"), machine("a")], vec![]);
         assert_eq!(one.outcome, ThreadLocationOutcome::Remote);
         assert!(one.owners.is_none());
+    }
+
+    fn fleet_entry(
+        node: &str,
+        state: &str,
+        running: Option<u32>,
+        seen: Option<&str>,
+    ) -> goat2_contracts::FleetMachine {
+        let mut status =
+            serde_json::json!({"machine": {"nodeId": node, "name": node}, "state": state});
+        if let Some(seen) = seen {
+            status["lastSeenAt"] = serde_json::json!(seen);
+        }
+        let mut entry = serde_json::json!({"status": status});
+        if let Some(running) = running {
+            entry["work"] = serde_json::json!({"running": running, "attention": 0, "agents": []});
+        }
+        serde_json::from_value(entry).unwrap()
+    }
+
+    /// Fleet of 100 (owner 2026-12-05, docs/lanes/goat2_fleet_scale_100.md H9): machines with running or waiting work
+    /// are asked first, then online ones by most recent sighting, then the rest; the probe width grows with the fleet.
+    #[test]
+    fn a_fleet_of_100_is_asked_busy_first_then_online_newest_first() {
+        let mut entries = Vec::new();
+        for n in 0..100u32 {
+            let node = format!("m{n:03}");
+            let entry = match n % 10 {
+                0 => fleet_entry(&node, "online", Some(2), Some("2026-12-05T00:00:00Z")),
+                9 => fleet_entry(&node, "offline", None, Some("2026-12-05T09:00:00Z")),
+                _ => fleet_entry(
+                    &node,
+                    "online",
+                    Some(0),
+                    Some(&format!("2026-12-05T0{}:00:00Z", n % 10)),
+                ),
+            };
+            entries.push(entry);
+        }
+        let mut ranked: Vec<_> = entries.iter().map(fleet_rank).collect();
+        ranked.sort();
+        let busy: Vec<_> = ranked[..10].iter().map(|r| r.node_id.clone()).collect();
+        assert_eq!(
+            busy,
+            (0..10)
+                .map(|n| format!("m{:03}", n * 10))
+                .collect::<Vec<_>>()
+        );
+        assert!(ranked[..10].iter().all(|r| r.rank == 1));
+        assert!(ranked[10..90].iter().all(|r| r.rank == 2));
+        assert_eq!(ranked[10].node_id, "m008", "newest online sighting first");
+        assert!(
+            ranked[90..].iter().all(|r| r.rank == 3),
+            "offline machines last"
+        );
+        assert_eq!(probe_concurrency(3), 4);
+        assert_eq!(probe_concurrency(23), 4);
+        assert_eq!(probe_concurrency(100), 8);
+        assert_eq!(probe_concurrency(1000), 8);
     }
 
     #[tokio::test(start_paused = true)]
