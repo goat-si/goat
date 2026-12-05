@@ -192,6 +192,7 @@ async fn create_bot_validates_provider_enabled_model_and_sanitizes_options() {
                 model: "foo".into(),
                 options: None,
             },
+            approved_fallbacks: None,
         })
         .await
         .unwrap_err();
@@ -210,6 +211,7 @@ async fn create_bot_validates_provider_enabled_model_and_sanitizes_options() {
                 model: "claude-sonnet-4-6".into(),
                 options: None,
             },
+            approved_fallbacks: None,
         })
         .await
         .unwrap_err();
@@ -243,6 +245,7 @@ async fn create_bot_validates_provider_enabled_model_and_sanitizes_options() {
                 model: "claude-sonnet-4-6".into(),
                 options: None,
             },
+            approved_fallbacks: None,
         })
         .await
         .unwrap_err();
@@ -271,6 +274,7 @@ async fn create_bot_validates_provider_enabled_model_and_sanitizes_options() {
                     },
                 ]),
             },
+            approved_fallbacks: None,
         })
         .await
         .unwrap();
@@ -330,6 +334,7 @@ async fn switch_provider_defer_if_busy_defers_on_held_inputs_and_open_resend_the
                 model: "gpt-6-astra".into(),
                 options: None,
             },
+            approved_fallbacks: None,
         })
         .await
         .unwrap();
@@ -347,6 +352,7 @@ async fn switch_provider_defer_if_busy_defers_on_held_inputs_and_open_resend_the
         mode: goat2_contracts::InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        model_override: None,
     })
     .await
     .unwrap();
@@ -385,6 +391,7 @@ async fn switch_provider_defer_if_busy_defers_on_held_inputs_and_open_resend_the
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        model_override: None,
     })
     .await
     .unwrap();
@@ -423,6 +430,7 @@ async fn switch_provider_defer_if_busy_defers_on_held_inputs_and_open_resend_the
         }),
         instructions: None,
         exclude_shared_memory: None,
+        approved_fallbacks: None,
     })
     .await
     .expect("update_bot with held_inputs must defer, not fail with InvalidRequest");
@@ -491,6 +499,7 @@ async fn switch_provider_defer_if_busy_defers_on_held_inputs_and_open_resend_the
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        model_override: None,
     })
     .await
     .unwrap();
@@ -526,6 +535,7 @@ async fn switch_provider_defer_if_busy_defers_on_held_inputs_and_open_resend_the
         }),
         instructions: None,
         exclude_shared_memory: None,
+        approved_fallbacks: None,
     })
     .await
     .expect("update_bot with open Resend must defer, not fail with InvalidRequest");

@@ -2882,6 +2882,7 @@ mod tests {
                 source: None,
                 request_hash: None,
                 starts_run: true,
+                model_override: None,
             })
         };
         let started = |ids: &[&str]| {

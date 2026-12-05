@@ -284,6 +284,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn soft_delete_receipts(&self) -> Option<bool> {
         None
     }
+    /// Whether this host runs the bot model policy: sent as `host_status.botModelPolicy` and
+    /// advertised in the mesh hello ([goat2_contracts::BOT_MODEL_POLICY_CAPABILITY]).
+    fn bot_model_policy(&self) -> bool {
+        false
+    }
     /// The latest storage cleanup report, now and on every change (C5-37); None = this host has
     /// no storage cleanup (the feed answers not_available).
     #[allow(clippy::type_complexity)]

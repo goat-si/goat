@@ -200,6 +200,7 @@ pub(crate) async fn opened(host: Host, child: ThreadId, request: RequestOpened) 
                 source: None,
                 request_hash: None,
                 target_boundary: None,
+                model_override: None,
             },
             tx,
         )

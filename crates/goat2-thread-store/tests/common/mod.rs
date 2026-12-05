@@ -75,6 +75,7 @@ pub fn input_mode(id: &str, text: &str, mode: InputMode) -> LogEvent {
         source: None,
         request_hash: None,
         starts_run: false,
+        model_override: None,
     })
 }
 
@@ -97,6 +98,7 @@ pub fn accepted(run: &str) -> LogEvent {
             driver: EngineDriver::Codex,
             id: format!("turn-{run}"),
         },
+        actual_execution: None,
     })
 }
 
@@ -174,6 +176,7 @@ pub fn finished(run: &str, outcome: RunOutcome) -> LogEvent {
         outcome,
         reason: None,
         token_usage: None,
+        model_unavailable: None,
     })
 }
 

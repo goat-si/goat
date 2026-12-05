@@ -6,6 +6,7 @@ import type { CreationSource } from "./CreationSource.ts";
 import type { InputId } from "./InputId.ts";
 import type { InputMode } from "./InputMode.ts";
 import type { InputSource } from "./InputSource.ts";
+import type { ReplyModelOverride } from "./ReplyModelOverride.ts";
 import type { ThreadId } from "./ThreadId.ts";
 
 /**
@@ -19,4 +20,8 @@ export type QueuedInput = { inputId: InputId, text: string, mode: InputMode, sou
  * resend hold, return to the queue) keeps the whole entry. Absent on inputs accepted without
  * them and in checkpoints written before C5-43b.
  */
-createdBy?: Actor, senderThreadId?: ThreadId, creationSource?: CreationSource, };
+createdBy?: Actor, senderThreadId?: ThreadId, creationSource?: CreationSource,
+/**
+ * Copied from `input.accepted.modelOverride` and kept with the entry like the sender note.
+ */
+modelOverride?: ReplyModelOverride, };
