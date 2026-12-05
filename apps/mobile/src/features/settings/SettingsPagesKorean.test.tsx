@@ -1,0 +1,148 @@
+// @vitest-environment jsdom
+import { hashSource } from "generaltranslation/id";
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import ko from "../../i18n/translations/ko.json";
+
+// Every string these pages render, looked up in the Korean catalog; a missing one comes back marked.
+const translate = (source: string) =>
+  (ko as Record<string, string>)[hashSource({ source, dataFormat: "ICU" })] ?? `[missing: ${source}]`;
+
+// What the Decision inbox reads: the machines chosen in the filter and the decision list answer.
+const decisions = vi.hoisted(() => ({
+  data: null as null | object,
+  targets: [] as Array<{ environmentId: string; label: string }>,
+}));
+
+vi.mock("../../i18n/I18nProvider", () => ({ useGT: () => translate }));
+vi.mock("react-native", () => ({
+  Platform: { OS: "ios" },
+  View: (props: { children?: ReactNode }) => <div>{props.children}</div>,
+}));
+vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ goBack: vi.fn() }) }));
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+}));
+vi.mock("@effect/atom-react", () => ({
+  useAtomValue: () => ({ _tag: "Success", value: {}, waiting: false }),
+  useAtomSet: () => vi.fn(),
+}));
+vi.mock("../../state/preferences", () => ({
+  mobilePreferencesAtom: Symbol("preferences"),
+  updateMobilePreferencesAtom: Symbol("update"),
+}));
+vi.mock("../../state/session", () => ({
+  readEnvironmentScope: () => true,
+  useEnvironmentsWithScope: () => new Set(),
+}));
+vi.mock("./useSettingsWriter", () => ({ useSettingsWriter: () => vi.fn() }));
+vi.mock("./settings-environment-filter", () => ({
+  useSettingsEnvironmentFilter: () => ({
+    selectedTargets: [...decisions.targets],
+    projectGroups: [],
+    selectedProjectKey: null,
+  }),
+}));
+vi.mock("../../components/ui/ScreenScrollView", () => ({
+  ScreenScrollView: (props: { children?: ReactNode }) => <main>{props.children}</main>,
+}));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: (props: { children?: ReactNode }) => <p>{props.children}</p>,
+}));
+vi.mock("../../components/ui/Button", () => ({
+  Button: (props: { label: string }) => <button type="button">{props.label}</button>,
+}));
+vi.mock("../../components/ui/AndroidScreenHeader", () => ({ AndroidScreenHeader: () => null }));
+vi.mock("../../native/StackHeader", () => ({
+  NativeStackScreenOptions: (props: { options: { title?: string } }) =>
+    props.options.title ? <h1>{props.options.title}</h1> : null,
+}));
+vi.mock("./components/SettingsScreen", () => ({
+  SettingsScreen: (props: { title: string; children?: ReactNode }) => (
+    <>
+      <h1>{props.title}</h1>
+      {props.children}
+    </>
+  ),
+}));
+vi.mock("./components/SettingsEnvironmentFilterHeader", () => ({
+  SettingsEnvironmentFilterHeader: () => null,
+  AndroidSettingsEnvironmentFilter: () => null,
+}));
+vi.mock("./components/AutoSettleDaysField", () => ({ AutoSettleDaysField: () => null }));
+vi.mock("./components/SettingsProjectOverridesSection", () => ({
+  SettingsProjectOverridesSection: () => null,
+}));
+vi.mock("./components/SettingsSection", () => ({
+  SettingsSection: (props: { title?: string; children?: ReactNode }) => (
+    <section>
+      {props.title ? <h2>{props.title}</h2> : null}
+      {props.children}
+    </section>
+  ),
+}));
+const { Row } = vi.hoisted(() => ({
+  Row: (props: { label: string; description?: string; subtitle?: string }) =>
+    `${props.label}${props.description ?? props.subtitle ?? ""}`,
+}));
+vi.mock("./components/SettingsChoiceRow", () => ({ SettingsChoiceRow: Row }));
+vi.mock("../../components/ui/ListChoiceRow", () => ({ ListChoiceRow: Row }));
+vi.mock("./components/SettingsSwitchRow", () => ({ SettingsSwitchRow: Row }));
+vi.mock("../../state/query", () => ({
+  useEnvironmentQuery: () => ({ data: decisions.data, error: null, isPending: false, refresh: () => {} }),
+}));
+vi.mock("../../state/server", () => ({ serverEnvironment: { decisionItems: () => null } }));
+vi.mock("../../state/use-remote-environment-registry", () => ({
+  useSavedRemoteConnections: () => ({ savedConnectionsById: {} }),
+}));
+
+import { SettingsDecisionInboxRouteScreen } from "./SettingsDecisionInboxRouteScreen";
+import { SettingsFollowUpRouteScreen } from "./SettingsFollowUpRouteScreen";
+import { SettingsKeyboardRouteScreen } from "./SettingsKeyboardRouteScreen";
+import { SettingsThreadsRouteScreen } from "./SettingsThreadsRouteScreen";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+function korean(page: () => ReactNode) {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  act(() => root.render(<>{page()}</>));
+  const text = container.textContent ?? "";
+  const title = container.querySelector("h1")?.textContent ?? null;
+  act(() => root.unmount());
+  return { text, title };
+}
+
+describe("Settings pages read in Korean", () => {
+  it.each([
+    ["Thread behavior", () => <SettingsThreadsRouteScreen />, "스레드 동작", ["New threads", "Working section", "Tool calls"]],
+    ["Follow-ups", () => <SettingsFollowUpRouteScreen />, "후속 메시지", ["Queue", "Steer", "Long-press"]],
+    ["Keyboard", () => <SettingsKeyboardRouteScreen />, "키보드", ["Return key", "Send message", "hardware keyboard"]],
+    ["Decision inbox", () => <SettingsDecisionInboxRouteScreen />, "결정 요청함", ["Pair a machine", "decisions"]],
+  ])("%s has a Korean title and no English left", (_name, page, title, english) => {
+    const screen = korean(page);
+    expect(screen.title).toBe(title);
+    expect(screen.text).not.toContain("[missing:");
+    for (const word of english) expect(screen.text).not.toContain(word);
+  });
+});
+
+describe("Decision inbox with a connected machine reads in Korean", () => {
+  it.each([
+    ["loading", null],
+    ["empty", { items: [], unavailableHosts: [], truncated: true }],
+  ])("%s", (_state, data) => {
+    decisions.targets = [{ environmentId: "env", label: "Studio" }];
+    decisions.data = data;
+    try {
+      const screen = korean(() => <SettingsDecisionInboxRouteScreen />);
+      expect(screen.text).not.toContain("[missing:");
+      expect(screen.text).not.toMatch(/Refresh|Loading|decisions|Show answered/);
+    } finally {
+      decisions.targets = [];
+      decisions.data = null;
+    }
+  });
+});

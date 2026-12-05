@@ -627,3 +627,84 @@ async fn a_workspace_containing_the_data_folder_never_exposes_it() {
     assert!(!data.join("worktrees/planted.txt").exists());
     assert!(!data.join("worktrees/own/planted.txt").exists());
 }
+
+/// MCP workspace tools confine to thread folders that resolve on disk: a child worktree that can be
+/// traversed but not listed, one that is missing and one still being prepared are no workspace
+/// (review r1 of the P0 fs_gate change: roots built from cards alone had admitted the first).
+#[cfg(unix)]
+#[tokio::test]
+async fn workspace_tools_refuse_unreadable_missing_and_preparing_worktrees() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let root = tmp.path().join("root");
+    let readable = tmp.path().join("wt-readable");
+    let unreadable = tmp.path().join("wt-unreadable");
+    let missing = tmp.path().join("wt-missing");
+    let preparing = tmp.path().join("wt-preparing");
+    for dir in [&data, &root, &readable, &unreadable, &preparing] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("note.txt"), "inside").unwrap();
+    }
+    let (store, _) = LaneAStore::open(&data).unwrap();
+    add_thread(&store, "caller", &root, None);
+    for (id, dir, preparation) in [
+        ("readable", &readable, Value::Null),
+        ("unreadable", &unreadable, Value::Null),
+        ("missing", &missing, Value::Null),
+        ("preparing", &preparing, json!("preparing")),
+    ] {
+        add_thread(&store, id, dir, Some("caller"));
+        let workspace: ThreadWorkspace = serde_json::from_value(json!({"mode":"worktree", "root":root, "worktreePath":dir, "branch":id, "baseRef":null, "managed":true, "preparation":preparation})).unwrap();
+        store
+            .append(
+                &ThreadId::from(id),
+                vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                    workspace: Some(Some(workspace)),
+                    ..Default::default()
+                }))],
+            )
+            .unwrap();
+    }
+    // Traversable, not listable: a known file inside still opens, but the folder is no workspace.
+    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o311)).unwrap();
+    let listable = std::fs::read_dir(&unreadable).is_ok();
+    let host = Host::open(
+        HostOptions::new(data.clone(), 1, "token".into(), root.display().to_string()),
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(&data).unwrap(),
+    )
+    .unwrap();
+    let caller = Caller {
+        process_generation: 1,
+        thread_id: ThreadId::from("caller"),
+        run_id: RunId::from("run"),
+        kind: ThreadKind::Bot,
+    };
+    let in_thread = |id: &str| {
+        let mut args = read("note.txt");
+        args.thread_id = Some(ThreadId::from(id));
+        args
+    };
+    assert_eq!(
+        value(host.workspace_read(&caller, in_thread("readable")).await)["contents"],
+        "inside"
+    );
+    for id in ["missing", "preparing"] {
+        let refused = host.workspace_read(&caller, in_thread(id)).await;
+        assert!(
+            matches!(refused, SurfaceResult::Error { .. }),
+            "{id}: {refused:?}"
+        );
+    }
+    // Running as root every folder is listable; the case then proves nothing.
+    if !listable {
+        let refused = host.workspace_read(&caller, in_thread("unreadable")).await;
+        assert!(
+            matches!(refused, SurfaceResult::Error { .. }),
+            "an unlistable worktree must not be a workspace: {refused:?}"
+        );
+    }
+    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o755)).unwrap();
+}

@@ -546,3 +546,86 @@ it("shows the run's wait on its model (cause, attempt) and, once the host gave u
   }
 });
 
+it("renders host-backed card.startHold and card.runStop banners across reload/reconnect and wires Stop that turn", async () => {
+  const held = await mountThreadColumn({
+    parentRunning: true,
+    parentCardPatch: {
+      startHold: {
+        runId: "run-parent-1",
+        reason: "unowned_turn",
+        nativeTurnId: "turn-foreign-9",
+      },
+    },
+  });
+  try {
+    await vi.waitFor(() => {
+      expect(held.host.textContent).toContain("Waiting for another Codex turn");
+      expect(held.host.textContent).toContain("turn-foreign-9");
+    });
+    const stopHeldBtn = await vi.waitFor(() => {
+      const btn = [...held.host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Stop that turn");
+      expect(btn).toBeDefined();
+      return btn!;
+    });
+    await userEvent.click(stopHeldBtn);
+    const confirmBtn = await vi.waitFor(() => {
+      const dialog = document.querySelector('[data-slot="alert-dialog-popup"]');
+      expect(dialog).not.toBeNull();
+      const btn = [...dialog!.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Stop turn");
+      expect(btn).toBeDefined();
+      return btn!;
+    });
+    confirmBtn.click();
+    await vi.waitFor(() => {
+      expect(
+        held.sentFrames.some(
+          (f) =>
+            f.type === "stop_held_turn" &&
+            f.threadId === "t-banner-test" &&
+            f.nativeTurnId === "turn-foreign-9",
+        ),
+      ).toBe(true);
+    });
+    expect(held.sentFrames.some((f) => f.type === "stop_thread")).toBe(false);
+  } finally {
+    held.cleanup();
+  }
+
+  const stopping = await mountThreadColumn({
+    parentRunning: true,
+    parentCardPatch: {
+      runStop: {
+        runId: "run-parent-1",
+        requestedAt: AT,
+        background: false,
+      },
+    },
+  });
+  try {
+    await vi.waitFor(() => {
+      expect(stopping.host.textContent).toContain("Stopping");
+    });
+  } finally {
+    stopping.cleanup();
+  }
+
+  const unresponsive = await mountThreadColumn({
+    parentRunning: true,
+    parentCardPatch: {
+      runStop: {
+        runId: "run-parent-1",
+        requestedAt: AT,
+        unresponsiveAt: AT,
+        background: false,
+      },
+    },
+  });
+  try {
+    await vi.waitFor(() => {
+      expect(unresponsive.host.textContent).toContain("Agent not responding to Stop");
+    });
+  } finally {
+    unresponsive.cleanup();
+  }
+});
+
