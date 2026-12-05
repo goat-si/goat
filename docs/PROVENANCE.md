@@ -4270,7 +4270,7 @@ GOAT 1 source pin: `916b5ccc1b2`.
 
 | GOAT 2 path | v1 source @ `916b5ccc1b2` | Treatment |
 |---|---|---|
-| `apps/web/src/app.css` ("Overlay scrollbars" block, `--goat2-scrollbar-thumb-shown`), `apps/web/src/shell/overlayScrollbars.ts` | `apps/web/src/index.css:115,170` (thumb colours), `:2168-2191` (global webkit scrollbar), `:2193-2203` (`scrollbar-on-hover`) | written new: GOAT 1 paints an always-on thumb; GOAT 2 hides every thumb until hover or scroll (owner 2026-12-05), with GOAT 1's colours and the standard properties GOAT 1's `scrollbar-on-hover` uses |
+| `apps/web/src/app.css` ("Scrollbars show on hover or while scrolling" block), `apps/web/src/shell/overlayScrollbars.ts` | `apps/web/src/index.css:2168-2191` (global webkit scrollbar), `:2193-2203` (`scrollbar-on-hover`) | written new: GOAT 1 paints an always-on thumb; GOAT 2 hides the bars the app already draws until hover or scroll and brings the same bar back (owner 2026-12-05) |
 ## Thread-scoped cards hold a running child's streaming tick (2026-12-05, goat2_ts_p3_many_agents_perf)
 
 `apps/web/src/threads/threadScopedCards.ts` (`sameApartFromStreaming`) ports GOAT 1's quiet shell rule,
