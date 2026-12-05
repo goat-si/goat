@@ -56,10 +56,11 @@ restart); a second update of the same prefix is refused at once ("another goat2-
 Ed25519-only update that read "no pin" could publish and activate after a concurrent hybrid update pinned the prefix.
 An Ed25519-only release also re-reads the pin right before publish.
 
-Known limit (review R1 P2, fix forward): for a local archive with no `--version`, the release's channel is known only
-from its staged goat2-host, so a keyless Nightly host runs that Ed25519-verified binary's `version` before it refuses a
-Stable one (nothing is published). A keyless host already accepts any Ed25519-signed Nightly, so this adds no trust;
-once the ML-DSA-65 key ships beside goat2-host every release needs both before anything runs.
+Known limit (review R1 P2 / R2 P3, fix forward): for a local archive the release's real channel is known only from its
+staged goat2-host. With no `--version`, or with a `--version` naming a non-Stable version that the binary then
+contradicts, a keyless Nightly host runs that Ed25519-verified binary's `version` before it refuses a Stable one
+(nothing is published). A keyless host already accepts any Ed25519-signed Nightly, so this adds no trust; once the
+ML-DSA-65 key ships beside goat2-host every release needs both before anything runs.
 
 | Running build | ML-DSA key here | Pin | Release | Result |
 |---|---|---|---|---|
