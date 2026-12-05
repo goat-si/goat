@@ -25,10 +25,6 @@ function isFeatureScoped(when: string | undefined): boolean {
 
 // GOAT 1 packages/shared/src/keybindings.ts @ 916b5ccc1b2 rules with no GOAT 2 handler (lane doc lists the lines).
 const DROPPED: ReadonlyArray<readonly [key: string, command: string]> = [
-  ["f6", "workspace.focusNext"],
-  ["shift+f6", "workspace.focusPrevious"],
-  ["mod+f6", "workspace.focusNext"],
-  ["mod+shift+f6", "workspace.focusPrevious"],
   ["mod+shift+b", "threadPanel.toggle"],
   ["mod+alt+shift+t", "themeEditor.toggle"],
   ["alt+arrowup", "thread.editQueuedMessage"],
@@ -50,12 +46,17 @@ describe("GOAT 2 default keybindings", () => {
 
   it("keep the core the PRD names, with GOAT 1's keys", () => {
     const keyOf = (command: string) => DEFAULT_KEYBINDINGS.filter((rule) => rule.command === command).map((rule) => rule.key);
+    expect(keyOf("workspace.focusNext")).toEqual(["f6", "mod+f6"]);
+    expect(keyOf("workspace.focusPrevious")).toEqual(["shift+f6", "mod+shift+f6"]);
+    expect(keyOf("rightPanel.toggleMaximized")).toEqual([]);
     expect(keyOf("commandPalette.toggle")).toEqual(["mod+k"]);
     expect(keyOf("filePicker.toggle")).toEqual(["mod+p"]);
     expect(keyOf("sidebar.toggle")).toEqual(["mod+b"]);
     expect(keyOf("terminal.toggle")).toEqual(["mod+j"]);
     expect(keyOf("sideChat.toggle")).toEqual(["mod+/"]);
     expect(keyOf("usage.open")).toEqual(["mod+u"]);
+    expect(keyOf("inbox.open")).toEqual([]);
+    expect(keyOf("workspace.nextNeedsAnswer")).toEqual(["mod+shift+u"]);
     expect(keyOf("modelPicker.toggle")).toEqual(["mod+shift+m"]);
     expect(keyOf("composer.effort")).toEqual(["mod+shift+e"]);
     expect(keyOf("thread.previous")).toEqual(["mod+shift+["]);

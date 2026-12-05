@@ -100,6 +100,28 @@ fn status_wire_shape_and_validation() {
 }
 
 #[test]
+fn machine_enabled_is_optional_but_never_null() {
+    use goat2_contracts::MachineStatus;
+    let schema = codegen::schema_value::<MachineStatus>();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let base = json!({"machine":{"nodeId":"n1","name":"Mac"},"state":"offline"});
+    assert!(validator.is_valid(&base));
+    let old: MachineStatus = serde_json::from_value(base.clone()).unwrap();
+    assert!(serde_json::to_value(old).unwrap().get("enabled").is_none());
+    for enabled in [true, false] {
+        let mut value = base.clone();
+        value["enabled"] = json!(enabled);
+        assert!(validator.is_valid(&value));
+        let status: MachineStatus = serde_json::from_value(value).unwrap();
+        assert_eq!(serde_json::to_value(status).unwrap()["enabled"], enabled);
+    }
+    let mut invalid = base;
+    invalid["enabled"] = serde_json::Value::Null;
+    assert!(!validator.is_valid(&invalid));
+    assert!(serde_json::from_value::<MachineStatus>(invalid).is_err());
+}
+
+#[test]
 fn hello_text_schema_rejects_invalid_values() {
     let schema = codegen::schema_value::<MeshHello>();
     let validator = jsonschema::validator_for(&schema).unwrap();

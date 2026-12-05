@@ -30,6 +30,7 @@ pub mod memory_withdraw;
 mod memory_withdraw_tests;
 pub(crate) mod pr_sync;
 pub(crate) mod pr_watch;
+mod pressure_schedule;
 pub mod production;
 pub mod provider_wait;
 mod providers_host;
@@ -360,6 +361,9 @@ pub struct HostOptions {
     /// Optional override for 7-day soft-delete receipts on a person's delete and for
     /// `host_status.softDeleteReceipts` (`None` reads `GOAT2_SOFT_DELETE_RECEIPTS`, default on).
     pub soft_delete_receipts: Option<bool>,
+    /// Optional override for the bot model policy (S5c-C1b, `host_status.botModelPolicy`);
+    /// `None` reads `GOAT2_BOT_OFFLINE_MODEL_POLICY` (on only when it is `1`).
+    pub bot_model_policy: Option<bool>,
     /// The clock attachment uploads read (URL expiry, the 24 h sweep); None is the system clock.
     /// Tests set one to move time without waiting.
     pub upload_clock: Option<crate::assets::uploads::Clock>,
@@ -529,6 +533,7 @@ impl HostOptions {
             desktop_apps_provider: None,
             serves_desktop_apps: None,
             soft_delete_receipts: None,
+            bot_model_policy: None,
             upload_clock: None,
             forge: None,
             observed_check_timeout: crate::projects::scripts::OBSERVED_CHECK_TIMEOUT,
@@ -1159,6 +1164,7 @@ impl Inner {
         // another machine keeps the key its owner served: its folder is on that machine.
         if card.machine.is_none() {
             card.repository_key = self.repository_keys.key_for(&card);
+            card.checkout = self.repository_keys.checkout_for(&card);
         }
         card
     }
@@ -1332,6 +1338,9 @@ impl Host {
                 "workspace folder is not responding; its requests fail fast until it answers"
             );
         });
+        let bot_model_policy = opts
+            .bot_model_policy
+            .unwrap_or_else(crate::bot::model_policy::enabled_from_env);
         let providers = Arc::new(crate::providers::Providers::open(&opts.data_dir, factories));
         let projects = crate::projects::Projects::open(
             crate::projects::ProjectsOptions::for_data_dir(&opts.data_dir),
@@ -1702,7 +1711,7 @@ impl Host {
                 start_seq: std::sync::atomic::AtomicU64::new(0),
                 starts_settled: tokio::sync::Notify::new(),
                 bots: Mutex::new(Vec::new()),
-                bot: crate::bot::BotState::default(),
+                bot: crate::bot::BotState::with_model_policy(bot_model_policy),
                 inbox_feed: inbox_feed::InboxFeed::default(),
                 dedupe: Mutex::new(commands::DedupeCache::new()),
                 held_queues: Mutex::new(held_queues),
@@ -5131,28 +5140,74 @@ impl Host {
                 Some(self.inner.stall.clone()),
             )),
         };
+        let configured = self.inner.opts.pressure_interval;
+        let adaptive = std::env::var_os("GOAT2_ADAPTIVE_PRESSURE_SAMPLING")
+            .is_some_and(|v| v == "1")
+            && configured == crate::pressure::SAMPLE_INTERVAL
+            && self.inner.opts.pressure_sampler.is_none();
+        let events = Arc::new(tokio::sync::Notify::new());
+        #[cfg(target_os = "linux")]
+        if adaptive {
+            let events = events.clone();
+            let watcher = tokio::spawn(goat2_host_kit::pressure_events::watch(events));
+            self.track(&watcher);
+        }
         let task = tokio::spawn(async move {
-            let interval = host.inner.opts.pressure_interval;
-            let mut tick = tokio::time::interval(interval);
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            // A reading that hangs (a stuck volume) is given up after 10 s and the level stands;
-            // no new reading starts while it still runs, so stuck readings never pile up on
-            // the blocking pool.
-            let mut stuck: Option<tokio::task::JoinHandle<crate::pressure::Sample>> = None;
+            let mut schedule = pressure_schedule::Schedule::new(
+                tokio::time::Instant::now(),
+                (!adaptive).then_some(configured),
+            );
+            let mut active = host.inner.sched.watch_active();
+            let mut was_active = *active.borrow_and_update() > 0;
+            // At most one blocking read, including one that has timed out.
+            let mut stuck = None;
+            let mut last_start: Option<tokio::time::Instant> = None;
             loop {
-                tick.tick().await;
-                if stuck.as_ref().is_some_and(|read| !read.is_finished()) {
-                    continue;
+                if !pressure_schedule::wait_for_sample(
+                    &mut schedule,
+                    &mut active,
+                    &mut was_active,
+                    &events,
+                    adaptive,
+                    last_start,
+                    &mut stuck,
+                )
+                .await
+                {
+                    return;
                 }
+                last_start = Some(tokio::time::Instant::now());
                 let sampler = sampler.clone();
-                let mut read = tokio::task::spawn_blocking(move || sampler.sample());
-                match tokio::time::timeout(Duration::from_secs(10), &mut read).await {
-                    Ok(Ok(sample)) => {
-                        stuck = None;
-                        host.pressure_reading(&sample);
-                    }
-                    Ok(Err(_)) => stuck = None,
-                    Err(_) => stuck = Some(read),
+                let expected = schedule.interval();
+                let sample =
+                    pressure_schedule::read_once(&mut stuck, Duration::from_secs(10), move || {
+                        let sample = sampler.sample();
+                        let battery = if adaptive {
+                            goat2_host_kit::power::on_battery()
+                        } else {
+                            None
+                        };
+                        (sample, battery)
+                    })
+                    .await;
+                if let Some((sample, battery)) = sample {
+                    host.pressure_reading_at_interval(&sample, expected);
+                    let pending = adaptive
+                        && (crate::pressure::classify(
+                            &sample,
+                            &host.inner.opts.pressure_settings,
+                            1.0,
+                        )
+                        .0 != crate::pressure::Level::Ok
+                            || host.pressure().level != crate::pressure::Level::Ok
+                            || host
+                                .inner
+                                .pressure
+                                .has_pending_stalls(std::time::SystemTime::now()));
+                    was_active = *active.borrow_and_update() > 0;
+                    schedule.sampled(tokio::time::Instant::now(), was_active, pending, battery);
+                } else {
+                    schedule.defer(tokio::time::Instant::now());
                 }
             }
         });
@@ -5194,12 +5249,15 @@ impl Host {
 
     /// Feed one reading to the pressure monitor and admission.
     pub fn pressure_reading(&self, sample: &crate::pressure::Sample) {
+        self.pressure_reading_at_interval(sample, self.inner.opts.pressure_interval);
+    }
+
+    fn pressure_reading_at_interval(&self, sample: &crate::pressure::Sample, interval: Duration) {
         *self.inner.fleet_reading.lock().expect("fleet reading") = Some(sample.reading());
-        let snapshot = self.inner.pressure.feed(
-            sample,
-            self.inner.opts.pressure_interval,
-            std::time::SystemTime::now(),
-        );
+        let snapshot = self
+            .inner
+            .pressure
+            .feed(sample, interval, std::time::SystemTime::now());
         let before = self.inner.pressure_now.borrow().level;
         if snapshot.level != before {
             if snapshot.level == crate::pressure::Level::Ok {

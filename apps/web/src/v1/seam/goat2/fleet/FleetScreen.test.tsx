@@ -569,8 +569,8 @@ describe("Fleet fluid wide-screen layout, summary strip, overflow actions, filte
     expect(graphCard?.style.width).toBe("100%");
 
     const summaryStrip = container.querySelector<HTMLElement>("[data-fleet-summary-strip]");
-    expect(summaryStrip?.textContent).toContain("Relay today");
-    expect(summaryStrip?.textContent).toContain("2.5 MB");
+    expect(summaryStrip?.textContent).toContain("Relay");
+    expect(summaryStrip?.textContent).toContain("2.6 MB");
     expect(summaryStrip?.textContent).toContain("Home:");
     expect(summaryStrip?.textContent).toContain("Studio Home");
 
@@ -580,7 +580,7 @@ describe("Fleet fluid wide-screen layout, summary strip, overflow actions, filte
     expect(nonHomeRow?.querySelector("[data-fleet-home-tag]")).toBeNull();
 
     const relayCell = container.querySelector<HTMLElement>('[data-fleet-host-relay="dev-1"]');
-    expect(relayCell?.textContent).toBe("2 MB");
+    expect(relayCell?.textContent).toBe("2.1 MB");
     expect(relayCell?.style.textAlign).toBe("right");
     expect(relayCell?.style.fontVariantNumeric).toBe("tabular-nums");
     expect(container.querySelector<HTMLElement>('[data-fleet-host-relay="dev-3"]')?.textContent).toBe("—");

@@ -477,6 +477,7 @@ async fn bot_threads_retain_existing_bot_persona_and_brief_without_regression() 
                 model: "gpt-6.1-terra".into(),
                 options: None,
             },
+            approved_fallbacks: None,
         })
         .await
         .unwrap();
@@ -499,6 +500,7 @@ async fn bot_threads_retain_existing_bot_persona_and_brief_without_regression() 
         face: None,
         default_model_selection: None,
         exclude_shared_memory: None,
+        approved_fallbacks: None,
     })
     .await
     .unwrap();
@@ -513,6 +515,7 @@ async fn bot_threads_retain_existing_bot_persona_and_brief_without_regression() 
         attachments: None,
         mode: InputMode::Followup,
         workspace_strategy: None,
+        model_override: None,
     })
     .await
     .unwrap();
@@ -554,6 +557,7 @@ async fn queued_followup_unblocks_on_fresh_resumed_session_when_previous_session
         attachments: None,
         mode: InputMode::Followup,
         workspace_strategy: None,
+        model_override: None,
     })
     .await
     .unwrap();

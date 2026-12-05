@@ -1356,6 +1356,7 @@ async fn remote_send_respects_mode_and_worker_scope() {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -1406,6 +1407,7 @@ async fn remote_send_respects_mode_and_worker_scope() {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -4446,6 +4448,7 @@ async fn create_bot_thread(host: &Host, fake: &FakeEngine, key: &str) -> Caller 
                 model: "gpt-6.1-terra".into(),
                 options: None,
             },
+            approved_fallbacks: None,
         })
         .await
         .expect("create bot");
@@ -4470,6 +4473,7 @@ async fn create_bot_thread(host: &Host, fake: &FakeEngine, key: &str) -> Caller 
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        model_override: None,
     })
     .await
     .unwrap();
@@ -4715,6 +4719,7 @@ async fn remote_thread_context_reads_remote_same_id_thread_and_fails_closed() {
                         text: user_text.into(),
                         attachments: Vec::new(),
                         context_records: Vec::new(),
+                        model_override: None,
                     }),
                     LogEvent::ItemCompleted(Box::new(goat2_contracts::ItemCompleted {
                         run_id: RunId::new("run-seed-1"),

@@ -124,6 +124,13 @@ pub struct BotProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub tools: Option<BotTools>,
+    /// Pre-approved backup models (PRD v3 B1), tried in order when the bot's own model cannot
+    /// run, on a host with the bot model policy on ([crate::BOT_MODEL_POLICY_CAPABILITY]). Empty
+    /// (the default) = the bot never switches model by itself. An entry on another provider
+    /// carries the person's consent ([crate::validate_approved_fallbacks]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<crate::ApprovedFallback>>")]
+    pub approved_fallbacks: Vec<crate::model_policy::ApprovedFallback>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -242,6 +249,7 @@ mod tests {
             archived_at: None,
             exclude_shared_memory: true,
             tools: None,
+            approved_fallbacks: Vec::new(),
         };
         let encoded = serde_json::to_value(&isolated).unwrap();
         assert_eq!(encoded["excludeSharedMemory"], serde_json::json!(true));

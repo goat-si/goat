@@ -150,6 +150,8 @@ pub(crate) struct BotChange {
     pub instructions: Option<String>,
     /// `update_bot.tools` ([super::tools]); None = unchanged.
     pub tools: Option<goat2_contracts::BotTools>,
+    /// Replaces `BotProfile.approved_fallbacks` when present.
+    pub approved_fallbacks: Option<Vec<goat2_contracts::ApprovedFallback>>,
 }
 /// Validate and apply a bot's model/provider selection on its session thread:
 /// - Validates the target provider exists & is enabled (when changing provider) and that the
@@ -222,7 +224,9 @@ pub(crate) async fn apply_bot_model_selection(
 
     // Sanitize/remap provider-specific options against the target model's optionDescriptors
     // before writing to either the thread log or the bot profile.
-    let selection = super::models::sanitize_selection_options(host, selection, cross_provider);
+    // With the bot model policy on, options the model does not offer are refused, not dropped.
+    let selection = super::model_policy::explicit_pick(host, selection, cross_provider)
+        .map_err(|u| super::model_policy::command_refusal(&u))?;
 
     let started = crate::core::commands::thread_started(host, &card);
     if !started {
@@ -287,6 +291,7 @@ pub async fn set_bot_exclude_shared_memory(
             default_model_selection: None,
             instructions: None,
             tools: None,
+            approved_fallbacks: None,
         },
         Some(exclude_shared_memory),
     )
@@ -339,6 +344,21 @@ pub(crate) async fn update_bot_with_memory_isolation(
             Reason::NotAllowed,
             "this bot is archived; restore it before editing",
         ));
+    }
+    // Backup models (the new list, or the kept one when only the model changes) are checked
+    // against the bot's model after this change, before anything is written: a backup on the old
+    // provider becomes one on another provider and needs the person's consent again.
+    if change.approved_fallbacks.is_some() || change.default_model_selection.is_some() {
+        let default = change
+            .default_model_selection
+            .as_ref()
+            .unwrap_or(&bot.default_model_selection);
+        let list = change
+            .approved_fallbacks
+            .as_deref()
+            .unwrap_or(&bot.approved_fallbacks);
+        goat2_contracts::validate_approved_fallbacks(default, list)
+            .map_err(|why| command_error(Reason::InvalidRequest, backups_refused(&why)))?;
     }
     let tools_fence =
         if change.tools.as_ref().is_some_and(|tools| {
@@ -406,6 +426,9 @@ pub(crate) async fn update_bot_with_memory_isolation(
                     goat2_contracts::BotTools::narrowed(b.tools.as_ref(), Some(&tools));
                 b.tools = Some(tools);
             }
+            if let Some(list) = change.approved_fallbacks {
+                b.approved_fallbacks = list;
+            }
         })
         .map_err(|e| command_error(Reason::Internal, e.to_string()))?
         .ok_or_else(|| command_error(Reason::BotNotFound, "bot not found"))?;
@@ -426,6 +449,11 @@ pub(crate) async fn update_bot_with_memory_isolation(
         bot: Some(updated),
         ..Default::default()
     })
+}
+
+/// Why a bot's backup models refuse a change, for a person.
+pub(crate) fn backups_refused(why: &str) -> String {
+    format!("the bot's backup models do not fit this model: {why}; change or remove them first")
 }
 
 #[allow(clippy::result_large_err)] // the contracts CommandError, as core/commands.rs change()
@@ -918,6 +946,7 @@ mod tests {
                     model: "gpt-5".into(),
                     options: None,
                 },
+                approved_fallbacks: None,
             },
         )
         .await
@@ -1115,6 +1144,7 @@ mod tests {
                     default_model_selection: None,
                     instructions: None,
                     exclude_shared_memory: None,
+                    approved_fallbacks: None,
                 },
             ),
             (
@@ -1139,6 +1169,7 @@ mod tests {
                     mode: goat2_contracts::InputMode::Followup,
                     attachments: None,
                     workspace_strategy: None,
+                    model_override: None,
                 },
             ),
             (
@@ -1367,6 +1398,7 @@ mod tests {
                     default_model_selection: None,
                     instructions: None,
                     exclude_shared_memory: None,
+                    approved_fallbacks: None,
                 },
             ),
             (
@@ -1391,6 +1423,7 @@ mod tests {
                     mode: goat2_contracts::InputMode::Followup,
                     attachments: None,
                     workspace_strategy: None,
+                    model_override: None,
                 },
             ),
         ] {
@@ -1872,6 +1905,7 @@ mod tests {
                 default_model_selection: None,
                 instructions: None,
                 exclude_shared_memory: Some(true),
+                approved_fallbacks: None,
             })
             .await
             .expect("update_bot excludeSharedMemory");

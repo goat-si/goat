@@ -11,4 +11,12 @@ apps/web/src/i18n/runtime.ts
 apps/web/src/i18n/GENERALTRANSLATION-ICU-NOTICES
 dir:apps/web/src/i18n/translations
 pkg:@goat/client-runtime/locales
-adapted:apps/web/src/i18n/translations/ko.json 39db884156569e5e883ee1f3a470475d018ad734f2ef62071370e43fc5d4dd57  # GOAT 2: Korean copy for "Mark done" / "Reopen"
+adapted:apps/web/src/i18n/translations/ko.json 5fe328e403576bcb6175eded79c108f35a6891794e1aa60debebc483da4e2cac  # GOAT 2 shortcut commands and labels
+adapted:apps/web/src/i18n/translations/en.json 748a9c91e84d4c7fb97645477f2573714342b873905fc3ebbd4eb340e2884569  # GOAT 2 shortcut commands and labels
+adapted:apps/web/src/i18n/translations/ja.json 1aba42a94bc2237d9b51fce451165b70b75d9d8b2c8e726af8f128eb3dcdaaa7  # GOAT 2 shortcut commands and labels
+adapted:apps/web/src/i18n/translations/zh.json 5a87b84fb9e7afcfcd5db48dc236072845442b62339d235dec5c751bd637ec4d  # GOAT 2 shortcut commands and labels
+adapted:apps/web/src/i18n/translations/de.json d7fda60bd40c06aa10ba28c318745248cbf16bffc7f0ef00a6a2c8fb86b59131  # GOAT 2 shortcut commands and labels
+adapted:apps/web/src/i18n/translations/es.json 8e56621c6945e7839c2b3d5e34680d6b18ffe107d13eef83cff212fb16c43a48  # GOAT 2 shortcut commands and labels
+adapted:apps/web/src/i18n/translations/fr.json 0bf0b51732adc9db486d03dde938eb93d76cb61b02bdc5761ee85d4ba85ae96b  # GOAT 2 shortcut commands and labels
+adapted:apps/web/src/i18n/translations/pt-BR.json 2a083e8501d109dd54d79bd50f28ec6321749d57a99affcd8ccda0613939b874  # GOAT 2 shortcut commands and labels
+adapted:apps/web/src/i18n/translations/ru.json 248a84bb7224027fec39886fa88bc1b7c6f2859c6e38044201633327c09634d1  # GOAT 2 shortcut commands and labels
