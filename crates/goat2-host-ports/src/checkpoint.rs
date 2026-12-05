@@ -23,19 +23,6 @@ pub fn validate_commit_selector(
     Ok(())
 }
 
-#[cfg(test)]
-mod commit_selector_tests {
-    use super::*;
-
-    #[test]
-    fn commit_sha_is_required_only_for_commit_scope() {
-        assert!(validate_commit_selector(&DiffScope::Commit, Some("abc")).is_ok());
-        assert!(validate_commit_selector(&DiffScope::Commit, None).is_err());
-        assert!(validate_commit_selector(&DiffScope::Branch, Some("abc")).is_err());
-        assert!(validate_commit_selector(&DiffScope::Branch, None).is_ok());
-    }
-}
-
 pub async fn serve_commits(
     store: &dyn crate::store::ThreadStore,
     svc: &CheckpointService,
@@ -210,4 +197,17 @@ pub async fn serve_diff_file_contents(
         change_type,
     )
     .await
+}
+
+#[cfg(test)]
+mod commit_selector_tests {
+    use super::*;
+
+    #[test]
+    fn commit_sha_is_required_only_for_commit_scope() {
+        assert!(validate_commit_selector(&DiffScope::Commit, Some("abc")).is_ok());
+        assert!(validate_commit_selector(&DiffScope::Commit, None).is_err());
+        assert!(validate_commit_selector(&DiffScope::Branch, Some("abc")).is_err());
+        assert!(validate_commit_selector(&DiffScope::Branch, None).is_ok());
+    }
 }

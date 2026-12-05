@@ -571,13 +571,11 @@ pub(super) async fn forward_unary(
     if let ClientFrame::VcsDiff {
         scope, commit_sha, ..
     } = &*frame
-    {
-        if let Err((code, message)) =
+        && let Err((code, message)) =
             crate::checkpoint::validate_commit_selector(scope, commit_sha.as_deref())
-        {
-            error(&tx, None, Some(req_id), code, message);
-            return;
-        }
+    {
+        error(&tx, None, Some(req_id), code, message);
+        return;
     }
     match Box::pin(host.remote_panel_rpc(&machine, *frame)).await {
         Ok((value, actual_machine)) => {
