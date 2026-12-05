@@ -28,10 +28,15 @@ Design sources: PRD Part 1 (`prd-src/part1/{runtime,storage,model,mcp}.md`),
 - `goat2-host connect [--data-dir D] [--json]` reports the local host's attachment URL and
   identity after checking `/health`. It exits 1 when no host answers and never prints the token;
   clients read the token from the private `host.json` file.
-- `goat2-host update --archive FILE [--sha256 HEX] [--signature FILE] [--public-key FILE] [--prefix DIR] [--data-dir D] [--yes | --stage-only]`
-  verifies an Ed25519 release signature in-process (over `SHA256SUMS` / `SHA256SUMS.sig` or the
+- `goat2-host update --archive FILE [--sha256 HEX] [--signature FILE] [--public-key FILE] [--mldsa65-signature FILE] [--mldsa65-public-key FILE] [--prefix DIR] [--data-dir D] [--yes | --stage-only]`
+  verifies the release signatures in-process (over `SHA256SUMS` / `SHA256SUMS.sig` or the
   copied archive) against the trusted public key (`--public-key`, `GOAT2_RELEASE_PUBLIC_KEY_PATH`,
-  or `GOAT2_RELEASE_PUBLIC_KEY`) and verifies the `.tar.gz` or `.zip` SHA-256 and extracted binary
+  or `GOAT2_RELEASE_PUBLIC_KEY`). `SHA256SUMS.sig` is Ed25519; `SHA256SUMS.mldsa65.sig` is ML-DSA-65
+  over the same bytes, checked with `release-public-key-mldsa65.pem` beside goat2-host (or
+  `--mldsa65-public-key`, `GOAT2_RELEASE_MLDSA65_PUBLIC_KEY[_PATH]`). Both are required for a Stable
+  build or release, once an ML-DSA-65 key is trusted, and after the prefix took a hybrid-signed
+  release; a Nightly or dev build without that key accepts Ed25519 alone
+  (`docs/lanes/goat2_p10_update_hybrid.md`). It verifies the `.tar.gz` or `.zip` SHA-256 and extracted binary
   digest BEFORE executing the staged binary's `version` check. It then stages its version and
   switches installer-owned launchers after any service update succeeds.
   Pass `--stage-only` (mutually exclusive with `--yes`) to download, verify, and publish into

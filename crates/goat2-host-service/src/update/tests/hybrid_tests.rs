@@ -269,3 +269,35 @@ fn a_hybrid_host_feed_needs_its_mldsa65_signature() {
         "{err}"
     );
 }
+
+/// The CLI names the ML-DSA-65 signature and key for a local archive.
+#[test]
+fn the_mldsa65_flags_parse() {
+    let dir = tempfile::tempdir().unwrap();
+    let arg = |p: PathBuf| p.to_string_lossy().into_owned();
+    let base = vec![
+        "--archive".to_owned(),
+        arg(dir.path().join("release.tar.gz")),
+        "--prefix".to_owned(),
+        arg(dir.path().join("prefix")),
+        "--data-dir".to_owned(),
+        arg(dir.path().join("data")),
+    ];
+    let mut args = base.clone();
+    args.extend([
+        "--mldsa65-signature".to_owned(),
+        arg(dir.path().join("s.sig")),
+        "--mldsa65-public-key".to_owned(),
+        arg(dir.path().join("k.pem")),
+    ]);
+    let parsed = Options::parse(args).unwrap();
+    assert_eq!(parsed.mldsa65_signature, Some(dir.path().join("s.sig")));
+    assert_eq!(parsed.mldsa65_public_key, Some(dir.path().join("k.pem")));
+    let mut missing = base;
+    missing.push("--mldsa65-public-key".to_owned());
+    assert!(
+        Options::parse(missing)
+            .unwrap_err()
+            .contains("--mldsa65-public-key")
+    );
+}

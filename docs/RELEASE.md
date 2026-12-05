@@ -58,7 +58,7 @@ Desktop installers and release manifests carry both `<channel>` (`nightly` or `s
     - `nightly.json` (nightly) or `latest.json` (stable) — Ed25519-signed desktop update feed, also synced to `feeds/<channel>.json` on `goat-si/goat2-releases` `main`
     - `host-nightly.json` (nightly) or `host-latest.json` (stable) — headless server feed, also synced to `feeds/host-<channel>.json` on `goat-si/goat2-releases` `main`
     - `install-goat2-server.sh` and `install-goat2-server.ps1` — also synced to `goat-si/goat2-releases` `main` (skipping unchanged blobs via Git blob SHA-1)
-    - `SHA256SUMS` and `SHA256SUMS.sig` (detached Ed25519 signature over `SHA256SUMS`, required on all production publishes and consumed by `crates/goat2-host/src/update.rs`)
+    - `SHA256SUMS` and `SHA256SUMS.sig` (detached Ed25519 signature over `SHA256SUMS`, required on all production publishes and consumed by `crates/goat2-host-service/src/update.rs`). The host also verifies `SHA256SUMS.mldsa65.sig` (ML-DSA-65 over the same bytes, `crates/goat2-host-service/src/update/release_signature.rs`) and requires it for Stable; the pipeline does not produce it yet (`docs/lanes/goat2_p10_update_hybrid.md`, "What the release pipeline must add next").
 
 ### Headless Server Installer Commands & Runtime Inventory
 
