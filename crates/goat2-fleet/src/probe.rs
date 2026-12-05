@@ -90,6 +90,21 @@ pub fn utilization(prev: (u64, u64), now: (u64, u64), wrap32: bool) -> Option<f6
     Some((1.0 - idle as f64 / total as f64).clamp(0.0, 1.0))
 }
 
+/// A Windows FILETIME (100 ns units, split in two 32-bit halves) as one number.
+pub fn filetime(low: u32, high: u32) -> u64 {
+    (u64::from(high) << 32) | u64::from(low)
+}
+
+/// (idle, total) ticks from GetSystemTimes, in the shape `utilization` takes. Windows counts idle
+/// time inside the kernel time, so the total is kernel + user (v1 reads the same counters through
+/// Node's os.cpus(): idle, sys = kernel - idle, user). None when the counters are inconsistent.
+pub fn windows_cpu_ticks(idle: u64, kernel: u64, user: u64) -> Option<(u64, u64)> {
+    if idle > kernel {
+        return None;
+    }
+    Some((idle, kernel.checked_add(user)?))
+}
+
 // libc marks the mach host calls deprecated in favour of the mach2 crate; they are the same
 // symbols, and docs/structure/40_deps.md keeps these reads on libc alone.
 #[allow(deprecated)]
@@ -271,15 +286,73 @@ mod sys {
     }
 }
 
-#[cfg(not(unix))]
+/// Windows: free space for this user (GetDiskFreeSpaceExW, as libuv's statfs reports bavail), physical
+/// memory (GlobalMemoryStatusEx: ullAvailPhys, which v1's os.freemem() returns, standby included) and
+/// whole-host CPU ticks (GetSystemTimes). No load average: v1 drops Windows' os.loadavg() [0, 0, 0]
+/// (hostCapacity.ts loadAverageForPlatform).
+#[cfg(windows)]
 mod sys {
+    use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    use windows_sys::Win32::System::Threading::GetSystemTimes;
+
     /// Windows sets COMPUTERNAME for every process (Node's os.hostname() reads the same name).
     pub fn hostname() -> Option<String> {
         std::env::var("COMPUTERNAME")
             .ok()
             .map(|n| n.trim().to_owned())
             .filter(|n| !n.is_empty())
+    }
+
+    pub fn load_one() -> Option<f64> {
+        None
+    }
+
+    /// (free bytes for this user, volume size). A volume reporting size 0 could not be read (v1
+    /// diskFromStatfs treats zero blocks on Windows as missing data).
+    pub fn disk(path: &Path) -> Option<(u64, u64)> {
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let (mut free, mut total, mut total_free) = (0u64, 0u64, 0u64);
+        // SAFETY: wide is NUL-terminated and the out pointers are valid u64s.
+        let ok =
+            unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, &mut total_free) };
+        (ok != 0 && total > 0).then_some((free.min(total), total))
+    }
+
+    pub fn cpu_ticks() -> Option<(u64, u64)> {
+        let zero = || FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut idle, mut kernel, mut user) = (zero(), zero(), zero());
+        // SAFETY: three valid FILETIME out pointers.
+        if unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } == 0 {
+            return None;
+        }
+        let t = |f: FILETIME| super::filetime(f.dwLowDateTime, f.dwHighDateTime);
+        super::windows_cpu_ticks(t(idle), t(kernel), t(user))
+    }
+
+    pub fn memory() -> Option<(u64, u64)> {
+        // SAFETY: MEMORYSTATUSEX is plain data; zeroed is a valid value.
+        let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        // SAFETY: m is a MEMORYSTATUSEX with dwLength set, as the call requires.
+        if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 || m.ullTotalPhys == 0 {
+            return None;
+        }
+        Some((m.ullAvailPhys.min(m.ullTotalPhys), m.ullTotalPhys))
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+mod sys {
+    use std::path::Path;
+    pub fn hostname() -> Option<String> {
+        None
     }
     pub fn load_one() -> Option<f64> {
         None
