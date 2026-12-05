@@ -762,6 +762,30 @@ async fn remote_clone_subscription_replays_owner_snapshot_and_project() {
 }
 
 #[tokio::test]
+async fn remote_clone_failure_is_replayed_from_owner() {
+    let mesh = Mesh::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut ws = mesh.connect().await;
+    let url = format!("file://{}", dir.path().join("missing-repository").display());
+    send(&mut ws, json!({"type":"clone_project","reqId":"fail-clone","clientRequestId":"fail-clone","remoteUrl":url,"destinationPath":dir.path().join("destination").display().to_string(),"machine":remote()})).await;
+    let started = command_result(&mut ws, "fail-clone").await;
+    assert_eq!(started["ok"], true, "{started}");
+    let id = started["value"]["projectCloneStarted"]["cloneId"].as_str().unwrap();
+    send(&mut ws, json!({"type":"subscribe_project_clones","subId":"failed","cloneId":id,"machine":remote()})).await;
+    let failed = loop {
+        let frame = receive(&mut ws).await;
+        if frame["subId"] == "failed" && frame["clones"][0]["phase"] != "running" { break frame; }
+    };
+    assert_eq!(failed["clones"][0]["phase"], "failed", "{failed}");
+    assert!(failed["clones"][0]["projectId"].is_null(), "{failed}");
+    send(&mut ws, json!({"type":"get_project_clone","reqId":"failed-get","clientRequestId":"failed-get","cloneId":id,"machine":remote()})).await;
+    let replay = command_result(&mut ws, "failed-get").await;
+    assert_eq!(replay["value"]["projectCloneSnapshot"]["phase"], "failed", "{replay}");
+    drop(ws);
+    mesh.close().await;
+}
+
+#[tokio::test]
 async fn remote_replay_live_page_and_unsubscribe() {
     let mesh = Mesh::new().await;
     let id = start_thread(&mesh.b.host).await;
