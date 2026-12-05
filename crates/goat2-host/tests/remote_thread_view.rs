@@ -1023,6 +1023,52 @@ async fn remote_thread_commands_run_on_the_owner() {
 }
 
 #[tokio::test]
+async fn person_updates_remote_limit_recovery_without_changing_same_id_local_thread() {
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    let created = mesh
+        .b
+        .host
+        .store()
+        .read_after(&id, 0)
+        .unwrap()
+        .into_iter()
+        .find_map(|line| match line.event {
+            LogEvent::ThreadCreated(created) => Some(created),
+            _ => None,
+        })
+        .unwrap();
+    mesh.a.host.store().create(&id, *created).unwrap();
+    let events: Vec<LogEvent> = serde_json::from_value(json!([
+        {"type":"run.started", "runId":"limited-run", "inputIds":[], "generation":1, "engineRef":null},
+        {"type":"run.finished", "runId":"limited-run", "outcome":"failed", "reason":"usage_limit"},
+        {"type":"limit_recovery.updated", "runId":"limited-run", "generation":1,
+         "previousRequestId":null, "requestId":"seed", "recovery":{"runId":"limited-run", "generation":1,
+         "resetAt":"2099-01-01T00:00:00Z", "autoResume":false, "snooze":false, "requestId":"seed"}}
+    ])).unwrap();
+    mesh.a.host.store().append(&id, events.clone()).unwrap();
+    mesh.b.host.store().append(&id, events).unwrap();
+    let local_before = mesh.a.host.store().card(&id).unwrap();
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"update_limit_recovery","reqId":"limit-person","clientRequestId":"limit-person","threadId":id,"expectedRunId":"limited-run","resetAt":"2099-01-01T00:00:00Z","action":"resume_at_reset","machine":remote()})).await;
+    let reply = command_result(&mut ws, "limit-person").await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(
+        mesh.b
+            .host
+            .store()
+            .card(&id)
+            .unwrap()
+            .limit_recovery
+            .unwrap()
+            .auto_resume
+    );
+    assert_eq!(mesh.a.host.store().card(&id).unwrap(), local_before);
+    drop(ws);
+    mesh.close().await;
+}
+
+#[tokio::test]
 async fn worker_cannot_update_remote_limit_recovery() {
     let mesh = Mesh::new().await;
     let id = start_thread(&mesh.b.host).await;

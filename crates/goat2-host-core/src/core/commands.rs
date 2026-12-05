@@ -12501,6 +12501,11 @@ mod dedupe_tests {
         Box::pin(merge_test("fence-late-start")).await;
     }
 
+    #[tokio::test]
+    async fn agent_cannot_update_local_or_remote_limit_recovery() {
+        Box::pin(merge_test("fence-limit-recovery")).await;
+    }
+
     async fn merge_test(case: &str) {
         use crate::api::{McpHost, SurfaceResult, WsHost};
         use crate::core::HostOptions;
@@ -12595,6 +12600,41 @@ mod dedupe_tests {
         )
         .unwrap();
         host.start(&[]).await.unwrap();
+        if case == "fence-limit-recovery" {
+            return Box::pin(async {
+                host.set_machine(serde_json::from_value(serde_json::json!({"nodeId":"local", "name":"local"})).unwrap());
+                let events: Vec<LogEvent> = serde_json::from_value(serde_json::json!([
+                    {"type":"run.started", "runId":"limited", "inputIds":[], "generation":1, "engineRef":null},
+                    {"type":"run.finished", "runId":"limited", "outcome":"failed", "reason":"usage_limit"},
+                    {"type":"limit_recovery.updated", "runId":"limited", "generation":1, "previousRequestId":null,
+                     "requestId":"seed", "recovery":{"runId":"limited", "generation":1, "resetAt":"2099-01-01T00:00:00Z",
+                     "autoResume":false, "snooze":false, "requestId":"seed"}}
+                ])).unwrap();
+                store.append(&target, events).unwrap();
+                host.command(serde_json::from_value(serde_json::json!({
+                    "type":"send_input", "reqId":"start", "clientRequestId":"start-caller",
+                    "threadId":caller_id, "text":"work", "mode":"followup"
+                })).unwrap()).await.unwrap();
+                let caller = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                    loop {
+                        if let Some(rt) = host.runtime_of(&caller_id) && let Some(run_id) = rt.active_run {
+                            break CallerRun { thread_id: caller_id.clone(), run_id, process_generation: rt.process_generation };
+                        }
+                        tokio::task::yield_now().await;
+                    }
+                }).await.expect("caller run started");
+                let before = store.card(&target).unwrap();
+                for (key, machine) in [("local", serde_json::Value::Null), ("remote", serde_json::json!({"nodeId":"remote", "name":"remote"}))] {
+                    let mut value = serde_json::json!({"type":"update_limit_recovery", "reqId":key, "clientRequestId":key,
+                        "threadId":target, "expectedRunId":"limited", "resetAt":"2099-01-01T00:00:00Z", "action":"resume_at_reset"});
+                    if !machine.is_null() { value["machine"] = machine; }
+                    let err = handle_merge_back_for(&host, serde_json::from_value(value).unwrap(), Some(caller.clone())).await.unwrap_err();
+                    assert_eq!(err.reason, "not_allowed");
+                    assert_eq!(store.card(&target).unwrap(), before);
+                }
+                host.shutdown().await;
+            }).await;
+        }
         let key = format!("merge-test-{case}");
         let frame = |run: Option<&str>| -> Command {
             let mut value = serde_json::json!({

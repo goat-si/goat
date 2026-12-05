@@ -2170,6 +2170,23 @@ async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
                             .access
                             .peer_may(&peer.node_id, capability)
                         {
+                            if matches!(&req.body, crate::mcp::remote_dispatch::PeerRpcBody::UiThreadControl {
+                                frame: ClientFrame::UpdateLimitRecovery { .. }
+                            }) {
+                                let resp = PeerRpcResponse::err(
+                                    req.req_id,
+                                    crate::api::ErrorCode::PermissionDenied,
+                                    "not_allowed",
+                                    "Peer is not permitted to control threads on this machine",
+                                    false,
+                                );
+                                if let Ok(encoded) = serde_json::to_string(&resp)
+                                    && out_tx.try_send(encoded).is_err()
+                                {
+                                    break;
+                                }
+                                continue;
+                            }
                             tracing::info!(
                                 node = %peer.node_id,
                                 "peer lost remote_dispatch access before frame dispatch: closing rpc stream"
