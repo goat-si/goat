@@ -23252,6 +23252,10 @@
     {
       "description": "Live desktop tab ownership, never logged.",
       "properties": {
+        "closed": {
+          "description": "True on a closing transition; the tab is absent from later replays.",
+          "type": "boolean"
+        },
         "generation": {
           "format": "uint64",
           "maximum": 9007199254740991,

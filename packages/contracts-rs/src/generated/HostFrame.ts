@@ -343,7 +343,11 @@ card?: ThreadCard,
  * before a checkpoint or `thread.created`, carrying active run state and open requests
  * opened before the compact tail window. Absent-only.
  */
-fold?: Fold, } | { "type": "browser_tab_owner", machine?: MachineRef, subId: string, threadId: ThreadId, tabId: string, generation: number, owner: BrowserTabOwner, sequence: number, } | { "type": "browser_tab_owners_caught_up", subId: string, threadId: ThreadId, } | { "type": "agent_cursor",
+fold?: Fold, } | { "type": "browser_tab_owner", machine?: MachineRef, subId: string, threadId: ThreadId, tabId: string, generation: number, owner: BrowserTabOwner, sequence: number,
+/**
+ * True on a closing transition; the tab is absent from later replays.
+ */
+closed?: boolean, } | { "type": "browser_tab_owners_caught_up", subId: string, threadId: ThreadId, } | { "type": "agent_cursor",
 /**
  * Forwarded origin; absent for this host.
  */

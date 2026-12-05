@@ -17,10 +17,11 @@ use async_trait::async_trait;
 use goat2_contracts::ThreadId;
 use goat2_contracts::screen_relay::{
     PermissionGuideOutcome, PermissionGuidePermission, PermissionGuideTarget, SCREEN_RELAY_VERSION,
-    ScreenRelayEpoch, ScreenRelayRequestId, ScreenRelayThreadKey, ScreenTabEventKind,
-    ScreenTabOutcome, ScreenTabRef, ScreenTabRefusalReason, ScreenTabRequest, ScreenTabReset,
+    ScreenRelayEpoch, ScreenRelayRequestId, ScreenRelayThreadKey, ScreenTabController,
+    ScreenTabEventKind, ScreenTabOutcome, ScreenTabRef, ScreenTabRefusalReason, ScreenTabRequest,
+    ScreenTabReset,
 };
-use goat2_contracts::subscribe::HostFrame;
+use goat2_contracts::subscribe::{BrowserTabOwner, HostFrame};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use tokio::sync::oneshot;
@@ -289,6 +290,18 @@ struct State {
     /// that generation is closed.
     tabs: HashMap<TabKey, (u64, bool)>,
     tab_order: VecDeque<TabKey>,
+    owners: HashMap<TabKey, TabOwner>,
+    owner_sequence: u64,
+    owners_poisoned: bool,
+}
+
+/// Latest live tab ownership, scoped to the desktop's thread key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabOwner {
+    pub tab_ref: ScreenTabRef,
+    pub owner: BrowserTabOwner,
+    pub sequence: u64,
+    pub closed: bool,
 }
 
 impl State {
@@ -361,6 +374,7 @@ pub struct TabRelay {
     on_change: OnceLock<Box<dyn Fn() + Send + Sync>>,
     environment: OnceLock<String>,
     state: Arc<Mutex<State>>,
+    owners_tx: tokio::sync::broadcast::Sender<TabOwner>,
 }
 
 impl std::fmt::Debug for TabRelay {
@@ -513,6 +527,7 @@ impl TabRelay {
             on_change: OnceLock::new(),
             environment: OnceLock::new(),
             state: Arc::default(),
+            owners_tx: tokio::sync::broadcast::channel(4096).0,
         }
     }
 
@@ -599,6 +614,9 @@ impl TabRelay {
     /// is only ever sent to an attachment that did.
     pub fn attach_with(&self, epoch: ScreenRelayEpoch, sink: RelaySink, guide: bool) -> u64 {
         let mut state = self.state.lock().unwrap();
+        if state.current.is_some() {
+            self.unknown_owners(&mut state);
+        }
         state.attach_count += 1;
         let seq = state.attach_count;
         // Settled under the lock (Attachment's drop): a deadline racing this replacement sees
@@ -623,6 +641,7 @@ impl TabRelay {
         if state.current.as_ref().is_some_and(|a| a.seq == seq) {
             // Settled under the lock, like a replacement.
             drop(state.current.take());
+            self.unknown_owners(&mut state);
             drop(state);
             self.changed();
         }
@@ -630,6 +649,84 @@ impl TabRelay {
 
     pub fn is_attached(&self) -> bool {
         self.state.lock().unwrap().current.is_some()
+    }
+
+    fn publish_owner(
+        &self,
+        state: &mut State,
+        tab_ref: ScreenTabRef,
+        owner: BrowserTabOwner,
+        closed: bool,
+    ) {
+        let key = tab_key(&tab_ref);
+        if !state.owners.contains_key(&key) && state.owners.len() >= TABS_KEPT {
+            // Once a live record can no longer be retained, the host cannot attest to the
+            // complete set. Fence all records for this host lifetime rather than guess.
+            state.owners_poisoned = true;
+            self.unknown_owners(state);
+            state.owners.retain(|key, _| state.tabs.contains_key(key));
+        }
+        let owner = if state.owners_poisoned {
+            BrowserTabOwner::Indeterminate
+        } else {
+            owner
+        };
+        if let Some(old) = state.owners.get(&key) {
+            if tab_ref.generation < old.tab_ref.generation
+                || (old.closed && tab_ref.generation == old.tab_ref.generation)
+            {
+                return;
+            }
+            if old.tab_ref.generation == tab_ref.generation
+                && old.owner == owner
+                && old.closed == closed
+            {
+                return;
+            }
+        }
+        state.owner_sequence += 1;
+        let record = TabOwner {
+            tab_ref,
+            owner,
+            sequence: state.owner_sequence,
+            closed,
+        };
+        state.owners.insert(key, record.clone());
+        let _ = self.owners_tx.send(record);
+    }
+
+    fn unknown_owners(&self, state: &mut State) {
+        let live: Vec<_> = state
+            .owners
+            .values()
+            .filter(|entry| !entry.closed)
+            .map(|entry| entry.tab_ref.clone())
+            .collect();
+        for tab in live {
+            self.publish_owner(state, tab, BrowserTabOwner::Indeterminate, false);
+        }
+    }
+
+    /// Atomically subscribe and get the current records for a thread.
+    pub fn watch_owners(
+        &self,
+        thread: &ThreadId,
+    ) -> (Vec<TabOwner>, tokio::sync::broadcast::Receiver<TabOwner>) {
+        let state = self.state.lock().unwrap();
+        let rx = self.owners_tx.subscribe();
+        let key = self.thread_key(thread);
+        let owners = state
+            .owners
+            .values()
+            .filter(|entry| {
+                !entry.closed
+                    && key
+                        .as_ref()
+                        .is_some_and(|key| entry.tab_ref.thread_id.as_str() == key.as_str())
+            })
+            .cloned()
+            .collect();
+        (owners, rx)
     }
 
     /// An answer from the connection with attachment seq. An answer from another connection, for
@@ -886,6 +983,18 @@ impl TabRelay {
         kind: &ScreenTabEventKind,
         reset: Option<&ScreenTabReset>,
     ) -> bool {
+        self.event_with_controller(seq, thread_key, tab_ref, kind, reset, None)
+    }
+
+    pub fn event_with_controller(
+        &self,
+        seq: u64,
+        thread_key: &ScreenRelayThreadKey,
+        tab_ref: &ScreenTabRef,
+        kind: &ScreenTabEventKind,
+        reset: Option<&ScreenTabReset>,
+        controller: Option<&ScreenTabController>,
+    ) -> bool {
         let mut state = self.state.lock().unwrap();
         if state.current.as_ref().is_none_or(|a| a.seq != seq)
             || tab_ref.thread_id.as_str() != thread_key.as_str()
@@ -894,6 +1003,13 @@ impl TabRelay {
         }
         if matches!(kind, ScreenTabEventKind::State) {
             state.learn(tab_ref, matches!(reset, Some(ScreenTabReset::Closed)));
+            let closed = matches!(reset, Some(ScreenTabReset::Closed));
+            let owner = match controller {
+                Some(ScreenTabController::Agent) if !closed => BrowserTabOwner::Agent,
+                Some(ScreenTabController::Human) if !closed => BrowserTabOwner::Person,
+                _ => BrowserTabOwner::Indeterminate,
+            };
+            self.publish_owner(&mut state, tab_ref.clone(), owner, closed);
         }
         true
     }
@@ -1073,13 +1189,29 @@ mod tests {
         relay
     }
 
-    // Adapt the old relay API to the owner-observation test until the owner feed exists.
-    fn owner_for_test(_relay: &TabRelay, _thread: &ThreadId) -> Option<(String, u64)> {
-        None
+    fn owner_for_test(relay: &TabRelay, thread: &ThreadId) -> Option<(String, u64)> {
+        relay
+            .watch_owners(thread)
+            .0
+            .first()
+            .map(|entry| (entry.owner.as_str().to_owned(), entry.sequence))
     }
 
-    fn report_owner_for_test(relay: &TabRelay, seq: u64, key: &ScreenRelayThreadKey, tab: &ScreenTabRef, _owner: &str) -> bool {
-        relay.event(seq, key, tab, &ScreenTabEventKind::State, None)
+    fn report_owner_for_test(
+        relay: &TabRelay,
+        seq: u64,
+        key: &ScreenRelayThreadKey,
+        tab: &ScreenTabRef,
+        owner: ScreenTabController,
+    ) -> bool {
+        relay.event_with_controller(
+            seq,
+            key,
+            tab,
+            &ScreenTabEventKind::State,
+            None,
+            Some(&owner),
+        )
     }
 
     #[test]
@@ -1088,13 +1220,75 @@ mod tests {
         let (seq, _) = holding(&relay);
         let key = ScreenRelayThreadKey::new("env:t".to_owned()).unwrap();
         let tab_ref = tab("env:t", "tab", 1);
-        assert!(report_owner_for_test(&relay, seq, &key, &tab_ref, "agent"));
+        assert!(report_owner_for_test(
+            &relay,
+            seq,
+            &key,
+            &tab_ref,
+            ScreenTabController::Agent
+        ));
         let first = owner_for_test(&relay, &ThreadId::new("t")).expect("tab owner is replayable");
         assert_eq!(first.0, "agent");
+        let (_, mut changes) = relay.watch_owners(&ThreadId::new("t"));
+        assert!(report_owner_for_test(
+            &relay,
+            seq,
+            &key,
+            &tab_ref,
+            ScreenTabController::Human
+        ));
+        let human = changes.try_recv().unwrap();
+        assert_eq!(human.owner, BrowserTabOwner::Person);
+        assert!(human.sequence > first.1);
+        assert!(report_owner_for_test(
+            &relay,
+            seq,
+            &key,
+            &tab_ref,
+            ScreenTabController::Human
+        ));
+        assert!(changes.try_recv().is_err());
+        let next_tab = tab("env:t", "tab", 2);
+        assert!(report_owner_for_test(
+            &relay,
+            seq,
+            &key,
+            &next_tab,
+            ScreenTabController::Agent
+        ));
+        let next = changes.try_recv().unwrap();
+        assert!(next.sequence > human.sequence);
+        assert_eq!(next.tab_ref.generation, 2);
+        assert!(report_owner_for_test(
+            &relay,
+            seq,
+            &key,
+            &tab_ref,
+            ScreenTabController::Human
+        ));
+        assert!(
+            changes.try_recv().is_err(),
+            "stale generations cannot overwrite the owner"
+        );
         relay.detach(seq);
-        let detached = owner_for_test(&relay, &ThreadId::new("t")).expect("detached tab remains unknown");
+        let detached =
+            owner_for_test(&relay, &ThreadId::new("t")).expect("detached tab remains unknown");
         assert_eq!(detached.0, "unknown");
-        assert!(detached.1 > first.1);
+        assert!(detached.1 > next.sequence);
+        let (new_seq, _) = holding(&relay);
+        assert!(relay.event_with_controller(
+            new_seq,
+            &key,
+            &next_tab,
+            &ScreenTabEventKind::State,
+            Some(&ScreenTabReset::Closed),
+            Some(&ScreenTabController::Human)
+        ));
+        let closed = changes.try_recv().unwrap(); // detach's unknown
+        assert_eq!(closed.owner, BrowserTabOwner::Indeterminate);
+        let closed = changes.try_recv().unwrap();
+        assert!(closed.closed && closed.sequence > detached.1);
+        assert!(relay.watch_owners(&ThreadId::new("t")).0.is_empty());
     }
 
     fn soon() -> Instant {

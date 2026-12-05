@@ -7693,7 +7693,11 @@ pub enum HostFrame {
     },
     /// Live desktop tab ownership, never logged.
     BrowserTabOwner {
-        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
         #[ts(optional)]
         #[schemars(with = "crate::MachineRef")]
         machine: Option<crate::MachineRef>,
@@ -7709,12 +7713,13 @@ pub enum HostFrame {
         #[ts(type = "number")]
         #[schemars(with = "u64")]
         sequence: u64,
+        /// True on a closing transition; the tab is absent from later replays.
+        #[serde(default, skip_serializing_if = "crate::serde_util::is_false")]
+        #[ts(as = "Option<bool>", optional)]
+        closed: bool,
     },
     /// Marks the end of the complete owner replay for this subscription.
-    BrowserTabOwnersCaughtUp {
-        sub_id: String,
-        thread_id: ThreadId,
-    },
+    BrowserTabOwnersCaughtUp { sub_id: String, thread_id: ThreadId },
     /// Ephemeral cursor state, never written to goat.jsonl or the card: latest only per
     /// (threadId, snapshot.identity.targetId). Delivered to connections subscribed with
     /// `subscribe_thread`; after `thread_caught_up` the host sends each live target's current
