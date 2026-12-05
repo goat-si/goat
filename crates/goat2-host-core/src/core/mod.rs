@@ -1422,14 +1422,18 @@ impl Host {
                 .map_err(|reason| format!("A terminal cannot open in this folder now: {reason}."))
         }));
         // goat2_win_store_write_gate decision 2: the TUI marker in a thread folder is written
-        // under the thread store's write gate.
+        // under the thread store's write gate. The gate holds the store weakly: the terminal
+        // service can outlive the host, and the store (and its store.lock) must not; once the
+        // store is gone the gate refuses.
         {
-            let store = store.clone();
+            let store = Arc::downgrade(&store);
             terminals.set_thread_write_gate(Arc::new(
                 move |thread: &str, write: &mut dyn FnMut()| {
-                    store
-                        .with_thread_write_gate(&ThreadId::from(thread), &mut |_| write())
-                        .is_ok()
+                    store.upgrade().is_some_and(|store| {
+                        store
+                            .with_thread_write_gate(&ThreadId::from(thread), &mut |_| write())
+                            .is_ok()
+                    })
                 },
             ));
         }
@@ -1455,14 +1459,18 @@ impl Host {
                 .map_err(str::to_owned)
         }));
         // goat2_win_store_write_gate decision 2: checkpoints/ in a thread folder is written under
-        // the thread store's write gate.
+        // the thread store's write gate. Weakly held, like the terminals' gate: an end-of-run seal
+        // task can hold the checkpoint service after the host is gone, and must neither keep the
+        // store lock nor write into a folder the next host owns.
         {
-            let store = store.clone();
+            let store = Arc::downgrade(&store);
             checkpoints.set_thread_write_gate(Arc::new(
                 move |thread: &ThreadId, write: &mut dyn FnMut()| {
-                    store
-                        .with_thread_write_gate(thread, &mut |_| write())
-                        .is_ok()
+                    store.upgrade().is_some_and(|store| {
+                        store
+                            .with_thread_write_gate(thread, &mut |_| write())
+                            .is_ok()
+                    })
                 },
             ));
         }
@@ -6111,6 +6119,37 @@ mod shutdown_tests {
             1,
             "an aborted task still holds the host"
         );
+    }
+
+    /// goat2_win_store_write_gate (Desk B bounce): the checkpoint service's thread write gate held
+    /// the thread store, and the service outlives the host (an end-of-run seal task spawned by
+    /// `after_run` holds it), so the store lock outlived the host and reopening the data folder
+    /// right after a restart found it locked. Fails while the gate holds the store strongly.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_store_lock_is_released_while_a_service_with_a_write_gate_outlives_the_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let stall = StallRecorder::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            stall,
+        )
+        .unwrap();
+        // Stand-ins for a seal task and a terminal reader still running after the host is gone.
+        let checkpoints = host.inner.checkpoints.clone();
+        let terminals = host.inner.terminals.clone();
+        host.shutdown().await;
+        assert_eq!(Arc::strong_count(&host.inner), 1);
+        drop(host);
+        let reopened = crate::store::LaneAStore::open(dir.path());
+        assert!(
+            reopened.is_ok(),
+            "the data folder is still locked after the host dropped: {:?}",
+            reopened.err()
+        );
+        drop((checkpoints, terminals));
     }
 
     /// Lane C review on be147f7 (P1): a file read's key reservation and a command's admission are
