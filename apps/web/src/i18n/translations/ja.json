@@ -722,7 +722,7 @@
   "settings.machines.card.waitingOnYou": "対応待ち",
   "settings.machines.card.load": "負荷",
   "settings.machines.card.perCore": "コアあたり",
-  "settings.machines.card.memoryFree": "メモリの空き",
+  "settings.machines.card.memoryAvailable": "使用可能なメモリ",
   "settings.machines.card.ofTotalGb": "/ {total} GB",
   "settings.machines.securityAlerts": "セキュリティ警告",
   "settings.machines.onThisMac": "このマシン",

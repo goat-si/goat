@@ -722,7 +722,7 @@
   "settings.machines.card.waitingOnYou": "En attente de votre réponse",
   "settings.machines.card.load": "Charge",
   "settings.machines.card.perCore": "par cœur",
-  "settings.machines.card.memoryFree": "Mémoire libre",
+  "settings.machines.card.memoryAvailable": "Mémoire disponible",
   "settings.machines.card.ofTotalGb": "sur {total} Go",
   "settings.machines.securityAlerts": "Alertes de sécurité",
   "settings.machines.onThisMac": "Sur cette machine",

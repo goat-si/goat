@@ -722,7 +722,7 @@
   "settings.machines.card.waitingOnYou": "等待你处理",
   "settings.machines.card.load": "负载",
   "settings.machines.card.perCore": "每核",
-  "settings.machines.card.memoryFree": "可用内存",
+  "settings.machines.card.memoryAvailable": "可用内存",
   "settings.machines.card.ofTotalGb": "共 {total} GB",
   "settings.machines.securityAlerts": "安全警报",
   "settings.machines.onThisMac": "这台设备",

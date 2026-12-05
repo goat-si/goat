@@ -722,7 +722,7 @@
   "settings.machines.card.waitingOnYou": "확인 대기",
   "settings.machines.card.load": "부하",
   "settings.machines.card.perCore": "코어당",
-  "settings.machines.card.memoryFree": "여유 메모리",
+  "settings.machines.card.memoryAvailable": "사용 가능 메모리",
   "settings.machines.card.ofTotalGb": "전체 {total} GB 중",
   "settings.machines.securityAlerts": "보안 알림",
   "settings.machines.onThisMac": "이 기기에서",

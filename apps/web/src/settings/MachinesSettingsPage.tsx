@@ -295,7 +295,7 @@ function Detail({
           unit={loadPercent === null ? undefined : webT("settings.machines.card.perCore")}
         />
         <MetricCard
-          label={webT("settings.machines.card.memoryFree")}
+          label={webT("settings.machines.card.memoryAvailable")}
           value={freeGiB === null ? "—" : `${freeGiB} GB`}
           unit={totalGiB === null ? undefined : webT("settings.machines.card.ofTotalGb", { total: totalGiB })}
         />

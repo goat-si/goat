@@ -722,7 +722,7 @@
   "settings.machines.card.waitingOnYou": "Ждёт вас",
   "settings.machines.card.load": "Нагрузка",
   "settings.machines.card.perCore": "на ядро",
-  "settings.machines.card.memoryFree": "Свободно памяти",
+  "settings.machines.card.memoryAvailable": "Доступно памяти",
   "settings.machines.card.ofTotalGb": "из {total} ГБ",
   "settings.machines.securityAlerts": "Оповещения безопасности",
   "settings.machines.onThisMac": "На этой машине",

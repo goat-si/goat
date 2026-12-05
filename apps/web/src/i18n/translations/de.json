@@ -722,7 +722,7 @@
   "settings.machines.card.waitingOnYou": "Wartet auf dich",
   "settings.machines.card.load": "Auslastung",
   "settings.machines.card.perCore": "pro Kern",
-  "settings.machines.card.memoryFree": "Freier Speicher",
+  "settings.machines.card.memoryAvailable": "Verfügbarer Speicher",
   "settings.machines.card.ofTotalGb": "von {total} GB",
   "settings.machines.securityAlerts": "Sicherheitswarnungen",
   "settings.machines.onThisMac": "Auf dieser Maschine",
