@@ -4565,6 +4565,7 @@ impl Actor {
                 }
                 match request {
                     Ok(request) => {
+                        let managed_root = request.project_root.clone();
                         if let Some(pid) = project_id.as_ref()
                             && matches!(
                                 request.strategy,
@@ -4588,6 +4589,14 @@ impl Actor {
                                 if let crate::worktree::prepare::PrepareProgress::Created(created) =
                                     progress
                                 {
+                                    if let Err(error) = crate::worktree::managed_record::insert(
+                                        &data_dir,
+                                        std::path::Path::new(&created.path),
+                                        &managed_root,
+                                        id.as_str(),
+                                    ) {
+                                        tracing::warn!(%error, "could not record managed worktree ownership");
+                                    }
                                     let _ = created_tx
                                         .send(Msg::PreparationCreated(generation, created));
                                 }

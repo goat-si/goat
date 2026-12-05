@@ -424,6 +424,15 @@ export function dispatchDailyShortcut(
       deps.setUi({ mode: cur.ui.mode === "usage" ? "threads" : "usage" });
       return true;
 
+    case "cycle_composer_host": {
+      if (cur.ui.mode !== "threads" || cur.ui.threadId !== null) return false;
+      const trigger = findVisibleButton(doc, 'button[data-composer-shortcut~="composer.host"]:not(:disabled)', '[data-slot="composer-shell"]');
+      if (!trigger || !trigger.closest('[data-new-thread-machine-picker]')) return false;
+      event.preventDefault();
+      trigger.dispatchEvent(new Event("goat2:cycle-composer-host", { bubbles: true }));
+      return true;
+    }
+
     case "open_composer_control": {
       // GOAT 1 ChatComposer.tsx:3043-3061 openControl: the visible, enabled trigger of that control in the composer
       // the person is in (else the first composer showing it) gets focus and a click.
