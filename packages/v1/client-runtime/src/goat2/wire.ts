@@ -22,6 +22,8 @@ export class Goat2ReadError extends Data.TaggedError("Goat2ReadError")<{ code: s
 // counted as unknown and never dispatched). phone_hello is the handshake, handled before dispatch.
 const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> = {
   agent_cursor: true,
+  browser_tab_owner: true,
+  browser_tab_owners_caught_up: true,
   appearance_updated: true,
   attention: true,
   bot_changed: true,

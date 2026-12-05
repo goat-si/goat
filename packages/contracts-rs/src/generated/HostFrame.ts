@@ -3,6 +3,7 @@ import type { AgentCursorSnapshot } from "./AgentCursorSnapshot.ts";
 import type { AttentionGap } from "./AttentionGap.ts";
 import type { BotId } from "./BotId.ts";
 import type { BotProfile } from "./BotProfile.ts";
+import type { BrowserTabOwner } from "./BrowserTabOwner.ts";
 import type { CardCursor } from "./CardCursor.ts";
 import type { CardKey } from "./CardKey.ts";
 import type { ChannelAttentionEvent } from "./ChannelAttentionEvent.ts";
@@ -342,7 +343,7 @@ card?: ThreadCard,
  * before a checkpoint or `thread.created`, carrying active run state and open requests
  * opened before the compact tail window. Absent-only.
  */
-fold?: Fold, } | { "type": "agent_cursor",
+fold?: Fold, } | { "type": "browser_tab_owner", machine?: MachineRef, subId: string, threadId: ThreadId, tabId: string, generation: number, owner: BrowserTabOwner, sequence: number, } | { "type": "browser_tab_owners_caught_up", subId: string, threadId: ThreadId, } | { "type": "agent_cursor",
 /**
  * Forwarded origin; absent for this host.
  */
