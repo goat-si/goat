@@ -118,24 +118,15 @@ it("keeps answer chips and the send button off the retired blue message palette"
   const screenView = await render(<GoatBotScreen visible />);
   await typeInto(screenView.container, "Hello");
   const send = screenView.container.querySelector('[aria-label="Send message"]');
-  const composer = screenView.container.querySelector('[aria-label="Message GOAT Bot"]');
-  expect(JSON.parse(composer?.getAttribute("data-style") ?? "null")).toMatchObject({
-    minHeight: 44,
-    borderRadius: 22,
-    borderWidth: 0.5,
-    backgroundColor: "#1C1C1E",
+  // The coding composer's Send: a 44-point target around a round button in the neutral send ink.
+  expect(send?.getAttribute("data-class")).toContain("size-[44px]");
+  const circle = send?.querySelector("div");
+  expect(JSON.parse(circle?.getAttribute("data-style") ?? "null")).toMatchObject({
+    width: 30,
+    height: 30,
   });
-  expect(JSON.parse(send?.getAttribute("data-style") ?? "null")).toMatchObject({
-    width: 44,
-    height: 44,
-  });
-  expect(
-    JSON.parse(send?.querySelector("div")?.getAttribute("data-style") ?? "null"),
-  ).toMatchObject({
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-  });
+  expect(circle?.getAttribute("data-class")).toContain("rounded-full");
+  expect(circle?.getAttribute("data-class")).toContain("bg-composer-send");
   expect(screenView.container.innerHTML).not.toMatch(/#2B66C6|#1466D0/i);
   await screenView.unmount();
 });
@@ -159,14 +150,15 @@ it("quotes the message a reply answers inside a full neutral outline, never a on
   }
 });
 
-it("shows Send only once there is something to send", async () => {
+it("keeps Send in place, as a coding thread does, and enables it only once there is something to send", async () => {
   const view = await render(<GoatBotScreen visible />);
-  const send = () => view.container.querySelector('[aria-label="Send message"]');
-  expect(send()).toBeNull();
+  const send = () =>
+    view.container.querySelector<HTMLButtonElement>('button[aria-label="Send message"]');
+  expect(send()?.disabled).toBe(true);
   await typeInto(view.container, "Hello");
-  expect(send()).not.toBeNull();
+  expect(send()?.disabled).toBe(false);
   await typeInto(view.container, "   ");
-  expect(send()).toBeNull();
+  expect(send()?.disabled).toBe(true);
   await view.unmount();
 });
 
@@ -284,13 +276,19 @@ it("tells VoiceOver once per wait on the person or a usage limit, however the wa
   }
 });
 
-it("uses the light filled composer", async () => {
+it("draws the box on the coding composer's glass surface, with no fill or border of its own", async () => {
   appearance.mode = "light";
   const view = await render(<GoatBotScreen visible />);
-  const composer = view.container.querySelector('[aria-label="Message GOAT Bot"]');
-  expect(JSON.parse(composer?.getAttribute("data-style") ?? "null").backgroundColor).toBe(
-    "#F2F2F7",
-  );
+  const box = view.container.querySelector('[aria-label="Message GOAT Bot"]');
+  const surface = view.container.querySelector('[data-testid="goat-bot-composer-surface"]');
+  expect(surface?.contains(box)).toBe(true);
+  expect(JSON.parse(surface?.getAttribute("data-style") ?? "null")).toMatchObject({
+    borderRadius: 27,
+  });
+  const style = JSON.parse(box?.getAttribute("data-style") ?? "null");
+  expect(style.backgroundColor).toBeUndefined();
+  expect(style.borderWidth).toBeUndefined();
+  expect(style.fontSize).toBeGreaterThan(0);
   await view.unmount();
   appearance.mode = "dark";
 });
@@ -605,20 +603,15 @@ it("keeps Send in the composer row beside the real model pill with a long name, 
     const menu = row?.querySelector('[data-box="model-menu"]');
     const pill = menu?.querySelector('[aria-label="GOAT Bot model"]');
     expect(pill?.textContent).toContain("a-very-long-provider");
-    // Everything from the row down to the one-line label gives way, so the label truncates.
+    // The menu gives way in the row; GoatBotModelPill.test pins the capped, one-line name inside.
     expect(JSON.parse(menu?.getAttribute("data-style") ?? "null")).toMatchObject({
       flexShrink: 1,
       minWidth: 0,
     });
-    for (const node of [pill, ...(pill?.querySelectorAll("[data-class]") ?? [])])
-      expect(node?.getAttribute("data-class")).toContain("shrink");
-    // The pill comes before Send in the same row, and Send keeps its 44-point target.
+    // The model comes before Send in the same row, and Send keeps its 44-point target.
     expect(row?.lastElementChild).toBe(send);
-    expect(JSON.parse(send?.getAttribute("data-style") ?? "null")).toMatchObject({
-      width: 44,
-      height: 44,
-    });
-    expect(JSON.parse(send?.getAttribute("data-style") ?? "null").flexShrink ?? 0).toBe(0);
+    expect(send?.getAttribute("data-class")).toContain("size-[44px]");
+    expect(send?.getAttribute("data-class")).toContain("shrink-0");
   } finally {
     await view.unmount();
     models.main = null;

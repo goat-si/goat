@@ -24,27 +24,19 @@ import {
 import { HeaderHeightContext } from "@react-navigation/elements";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Alert,
-  Platform,
-  Pressable,
-  Text,
-  TextInput,
-  type TextInputInstance,
-  View,
-  useWindowDimensions,
-} from "react-native";
+import { Alert, Platform, Pressable, Text, type TextInputInstance, View } from "react-native";
 import {
   KeyboardAvoidingView,
   useReanimatedKeyboardAnimation,
 } from "react-native-keyboard-controller";
-import Animated, { useAnimatedStyle } from "react-native-reanimated";
+import { useAnimatedStyle } from "react-native-reanimated";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { IOS_NAV_BAR_HEIGHT } from "../../lib/layoutMetrics";
 import { useReduceMotionEnabled } from "../../lib/appState";
-import { GoatBotAttachButton, GoatBotAttachmentStrip } from "./GoatBotComposerAttachments";
+import { GoatBotAttachButton } from "./GoatBotComposerAttachments";
+import { GoatBotComposer } from "./GoatBotComposer";
 import { GoatBotComposerMenu } from "./GoatBotComposerMenu";
 import { GoatBotEmptyChat } from "./GoatBotEmptyChat";
 import { GOAT_BOT_NEW_ROUTINE_DRAFT } from "./goatBotDraftRequests";
@@ -79,7 +71,6 @@ import {
   type GoatBotAnswerTarget,
   useGoatBotAnswering,
 } from "./GoatBotAnsweringChip";
-import { GoatBotModelPill } from "./GoatBotModelPill";
 import { goatBotModelPillMenu } from "./goatBotModelPillMenu";
 import { GoatBotReplyCards } from "./GoatBotReplyCards";
 import { GoatBotDocumentCard } from "./GoatBotDocumentCard";
@@ -99,9 +90,8 @@ import {
 } from "./GoatBotUnreadMarker";
 import { type MobileBotHomeFocus, useGoatBotEventTargets } from "./useGoatBotEventTargets";
 import { goatBotChatRows } from "./goatBotChatRows";
-import { goatBotComposerBottomPadding, goatBotInputMaxHeight } from "./goatBotComposerInsets";
+import { goatBotComposerBottomPadding } from "./goatBotComposerInsets";
 import { GOAT_BOT_LIST_PADDING, goatBotFooterInView } from "./goatBotListEnd";
-import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import { MobileBotWork } from "./MobileBotWork";
 import type { MobileBotSettingsPage } from "./mobileBotSuggestions";
@@ -335,8 +325,6 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   const taskId = session.supportsTaskThreads ? props.taskId : undefined;
   const homeSettings = useMobileGoatBotHomeSettings();
   const moveTarget = homeSettings.moveTarget;
-  const { themeAppearance } = useAppearancePreferences();
-  const bodyText = useScaledTextRole("body");
   const selectDetail = useSelectWorkspaceDetail();
   const navigation = useNavigation();
   const selectThread = useCallback(
@@ -495,8 +483,6 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     },
     [startAnswering],
   );
-  const [inputHeight, setInputHeight] = useState(44);
-  const inputMaxHeight = goatBotInputMaxHeight(useWindowDimensions().height);
   const eventsKey = events.key;
   // Which replies are still arriving, as a value that changes when that does, never per token.
   const streamingKey = [...session.streamingReplyIds].join("\n");
@@ -614,7 +600,6 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
       if (onAnswer(text.trim(), target.taskId, target.questionId)) {
         answering.stop();
         setText("");
-        setInputHeight(44);
       }
       return;
     }
@@ -622,7 +607,6 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
       unread.clear();
       files.sent();
       setText("");
-      setInputHeight(44);
     }
   };
   const support = session.attachmentSupport;
@@ -904,53 +888,21 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             </View>
           ) : null}
         </View>
-        <Animated.View
-          className="gap-2 border-t border-border px-4 pt-2"
-          style={composerPaddingStyle}
-        >
-          {(taskId === undefined || session.taskChips.has(taskId)) && renderApprovals()}
-          <GoatBotAttachmentStrip
-            environmentId={session.historyEnvironmentId}
-            attachments={attachments}
-            onRemove={files.remove}
-          />
-          {editing.nameRow}
-          {props.templateRetry}
-          {modelPolicy.dock}
-          {answering.target !== null ? (
-            <GoatBotAnsweringChip
-              target={answering.target}
-              blockedByFiles={answerBlockedByFiles}
-              onStop={answering.stop}
-            />
-          ) : null}
-          {/* Two rows on a phone: the field, then attach, model and send under the thumb. */}
-          <TextInput
-            ref={inputRef}
-            accessibilityLabel={`Message ${title}`}
-            placeholder={`Message ${title}`}
-            placeholderTextColorClassName="accent-placeholder"
-            value={text}
-            onChangeText={setText}
-            multiline
-            editable={session.canSend}
-            accessibilityState={{ disabled: !session.canSend }}
-            onContentSizeChange={(event) =>
-              setInputHeight(Math.min(160, Math.max(44, event.nativeEvent.contentSize.height)))
-            }
-            className="px-3 py-2 text-foreground"
-            style={{
-              height: Math.min(inputHeight, inputMaxHeight),
-              minHeight: 44,
-              borderRadius: 22,
-              borderWidth: 0.5,
-              borderColor: themeAppearance === "light" ? "#C6C6C8" : "#545458",
-              backgroundColor: themeAppearance === "light" ? "#F2F2F7" : "#1C1C1E",
-              ...bodyText,
-            }}
-          />
-          <View className="min-h-[44px] flex-row items-center gap-2">
-            {taskId === undefined ? (
+        <GoatBotComposer
+          title={title}
+          inputRef={inputRef}
+          text={text}
+          onChangeText={setText}
+          editable={session.canSend}
+          canSend={canSubmit}
+          onSend={send}
+          modelMenu={modelMenu}
+          attachments={attachments}
+          environmentId={session.historyEnvironmentId}
+          onRemoveAttachment={files.remove}
+          paddingStyle={composerPaddingStyle}
+          plus={
+            taskId === undefined ? (
               <GoatBotComposerMenu
                 shown={props.visible && props.foreground !== false && !opener.covered && !homeOpen}
                 disabled={!session.canSend}
@@ -962,33 +914,21 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
                 disabled={!session.canSend}
                 {...files.target(support.maxUploadBytes)}
               />
-            ) : null}
-            {modelMenu ? <GoatBotModelPill menu={modelMenu} /> : null}
-            <View className="flex-1" />
-            {/* Send shows only once there is something to send. */}
-            {hasDraft ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Send message"
-                disabled={!canSubmit}
-                onPress={send}
-                className="items-center justify-center"
-                style={{
-                  width: 44,
-                  height: 44,
-                  opacity: canSubmit ? 1 : 0.45,
-                }}
-              >
-                <View
-                  className="items-center justify-center bg-composer-send"
-                  style={{ width: 28, height: 28, borderRadius: 14 }}
-                >
-                  <Text className="text-xl font-semibold text-primary-foreground">↑</Text>
-                </View>
-              </Pressable>
-            ) : null}
-          </View>
-        </Animated.View>
+            ) : null
+          }
+        >
+          {(taskId === undefined || session.taskChips.has(taskId)) && renderApprovals()}
+          {editing.nameRow}
+          {props.templateRetry}
+          {modelPolicy.dock}
+          {answering.target !== null ? (
+            <GoatBotAnsweringChip
+              target={answering.target}
+              blockedByFiles={answerBlockedByFiles}
+              onStop={answering.stop}
+            />
+          ) : null}
+        </GoatBotComposer>
       </KeyboardAvoidingView>
     </GoatBotFilesProvider>
   );

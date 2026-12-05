@@ -300,10 +300,20 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({
     themeAppearance: appearance.mode,
     appearance: { baseFontSize: appearance.baseFontSize },
+    themeVariables: { "--color-composer-panel": "#1C1C1E", "--color-foreground": "#FFFFFF" },
   }),
+}));
+// The composer's glass pill (shared with a coding thread's composer), as a box the tests can find.
+vi.mock("../threads/ComposerSurface", () => ({
+  ComposerSurface: (props: { children?: ReactNode; style?: unknown }) => (
+    <div data-testid="goat-bot-composer-surface" data-style={JSON.stringify(props.style)}>
+      {props.children}
+    </div>
+  ),
 }));
 vi.mock("react-native", () => ({
   StyleSheet: { hairlineWidth: 1 },
+  I18nManager: { isRTL: false },
   View: ({
     children,
     style,
@@ -431,7 +441,7 @@ vi.mock("react-native", () => ({
     },
   },
   findNodeHandle: (node: unknown) => node ?? null,
-  useWindowDimensions: () => ({ width: 393, height: 852 }),
+  useWindowDimensions: () => ({ width: 393, height: 852, fontScale: 1 }),
 }));
 vi.mock("../../components/GoatWordmark", () => ({ GoatWordmark: () => null }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
@@ -500,7 +510,8 @@ vi.mock("./GoatBotComposerAttachments", () => ({
       };
     };
   },
-  GoatBotAttachmentStrip: () => null,
+  GoatBotAttachmentStrip: (props: { attachments: ReadonlyArray<unknown> }) =>
+    props.attachments.length > 0 ? <div aria-label="Attachments" /> : null,
   releaseGoatBotAttachments: picker.release,
 }));
 vi.mock("@legendapp/list/react-native", async () => {
@@ -546,10 +557,28 @@ vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ dispatch: navigation.dispatch, navigate: navigation.navigate }),
   StackActions: { push: (name: string, params: object) => ({ name, params }) },
 }));
-vi.mock("react-native-reanimated", () => ({
-  default: { View: (props: { children?: unknown }) => props.children },
-  useAnimatedStyle: (style: () => object) => style(),
-}));
+vi.mock("react-native-reanimated", () => {
+  // Entering and leaving animations chain their settings; the tests draw their end state.
+  const chain: Record<string, unknown> = {};
+  for (const key of ["delay", "duration", "reduceMotion"]) chain[key] = () => chain;
+  return {
+    default: { View: (props: { children?: unknown }) => props.children },
+    useAnimatedStyle: (style: () => object) => style(),
+    useSharedValue: <T,>(initial: T) => {
+      const shared = { value: initial, set: (next: T) => void (shared.value = next) };
+      return shared;
+    },
+    withTiming: <T,>(target: T) => target,
+    runOnJS:
+      <A extends unknown[]>(fn: (...args: A) => void) =>
+      (...args: A) =>
+        fn(...args),
+    useReducedMotion: () => false,
+    ReduceMotion: { System: "system" },
+    FadeIn: chain,
+    FadeOut: chain,
+  };
+});
 vi.mock("react-native-keyboard-controller", () => ({
   KeyboardAvoidingView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   useReanimatedKeyboardAnimation: () => ({ progress: { value: 0 } }),
