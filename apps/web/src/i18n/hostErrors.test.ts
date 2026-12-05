@@ -11,6 +11,8 @@ describe("host error presentation", () => {
       "Mac did not answer in 4 s.",
       "Host returned an unexpected fleet_update_apply response.",
       "A server-specific message.",
+      "toString",
+      "__proto__",
     ]) expect(localizeHostError(message, "en")).toBe(message);
   });
 });

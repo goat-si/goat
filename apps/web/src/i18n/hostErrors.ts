@@ -34,8 +34,8 @@ export function localizeHostError(message: string, locale?: WebLocale): string {
   if (unexpected?.[1]) return webT("hostError.unexpectedResponse", { operation: unexpected[1] }, locale);
   const machineTimeout = /^([\s\S]+) did not answer in (\d+) s\.$/.exec(message);
   if (machineTimeout?.[1] && machineTimeout[2]) return webT(Number(machineTimeout[2]) === 1 ? "hostError.machineTimeoutOne" : "hostError.machineTimeoutOther", { machine: machineTimeout[1], seconds: machineTimeout[2] }, locale);
-  const key = EXACT[message];
-  if (key) return webT(key, undefined, locale);
+  const key = Object.hasOwn(EXACT, message) ? EXACT[message] : undefined;
+  if (key !== undefined) return webT(key, undefined, locale);
   for (const entry of PATTERNS) {
     const match = entry.pattern.exec(message);
     if (match?.[1] !== undefined) return webT(entry.key, { [entry.variable]: match[1] }, locale);
