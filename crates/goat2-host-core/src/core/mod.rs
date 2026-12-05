@@ -843,6 +843,7 @@ fn disk_rank(
 struct DiskOverflow {
     key: goat2_fleet::probe::DiskVolumeKey,
     path: PathBuf,
+    aliases: Vec<PathBuf>,
     since: std::time::SystemTime,
     sequence: Option<u64>,
     _hold: sched::AdmissionHold,
@@ -5409,6 +5410,7 @@ impl Host {
             .as_ref()
             .is_some_and(|overflow| {
                 overflow.path == path
+                    || overflow.aliases.iter().any(|alias| alias == path)
                     || value
                         .as_ref()
                         .is_some_and(|(key, _, _)| &overflow.key == key)
@@ -5482,6 +5484,7 @@ impl Host {
                 })
             };
         if let (Some(sequence), Some(key)) = (sequence, key.as_ref())
+            && valid
             && volumes.contains_key(key)
         {
             versions.insert(key.clone(), sequence);
@@ -5540,6 +5543,7 @@ impl Host {
             *overflow = Some(DiskOverflow {
                 key: key.clone(),
                 path: path.to_owned(),
+                aliases: Vec::new(),
                 since: now,
                 sequence: None,
                 _hold: self.inner.sched.hold_new_runs(),
@@ -5547,18 +5551,34 @@ impl Host {
             self.inner.disk_refresh.notify_one();
         }
         let entry = overflow.as_mut().expect("overflow exists");
-        if entry.path != path && !value.as_ref().is_some_and(|(key, _, _)| &entry.key == key) {
+        if entry.path != path
+            && !entry.aliases.iter().any(|alias| alias == path)
+            && !value.as_ref().is_some_and(|(key, _, _)| &entry.key == key)
+        {
             return false;
+        }
+        if entry.path != path
+            && value
+                .as_ref()
+                .is_some_and(|(key, _, total)| &entry.key == key && *total > 0)
+            && !entry.aliases.iter().any(|alias| alias == path)
+        {
+            if entry.aliases.len() == 64 {
+                entry.aliases.remove(0);
+            }
+            entry.aliases.push(path.to_owned());
         }
         if let (Some(sequence), Some(previous)) = (sequence, entry.sequence)
             && sequence <= previous
         {
             return true;
         }
-        entry.sequence = sequence.or(entry.sequence);
         let valid = value
             .as_ref()
             .is_some_and(|(key, _, total)| &entry.key == key && *total > 0);
+        if valid {
+            entry.sequence = sequence.or(entry.sequence);
+        }
         let sample = crate::pressure::Sample {
             disk_available_bytes: value.as_ref().filter(|_| valid).map(|(_, free, _)| *free),
             disk_total_bytes: value.as_ref().filter(|_| valid).map(|(_, _, total)| *total),
@@ -8432,6 +8452,186 @@ mod disk_integration_tests {
         assert!(
             observed,
             "critical cwd result must not wait for the hung home read"
+        );
+    }
+    #[test]
+    fn failed_alias_read_cannot_supersede_valid_critical_reading() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = host(dir.path());
+        let interval = Duration::from_secs(60);
+        let now = std::time::SystemTime::now();
+        let a = dir.path().join("a");
+        let b = dir.path().join("b");
+        let total = 1024_u64 << 30;
+        let key = DiskVolumeKey::Device(42);
+        assert!(host.apply_disk_read_at(
+            &a,
+            Some((key.clone(), 500 << 30, total)),
+            interval,
+            now,
+            Some(1)
+        ));
+        assert!(host.apply_disk_read_at(
+            &b,
+            Some((key.clone(), 500 << 30, total)),
+            interval,
+            now,
+            Some(2)
+        ));
+        assert!(host.apply_disk_read_at(&b, None, interval, now, Some(4)));
+        assert!(host.apply_disk_read_at(
+            &a,
+            Some((key.clone(), 1 << 30, total)),
+            interval,
+            now,
+            Some(3)
+        ));
+        assert_eq!(
+            host.latest_fleet_reading().unwrap().disk_available_bytes,
+            Some(1 << 30)
+        );
+        assert!(host.apply_disk_read_at(
+            &b,
+            Some((key.clone(), 500 << 30, total)),
+            interval,
+            now,
+            Some(5)
+        ));
+        assert!(host.apply_disk_read_at(&a, Some((key, 1 << 30, total)), interval, now, Some(3)));
+        assert_eq!(
+            host.latest_fleet_reading().unwrap().disk_available_bytes,
+            Some(500 << 30)
+        );
+    }
+    #[test]
+    fn unknown_alias_resets_sustain_without_discarding_late_valid_samples() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = host(dir.path());
+        let interval = Duration::from_secs(60);
+        let now = std::time::SystemTime::now();
+        let a = dir.path().join("a");
+        let b = dir.path().join("b");
+        let key = DiskVolumeKey::Device(42);
+        let sample = || Some((key.clone(), 1 << 30, 1024 << 30));
+        host.apply_disk_read_at(&b, sample(), interval, now, Some(1));
+        for (seq, seconds) in [(2, 1), (3, 61), (4, 121)] {
+            host.apply_disk_read_at(
+                &a,
+                sample(),
+                interval,
+                now + Duration::from_secs(seconds),
+                Some(seq),
+            );
+        }
+        host.apply_disk_read_at(&b, None, interval, now + Duration::from_secs(150), Some(6));
+        for (seq, seconds) in [(5, 151), (7, 211), (8, 271)] {
+            host.apply_disk_read_at(
+                &a,
+                sample(),
+                interval,
+                now + Duration::from_secs(seconds),
+                Some(seq),
+            );
+        }
+        assert_eq!(host.pressure().disk_level, crate::pressure::Level::Ok);
+        host.apply_disk_read_at(
+            &a,
+            sample(),
+            interval,
+            now + Duration::from_secs(331),
+            Some(9),
+        );
+        assert_eq!(host.pressure().disk_level, crate::pressure::Level::Critical);
+        assert_eq!(host.pressure().level, crate::pressure::Level::Critical);
+    }
+
+    #[test]
+    fn unknown_overflow_read_does_not_supersede_later_arriving_valid_sample() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = host(dir.path());
+        let interval = Duration::from_secs(60);
+        let now = std::time::SystemTime::now();
+        let total = 1024_u64 << 30;
+        for n in 0..16 {
+            let path = dir.path().join(format!("v{n}"));
+            host.apply_disk_read_at(
+                &path,
+                Some((DiskVolumeKey::Device(n), 40 << 30, total)),
+                interval,
+                now,
+                None,
+            );
+        }
+        let path = dir.path().join("overflow");
+        let key = DiskVolumeKey::Device(99);
+        host.apply_disk_read_at(
+            &path,
+            Some((key.clone(), 2 << 30, total)),
+            interval,
+            now,
+            Some(1),
+        );
+        host.apply_disk_read_at(&path, None, interval, now, Some(3));
+        host.apply_disk_read_at(&path, Some((key, 1 << 30, total)), interval, now, Some(2));
+        let overflow = host.inner.disk_overflow.lock().unwrap();
+        assert_eq!(overflow.as_ref().unwrap().sequence, Some(2));
+        assert_eq!(
+            host.inner.pressure.snapshot().disk_available_bytes,
+            Some(1 << 30)
+        );
+    }
+    #[test]
+    fn unknown_known_overflow_alias_resets_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = host(dir.path());
+        let interval = Duration::from_secs(60);
+        let now = std::time::SystemTime::now();
+        let total = 1024_u64 << 30;
+        for n in 0..16 {
+            let path = dir.path().join(format!("v{n}"));
+            host.apply_disk_read_at(
+                &path,
+                Some((DiskVolumeKey::Device(n), 40 << 30, total)),
+                interval,
+                now,
+                None,
+            );
+        }
+        let a = dir.path().join("overflow-a");
+        let b = dir.path().join("overflow-b");
+        let sample = || Some((DiskVolumeKey::Device(99), 1 << 30, total));
+        host.apply_disk_read_at(&a, sample(), interval, now, Some(1));
+        host.apply_disk_read_at(
+            &b,
+            sample(),
+            interval,
+            now + Duration::from_secs(60),
+            Some(2),
+        );
+        host.apply_disk_read_at(&b, None, interval, now + Duration::from_secs(120), Some(4));
+        for (seq, seconds) in [(3, 121), (5, 181), (6, 241)] {
+            host.apply_disk_read_at(
+                &a,
+                sample(),
+                interval,
+                now + Duration::from_secs(seconds),
+                Some(seq),
+            );
+        }
+        assert_eq!(
+            host.inner.pressure.snapshot().disk_level,
+            crate::pressure::Level::Ok
+        );
+        host.apply_disk_read_at(
+            &a,
+            sample(),
+            interval,
+            now + Duration::from_secs(301),
+            Some(7),
+        );
+        assert_eq!(
+            host.inner.pressure.snapshot().disk_level,
+            crate::pressure::Level::Critical
         );
     }
 }
