@@ -600,6 +600,77 @@
       ],
       "type": "object"
     },
+    "BotProposal": {
+      "description": "A proposed member bot awaiting a person's decision.",
+      "properties": {
+        "botId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expiresAt": {
+          "type": "string"
+        },
+        "face": {
+          "$ref": "#/$defs/BotFace"
+        },
+        "instructions": {
+          "maxLength": 16384,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "proposalId": {
+          "type": "string"
+        },
+        "purpose": {
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/BotProposalStatus"
+        }
+      },
+      "required": [
+        "proposalId",
+        "name",
+        "face",
+        "purpose",
+        "reason",
+        "expiresAt",
+        "status"
+      ],
+      "type": "object"
+    },
+    "BotProposalStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "pending",
+            "accepted",
+            "dismissed",
+            "expired"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "BotRole": {
       "description": "`main` is the GOAT bot; every other bot is a `member`.",
       "enum": [
@@ -1592,6 +1663,15 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "botProposals": {
+          "items": {
+            "$ref": "#/$defs/BotProposal"
+          },
+          "type": [
+            "array",
+            "null"
           ]
         },
         "checkpointRevert": {
@@ -24317,6 +24397,10 @@
         "admission": {
           "$ref": "#/$defs/HostAdmission"
         },
+        "botProposals": {
+          "description": "This host supports listing and resolving bot proposals.",
+          "type": "boolean"
+        },
         "botStallAlerts": {
           "description": "True when this host's bot work watchdog runs (`GOAT2_BOT_WATCHDOG`): a bot's worker quiet\nfor 20 minutes is told on the bot's thread (`user.notified` `stall`) and `work_stall_wait`\nis answered. The Stop/Wait line shows only then. Omitted when false.",
           "type": "boolean"
@@ -25658,6 +25742,27 @@
         "type",
         "subId",
         "bot"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "A proposed bot changed state (on the `subscribe_cards` stream).",
+      "properties": {
+        "proposal": {
+          "$ref": "#/$defs/BotProposal"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "bot_proposal_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "proposal"
       ],
       "type": "object"
     },
