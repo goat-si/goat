@@ -623,6 +623,8 @@
   "2799d07a911c9711": "Boîte des décisions",
   "cd5452cc9e13c818": "Regroupement des projets",
   "adc89efee1b73a95": "Comportement des conversations",
+  "5d4a5fb9d6fd8672": "Le mode Plan n’est pas disponible pour ce moteur sur {Machine}. Passez à Build, puis renvoyez.",
+  "39588341bc2d7a99": "Build et Plan sont disponibles dans les réglages de la conversation lorsque le moteur sélectionné prend en charge le mode Plan.",
   "55534387a88d7a44": "Messages de suivi",
   "b9b1dccabd2ed00d": "Conversations archivées",
   "0ad20b140afe67ce": "À propos de GOAT 2",
