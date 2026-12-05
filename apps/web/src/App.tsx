@@ -78,6 +78,7 @@ import { RouteSuspenseFallback } from "./components/RouteSuspenseFallback.tsx";
 import { hasChunkReloadGuard, LazyRouteBoundary, LazyRouteLoaded, workspaceRecoveryRoute } from "./components/LazyRouteBoundary.tsx";
 import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
 import { DevImportOfferBanner } from "./onboarding/DevImportOfferBanner.tsx";
+import { FirstRunIdentityGate } from "./onboarding/FirstRunIdentityGate.tsx";
 import { useRemoteReadSync } from "./threads/useRemoteReadSync.ts";
 import { useBotModelDock } from "./bot-home/BotModelDock.tsx";
 
@@ -612,6 +613,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
           build={build ? `${build.commit.slice(0, 7)}${build.dirty ? "+" : ""} · ${build.branch}` : demo ? "Demo" : null}
           settingsPath={ui.settingsPath ?? SETTINGS_GENERAL_PATH}
           onOpen={(path) => setUi({ mode: "settings", settingsPath: path, settingsSearch: {} })}
+          onOpenMachines={() => setUi({ mode: "fleet" })}
         />
         </div>
       }
@@ -922,6 +924,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         ? <RootErrorBoundary key="settings" route={recoveryRoute}>{screen}<ConfirmUpdateWorkspace /></RootErrorBoundary>
         : <LazyRouteBoundary route={recoveryRoute}>{screen}<LazyRouteLoaded route={recoveryRoute} /><ConfirmUpdateWorkspace /></LazyRouteBoundary>}
       {!scene ? <DevImportOfferBanner /> : null}
+      {!scene ? <FirstRunIdentityGate /> : null}
       {returnBot && (ui.mode === "settings" || ui.mode === "routines")
         ? <BotReturnBanner bot={returnBot} onReturn={() => setUi({ mode: "bots", botId: returnBot.botId, panelThreadId: null, returnTo: null })} onDismiss={() => setUi({ returnTo: null })} />
         : null}

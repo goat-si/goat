@@ -10,11 +10,15 @@ import type { HostClient } from "../../../host/client";
 import { useOptionalHostClient } from "../../../host/HostProvider";
 import type { ConnectionState } from "../../../host/transport";
 import { t as webT, useWebT, type WebLocale, type WebTranslationKey } from "../../../i18n/index.ts";
+import { avatarInitial, useMachineIdentity } from "../../../identity/machineIdentity.ts";
+import { openIdentityEditor } from "../../../onboarding/FirstRunIdentityGate.tsx";
 import {
   InfoIcon,
   KeyboardIcon,
+  LaptopIcon,
   MonitorIcon,
   MoonIcon,
+  PencilIcon,
   SettingsIcon,
   SunIcon,
   UserRoundIcon,
@@ -63,6 +67,8 @@ export interface DerivedRailAccountIdentity {
 
 export interface DeriveRailAccountIdentityInput {
   readonly identity?: RailAccountIdentity | null | undefined;
+  /** The owner name and account state from the host (Part 10 identity_read), when it answered. */
+  readonly owner?: { readonly ownerName: string; readonly anonymous: boolean } | null | undefined;
   readonly hostStatus: AccountHostStatus | null;
   readonly localMachine: FleetMachine | null;
   readonly locale?: WebLocale | undefined;
@@ -155,19 +161,29 @@ export function deriveRailAccountIdentity(
 ): DerivedRailAccountIdentity {
   const tr = (key: WebTranslationKey) => webT(key, undefined, input.locale);
   const explicitName = input.identity?.name?.trim() ?? "";
+  const ownerName = input.owner?.ownerName.trim() ?? "";
   const machineName = input.localMachine?.status.machine.name?.trim() ?? "";
   const name =
     explicitName.length > 0
       ? explicitName
-      : machineName.length > 0
-        ? machineName
-        : input.hostStatus !== null
-          ? tr("rail.account.localHost")
-          : tr("rail.account.localMode");
+      : ownerName.length > 0
+        ? ownerName
+        : machineName.length > 0
+          ? machineName
+          : input.hostStatus !== null
+            ? tr("rail.account.localHost")
+            : tr("rail.account.localMode");
 
   const explicitSubtitle = input.identity?.subtitle?.trim() ?? "";
   if (explicitSubtitle.length > 0) {
     return { name, subtitle: explicitSubtitle, connectionTone: null };
+  }
+  // A2: the owner without an account reaches the other machines over Tailscale only (owner decision 2026-11-29).
+  if (input.owner && ownerName.length > 0 && explicitName.length === 0) {
+    const subtitle = input.owner.anonymous ? tr("rail.account.noAccountTailscale") : tr("rail.account.accountLinked");
+    const tone: RailAccountConnectionTone =
+      input.hostStatus?.connection === "open" ? "connected" : input.hostStatus?.connection === "connecting" ? "connecting" : "offline";
+    return { name, subtitle, connectionTone: input.hostStatus === null ? null : tone };
   }
 
   const hostStatus = input.hostStatus;
@@ -220,6 +236,8 @@ export interface RailAccountMenuProps {
   /** Platform string override (defaults to navigator.platform) for shortcut hints (⌘, vs Ctrl+,). */
   readonly platform?: string | undefined;
   readonly onOpen: (path: string) => void;
+  /** Opens the machine list (rail Machines / Fleet); the menu shows "Machines" only when set. */
+  readonly onOpenMachines?: (() => void) | undefined;
 }
 
 const THEME_OPTIONS: ReadonlyArray<{
@@ -249,6 +267,7 @@ export function RailAccountMenu({
   identity,
   platform,
   onOpen,
+  onOpenMachines,
 }: RailAccountMenuProps) {
   const translate = useWebT();
   const { theme, resolvedTheme, setAppearanceMode } = useTheme();
@@ -266,7 +285,15 @@ export function RailAccountMenu({
   );
   const primarySettingsPath =
     settingsPath && settingsPath.trim().length > 0 ? settingsPath : DEFAULT_SETTINGS_PATH;
-  const derivedIdentity = deriveRailAccountIdentity({ identity, hostStatus, localMachine });
+  const { state: machineIdentity } = useMachineIdentity();
+  const hostIdentity = machineIdentity.status === "ready" ? machineIdentity.identity : null;
+  const owner =
+    hostIdentity?.ownerName != null && hostIdentity.ownerName.trim().length > 0
+      ? { ownerName: hostIdentity.ownerName, anonymous: hostIdentity.account === "anonymous" }
+      : null;
+  const derivedIdentity = deriveRailAccountIdentity({ identity, owner, hostStatus, localMachine });
+  const initial = owner && !identity?.name?.trim() ? avatarInitial(owner.ownerName) : "";
+  const canEditNames = hostIdentity !== null && hostIdentity.machineName != null;
   const isMac = isEffectiveMacPlatform(platform);
   const settingsShortcut = isMac ? "⌘," : "Ctrl+,";
   const settingsAriaKeyShortcut = isMac ? "Meta+," : "Control+,";
@@ -302,23 +329,23 @@ export function RailAccountMenu({
           >
             <span
               aria-hidden
-              className="flex size-[22px] items-center justify-center rounded-full bg-muted text-muted-foreground"
+              className="flex size-[22px] items-center justify-center rounded-full bg-muted text-muted-foreground text-[11px] font-semibold"
             >
-              <UserRoundIcon className="size-3.5" />
+              {initial ? <span data-rail-account-initial="">{initial}</span> : <UserRoundIcon className="size-3.5" />}
             </span>
           </TooltipTrigger>
           <TooltipPopup side="right">{translate("rail.account.triggerAria")}</TooltipPopup>
         </Tooltip>
-        <MenuPopup side="right" align="end" className="w-[16rem] min-w-[248px]">
+        <MenuPopup side="right" align="end" className="w-[18rem] min-w-[280px]">
           <div
             data-rail-account-header=""
             className="flex items-center gap-2.5 px-2 py-1.5 select-none"
           >
             <span
               aria-hidden
-              className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground ring-1 ring-border/60"
+              className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground ring-1 ring-border/60 text-xs font-semibold"
             >
-              <UserRoundIcon className="size-3.5" />
+              {initial ? initial : <UserRoundIcon className="size-3.5" />}
             </span>
             <div className="min-w-0 flex-1">
               <div
@@ -341,11 +368,36 @@ export function RailAccountMenu({
                 <span className="truncate">{derivedIdentity.subtitle}</span>
               </div>
             </div>
+            {canEditNames ? (
+              <button
+                type="button"
+                aria-label={translate("rail.account.editNames")}
+                title={translate("rail.account.editNames")}
+                data-rail-account-edit-names=""
+                onClick={() => {
+                  setMenuOpen(false);
+                  openIdentityEditor();
+                }}
+                className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <PencilIcon className="size-3.5" />
+              </button>
+            ) : null}
           </div>
 
           <MenuSeparator />
 
           <MenuGroup>
+            {onOpenMachines ? (
+              <MenuItem data-rail-account-action="machines" onClick={() => onOpenMachines()}>
+                <LaptopIcon />
+                <span>
+                  {hostIdentity !== null && hostIdentity.machines > 0
+                    ? translate("rail.account.machines", { count: hostIdentity.machines })
+                    : translate("rail.account.machinesPlain")}
+                </span>
+              </MenuItem>
+            ) : null}
             <MenuItem
               data-rail-account-action="account"
               onClick={() => onOpen(ACCOUNT_SETTINGS_PATH)}

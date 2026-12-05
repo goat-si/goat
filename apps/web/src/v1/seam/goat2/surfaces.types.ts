@@ -73,6 +73,8 @@ export declare const RailAccountMenu: ComponentType<{
   readonly identity?: RailAccountIdentity | null | undefined;
   readonly platform?: string | undefined;
   readonly onOpen: (path: string) => void;
+  /** Opens the machine list (rail Machines / Fleet); the menu shows "Machines" only when set. */
+  readonly onOpenMachines?: (() => void) | undefined;
 }>;
 export declare const RailDestinationTooltip: ComponentType<{
   readonly label: ReactNode;
