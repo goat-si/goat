@@ -898,6 +898,15 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           canSend={canSubmit}
           onSend={send}
           modelMenu={modelMenu}
+          voice={
+            props.visible && session.sendEnvironmentId !== null && session.sendThreadId !== null
+              ? {
+                  ownerKey: `goat-bot:${session.sendEnvironmentId}:${session.sendThreadId}:${taskId ?? ""}`,
+                  environmentId: session.sendEnvironmentId,
+                  threadId: session.sendThreadId,
+                }
+              : null
+          }
           attachments={attachments}
           environmentId={session.historyEnvironmentId}
           onRemoveAttachment={files.remove}

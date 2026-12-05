@@ -17,8 +17,8 @@ import { GoatBotScreen } from "./GoatBotScreen";
 
 vi.mock("./GoatBotHeroFace", () => ({ GoatBotHeroFace: () => null }));
 
-// The coding thread's composer (ThreadComposer): one glass surface holding +, the message box, the
-// model control and Send. The bot's chat uses the same parts, so these pin that layout.
+// The coding thread's composer parts (ThreadComposer) in one glass surface of two rows: the message
+// box, then +, the model control, the mic and Send. These pin that layout in the bot's chat.
 const mainMenu = {
   label: "GPT-6.1 Terra",
   accessibilityLabel: "GOAT Bot model: GPT-6.1 Terra",
@@ -61,19 +61,26 @@ async function open(element: ReactElement, rows: GoatBotRow[] = []) {
   return { view, surface, labels, send, box };
 }
 
-it("puts +, the message box, the model control and Send in one glass surface, as a coding thread does", async () => {
+it("puts the message box, +, the model control, the mic and Send in one glass surface", async () => {
   models.main = mainMenu;
+  screenSession.sending = { environmentId: "env", threadId: "bot" };
   const chat = await open(<GoatBotScreen visible />);
   try {
     expect(chat.surface()).not.toBeNull();
     expect(chat.surface()?.contains(chat.box() ?? null)).toBe(true);
-    expect(chat.labels()).toEqual(["Add to message", mainMenu.accessibilityLabel, "Send message"]);
+    expect(chat.labels()).toEqual([
+      "Add to message",
+      mainMenu.accessibilityLabel,
+      "Start dictation",
+      "Send message",
+    ]);
     // The model control is the coding composer's inline control, not a bordered pill of its own.
     const model = chat.surface()?.querySelector('button[aria-label="' + mainMenu.accessibilityLabel + '"]');
     expect(model?.getAttribute("data-class")).toContain("rounded-xl");
     expect(model?.textContent).toContain(mainMenu.label);
   } finally {
     models.main = null;
+    screenSession.sending = undefined;
     await chat.view.unmount();
   }
 });

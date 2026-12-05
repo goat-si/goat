@@ -183,11 +183,17 @@ export function presentTaskChip(chip: ChannelTaskChip): GoatBotTaskCard {
 /**
  * Reads GOAT Bot's channel metadata off thread items. Items from before the
  * bot, or with metadata this build cannot decode, read as plain messages.
+ * A person's message still keeps its own identity: a GOAT 2 host has no channel ledger, and its
+ * user_message carries the host's input id as messageId, the id the send's receipt returned
+ * (ingestGoat2BotMessage), so the pending bubble for it is acknowledged and never shown beside it.
  */
 export const goatBotItemReaders: GoatBotItemReaders = {
   message: (item): GoatBotMessagePresentation | null => {
     const meta = item.channel;
-    if (meta === undefined) return null;
+    if (meta === undefined) {
+      if (item.type !== "user_message") return null;
+      return { tone: "reply", readAt: null, requestKey: item.messageId, replyToKey: null };
+    }
     return {
       tone: MESSAGE_TONE[meta.kind],
       ...(item.type !== "assistant_message" || meta.memory === undefined

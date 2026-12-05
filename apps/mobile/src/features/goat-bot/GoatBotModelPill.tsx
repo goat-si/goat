@@ -2,25 +2,22 @@ import type { MenuAction } from "@react-native-menu/menu";
 import { Platform } from "react-native";
 
 import { ComposerInlineControl } from "../../components/ComposerToolbar";
+import { ProviderIcon } from "../../components/ProviderIcon";
 import { AndroidAnchoredMenu } from "../../components/ui/AndroidAnchoredMenu";
 import { Menu } from "../../components/ui/Menu";
 import type { GoatBotModelPillMenu } from "./goatBotModelPillMenu";
 
-// The control sits between the box and Send; its menu wrapper must give way so a long name truncates.
+// The control shares the toolbar row with + and the mic and Send; its menu wrapper gives way so a
+// long name truncates rather than push them out.
 const SHRINK = { flexShrink: 1, minWidth: 0 } as const;
-/** In the one-row composer the model leaves most of the row to the box, as a coding thread's does. */
-const ONE_ROW_MAX_WIDTH = 132;
 
 /**
  * The composer's model control, drawn as a coding thread's (ComposerInlineControl): the model's
- * name and a chevron, which open the bot's model menu.
+ * provider icon, its name and a chevron, which open the bot's model menu.
  */
-export function GoatBotModelPill(props: {
-  readonly menu: GoatBotModelPillMenu;
-  /** The box has risen above the row, so the name may take the row's free width. */
-  readonly wide?: boolean;
-}) {
+export function GoatBotModelPill(props: { readonly menu: GoatBotModelPillMenu }) {
   const { menu } = props;
+  const provider = menu.provider;
   const actions: MenuAction[] = menu.items.map((item) => ({
     id: item.id,
     title: item.title,
@@ -35,7 +32,10 @@ export function GoatBotModelPill(props: {
       label={menu.label}
       emphasized
       disabled={!menu.opens}
-      maxWidth={props.wide ? "100%" : ONE_ROW_MAX_WIDTH}
+      renderIcon={
+        provider === null ? undefined : (size) => <ProviderIcon provider={provider} size={size} />
+      }
+      maxWidth="100%"
       onPress={onPress}
     />
   );

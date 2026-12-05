@@ -425,6 +425,8 @@ vi.mock("react-native", () => ({
     props.visible ? <div role="dialog">{props.children}</div> : null,
   Image: (props: { accessibilityLabel?: string }) => <img alt={props.accessibilityLabel} />,
   ScrollView: (props: { children?: ReactNode }) => <div>{props.children}</div>,
+  ActivityIndicator: () => null,
+  Linking: { openSettings: async () => {} },
   Platform: { OS: "ios" },
   Alert: { alert: composer.alert },
   AccessibilityInfo: {
@@ -446,6 +448,22 @@ vi.mock("react-native", () => ({
   useWindowDimensions: () => ({ width: 393, height: 852, fontScale: 1 }),
 }));
 vi.mock("../../components/GoatWordmark", () => ({ GoatWordmark: () => null }));
+vi.mock("../../components/ProviderIcon", () => ({ ProviderIcon: () => null }));
+// The app-wide voice input (VoiceInputProvider) stands in, idle and available, as a mic to press.
+vi.mock("../voice-input/useVoiceInputController", () => ({
+  useVoiceInputController: () => ({
+    isAvailable: true,
+    state: { phase: "idle", error: null, errorAction: null },
+    audioLevels: { value: [] },
+    elapsedSeconds: 0,
+    isBusy: false,
+    freezesEditor: false,
+    blocksSubmission: false,
+    start: () => {},
+    stop: () => {},
+    cancel: () => {},
+  }),
+}));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 const models = vi.hoisted(() => ({
   main: null as null | Record<string, unknown>,
@@ -563,8 +581,10 @@ vi.mock("react-native-reanimated", () => {
   // Entering and leaving animations chain their settings; the tests draw their end state.
   const chain: Record<string, unknown> = {};
   for (const key of ["delay", "duration", "reduceMotion"]) chain[key] = () => chain;
+  const easing = (value: unknown) => value;
   return {
     default: { View: (props: { children?: unknown }) => props.children },
+    Easing: { out: easing, inOut: easing, cubic: easing, quad: easing },
     useAnimatedStyle: (style: () => object) => style(),
     useSharedValue: <T,>(initial: T) => {
       const shared = { value: initial, set: (next: T) => void (shared.value = next) };

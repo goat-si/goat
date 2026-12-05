@@ -7,6 +7,7 @@ import { goatBotModelPillMenu } from "./goatBotModelPillMenu";
 const main = {
   label: "gpt-6-luna",
   accessibilityLabel: "GOAT Bot model: gpt-6-luna",
+  provider: null,
   next: null,
   items: [],
   disabled: false,
@@ -31,6 +32,7 @@ it("names the main bot's next model in a member chat on the main bot's model", (
   const member = {
     label: "Sonnet",
     accessibilityLabel: "Scout model: Sonnet (same as GOAT Bot)",
+    provider: null,
     title: "Scout's model",
     canChange: true,
     items: [],

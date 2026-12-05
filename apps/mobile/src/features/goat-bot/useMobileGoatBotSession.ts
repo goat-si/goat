@@ -28,6 +28,7 @@ import {
   type GoatBotPendingInput,
 } from "@goat/client-runtime/goatBot";
 import { goatBotIngestInput } from "@goat/client-runtime/state/channels";
+import { hasGoat2ConfirmedClientRequestId } from "@goat/client-runtime/goat2/thread-confirmation";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import {
   isAtomCommandInterrupted,
@@ -124,6 +125,30 @@ function sendTarget(
 const sessions = new Map<EnvironmentId, Session>();
 const listeners = new Set<() => void>();
 const EMPTY_PENDING: ReadonlyArray<GoatBotPendingInput> = [];
+const NO_KEYS: ReadonlySet<string> = new Set();
+
+/**
+ * The pending sends whose rows the shown conversation already holds, by the key each send used
+ * as its idempotency key. Only a GOAT 2 host's projection records those keys, and it records them
+ * as it projects `items`, so the answer follows that snapshot. Elsewhere this is always empty.
+ * A send that failed only for want of its receipt was still delivered when the host shows it.
+ */
+function goat2HostShownKeys(
+  environmentId: string | null,
+  threadId: string | null,
+  pending: ReadonlyArray<GoatBotPendingInput>,
+  items: ReadonlyArray<unknown>,
+): ReadonlySet<string> {
+  if (environmentId === null || threadId === null || items.length === 0) return NO_KEYS;
+  const shown = new Set<string>();
+  for (const entry of pending) {
+    const clientRequestId = entry.clientKey;
+    const entryThreadId = entry.threadId ?? threadId;
+    if (hasGoat2ConfirmedClientRequestId({ environmentId, threadId: entryThreadId, clientRequestId }))
+      shown.add(clientRequestId);
+  }
+  return shown.size === 0 ? NO_KEYS : shown;
+}
 const NO_PERMISSION = Atom.make(false);
 const NO_CONNECTION = Atom.make(null);
 const subscribe = (listener: () => void) => {
@@ -696,9 +721,17 @@ export function useMobileGoatBotSession(
     historyRef === null ? NO_HISTORY_ERROR : environmentThreadDetails.errorAtom(historyRef),
   );
   const queue = session?.queue;
+  const allPending = session?.pending ?? EMPTY_PENDING;
+  // A GOAT 2 host can show a send's row before its receipt names the row's input id. The host's
+  // projection of these same items records the send's key (its idempotency key), so the bubble
+  // leaves on the render that shows the row.
+  const hostShownKeys = useMemo(
+    () => goat2HostShownKeys(historyEnvironmentId, historyThreadId, allPending, visibleTurnItems),
+    [historyEnvironmentId, historyThreadId, allPending, visibleTurnItems],
+  );
   useEffect(() => {
     if (!visible || !queue) return;
-    const keys = new Set<string>();
+    const keys = new Set<string>(hostShownKeys);
     for (const { item } of visibleTurnItems) {
       if (item.type !== "user_message") continue;
       const presentation = goatBotItemReaders.message(item);
@@ -706,7 +739,7 @@ export function useMobileGoatBotSession(
       if (presentation?.clientKey) keys.add(presentation.clientKey);
     }
     queue.acknowledge(keys);
-  }, [visible, queue, visibleTurnItems]);
+  }, [visible, queue, visibleTurnItems, hostShownKeys]);
   // The bot's work list (its home sheet and known task ids) follows its own conversation, main
   // bot and members alike; a streaming answer does not refetch it.
   const workRevision = useMemo(
@@ -720,13 +753,14 @@ export function useMobileGoatBotSession(
     if (workRevision !== null) refreshThreads();
   }, [workRevision, refreshThreads]);
   const targetThreadId = target?.threadId ?? null;
-  const allPending = session?.pending ?? EMPTY_PENDING;
   const pendingInputs = useMemo(
     () =>
       allPending.filter(
-        (input) => input.threadId === undefined || input.threadId === targetThreadId,
+        (input) =>
+          (input.threadId === undefined || input.threadId === targetThreadId) &&
+          !hostShownKeys.has(input.clientKey),
       ),
-    [allPending, targetThreadId],
+    [allPending, targetThreadId, hostShownKeys],
   );
   const rows = useMemo(
     () =>

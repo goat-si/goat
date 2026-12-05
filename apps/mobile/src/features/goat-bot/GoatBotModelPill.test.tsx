@@ -1,4 +1,5 @@
 import { act, type ReactNode } from "react";
+import { ProviderDriverKind } from "@goat/contracts";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -57,12 +58,16 @@ vi.mock("../../components/ui/AndroidAnchoredMenu", () => ({
     box("android-menu")({ ...props, children: props.children(() => {}) }),
 }));
 vi.mock("../../components/ui/Menu", () => ({ Menu: box("ios-menu") }));
+vi.mock("../../components/ProviderIcon", () => ({
+  ProviderIcon: (props: { provider: string }) => <i data-provider={props.provider} />,
+}));
 
 import { GoatBotModelPill } from "./GoatBotModelPill";
 
 const menu = {
   label: "a-very-long-provider/model-name-that-does-not-fit-a-narrow-phone",
   accessibilityLabel: "GOAT Bot model",
+  provider: null,
   title: "GOAT Bot model",
   items: [],
   opens: true,
@@ -88,10 +93,11 @@ it("lets the model menu shrink so a long model name truncates and Send stays in 
       flexShrink: 1,
       minWidth: 0,
     });
-    // The coding composer's inline control: a capped box whose one-line name gives way.
+    // The coding composer's inline control: it takes the toolbar row's free width, and its one-line
+    // name gives way.
     const capped = wrapper?.querySelector('[data-box="animated"]');
     expect(JSON.parse(capped?.getAttribute("data-style") ?? "null"), os).toMatchObject({
-      maxWidth: 132,
+      maxWidth: "100%",
     });
     const name = view.container.querySelector("[data-lines]");
     expect(name?.textContent, os).toBe(menu.label);
@@ -101,12 +107,17 @@ it("lets the model menu shrink so a long model name truncates and Send stays in 
   }
 });
 
-it("gives the name the row once the box has risen above it, as a coding thread's model does", async () => {
+it("draws the provider's icon before the model's name, as a coding thread's model control does", async () => {
   platform.OS = "ios";
-  const view = await draw(<GoatBotModelPill menu={menu} wide />);
-  const capped = view.container.querySelector('[data-box="ios-menu"] [data-box="animated"]');
-  expect(JSON.parse(capped?.getAttribute("data-style") ?? "null")).toMatchObject({ maxWidth: "100%" });
+  const view = await draw(
+    <GoatBotModelPill menu={{ ...menu, provider: ProviderDriverKind.make("claudeAgent") }} />,
+  );
+  const control = view.container.querySelector('button[aria-label="GOAT Bot model"]');
+  expect(control?.querySelector('[data-provider="claudeAgent"]')).not.toBeNull();
   await view.unmount();
+  const unknown = await draw(<GoatBotModelPill menu={menu} />);
+  expect(unknown.container.querySelector("[data-provider]")).toBeNull();
+  await unknown.unmount();
 });
 
 it("draws a model that cannot change as a dimmed control with no menu", async () => {

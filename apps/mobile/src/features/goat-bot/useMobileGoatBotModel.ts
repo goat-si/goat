@@ -1,5 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
-import { deriveGoatBotModelSettings, goatBotName } from "@goat/client-runtime/goatBot";
+import {
+  deriveGoatBotModelSettings,
+  goatBotDiagnosticsHome,
+  goatBotDiagnosticsHomeId,
+  goatBotName,
+} from "@goat/client-runtime/goatBot";
 import {
   AuthSettingsWriteScope,
   BotId,
@@ -18,6 +23,7 @@ import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { goatBotModelMenu, goatBotModelMenuPatch } from "./goatBotModelMenu";
+import { pickMobileGoatBotHomeEnvironment } from "./goatBotHomeMode";
 import { useMobileGoatBotMember } from "./useMobileBotRoster";
 import { useMobileGoatBotHomeSettings } from "./useMobileGoatBotHomeSettings";
 
@@ -116,13 +122,24 @@ export function useMobileGoatBotModel(
   };
 }
 
-/** The GOAT Bot header's model menu, or null until GOAT Bot's home computer is connected. */
+/**
+ * The GOAT Bot composer's model menu, or null until GOAT Bot's home computer is connected. The
+ * home is the claimed one, or on a machine that takes no Home claims (a GOAT 2 host) the machine
+ * the bot runs on, as the status card reads it.
+ */
 export function useMobileGoatBotModelMenu() {
-  const { resolution, writableIds } = useMobileGoatBotHomeSettings();
+  const home = useMobileGoatBotHomeSettings();
+  const { writableIds } = home;
   const { main } = useMobileGoatBotMember(undefined);
+  const diagnosedHome = goatBotDiagnosticsHome(
+    home,
+    pickMobileGoatBotHomeEnvironment(home.environments, home.botRef),
+    home.environments,
+  );
   const environmentId =
-    resolution.state === "claimed" && resolution.homeConnected
-      ? resolution.claim.environmentId
+    (diagnosedHome.state === "claimed" || diagnosedHome.state === "fixed") &&
+    diagnosedHome.homeConnected
+      ? goatBotDiagnosticsHomeId(diagnosedHome)
       : null;
   const model = useMobileGoatBotModel(
     environmentId,

@@ -443,12 +443,28 @@ describe("goatBotItemReaders", () => {
     expect(goatBotItemReaders.message(item)?.clientKey).toBe("client-1");
   });
 
-  it("treats metadata this build cannot read as a plain message", () => {
+  it("treats metadata this build cannot read as a plain message that keeps only its own id", () => {
     const item = decodeItem(
       userJson({ conversationId: "conv-1", originKind: "goat", kind: "something_new" }),
     );
     if (item.type !== "user_message") throw new Error("expected a user message");
-    expect(goatBotItemReaders.message(item)).toBeNull();
+    // No read time, reply link, task or client key: only the message id, which on a GOAT 2 host
+    // is the input id its send's receipt names.
+    expect(goatBotItemReaders.message(item)).toEqual({
+      tone: "reply",
+      readAt: null,
+      requestKey: "m-1",
+      replyToKey: null,
+    });
+    const reply = decodeItem({
+      ...baseJson,
+      type: "assistant_message",
+      messageId: "m-2",
+      text: "hi",
+      streaming: false,
+    });
+    if (reply.type !== "assistant_message") throw new Error("expected an assistant message");
+    expect(goatBotItemReaders.message(reply)).toBeNull();
   });
 
   it.each(["missing", "present", undefined] as const)(
