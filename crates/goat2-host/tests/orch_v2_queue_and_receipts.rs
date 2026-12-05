@@ -216,6 +216,7 @@ async fn b3_durable_receipts_replay_and_conflict_across_host_restart() {
                 run_id: None,
                 title: Some("Fork One".into()),
                 worktree: None,
+                machine: None,
             })
             .await
             .unwrap();
@@ -311,6 +312,7 @@ async fn b3_durable_receipts_replay_and_conflict_across_host_restart() {
             run_id: None,
             title: Some("Fork One".into()),
             worktree: None,
+            machine: None,
         })
         .await
         .unwrap();
@@ -327,6 +329,7 @@ async fn b3_durable_receipts_replay_and_conflict_across_host_restart() {
             run_id: None,
             title: Some("Fork Different".into()),
             worktree: None,
+            machine: None,
         })
         .await
         .unwrap_err();
@@ -436,6 +439,7 @@ async fn b6_merge_back_receipt_recovers_after_crash_across_restart() {
                 run_id: None,
                 title: Some("fork".into()),
                 worktree: None,
+                machine: None,
             })
             .await
             .unwrap()

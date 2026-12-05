@@ -691,6 +691,7 @@ describe("packagePlatformRelease", () => {
             const root = join(parent, stem);
             sawRenamedExe = (await lstat(join(root, "goat2-desktop-nightly"))).isFile();
             const wrapperTxt = await readFile(join(root, "goat2-desktop-nightly.sh"), "utf8");
+            if (process.platform !== "win32") assert.ok((await lstat(join(root, "goat2-desktop-nightly.sh"))).mode & 0o111, "archived launcher is executable");
             sawWrapper = wrapperTxt.includes("goat2-desktop-nightly") && wrapperTxt.startsWith("#!/usr/bin/env sh\n");
             const desktopTxt = await readFile(join(root, "goat2-desktop-nightly.desktop"), "utf8");
             sawDesktopEntry =

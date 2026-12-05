@@ -36,7 +36,8 @@ pub const FILE: &str = "bot-work-ledger.json";
 pub const DEFAULT_MAX_LANES: u32 = 4;
 const MINUTE_MS: i64 = 60_000;
 pub const STOP_COOLDOWN_MS: i64 = 24 * 60 * MINUTE_MS;
-pub const DEFAULT_STALL_MS: i64 = 15 * MINUTE_MS;
+/// GOAT 1 `STALLED_AFTER_MS` (`apps/server/src/channels/channelWorkerStall.ts:10` @ 916b5ccc1b2).
+pub const DEFAULT_STALL_MS: i64 = 20 * MINUTE_MS;
 pub const DEFAULT_ASK_ORPHAN_MS: i64 = 30 * MINUTE_MS;
 pub const DEFAULT_SILENT_GRACE_MS: i64 = 2 * MINUTE_MS;
 pub const DEFAULT_FANOUT_WINDOW_MS: i64 = 10 * MINUTE_MS;
@@ -144,6 +145,10 @@ pub struct WorkEntry {
     pub ended_at_ms: Option<i64>,
     #[serde(default)]
     pub stall_alerted: bool,
+    /// The person chose Wait on this quiet stretch's stall notice: its row leaves "no progress";
+    /// progress clears it with [WorkEntry::stall_alerted].
+    #[serde(default)]
+    pub stall_waited: bool,
     #[serde(default)]
     pub silent_alerted: bool,
     #[serde(default)]
@@ -576,6 +581,7 @@ impl WorkLedger {
                 e.started_at_ms = Some(now_ms);
                 e.last_progress_at_ms = now_ms;
                 e.stall_alerted = false;
+                e.stall_waited = false;
                 // This call starts it, here or on the machine it names: a frame an earlier
                 // (lost) start sent is not this one's.
                 if req.remote {
@@ -631,6 +637,7 @@ impl WorkLedger {
             last_progress_at_ms: now_ms,
             ended_at_ms: None,
             stall_alerted: false,
+            stall_waited: false,
             silent_alerted: false,
             asks: BTreeMap::new(),
             run: None,
@@ -949,6 +956,7 @@ impl WorkLedger {
                 last_progress_at_ms: now_ms,
                 ended_at_ms: None,
                 stall_alerted: false,
+                stall_waited: false,
                 silent_alerted: false,
                 asks: BTreeMap::new(),
                 run: None,
@@ -998,6 +1006,7 @@ impl WorkLedger {
             last_progress_at_ms: now_ms,
             ended_at_ms: None,
             stall_alerted: false,
+            stall_waited: false,
             silent_alerted: false,
             asks: BTreeMap::new(),
             run: None,
@@ -1107,6 +1116,7 @@ impl WorkLedger {
             last_progress_at_ms: ended_at_ms,
             ended_at_ms: Some(ended_at_ms),
             stall_alerted: false,
+            stall_waited: false,
             silent_alerted: false,
             asks: BTreeMap::new(),
             run: Some(run),
@@ -1146,6 +1156,23 @@ impl WorkLedger {
         };
         e.last_progress_at_ms = e.last_progress_at_ms.max(now_ms);
         e.stall_alerted = false;
+        e.stall_waited = false;
+        true
+    }
+
+    /// The person waits on the stalled run `run_id` of `thread` (`work_stall_wait`). False when
+    /// no running entry of that thread is on that run.
+    pub fn stall_wait(&mut self, thread: &ThreadId, run_id: &str) -> bool {
+        let Some(e) = self.entries.iter_mut().find(|e| {
+            e.thread_id.as_ref() == Some(thread)
+                && e.state == WorkState::Running
+                && e.run.as_ref().is_some_and(|r| r.run_id == run_id)
+        }) else {
+            return false;
+        };
+        if e.stall_alerted {
+            e.stall_waited = true;
+        }
         true
     }
 

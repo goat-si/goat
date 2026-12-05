@@ -117,6 +117,17 @@ remoteThreadCommands?: boolean,
  */
 remoteDeleteArchive?: boolean,
 /**
+ * This host forwards a side chat start (`start_thread` with `sideChatOf` and `machine`) and
+ * `fork_thread` with `machine` to the machine that owns the thread, which creates the side
+ * chat or fork there. A host before this field refuses both. Omitted when false.
+ */
+remoteSideChatFork?: boolean,
+/**
+ * This host forwards `reorder_pinned_thread` and `stop_held_turn` naming another machine to
+ * that machine (a host before this field refuses the `machine` field). Omitted when false.
+ */
+remoteMoreThreadCommands?: boolean,
+/**
  * True when this host's `delete_thread` keeps a 7-day recovery receipt (Recently deleted),
  * false when it deletes permanently (`GOAT2_SOFT_DELETE_RECEIPTS=0`), so delete dialogs say
  * which before they ask. Absent from a host before this field (it soft-deletes by default).
@@ -262,6 +273,12 @@ slackChannel?: boolean,
  * false, as a host before this field sends.
  */
 remoteThreadContext?: boolean,
+/**
+ * True when this host's bot work watchdog runs (`GOAT2_BOT_WATCHDOG`): a bot's worker quiet
+ * for 20 minutes is told on the bot's thread (`user.notified` `stall`) and `work_stall_wait`
+ * is answered. The Stop/Wait line shows only then. Omitted when false.
+ */
+botStallAlerts?: boolean,
 /**
  * True when this host answers `ssh_hosts_list`, `ssh_connect` and `ssh_forget` (Add a machine over SSH).
  * The UI draws Add a machine only then. Omitted when false, as a host before this field sends.
