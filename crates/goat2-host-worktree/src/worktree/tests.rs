@@ -6288,3 +6288,48 @@ fn repository_policy_rechecked_before_process_spawn() {
     assert!(resolve_project_setup_with_source(dir.path(), &root, &root).is_err());
     assert!(with_repository_action_spawn(dir.path(), &root, &root, &script, spawn).is_err());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn guarded_async_setup_reports_refusal_before_execution() {
+    use super::setup_script::{
+        SetupScriptEnvOptions, resolve_project_setup_with_source,
+        run_setup_script_guarded_with_started,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    let marker = root.join("ran");
+    std::fs::write(root.join("goat.json"), serde_json::to_vec(&serde_json::json!({"scripts":[{"name":"setup","command":format!("touch '{}'", marker.display()),"runOnWorktreeCreate":true}]})).unwrap()).unwrap();
+    let (script, _) = resolve_project_setup_with_source(dir.path(), &root, &root)
+        .unwrap()
+        .unwrap();
+    let project = serde_json::json!({"id":"p1","title":"P","workspaceRoot":root.to_str().unwrap(),"defaultModelSelection":null,"scripts":[],"repositoryActionsEnabled":false,"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z","deletedAt":null});
+    std::fs::write(
+        dir.path().join("projects.json"),
+        serde_json::to_vec(&serde_json::json!({"version":1,"projects":[project]})).unwrap(),
+    )
+    .unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let result = run_setup_script_guarded_with_started(
+        std::path::Path::new("/bin/sh"),
+        &script,
+        &root,
+        &root,
+        &SetupScriptEnvOptions::default(),
+        std::sync::Arc::new(|_| {}),
+        None,
+        Some(dir.path()),
+        Some(tx),
+    )
+    .await;
+    assert_eq!(
+        result.unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        rx.await.unwrap().unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    assert!(!marker.exists());
+}

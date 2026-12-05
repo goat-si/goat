@@ -31,7 +31,8 @@ use super::prep_log::PreparationLog;
 use super::setup_script::{
     ApprovedScriptDigests, SetupScriptApproval, SetupScriptEnvOptions,
     resolve_project_setup_with_source, run_setup_script_guarded,
-    setup_script_digest_enforcement_env_enabled, verify_setup_script_digest_for_project,
+    run_setup_script_guarded_with_started, setup_script_digest_enforcement_env_enabled,
+    verify_setup_script_digest_for_project,
 };
 
 /// v1 `newWorktreesStartFromOrigin` default (`settings.ts:1307-1309`).
@@ -988,14 +989,15 @@ async fn run_setup(
             resolved_scratch,
         );
         let policy_dir = file_origin.then(|| data_dir.to_path_buf());
-        tokio::spawn(async move {
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
             // Held for as long as the script runs.
             let _hold = hold;
             let env_opts = SetupScriptEnvOptions {
                 scratch_dir: scratch_dir.as_deref(),
                 home: home.as_deref(),
             };
-            match run_setup_script_guarded(
+            match run_setup_script_guarded_with_started(
                 &shell,
                 &script,
                 &root,
@@ -1004,6 +1006,7 @@ async fn run_setup(
                 on_line,
                 None,
                 policy_dir.as_deref(),
+                Some(started_tx),
             )
             .await
             {
@@ -1016,7 +1019,42 @@ async fn run_setup(
                 }
             }
         });
-        return Ok(());
+        match tokio::time::timeout(std::time::Duration::from_secs(30), started_rx).await {
+            Ok(Ok(Ok(()))) => return Ok(()),
+            Ok(Ok(Err(e)))
+                if file_origin
+                    && e.kind() == std::io::ErrorKind::PermissionDenied
+                    && e.to_string()
+                        == "Repository setup action disabled or changed before execution" =>
+            {
+                return Ok(());
+            }
+            Ok(Ok(Err(e))) => {
+                return Err(fail(
+                    log,
+                    PreparationFailureReason::SetupScript,
+                    true,
+                    format!("Setup script did not start: {e}"),
+                ));
+            }
+            Ok(Err(_)) => {
+                return Err(fail(
+                    log,
+                    PreparationFailureReason::SetupScript,
+                    true,
+                    "Setup script did not start".to_owned(),
+                ));
+            }
+            Err(_) => {
+                task.abort();
+                return Err(fail(
+                    log,
+                    PreparationFailureReason::SetupScript,
+                    true,
+                    "Setup script start timed out".to_owned(),
+                ));
+            }
+        }
     }
     let _hold = hold;
     let env_opts = SetupScriptEnvOptions {
@@ -1050,6 +1088,14 @@ async fn run_setup(
                 true,
                 format!("Setup script exited with {code}."),
             ))
+        }
+        Err(e)
+            if file_origin
+                && e.kind() == std::io::ErrorKind::PermissionDenied
+                && e.to_string()
+                    == "Repository setup action disabled or changed before execution" =>
+        {
+            Ok(())
         }
         Err(e) if e.kind() == std::io::ErrorKind::Interrupted && stop_requested(&stop) => {
             Err(stopped(log, PreparationFailureReason::SetupScript))
