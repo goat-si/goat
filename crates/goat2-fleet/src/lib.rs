@@ -133,6 +133,7 @@ pub fn this_device(
                 enabled: None,
                 path: None,
                 direct_route: None,
+                link: None,
                 last_seen_at: None,
                 version: clean_name(version),
             },
