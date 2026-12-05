@@ -241,7 +241,7 @@ pub(in crate::ws) fn handle_ui_frame(
                 sub_id: id.clone(),
                 machine: None,
             };
-            let handle = tokio::spawn(async move {
+            let handle = goat2_host_mesh::caller_authority::spawn(async move {
                 let _guard = guard;
                 forward_settings_stream(
                     host,
@@ -295,7 +295,7 @@ pub(in crate::ws) fn handle_ui_frame(
                 sub_id: id.clone(),
                 machine: None,
             };
-            let handle = tokio::spawn(async move {
+            let handle = goat2_host_mesh::caller_authority::spawn(async move {
                 let _guard = guard;
                 forward_settings_stream(
                     host,
@@ -323,7 +323,7 @@ pub(in crate::ws) fn handle_ui_frame(
                 .then(|| conn.providers_subs.clone());
             let (host, tx) = (host.clone(), tx.clone());
             let boxed = Box::new(other);
-            tokio::spawn(async move {
+            goat2_host_mesh::caller_authority::spawn(async move {
                 forward_unary(host, tx, machine, req_id, boxed, refresh_subs).await;
             });
             None

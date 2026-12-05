@@ -1522,6 +1522,9 @@ pub(crate) async fn ui_start_remote(
         ));
     }
     let peer_name = client.peer_name.clone();
+    if let Some(ended) = caller_authority_ended() {
+        return Err(ended.into());
+    }
     let (response, _, _) = send_peer_rpc(client, PeerRpcBody::UiStartThread { request })
         .await
         .map_err(|_| {
@@ -4880,6 +4883,19 @@ fn selects_plan(
         })
 }
 
+/// GOAT 1 #3148 (P1-03.4): a phone's command is checked when its frame arrives, but a write to another machine leaves
+/// only after the peer dial (and an upload) that take time. Read the caller's authority again right before the request
+/// goes out; a phone removed (or whose Pen session ended) meanwhile sends nothing. Outside a phone's command it always
+/// allows ([goat2_host_mesh::caller_authority::still_allowed]).
+fn caller_authority_ended() -> Option<goat2_contracts::CommandError> {
+    (!goat2_host_mesh::caller_authority::still_allowed()).then(|| {
+        crate::api::command_error(
+            crate::api::Reason::NotAllowed,
+            "This device's access to this machine ended before the request was sent; nothing was sent",
+        )
+    })
+}
+
 pub(crate) async fn ui_thread_control(
     host: &Host,
     machine: &MachineRef,
@@ -4990,16 +5006,9 @@ pub(crate) async fn ui_thread_control(
         )));
     }
     let is_delete = matches!(frame, goat2_contracts::ClientFrame::DeleteThread { .. });
-    // GOAT 1 #3148: the caller was checked when its frame arrived, but the dial above and the upload below take time.
-    // A phone removed meanwhile sends nothing (read again before the bytes go and before the message goes).
-    let authority_ended = || {
-        crate::api::command_error(
-            crate::api::Reason::NotAllowed,
-            "This device was removed from this machine while the message was on its way; nothing was sent",
-        )
-    };
-    if !goat2_host_mesh::caller_authority::still_allowed() {
-        return Err(authority_ended());
+    // GOAT 1 #3148: read the caller's authority again before the bytes go and before the message goes.
+    if let Some(ended) = caller_authority_ended() {
+        return Err(ended);
     }
     // The person's files are this host's draft uploads: the thread's machine gets the bytes first, on
     // this stream, and the message names its own uploads (ui_thread_control.attachments/1).
@@ -5032,8 +5041,8 @@ pub(crate) async fn ui_thread_control(
         client.deadline = tokio::time::Instant::now() + host.inner.remote_dispatch.rpc_timeout();
     }
     clear_thread_command_machine(&mut frame);
-    if !goat2_host_mesh::caller_authority::still_allowed() {
-        return Err(authority_ended());
+    if let Some(ended) = caller_authority_ended() {
+        return Err(ended);
     }
     // A secret answer has no replay (the owner keeps no receipt for it): after a lost reply the
     // person checks the request, which says whether the answer arrived.
@@ -5438,6 +5447,9 @@ pub(crate) async fn ui_thread_panel(
             "Unsupported remote panel request",
         ));
     }
+    if let Some(ended) = caller_authority_ended() {
+        return Err(ended);
+    }
     let (response, _, _) = Box::pin(send_peer_rpc(
         client,
         PeerRpcBody::UiThreadPanel {
@@ -5597,6 +5609,9 @@ async fn ui_remote_settings_rpc(
         });
     }
     let actual_machine = client.peer_machine.clone();
+    if let Some(ended) = caller_authority_ended() {
+        return Err(ended);
+    }
     let (response, _, _) = Box::pin(send_peer_rpc(client, body))
         .await
         .map_err(|result| {

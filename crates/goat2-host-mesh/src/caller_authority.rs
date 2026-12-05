@@ -22,9 +22,65 @@ impl CallerAuthority {
     pub async fn scope<F: Future>(self, fut: F) -> F::Output {
         ACTIVE.scope(self, fut).await
     }
+
+    /// Runs `f` (code that spawns the caller's work with [spawn]) with this authority readable.
+    pub fn sync_scope<R>(self, f: impl FnOnce() -> R) -> R {
+        ACTIVE.sync_scope(self, f)
+    }
+}
+
+/// The authority of the caller the current task works for, if any.
+pub fn current() -> Option<CallerAuthority> {
+    ACTIVE.try_with(Clone::clone).ok()
+}
+
+/// `tokio::spawn` that keeps the current caller's authority readable in the spawned task (a task-local does not
+/// cross `tokio::spawn` by itself).
+pub fn spawn<F>(fut: F) -> tokio::task::JoinHandle<F::Output>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    match current() {
+        Some(authority) => tokio::spawn(async move { authority.scope(fut).await }),
+        None => tokio::spawn(fut),
+    }
 }
 
 /// False only when the current command runs for a caller whose authority has ended since it was admitted.
 pub fn still_allowed() -> bool {
     ACTIVE.try_with(|authority| (authority.0)()).unwrap_or(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_callers_authority_follows_its_spawned_work() {
+        assert!(
+            still_allowed(),
+            "outside a caller's work nothing is refused"
+        );
+        let denied = CallerAuthority::new(|| false);
+        // Through sync_scope + spawn (the panel and settings writes) and through scope.
+        let handle = denied
+            .clone()
+            .sync_scope(|| spawn(async { still_allowed() }));
+        assert!(!handle.await.unwrap());
+        assert!(!denied.clone().scope(async { still_allowed() }).await);
+        // A plain tokio::spawn does not carry it, which is why the writes use [spawn].
+        let plain = denied.sync_scope(|| tokio::spawn(async { still_allowed() }));
+        assert!(plain.await.unwrap());
+        // It is read live: an authority that ends is seen at the next read.
+        let ended = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let probe = ended.clone();
+        let live = CallerAuthority::new(move || !probe.load(std::sync::atomic::Ordering::SeqCst));
+        live.scope(async {
+            assert!(still_allowed());
+            ended.store(true, std::sync::atomic::Ordering::SeqCst);
+            assert!(!still_allowed());
+        })
+        .await;
+    }
 }

@@ -122,7 +122,7 @@ pub(in crate::ws) fn handle_ui_frame(
                 // Standalone input before `subscribe_terminal` (or when no stream is open) falls
                 // back to `/mesh/rpc`, matching GOAT 1 `state/terminal.ts:103-112` and local host.
                 let (host, tx) = (host.clone(), tx.clone());
-                tokio::spawn(async move {
+                goat2_host_mesh::caller_authority::spawn(async move {
                     if let Err(err) = Box::pin(host.remote_panel_rpc(&machine, peer_frame)).await {
                         error(
                             &tx,
@@ -169,7 +169,7 @@ pub(in crate::ws) fn handle_ui_frame(
                 .is_some_and(|(_, sender)| sender.send(peer_frame.clone()).is_ok());
             if !sent {
                 let (host, tx) = (host.clone(), tx.clone());
-                tokio::spawn(async move {
+                goat2_host_mesh::caller_authority::spawn(async move {
                     if let Err(err) = Box::pin(host.remote_panel_rpc(&machine, peer_frame)).await {
                         error(
                             &tx,
@@ -225,7 +225,7 @@ pub(in crate::ws) fn handle_ui_frame(
             let cleanup_map = conn.terminal_inputs.clone();
             let cleanup_sub_id = sub_id.clone();
             let host = host.clone();
-            let handle: JoinHandle<()> = tokio::spawn(async move {
+            let handle: JoinHandle<()> = goat2_host_mesh::caller_authority::spawn(async move {
                 forward_panel_stream(
                     host,
                     sub_tx,
@@ -283,7 +283,7 @@ pub(in crate::ws) fn handle_ui_frame(
             let live = sub_tx.live.clone();
             let host = host.clone();
             let id = sub_id.clone();
-            let handle = tokio::spawn(async move {
+            let handle = goat2_host_mesh::caller_authority::spawn(async move {
                 forward_panel_stream(
                     host,
                     sub_tx,
@@ -323,7 +323,7 @@ pub(in crate::ws) fn handle_ui_frame(
             let live = sub_tx.live.clone();
             let host = host.clone();
             let id = sub_id.clone();
-            let handle = tokio::spawn(async move {
+            let handle = goat2_host_mesh::caller_authority::spawn(async move {
                 forward_panel_stream(
                     host,
                     sub_tx,
@@ -368,7 +368,7 @@ pub(in crate::ws) fn handle_ui_frame(
             let live = sub_tx.live.clone();
             let host = host.clone();
             let id = sub_id.clone();
-            let handle = tokio::spawn(async move {
+            let handle = goat2_host_mesh::caller_authority::spawn(async move {
                 forward_panel_stream(
                     host,
                     sub_tx,
@@ -387,7 +387,7 @@ pub(in crate::ws) fn handle_ui_frame(
             // H3: that machine mints the URL, this host serves its bytes over the peer link.
             let (host, tx, req_id) = (host.clone(), tx.clone(), req_id.clone());
             let frame = frame.clone();
-            tokio::spawn(async move {
+            goat2_host_mesh::caller_authority::spawn(async move {
                 let reply = Box::pin(host.remote_asset_url(&machine, frame)).await;
                 send(
                     &tx,
@@ -402,7 +402,7 @@ pub(in crate::ws) fn handle_ui_frame(
         other => {
             let (host, tx) = (host.clone(), tx.clone());
             let boxed = Box::new(other);
-            tokio::spawn(async move {
+            goat2_host_mesh::caller_authority::spawn(async move {
                 forward_unary(host, tx, machine, boxed).await;
             });
             None
