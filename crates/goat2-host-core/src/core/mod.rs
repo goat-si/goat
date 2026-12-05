@@ -5184,9 +5184,10 @@ impl Host {
             )),
         };
         let configured = self.inner.opts.pressure_interval;
-        let adaptive = self.disk_preflight_enabled();
+        let disk_split = self.disk_preflight_enabled();
+        let adaptive = self.adaptive_resource_sampling_enabled();
         let clock_origin = tokio::time::Instant::now();
-        if adaptive {
+        if disk_split {
             self.spawn_disk_monitor(clock_origin);
         }
         let events = self.inner.pressure_refresh.clone();
@@ -5223,7 +5224,7 @@ impl Host {
                 let expected = schedule.interval();
                 let sample =
                     pressure_schedule::read_once(&mut stuck, Duration::from_secs(10), move || {
-                        let sample = if adaptive {
+                        let sample = if disk_split {
                             sampler.sample_resources()
                         } else {
                             sampler.sample()
@@ -5237,7 +5238,7 @@ impl Host {
                     })
                     .await;
                 if let Some((sample, battery)) = sample {
-                    if adaptive {
+                    if disk_split {
                         host.pressure_resources_at_interval(&sample, expected);
                     } else {
                         host.pressure_reading_at_interval(&sample, expected);
@@ -5269,10 +5270,13 @@ impl Host {
 
     /// Whether starts use the adaptive, bounded disk probe.
     pub fn disk_preflight_enabled(&self) -> bool {
-        self.inner.opts.disk_reader.is_some()
-            || (std::env::var_os("GOAT2_ADAPTIVE_PRESSURE_SAMPLING").is_some_and(|v| v == "1")
-                && self.inner.opts.pressure_interval == crate::pressure::SAMPLE_INTERVAL
-                && self.inner.opts.pressure_sampler.is_none())
+        self.inner.opts.disk_reader.is_some() || self.adaptive_resource_sampling_enabled()
+    }
+
+    fn adaptive_resource_sampling_enabled(&self) -> bool {
+        std::env::var_os("GOAT2_ADAPTIVE_PRESSURE_SAMPLING").is_some_and(|v| v == "1")
+            && self.inner.opts.pressure_interval == crate::pressure::SAMPLE_INTERVAL
+            && self.inner.opts.pressure_sampler.is_none()
     }
 
     /// True while a confirmed critical volume outside the bounded table holds new-run admission closed.
