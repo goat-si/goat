@@ -530,6 +530,21 @@ pub struct HandoffPending {
     pub context_handoff_id: crate::ids::ContextHandoffId,
 }
 
+/// Checkout placement read in memory by the owning host, never stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CardCheckout {
+    /// Main checkout root, absent when the folder is outside a git work tree.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub main_root: Option<String>,
+}
+
 /// One row per thread. Every text field is bounded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -661,6 +676,16 @@ pub struct ThreadCard {
     #[ts(optional)]
     #[schemars(with = "String")]
     pub repository_key: Option<String>,
+    /// Checkout read by the owning host and served in memory; never stored.
+    /// An empty object means the folder exists outside a git work tree.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "CardCheckout")]
+    pub checkout: Option<CardCheckout>,
     /// A provider move whose handoff has not settled (G16): derived from `Fold.pendingHandoff`,
     /// persisted with the card so the host finds every pending handoff at start without reading
     /// folds. Absent when none; null is invalid.

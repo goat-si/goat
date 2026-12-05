@@ -720,6 +720,16 @@
         }
       ]
     },
+    "CardCheckout": {
+      "description": "Checkout placement read in memory by the owning host, never stored.",
+      "properties": {
+        "mainRoot": {
+          "description": "Main checkout root, absent when the folder is outside a git work tree.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "CardCursor": {
       "description": "Position in the card stream: the local card index, plus (R-D, owner option B 2026-11-30) one position per\nremote machine whose cards this subscription receives.",
       "properties": {
@@ -19770,6 +19780,10 @@
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
+        },
+        "checkout": {
+          "$ref": "#/$defs/CardCheckout",
+          "description": "Checkout read by the owning host and served in memory; never stored.\nAn empty object means the folder exists outside a git work tree."
         },
         "children": {
           "$ref": "#/$defs/ChildCounts"

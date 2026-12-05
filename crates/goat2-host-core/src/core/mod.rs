@@ -1157,6 +1157,7 @@ impl Inner {
         // another machine keeps the key its owner served: its folder is on that machine.
         if card.machine.is_none() {
             card.repository_key = self.repository_keys.key_for(&card);
+            card.checkout = self.repository_keys.checkout_for(&card);
         }
         card
     }

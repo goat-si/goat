@@ -19,14 +19,15 @@ use std::path::PathBuf;
 use std::sync::{Mutex, Weak};
 use std::time::Duration;
 
-use goat2_contracts::ThreadCard;
+use goat2_contracts::{CardCheckout, ThreadCard};
 use tokio::sync::broadcast;
 use tokio::time::Instant;
 
 use super::{Host, Inner};
 use crate::api::CardUpdate;
 use crate::projects::repository_identity::{
-    CONCURRENCY, NEGATIVE_TTL, POSITIVE_TTL, resolve_repository_identity,
+    CONCURRENCY, NEGATIVE_TTL, POSITIVE_TTL, resolve_main_checkout,
+    resolve_repository_identity_probed,
 };
 
 /// Longest one folder's read may take (the existence check and three git calls).
@@ -43,6 +44,7 @@ pub fn folder_of(card: &ThreadCard) -> Option<&str> {
 
 struct Entry {
     key: Option<String>,
+    checkout: Option<CardCheckout>,
     /// When the folder may be read again.
     due: Instant,
 }
@@ -57,6 +59,18 @@ impl RepositoryKeys {
     /// The card's repository key as known now.
     pub fn key_for(&self, card: &ThreadCard) -> Option<String> {
         self.key_of(folder_of(card)?)
+    }
+
+    pub fn checkout_for(&self, card: &ThreadCard) -> Option<CardCheckout> {
+        self.checkout_of(folder_of(card)?)
+    }
+
+    fn checkout_of(&self, folder: &str) -> Option<CardCheckout> {
+        self.known
+            .lock()
+            .expect("repository keys")
+            .get(folder)
+            .and_then(|entry| entry.checkout.clone())
     }
 
     fn key_of(&self, folder: &str) -> Option<String> {
@@ -83,28 +97,45 @@ impl RepositoryKeys {
         known
             .entry(folder.to_owned())
             .and_modify(|entry| entry.due = due)
-            .or_insert(Entry { key: None, due });
+            .or_insert(Entry {
+                key: None,
+                checkout: None,
+                due,
+            });
     }
 
     /// Records a read; true when the key served for the folder changed.
-    fn record(&self, folder: &str, key: Option<String>, due: Instant) -> bool {
+    fn record(
+        &self,
+        folder: &str,
+        key: Option<String>,
+        checkout: Option<CardCheckout>,
+        due: Instant,
+    ) -> bool {
         let mut known = self.known.lock().expect("repository keys");
         let before = known.get(folder).and_then(|entry| entry.key.clone());
-        let changed = before != key;
-        known.insert(folder.to_owned(), Entry { key, due });
+        let changed =
+            before != key || known.get(folder).and_then(|entry| entry.checkout.clone()) != checkout;
+        known.insert(folder.to_owned(), Entry { key, checkout, due });
         changed
     }
 }
 
 /// One folder's key: None without a usable git remote; Err when the read failed or timed out.
-async fn read_key(folder: PathBuf) -> Result<Option<String>, ()> {
+async fn read_key(folder: PathBuf) -> Result<(Option<String>, Option<CardCheckout>), ()> {
     let git = goat2_host_worktree::git::Git::default();
     // The reader checks the folder on a detached thread under its own bound and bounds each git call.
     let read = async {
-        resolve_repository_identity(&git, &folder)
-            .await
-            .map(|identity| identity.map(|identity| identity.grouping_key().to_owned()))
-            .map_err(|_| ())
+        let checkout = resolve_main_checkout(&git, &folder).await.map_err(|_| ())?;
+        let key = if checkout.is_some() {
+            resolve_repository_identity_probed(&git, &folder)
+                .await
+                .map_err(|_| ())?
+                .map(|identity| identity.grouping_key().to_owned())
+        } else {
+            None
+        };
+        Ok((key, checkout))
     };
     tokio::time::timeout(READ_TIMEOUT, read)
         .await
@@ -120,7 +151,7 @@ fn republish(host: &Host, folder: &str) {
         .store
         .cards()
         .into_iter()
-        .filter(|card| folder_of(card) == Some(folder))
+        .filter(|card| card.machine.is_none() && folder_of(card) == Some(folder))
         .map(|card| card.id)
         .collect();
     for id in ids {
@@ -138,6 +169,9 @@ fn take_due<'a>(
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for card in cards {
+        if card.machine.is_some() {
+            continue;
+        }
         let Some(folder) = folder_of(card) else {
             continue;
         };
@@ -179,13 +213,23 @@ pub(crate) async fn sync(inner: Weak<Inner>) {
                 return;
             };
             let keys = &strong.repository_keys;
-            let (key, ttl) = match read {
-                Ok(Some(key)) => (Some(key), POSITIVE_TTL),
-                Ok(None) => (None, NEGATIVE_TTL),
+            let (key, checkout, ttl) = match read {
+                Ok((key, checkout)) => {
+                    let ttl = if key.is_some() {
+                        POSITIVE_TTL
+                    } else {
+                        NEGATIVE_TTL
+                    };
+                    (key, checkout, ttl)
+                }
                 // A failed read keeps the key served so far until the folder is due again.
-                Err(()) => (keys.key_of(&folder), NEGATIVE_TTL),
+                Err(()) => (
+                    keys.key_of(&folder),
+                    keys.checkout_of(&folder),
+                    NEGATIVE_TTL,
+                ),
             };
-            if keys.record(&folder, key, Instant::now() + ttl) {
+            if keys.record(&folder, key, checkout, Instant::now() + ttl) {
                 let host = Host { inner: strong };
                 let _ = tokio::task::spawn_blocking(move || republish(&host, &folder)).await;
             }
@@ -296,6 +340,16 @@ mod tests {
         }
         assert_eq!(served(&lane).as_deref(), Some("github.com/goat-si/goat"));
         assert_eq!(served(&ThreadId::new("t-plain")), None);
+        let checkout = |id: &ThreadId| host.with_fence(host.inner.store.card(id).unwrap()).checkout;
+        while checkout(&ThreadId::new("t-plain")).is_none() && std::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(
+            checkout(&lane).unwrap().main_root.as_deref(),
+            std::fs::canonicalize(&repo).unwrap().to_str()
+        );
+        assert_eq!(checkout(&ThreadId::new("t-plain")).unwrap().main_root, None);
 
         // Republished at its cardSeq, and a cards subscription resuming from before it sends it again.
         let card_seq = host.inner.store.card(&lane).unwrap().card_seq;
@@ -319,6 +373,7 @@ mod tests {
         assert!(!wire.contains("SEKRET123") && !wire.contains("x-access-token"));
         let card_file = std::fs::read_to_string(data.join("threads/t-lane/card.json")).unwrap();
         assert!(!card_file.contains("repositoryKey"));
+        assert!(!card_file.contains("checkout"));
         host.shutdown().await;
     }
 }
