@@ -285,6 +285,7 @@ vi.mock("./GoatBotFace", () => ({ GoatBotFaceAvatar: () => null }));
 vi.mock("./GoatBotTaskRow", () => ({ GoatBotTaskRow: () => null }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("./MobileBotStatusCard", () => ({ MobileBotStatusCard: () => <p>status card</p> }));
+vi.mock("./MobileBotChannelsRow", () => ({ MobileBotChannelsRow: () => null }));
 vi.mock("./MobileBotComputer", () => ({
   MobileBotComputer: (props: { workKey?: string }) => {
     state.machinesKey = props.workKey;

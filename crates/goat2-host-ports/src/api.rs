@@ -28,6 +28,10 @@ pub trait RemoteThreadView: Send + Sync {
 /// What the WebSocket module needs from the host.
 #[async_trait]
 pub trait WsHost: Send + Sync + 'static {
+    /// Host-owned root for local storage measurement.
+    fn storage_measure_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
     /// Restore and expire origin-owned remote card subscriptions for this Pen session.
     fn reconcile_remote_card_holds(&self, _links: &Arc<crate::pen_links::PenLinks>) {}
     /// The UI bearer token (`GOAT2_HOST_TOKEN` or generated).

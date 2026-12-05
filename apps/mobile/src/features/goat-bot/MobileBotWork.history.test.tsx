@@ -338,6 +338,7 @@ vi.mock("../../state/use-remote-environment-registry", () => ({
 vi.mock("./GoatBotLinkedText", () => ({ GoatBotLinkedText: () => null }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("./MobileBotStatusCard", () => ({ MobileBotStatusCard: () => <p>status card</p> }));
+vi.mock("./MobileBotChannelsRow", () => ({ MobileBotChannelsRow: () => null }));
 vi.mock("./MobileBotComputer", () => ({
   MobileBotComputer: (props: { workKey?: string }) => {
     state.machinesKey = props.workKey;

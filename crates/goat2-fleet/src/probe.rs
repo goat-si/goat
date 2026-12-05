@@ -352,19 +352,15 @@ mod sys {
         let system_psi = std::fs::read_to_string("/proc/pressure/memory")
             .ok()
             .and_then(|t| crate::memory::Psi::parse(&t));
-        let levels = cgroup_levels();
+        let (levels, pressure_dirs) = crate::memory::current_cgroup_memory_sources();
         let (available, total) = crate::memory::cgroup_memory(
             &levels.iter().map(|(l, _)| *l).collect::<Vec<_>>(),
             machine.0,
             machine.1,
         );
-        // A limited cgroup stalls on its own limit while the machine may not: every limited
-        // level's PSI counts, with the machine's.
-        let psi = levels
-            .iter()
-            .filter_map(|(_, dir)| std::fs::read_to_string(dir.join("memory.pressure")).ok())
-            .filter_map(|t| crate::memory::Psi::parse(&t))
-            .fold(system_psi, |acc, p| Some(acc.map_or(p, |a| a.worst(p))));
+        // PSI and event registration use the same leaf and constrained ancestors, including
+        // memory.high-only levels that do not cap reported capacity.
+        let psi = crate::memory::cgroup_psi(&pressure_dirs, system_psi);
         Some(MemoryReading {
             available,
             total,
@@ -372,22 +368,6 @@ mod sys {
             machine: ((available, total) != machine).then_some(machine),
             ..MemoryReading::default()
         })
-    }
-
-    /// This process's limited cgroup v2 levels ([crate::memory::cgroup_levels]), from the usual
-    /// cgroup2 mount at /sys/fs/cgroup.
-    #[cfg(target_os = "linux")]
-    fn cgroup_levels() -> Vec<(crate::memory::CgroupLevel, std::path::PathBuf)> {
-        let Some(own) = std::fs::read_to_string("/proc/self/cgroup")
-            .ok()
-            .and_then(|t| {
-                t.lines()
-                    .find_map(|l| l.strip_prefix("0::").map(|p| p.trim().to_owned()))
-            })
-        else {
-            return Vec::new();
-        };
-        crate::memory::cgroup_levels(Path::new("/sys/fs/cgroup"), &own)
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]

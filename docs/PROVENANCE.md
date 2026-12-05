@@ -423,6 +423,8 @@ Lanes F and P2-M lift 929 files (the table below) after the provider sign-in ter
 **Recorded exceptions to the byte-identical rule (owner).** A lifted file changes only with the owner's explicit
 exception, recorded here, pinned as adapted in a lift list, and tested against v1:
 
+- Q21 adapts `components/chat/threadFindHighlights.ts` and `components/chat/AssistantCitationSource.tsx`. At `916b5ccc1b2`, GOAT 1's `apps/web/src/components/chat/threadFindHighlights.ts:128–145,229–230` registers find ranges and `apps/web/src/components/chat/AssistantCitationSource.tsx:29–80,225–231` registers comment and pulse ranges. GOAT 2's `seam/components/chat/highlightStyleLease.ts` bridge keeps the owning v1 boundary's find or citation CSS active while consumers hold it. The adapted callers use the source document's registry, focus checks and frame scheduler. `v1-css-scope.js` applies the zero-specificity guard to the four named selectors. Their original declarations remain in the lifted stylesheet. Chromium coverage lives in `seam/goat2/timeline/highlightLifetime.browser.test.tsx`.
+
 - `components/chat/MessagesTimeline.tsx` (owner requirement 2026-12-03, relayed by coordinator): viewport-bounded turn-memory receipts use the viewport and buffered range measured inside the lifted timeline, which supplies visible keys and the view lifecycle to the seam scheduler. User and expanded work rows render the seam's memory details. Pinned in `timeline_render.txt`; `rowsFilter.test.ts` strips the adaptation and checks the v1 hash.
 
 - `components/BranchToolbarBranchSelector.tsx` (DF1 fix-forward): an unstarted New worktree draft selects its base without checking out the project, suppresses branch writes, and names Local-draft intent; started-thread writes carry their thread ID. D39a: while the draft awaits its seeded base, it labels the HEAD fallback as "From current branch"; the draft store seam publishes changes to lifted subscribers. v1 `BranchToolbarBranchSelector.tsx:652-654,683-696` and `BranchToolbar.logic.ts:220-227` @ `916b5ccc1b2` prefer the listed default ref, then the current ref. Pinned in `branchtoolbar.txt`. Lane N7 reuses this lifted selector for remote New worktree drafts (fetching refs over `list_refs` with optional `machine` -> Pen 2 `ui_list_refs/1` / `PeerRpcBody::UiListRefs`, isolating remote `environmentId` reads in `vcs.ts`/`vcsOps.ts`/`queries.ts`/`entities.ts`, and preserving shown === sent).
@@ -1698,6 +1700,9 @@ Perf vs v1: v1's settlement sweep read candidate projections from SQLite every m
 | `goat2-host/src/{main.rs,terminal/tui.rs}` launcher and relay directory | herdr-core `v0.1.22` `terminal.run` argv | `goat2-host --terminal-tui` is handled first in `main`, before host argument parsing, logging, process group or runtime (an integration test runs the real binary). Relay directories `/tmp/g2-tui-<uuid>` (short for `sun_path`) left by a host that died mid hand-off are swept at terminal service start when they belong to this user and are older than 60 s (a relay lives at most the 15 s handshake). `terminal_resume` runs in `spawn_blocking` (it may materialize the Codex overlay home and read launch-argument files). |
 
 ## goat2-host search module (lane P5-S, 2026-11-29), from goat-si/goat `916b5ccc1b2`
+
+The table records the original P5-S port. For Q9, the two-character CJK path in `goat2-host-search` now uses indexed candidates across history. The original 20,000-message scan and the measured comparison are documented in the [Q9 lane report](lanes/goat2_p5_search_cjk_full.md).
+
 | GOAT 2 | Source | How |
 |---|---|---|
 | `crates/goat2-host/src/search/rules.rs` character classes, `fold_character`, `fold_in_place`, `is_cjk`, `has_cjk_word`, `is_word_start`, `strip_wrapping_quotes`, `fold_search_query` | packages/shared/src/paletteSearch.ts:10-146 | ported to Rust: `\p{L}`/`\p{N}`/`\p{Ll}`/`\p{Lu}`/`\p{So}`/`\p{M}` through `unicode-general-category`, NFKD/NFC through `unicode-normalization` (both already in Cargo.lock); offsets are `char` indices instead of UTF-16 units, so a character outside the BMP is never folded (as v1, whose per-unit fold leaves surrogates alone) and lowercasing stays one character for one |
@@ -4436,6 +4441,12 @@ GOAT 1 source pin: `916b5ccc1b2`.
 | `apps/web/src/v1/seam/speech/VoiceModelDialog.tsx` | `apps/web/src/speech/VoiceModelDialog.tsx:146-313` | Adapted: same dialog parts, search, "Downloaded only", per-model name/description/size (GB, one decimal) and Download / Select / Remove; reads the GOAT 2 host catalog; the consent text names the source and that recordings stay on the machine; adds per-download progress (percent, MB) and Cancel, polled every second while a download runs. No link-existing-file row and no benchmark sort (the GOAT 2 host offers neither). |
 | `apps/web/src/voice/speechModels.ts` | `apps/web/src/speech/speechModelBrowser.ts:15-37`, `packages/client-runtime/src/voice-input/environmentSpeech.ts` | Adapted: GOAT 1's ordering (selected, downloaded, recommended, name) without benchmarks; plain fetch to `/api/speech/catalog` and `/api/speech/models/{download,cancel,remove,select}`. |
 | `apps/web/src/v1/seam/components/chat/ComposerVoiceButton.tsx` | `apps/web/src/components/chat/ComposerVoiceButton.tsx:40,129-143` | Adapted: a host with a speech engine but no model makes the microphone open the dialog; right-click opens it any time (GOAT 1's "Manage voice models" menu item); hidden on hosts without `catalog`. |
+
+## ThreadCard.checkout (goat2_worktree_projects H1, 2026-12-05)
+
+| GOAT 1 source | GOAT 2 behavior |
+| --- | --- |
+| `apps/server/src/project/AgentSessionGitIdentities.ts:125-160`, `AgentSessionScanner.ts:213-250` at `916b5ccc1b2` | Group linked worktrees by their main checkout; bare repository worktrees stand alone. |
 | `packages/usage-model/src/ledger.ts` (`indexCardsByEngineSession`), `apps/web/src/v1/seam/goat2/usage/V1UsageScreen.tsx`, `apps/web/src/host/client.ts` (`usageLedgerUnavailable`) | `apps/server/src/usage/UsageService.ts:96-102`, `apps/server/src/usage/CodexUsageHistory.ts:91-95`, `apps/web/src/state/usage.ts:79,216,243-254` @ `916b5ccc1b2` | Ported (goat2_ts_p6_usage_reconcile U1/U2): token and cost totals come from the CLI history only, as GOAT 1 counts history only; the cards' contextUsage is never summed in its place, the page says "Reading usage history…" until the ledger arrives and "This machine could not report usage." when the host refuses it (v1 "This environment could not report usage."). New in GOAT 2 (PRD part6/usage.md:54, v1 has no Top threads): a CLI session joins the GOAT thread whose card `engineRef` names it (driver must match; an id two threads claim stays unjoined, as v1 keeps a native turn two GOAT turns claim ambiguous; relayed cards never join). |
 ## Part 10 onboarding without an account (goat2_ts_p10_onboarding_flows, 2026-12-05), from goat-si/goat `916b5ccc1b2` (MIT)
 
@@ -4455,3 +4466,9 @@ GOAT 1 `apps/server/src/mcp/WorktreeInventoryService.ts:412-440` scans registere
 
 GOAT 1 had no equivalent: thread launch required a project (`apps/server/src/mcp/ThreadLaunchMcpService.ts:377-389`) and inventory scanned registered projects (`apps/server/src/mcp/WorktreeInventoryService.ts:412-440`) at `916b5ccc1b2`. GOAT 2's one-time adoption follows the owner decision of 2026-12-05.
 | `apps/web/src/ui-state/v1ShortcutsDispatch.ts` (inbox and needs-answer shortcuts) | `apps/web/src/components/sidebar/DestinationRail.tsx:359-375`, `packages/shared/src/keybindings.ts:259` @ 916b5ccc1b2 | New GOAT 2 shortcuts: v1 opens the decisions inbox from its rail, and its Goat Bot next ask is a different command. GOAT 2 cycles mounted request panes per Part 6. |
+
+## Sidebar row tooltip deferral (goat2_ts_web_perf_2 Q21)
+
+| GOAT 2 | GOAT 1 | Adaptation |
+|---|---|---|
+| `apps/web/src/v1/components/sidebar/SidebarThreadRow.tsx` tooltip roots | `apps/web/src/components/sidebar/SidebarThreadRow.tsx:1023,1193` @ 916b5ccc1b2 | Adapted: preserve each v1 tooltip root and trigger while mounting its popup only after first open, retaining it for exit transitions and reopening. |
