@@ -781,7 +781,8 @@ export function subscribeGoat2Shell(
               realProjects = nextProjects;
               readyProjects = true;
               // Folders of other machines borrow these projects' identities: refresh them with the projects.
-              for (const id of folders.keys()) if (id.startsWith(REMOTE_FOLDER_PREFIX)) refreshFolder(id, out, live);
+              // Before the stream is live they keep what the consumer holds; synchronization compares them.
+              if (live) for (const id of folders.keys()) if (id.startsWith(REMOTE_FOLDER_PREFIX)) refreshFolder(id, out, true);
               if (live) {
                 emit(out);
                 saveCursorStore();
@@ -923,6 +924,9 @@ export function subscribeGoat2Shell(
                 }
                 flushCardIds(catchupDirtyCards, out, true);
                 catchupDirtyCards.clear();
+                // A project here may have gained, lost or changed its identity while away with no card of the
+                // remote folder changing: send the folders whose borrowed identity differs from what the consumer holds.
+                for (const id of folders.keys()) if (id.startsWith(REMOTE_FOLDER_PREFIX)) refreshFolder(id, out, true);
                 live = true;
                 out.push({ kind: "synchronized" });
               } else {

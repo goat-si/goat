@@ -1445,3 +1445,48 @@ describe("phone: threads on other machines under the project here (lane goat2_re
     expect(snapshot.projects.find((p) => p.id.startsWith("goat2-folder:remote:"))?.repositoryIdentity ?? null).toBeNull();
   });
 });
+
+describe("phone: remote folder identity across an exact resume (lane goat2_remote_workspace_identity)", () => {
+  beforeEach(() => {
+    clearDefaultGoat2ShellCursorStoreForTests();
+  });
+  it("sends a remote folder again when the project here gained an identity while away and no card changed", async () => {
+    const cursorStore = createGoat2ShellCursorStore();
+    const root = "/home/ubuntu/Developer/goat2";
+    const lane = { ...card("lane"), machine: { nodeId: "node-cc13", name: "cc-13" }, engine: { ...card("lane").engine, cwd: root },
+      workspace: { mode: "worktree", root, worktreePath: root + "-wt", branch: "b", baseRef: "goat2", managed: true, preparation: "ready" },
+      repositoryKey: "github.com/goat-si/goat" } as ThreadCard;
+    const goat2 = (withIdentity: boolean) => ({ id: "goat2", title: "goat2", workspaceRoot: "/Users/you/goat2", defaultModelSelection: null, scripts: [], createdAt: at, updatedAt: at, deletedAt: null,
+      ...(withIdentity ? { repositoryIdentity: { canonicalKey: "github.com/goat-si/goat", locator: { source: "git-remote", remoteName: "origin", remoteUrl: "https://github.com/goat-si/goat.git" } } } : {}) });
+    const host1 = makeHostDouble({ subscriptions: {
+      subscribe_cards: [{ type: "card_changed", card: lane }, { type: "cards_caught_up", cursor: { epoch: "e", cardSeq: 1 } }] as never,
+      subscribe_projects: [{ type: "projects", projects: [goat2(false)] }] as never,
+      subscribe_inbox: [{ type: "inbox", items: [] }],
+    } });
+    const first = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host1.socket);
+      return Array.from(yield* Stream.runCollect(Stream.take(subscribeGoat2Shell(wire, {}, { cursorStore, includeRemote: true }), 2)));
+    })).pipe(Effect.timeout("10 seconds")));
+    const snap = first[0];
+    if (snap?.kind !== "snapshot") throw new Error("expected a snapshot");
+    expect(snap.snapshot.projects.find((p) => p.id.startsWith("goat2-folder:remote:"))?.repositoryIdentity ?? null).toBeNull();
+    const afterSequence = cursorStore.get("machine")!.lastSequence;
+
+    const host2 = makeHostDouble({ subscriptions: {
+      subscribe_cards: [{ type: "cards_caught_up", cursor: { epoch: "e", cardSeq: 1 } }] as never,
+      subscribe_projects: [{ type: "projects", projects: [goat2(true)] }] as never,
+      subscribe_inbox: [{ type: "inbox", items: [] }],
+    } });
+    const resumed = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host2.socket);
+      const q = yield* Queue.unbounded<import("@goat/contracts").OrchestrationV2ShellStreamItem>();
+      yield* Effect.forkChild(Stream.runForEach(subscribeGoat2Shell(wire, { afterSequence }, { cursorStore, includeRemote: true }), (item) => Queue.offer(q, item)));
+      const items: Array<import("@goat/contracts").OrchestrationV2ShellStreamItem> = [];
+      while (items.at(-1)?.kind !== "synchronized") items.push(yield* Queue.take(q));
+      return items;
+    })).pipe(Effect.timeout("10 seconds")));
+    const folder = resumed.find((item) => item.kind === "project.updated" && item.project.id.startsWith("goat2-folder:remote:"));
+    expect(folder).toMatchObject({ kind: "project.updated", project: { repositoryIdentity: { canonicalKey: "github.com/goat-si/goat" } } });
+    expect(resumed.some((item) => item.kind === "snapshot")).toBe(false);
+  });
+});
