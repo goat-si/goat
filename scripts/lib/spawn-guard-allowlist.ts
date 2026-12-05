@@ -9,8 +9,7 @@
  */
 export const SPAWN_GUARD_ALLOWLIST: Readonly<Record<string, { readonly maxMatches: number; readonly reason: string }>> = {
   "crates/goat2-host-checkpoint/src/checkpoint/git.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host-checkpoint slice)" },
-  "crates/goat2-host-forge/src/forge/helper.rs": { maxMatches: 2, reason: "not migrated yet (goat2-host-forge slice)" },
-  "crates/goat2-host-forge/src/forge/host.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host-forge slice)" },
+  "crates/goat2-host-forge/src/forge/helper.rs": { maxMatches: 1, reason: "name match only: self.spawn() is the forge helper's Inner::spawn, whose child spawn runs in spawn_locked" },
   "crates/goat2-host-projects/src/projects/clone.rs": { maxMatches: 4, reason: "not migrated yet (goat2-host-projects slice)" },
   "crates/goat2-host-screen/src/screen/browser_helper.rs": { maxMatches: 1, reason: "name match only: self.spawn() is browser_helper Inner::spawn, whose child spawn runs in spawn_locked" },
   "crates/goat2-host-service/src/host_process.rs": { maxMatches: 3, reason: "not migrated yet (goat2-host-service slice)" },

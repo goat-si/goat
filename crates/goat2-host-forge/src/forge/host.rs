@@ -2542,13 +2542,15 @@ impl GhCliPrDriver {
             .kill_on_drop(true);
         #[cfg(unix)]
         cmd.process_group(0);
-        let mut child = cmd.spawn().map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                GitActionError::Unavailable("GitHub CLI (gh) is not installed.".to_owned())
-            } else {
-                GitActionError::Unavailable("Forge CLI could not be started.".to_owned())
-            }
-        })?;
+        // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
+        let mut child =
+            goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    GitActionError::Unavailable("GitHub CLI (gh) is not installed.".to_owned())
+                } else {
+                    GitActionError::Unavailable("Forge CLI could not be started.".to_owned())
+                }
+            })?;
         let mut guard = GroupGuard::new(child.id());
         if let (Some(body), Some(mut stdin)) = (stdin_body, child.stdin.take()) {
             let owned = body.to_owned();

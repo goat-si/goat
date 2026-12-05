@@ -827,7 +827,9 @@ impl Inner {
         // No pre_exec hook: one makes std fork and exec instead of posix_spawn, and on macOS a fork
         // while another host thread is inside a libSystem once-initializer aborts the child before
         // exec (same fix as goat2-engine-acp/src/process.rs). The priority is lowered just below.
-        let mut child = command.spawn().map_err(|_| ForgeError::Unavailable)?;
+        // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
+        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
+            .map_err(|_| ForgeError::Unavailable)?;
         #[cfg(unix)]
         if let Some(pid) = child.id()
             && lower_helper_priority(pid).is_err()
