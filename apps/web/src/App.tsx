@@ -46,6 +46,7 @@ import { mergeProps } from "@base-ui/react/merge-props";
 import { FaceGallery, type RenderFace } from "@goat2/bot-face";
 import { ThreadMode } from "./threads/ThreadMode.tsx";
 import { QueuedMessages } from "./threads/QueuedMessages.tsx";
+import { PressureHoldBanner } from "./threads/PressureHoldBanner.tsx";
 import { WorkerPanel } from "./bot-home/WorkerPanel.tsx";
 import { SplitThreadDialog } from "./bot-home/SplitThreadDialog.tsx";
 import { SplitThreadPane } from "./bot-home/SplitThreadPane.tsx";
@@ -1595,6 +1596,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
       transcript={transcript}
       composer={<div style={{ alignItems: "center", backgroundColor: "var(--goat2-canvas, #FFFFFF)", color: "var(--goat2-ink, #0D0D0D)", containerType: "inline-size", display: "flex", flexDirection: "column", minWidth: 0, width: "100%" }}>
         <StatusBanners items={statusBanners} maxWidth={700} paddingInline={24} workspace={bot.card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={bot.card.id} threadId={bot.card.id} worktreePath={bot.card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${bot.card.status}`} /> : null} />
+        {bot.threadId && <PressureHoldBanner threadId={bot.threadId} machine={bot.card?.machine} />}
         {modelDock.element}
         {dock.error && <div role="alert" style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, padding: "0 24px 6px", maxWidth: 700, width: "100%", boxSizing: "border-box" }}>{dock.error}</div>}
         {(error || editing) && (
