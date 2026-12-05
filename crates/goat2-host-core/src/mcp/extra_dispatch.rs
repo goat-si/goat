@@ -8297,6 +8297,7 @@ mod tests {
                 task_id: dec_review_tid.clone(),
                 reason: Some("stop".to_owned()),
                 client_request_id: Some("tc-dec-1".to_owned()),
+                host: None,
             },
         )
         .await;
@@ -8323,6 +8324,7 @@ mod tests {
                 task_id: dec_review_tid.clone(),
                 reason: Some("stop".to_owned()),
                 client_request_id: Some("tc-dec-1".to_owned()),
+                host: None,
             },
         )
         .await;
@@ -8494,6 +8496,7 @@ mod tests {
                 task_id: acc_review_tid.clone(),
                 reason: Some("done".to_owned()),
                 client_request_id: Some("tc-acc-1".to_owned()),
+                host: None,
             },
         )
         .await
@@ -8555,6 +8558,7 @@ mod tests {
                 task_id: acc_review_tid,
                 reason: Some("done".to_owned()),
                 client_request_id: Some("tc-acc-1".to_owned()),
+                host: None,
             },
         )
         .await;

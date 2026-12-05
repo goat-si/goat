@@ -2987,7 +2987,7 @@ async fn thread_wait_interrupt_stop_and_list_work_for_locally_launched_threads()
                 ThreadInterruptArgs {
                     thread_id: launched_1.clone(),
                     host: None,
-                    run_id: launched_1_caller.run_id.clone(),
+                    run_id: Some(launched_1_caller.run_id.clone()),
                     reason: None,
                     stop_cascade: false,
                     client_request_id: "other-int-1".into(),
@@ -3058,7 +3058,7 @@ async fn thread_wait_interrupt_stop_and_list_work_for_locally_launched_threads()
                 ThreadInterruptArgs {
                     thread_id: launched_2.clone(),
                     host: None,
-                    run_id: launched_2_caller.run_id.clone(),
+                    run_id: Some(launched_2_caller.run_id.clone()),
                     reason: Some("cancel launched run".into()),
                     stop_cascade: false,
                     client_request_id: "coord-int-launched-2".into(),
