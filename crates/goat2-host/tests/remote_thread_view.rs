@@ -251,6 +251,7 @@ async fn host_with(device: &str, preview: Option<&FakePreview>) -> TestHost {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into());
+    opts.clone_allowed_roots = Some(vec![std::env::temp_dir()]);
     opts.memory_sample = Duration::from_secs(3600);
     if let Some(preview) = preview {
         opts.preview_frames = Some(goat2_host::cua::live_frames::FakeE2eFrameSource::build_hub(
@@ -514,6 +515,142 @@ async fn remote_project_browse_and_open_do_not_touch_local_project() {
         local_again["value"]["projectOpened"]["project"]["id"],
         local_id
     );
+    drop(ws);
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn remote_project_add_refuses_untrusted_and_unreachable_owners() {
+    use std::sync::atomic::Ordering;
+    let mesh = Mesh::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap();
+    let mut ws = mesh.connect().await;
+    for (name, role) in [("worker", PeerRole::Worker), ("voter", PeerRole::Voter)] {
+        mesh.access.set_member_role("node-a", role);
+        send(&mut ws, json!({"type":"open_project_folder","reqId":name,"clientRequestId":name,"workspaceRoot":root,"machine":remote()})).await;
+        let result = command_result(&mut ws, name).await;
+        assert_eq!(result["ok"], false, "{result}");
+    }
+    mesh.access.set_member_role("node-a", PeerRole::Peer);
+    mesh.dialer.online.store(false, Ordering::SeqCst);
+    for (name, machine) in [
+        ("offline", remote()),
+        ("unknown", json!({"nodeId":"unknown","name":"unknown"})),
+    ] {
+        send(&mut ws, json!({"type":"open_project_folder","reqId":name,"clientRequestId":name,"workspaceRoot":root,"machine":machine})).await;
+        let result = command_result(&mut ws, name).await;
+        assert_eq!(result["ok"], false, "{result}");
+    }
+    send(&mut ws, json!({"type":"open_project_folder","reqId":"local-after","clientRequestId":"local-after","workspaceRoot":root})).await;
+    let local = command_result(&mut ws, "local-after").await;
+    assert_eq!(local["value"]["projectOpened"]["created"], true, "{local}");
+    mesh.dialer.online.store(true, Ordering::SeqCst);
+    send(&mut ws, json!({"type":"open_project_folder","reqId":"owner-after","clientRequestId":"owner-after","workspaceRoot":root,"machine":remote()})).await;
+    let owner = command_result(&mut ws, "owner-after").await;
+    assert_eq!(owner["value"]["projectOpened"]["created"], true, "{owner}");
+    drop(ws);
+    mesh.close().await;
+}
+
+#[test]
+fn project_add_peer_wire_rejects_nested_machine_spoof() {
+    let request = json!({"reqId":"rpc","body":{"op":"ui_project_add","frame":{
+        "type":"open_project_folder","reqId":"open","clientRequestId":"key",
+        "workspaceRoot":"/tmp/project","machine":{"nodeId":"device-a","name":"A"}
+    }}});
+    assert!(serde_json::from_value::<PeerRpcRequest>(request).is_err());
+}
+
+#[tokio::test]
+async fn remote_clone_subscription_replays_owner_snapshot_and_project() {
+    let mesh = Mesh::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    let git = |args: &[&str]| {
+        let output = goat2_host_testkit::git()
+            .current_dir(&source)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(source.join("README"), "owner clone\n").unwrap();
+    git(&["add", "README"]);
+    git(&["commit", "-qm", "fixture"]);
+    let dest = dir.path().join("clone");
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"clone_project","reqId":"clone","clientRequestId":"clone","remoteUrl":format!("file://{}",source.display()),"destinationPath":dest.display().to_string(),"machine":remote()})).await;
+    let started = command_result(&mut ws, "clone").await;
+    assert_eq!(started["ok"], true, "{started}");
+    let id = started["value"]["projectCloneStarted"]["cloneId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    send(&mut ws, json!({"type":"get_project_clone","reqId":"local-get","clientRequestId":"local-get","cloneId":id})).await;
+    let local = command_result(&mut ws, "local-get").await;
+    assert_eq!(
+        local["error"]["reason"], "project_clone_not_found",
+        "{local}"
+    );
+    send(&mut ws, json!({"type":"subscribe_project_clones","subId":"remote-clone","machine":remote(),"cloneId":id})).await;
+    let done = loop {
+        let frame = receive(&mut ws).await;
+        if frame["subId"] == "remote-clone" {
+            assert_eq!(frame["type"], "project_clones", "{frame}");
+            assert_eq!(frame["clones"].as_array().unwrap().len(), 1);
+            assert_eq!(frame["clones"][0]["cloneId"], id);
+            if frame["clones"][0]["phase"] != "running" {
+                break frame;
+            }
+        }
+    };
+    assert_eq!(done["clones"][0]["phase"], "done", "{done}");
+    assert_eq!(
+        std::fs::read_to_string(dest.join("README")).unwrap(),
+        "owner clone\n"
+    );
+    let project_id = done["clones"][0]["projectId"].clone();
+    send(&mut ws, json!({"type":"open_project_folder","reqId":"open-owner","clientRequestId":"open-owner","workspaceRoot":dest.display().to_string(),"machine":remote()})).await;
+    let opened = command_result(&mut ws, "open-owner").await;
+    assert_eq!(
+        opened["value"]["projectOpened"]["project"]["id"], project_id,
+        "{opened}"
+    );
+    assert_eq!(
+        opened["value"]["projectOpened"]["created"], false,
+        "{opened}"
+    );
+    drop(ws);
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"subscribe_project_clones","subId":"reconnect","machine":remote(),"cloneId":id})).await;
+    let replay = loop {
+        let frame = receive(&mut ws).await;
+        if frame["subId"] == "reconnect" {
+            break frame;
+        }
+    };
+    assert_eq!(replay["clones"][0]["phase"], "done", "{replay}");
+    send(&mut ws, json!({"type":"subscribe_project_clones","subId":"missing","machine":remote(),"cloneId":"evicted-or-missing"})).await;
+    let missing = loop {
+        let frame = receive(&mut ws).await;
+        if frame["subId"] == "missing" {
+            break frame;
+        }
+    };
+    assert_eq!(missing["type"], "error", "{missing}");
+    assert_eq!(missing["code"], "project_clone_not_found", "{missing}");
     drop(ws);
     mesh.close().await;
 }
