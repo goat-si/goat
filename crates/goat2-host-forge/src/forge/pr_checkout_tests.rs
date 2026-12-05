@@ -20,7 +20,7 @@ fn git(cwd: &Path, args: &[&str]) -> String {
 }
 
 fn repo(name: &str) -> PathBuf {
-    let root = PathBuf::from(std::env::var_os("HOME").unwrap())
+    let root = crate::forge::test_home()
         .join(".cache/goat2/scratch/pr_host_methods")
         .join(name);
     if root.exists() {
