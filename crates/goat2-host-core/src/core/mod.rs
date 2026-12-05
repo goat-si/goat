@@ -8027,10 +8027,9 @@ mod disk_integration_tests {
             path.display().to_string(),
             false,
         );
-        opts.disk_reader = Some(Arc::new(|_| Some((500 << 30, 1024 << 30))));
         opts.pressure_settings.critical_recover = Duration::from_secs(7);
         let host = host_with_options(opts, store, path);
-        assert!(host.disk_preflight_enabled());
+        assert!(!host.disk_preflight_enabled());
         assert!(!host.adaptive_resource_sampling_enabled());
         assert_eq!(
             host.inner.opts.pressure_settings.critical_recover,
@@ -8059,6 +8058,31 @@ mod disk_integration_tests {
             Err(tokio::sync::oneshot::error::TryRecvError::Empty)
         ));
         drop(permit);
+    }
+
+    #[test]
+    fn injected_disk_reader_does_not_enable_hard_resource_admission() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let store: Arc<dyn crate::store::ThreadStore> =
+            Arc::new(crate::store::LaneAStore::open(path).unwrap().0);
+        let mut opts = HostOptions::new_with_pressure_rollout(
+            path.to_owned(),
+            1,
+            "ui-token".into(),
+            path.display().to_string(),
+            false,
+        );
+        opts.disk_reader = Some(Arc::new(|_| Some((500 << 30, 1024 << 30))));
+        let host = host_with_options(opts, store, path);
+        assert!(host.disk_preflight_enabled());
+        assert!(!host.adaptive_resource_sampling_enabled());
+        host.pressure_reading(&crate::pressure::Sample {
+            kernel_memory_pressure: Some(crate::pressure::KernelPressure::Critical),
+            ..Default::default()
+        });
+        assert!(!host.new_run_pressure_held());
+        assert_eq!(host.pressure().level, crate::pressure::Level::Ok);
     }
 
     #[test]
