@@ -10,6 +10,7 @@ const ADAPTATIONS: ReadonlyArray<readonly [string, string]> = [
   ['import { ToolRowDecorationsContext } from "../../goat2/timeline/toolRowDecorations";\n', ""],
   ['import { screenRunPresentation } from "../../goat2/timeline/screenCellRow";\n', ""],
   ['import { ScreenCellThumbnails } from "./ScreenCellThumbnails";\n', ""],
+  ['import { ViewedToolImages } from "./ViewedToolImages";\n', ""],
   ['import { SetupRefusalContext, SetupRefusalPrompt } from "../../seam/goat2/worktree/setupRefusalContext";\n', ""],
   ['  const setupRefusal = use(SetupRefusalContext);\n', ""],
   ['    const approval = retryRunId !== null && setupRefusal?.runId === retryRunId ? setupRefusal : null;\n', ""],
@@ -31,6 +32,7 @@ const ADAPTATIONS: ReadonlyArray<readonly [string, string]> = [
   ],
   ["      <ScreenCellThumbnails itemId={workEntry.projectedItem?.item.id} expanded={expanded} />\n", "      <ScreenCellThumbnails itemId={workEntry.projectedItem?.item.id} />\n"],
   ["      <ScreenCellThumbnails itemId={workEntry.projectedItem?.item.id} />\n", ""],
+  ["      <ViewedToolImages toolImages={row.toolImages} />\n", ""],
 ];
 
 function assertV1AfterAdaptations(source: string) {
