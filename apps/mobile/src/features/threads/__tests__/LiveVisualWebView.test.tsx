@@ -197,6 +197,7 @@ import { getMobileThemeVariables } from "../../../lib/mobileTheme";
 import { splitLiveVisualBlocks } from "../AssistantMarkdownBlocks";
 import {
   buildLiveVisualBootstrapShell,
+  buildLiveVisualVisibilityScript,
   computeSteppedStreamHeight,
   generateBridgeSecret,
   isRecentNativeTouch,
@@ -213,8 +214,10 @@ import {
   MAX_ACTIVE_MOBILE_WEBVIEWS_BACKGROUND,
   MAX_ACTIVE_MOBILE_WEBVIEWS_MEMORY_WARNING,
   MAX_ACTIVE_MOBILE_WEBVIEWS_NORMAL,
+  MOBILE_WIDGET_HYDRATION_DEBOUNCE_MS,
   mobileWidgetWebViewLru,
   useWidgetWebViewSlot,
+  quantizeMobileWidgetVisibilityBucket,
 } from "../widgetWebViewLru";
 
 function extractSecretFromShell(html: string): string {
@@ -954,6 +957,294 @@ describe("Clean-Slate zero legacy t3-* references in Lane V3 mobile files", () =
       expect(content, `${relPath} must not use injectedJavaScriptObject`).not.toContain(
         "injectedJavaScriptObject",
       );
+    }
+  });
+});
+
+describe("Mobile Live Visuals — Streaming Tabs, Offline Kit, Visibility Pause & Scroll Perf", () => {
+  it("parses compact fence modifier in splitLiveVisualBlocks alongside wide and title", () => {
+    const md = [
+      '```live-html wide compact title="Metrics"',
+      '<div class="stat-grid"><div class="stat-card">OK</div></div>',
+      "```",
+    ].join("\n");
+    const segments = splitLiveVisualBlocks(md, false);
+    expect(segments).toHaveLength(1);
+    expect(segments[0]).toMatchObject({
+      kind: "live-html",
+      mode: "wide",
+      compact: true,
+      title: "Metrics",
+      isFinal: true,
+    });
+  });
+
+  it("auto-follows streaming tabs 1->2, latches sticky click override, restores default on isFinal, and pauses rAF on visibility=false", () => {
+    const secret = generateBridgeSecret();
+    const shell = buildLiveVisualBootstrapShell(secret, undefined, false, { compact: true });
+    expect(shell).toContain(`content="${LIVE_VISUAL_CSP}"`);
+    expect(shell).toContain('data-density="compact"');
+    const iframe = document.createElement("iframe");
+    document.body.appendChild(iframe);
+    try {
+      const win = iframe.contentWindow as Window & {
+        __goatVizPatch: (p: { html: string; isFinal: boolean; seq: number }) => void;
+        __goatVizVisibility: (visible: boolean) => void;
+      };
+      win.document.open();
+      win.document.write(shell);
+      win.document.close();
+      const doc = win.document;
+
+      // Chunk 1: Tab 1 streaming, Tab 2 empty; tab triggers exempt from disabled while non-tab button disabled
+      win.__goatVizPatch({
+        seq: 1,
+        isFinal: false,
+        html: [
+          '<div role="tablist" id="mob-tabs">',
+          '<button id="m1" role="tab" aria-controls="p1" aria-selected="true">One</button>',
+          '<button id="m2" role="tab" aria-controls="p2">Two</button>',
+          "</div>",
+          '<button id="other">Act</button>',
+          '<div id="p1" role="tabpanel"><p>First</p></div>',
+          '<div id="p2" role="tabpanel"></div>',
+        ].join(""),
+      });
+      expect(doc.getElementById("m1")!.hasAttribute("disabled")).toBe(false);
+      expect(doc.getElementById("m2")!.hasAttribute("disabled")).toBe(false);
+      expect(doc.getElementById("other")!.hasAttribute("disabled")).toBe(true);
+      expect(doc.getElementById("m1")!.getAttribute("data-goat-tab-streaming")).toBe("1");
+
+      // Chunk 2: Tab 2 begins streaming -> auto-follows Tab 2 live
+      win.__goatVizPatch({
+        seq: 2,
+        isFinal: false,
+        html: [
+          '<div role="tablist" id="mob-tabs">',
+          '<button id="m1" role="tab" aria-controls="p1" aria-selected="true">One</button>',
+          '<button id="m2" role="tab" aria-controls="p2">Two</button>',
+          "</div>",
+          '<button id="other">Act</button>',
+          '<div id="p1" role="tabpanel"><p>First</p></div>',
+          '<div id="p2" role="tabpanel"><div class="stat-card">Second</div></div>',
+        ].join(""),
+      });
+      expect(doc.getElementById("m2")!.getAttribute("aria-selected")).toBe("true");
+      expect(doc.getElementById("m2")!.getAttribute("data-goat-tab-streaming")).toBe("1");
+      expect((doc.getElementById("p2") as HTMLElement).hidden).toBe(false);
+
+      // Final chunk: restores default Tab 1 when user never clicked & clears streaming dots
+      win.__goatVizPatch({
+        seq: 3,
+        isFinal: true,
+        html: [
+          '<div role="tablist" id="mob-tabs">',
+          '<button id="m1" role="tab" aria-controls="p1" aria-selected="true">One</button>',
+          '<button id="m2" role="tab" aria-controls="p2">Two</button>',
+          "</div>",
+          '<button id="other">Act</button>',
+          '<div id="p1" role="tabpanel"><p>First</p></div>',
+          '<div id="p2" role="tabpanel"><div class="stat-card">Second</div></div>',
+        ].join(""),
+      });
+      expect(doc.getElementById("m1")!.getAttribute("aria-selected")).toBe("true");
+      expect(doc.getElementById("m2")!.hasAttribute("data-goat-tab-streaming")).toBe(false);
+      expect((doc.getElementById("p1") as HTMLElement).hidden).toBe(false);
+      expect((doc.getElementById("p2") as HTMLElement).hidden).toBe(true);
+
+      // Visibility pause sets data-goat-paused="true" and resumes cleanly
+      win.__goatVizVisibility(false);
+      expect(doc.documentElement.getAttribute("data-goat-paused")).toBe("true");
+      win.__goatVizVisibility(true);
+      expect(doc.documentElement.hasAttribute("data-goat-paused")).toBe(false);
+      expect(buildLiveVisualVisibilityScript(false)).toContain("__goatVizVisibility(false)");
+    } finally {
+      iframe.remove();
+    }
+  });
+
+  it("visibly refuses external script src (deduplicated across patches), passes string setInterval through, and strips style exfil in offline mobile shell", async () => {
+    const secret = generateBridgeSecret();
+    const defIframe = document.createElement("iframe");
+    document.body.appendChild(defIframe);
+    try {
+      const defShell = buildLiveVisualBootstrapShell(secret);
+      expect(defShell).toContain(`content="${LIVE_VISUAL_CSP}"`);
+      expect(defShell).not.toContain("data-goat-allow-cdn");
+      const win = defIframe.contentWindow as Window & {
+        __goatVizPatch: (p: { html: string; isFinal: boolean; seq: number }) => void;
+        __fallbackRan?: number;
+        __strTick?: number;
+      };
+      win.document.open();
+      win.document.write(defShell);
+      win.document.close();
+      const rootEl = win.document.getElementById("goat-viz-root")!;
+      const html =
+        '<style>@import url("https://evil.example/x.css"); .a{background:url("https://evil.example/p.gif");fill:url(#local)}</style>' +
+        '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter">' +
+        '<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.9.0/d3.min.js"></script>' +
+        '<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.9.0/d3.min.js">window.__fallbackRan = (window.__fallbackRan || 0) + 1;</script>' +
+        '<div class="a">Offline</div>';
+      win.__goatVizPatch({ seq: 1, isFinal: false, html });
+      expect(rootEl.querySelectorAll("[data-goat-script-refusal='1']")).toHaveLength(1);
+      win.__goatVizPatch({ seq: 2, isFinal: true, html });
+      expect(rootEl.querySelectorAll("link")).toHaveLength(0);
+      expect(rootEl.querySelectorAll("script[src]")).toHaveLength(0);
+      const refusals = rootEl.querySelectorAll("[data-goat-script-refusal='1']");
+      expect(refusals).toHaveLength(1);
+      expect(refusals[0]?.textContent).toContain("d3.min.js");
+      expect(win.__fallbackRan).toBe(1);
+      const styleEl = rootEl.querySelector("style");
+      expect(styleEl?.textContent).toMatch(/^@layer goat-user\{/);
+      expect(styleEl?.textContent).not.toContain("@import");
+      expect(styleEl?.textContent).not.toContain("evil.example");
+      expect(styleEl?.textContent).toContain("url(#local)");
+
+      const id = win.setInterval("window.__strTick = (window.__strTick || 0) + 1", 10);
+      await new Promise((r) => setTimeout(r, 45));
+      win.clearInterval(id);
+      const afterClear = win.__strTick ?? 0;
+      expect(afterClear).toBeGreaterThanOrEqual(1);
+      await new Promise((r) => setTimeout(r, 35));
+      expect(win.__strTick).toBe(afterClear);
+    } finally {
+      defIframe.remove();
+    }
+  });
+
+  it("debounces non-streaming mobile LRU hydration by 120ms when scrolling from offscreen into view", () => {
+    vi.useFakeTimers();
+    try {
+      const pool = createWidgetWebViewLruPool();
+      pool.updateSlot("m-fling", { visible: false, streaming: false, sizeVisible: 0 });
+      expect(pool.isActive("m-fling")).toBe(false);
+
+      // Enters viewport during fast fling then leaves after 50ms -> never hydrates
+      pool.updateSlot(
+        "m-fling",
+        { visible: true, streaming: false, sizeVisible: 1 },
+        { debounceHydrationMs: MOBILE_WIDGET_HYDRATION_DEBOUNCE_MS },
+      );
+      vi.advanceTimersByTime(50);
+      expect(pool.isActive("m-fling")).toBe(false);
+      pool.updateSlot(
+        "m-fling",
+        { visible: false, streaming: false, sizeVisible: 0 },
+        { debounceHydrationMs: MOBILE_WIDGET_HYDRATION_DEBOUNCE_MS },
+      );
+      vi.advanceTimersByTime(MOBILE_WIDGET_HYDRATION_DEBOUNCE_MS);
+      expect(pool.isActive("m-fling")).toBe(false);
+
+      // Settles in viewport for >= 120ms -> hydrates cleanly
+      pool.updateSlot(
+        "m-fling",
+        { visible: true, streaming: false, sizeVisible: 2 },
+        { debounceHydrationMs: MOBILE_WIDGET_HYDRATION_DEBOUNCE_MS },
+      );
+      vi.advanceTimersByTime(MOBILE_WIDGET_HYDRATION_DEBOUNCE_MS);
+      expect(pool.isActive("m-fling")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("quantizes ThreadFeed per-pixel visibility into 3 coarse buckets (0 offscreen, 1 partial, 2 >=50%)", () => {
+    expect(quantizeMobileWidgetVisibilityBucket(0, 300)).toBe(0);
+    expect(quantizeMobileWidgetVisibilityBucket(-12, 300)).toBe(0);
+    expect(quantizeMobileWidgetVisibilityBucket(1, 300)).toBe(1);
+    expect(quantizeMobileWidgetVisibilityBucket(149, 300)).toBe(1);
+    expect(quantizeMobileWidgetVisibilityBucket(150, 300)).toBe(2);
+    expect(quantizeMobileWidgetVisibilityBucket(300, 300)).toBe(2);
+    // Without itemSize falls back cleanly to 120px threshold
+    expect(quantizeMobileWidgetVisibilityBucket(40)).toBe(1);
+    expect(quantizeMobileWidgetVisibilityBucket(120)).toBe(2);
+  });
+
+  it("progressively commits balanced streaming CSS in @layer goat-user without emitting premature goat/ready on <style>-only chunks", () => {
+    const secret = generateBridgeSecret();
+    const shell = buildLiveVisualBootstrapShell(secret);
+    expect(shell).toContain("@layer goat-host,goat-reset,goat-kit,goat-user;");
+    const iframe = document.createElement("iframe");
+    document.body.appendChild(iframe);
+    try {
+      const win = iframe.contentWindow as Window & {
+        ReactNativeWebView?: { postMessage: (msg: string) => void };
+        __goatVizPatch: (p: { html: string; isFinal: boolean; seq: number }) => void;
+      };
+      const posted: Array<{ type?: string }> = [];
+      win.ReactNativeWebView = {
+        postMessage: (raw) => posted.push(JSON.parse(raw) as { type?: string }),
+      };
+      win.document.open();
+      win.document.write(shell);
+      win.document.close();
+      const rootEl = win.document.getElementById("goat-viz-root")!;
+
+      // Live-visual opt-in scoping is present on the mobile shell so bare-element defaults stay scoped
+      expect(iframe.contentDocument!.documentElement.getAttribute("data-goat-live-visual")).toBe("1");
+      expect(shell).toContain("html[data-goat-live-visual='1'] h1{");
+
+      // Chunk 1: <style>-only prefix with balanced rule + incomplete tail -> commits balanced rule in @layer goat-user, NO goat/ready yet
+      win.__goatVizPatch({
+        seq: 1,
+        isFinal: false,
+        html: '<style>@charset "utf-8"; #viz circle{fill:url(#g1)} .pending{color:',
+      });
+      const styleEl = rootEl.querySelector("style");
+      expect(styleEl?.textContent).toContain("@layer goat-user{");
+      expect(styleEl?.textContent).toContain("url(#g1)");
+      expect(styleEl?.textContent).not.toContain("@charset");
+      expect(styleEl?.textContent).not.toContain(".pending");
+      expect(styleEl?.hasAttribute("data-goat-stream-enter")).toBe(false);
+      expect(posted.some((m) => m.type === "goat/ready")).toBe(false);
+
+      // Chunk 2: First visible SVG element arrives -> goat/ready emits immediately
+      win.__goatVizPatch({
+        seq: 2,
+        isFinal: false,
+        html: '<style>#viz circle{fill:url(#g1)}</style><svg id="viz" viewBox="0 0 100 50"><circle cx="25" cy="25" r="10"/></svg>',
+      });
+      expect(posted.some((m) => m.type === "goat/ready")).toBe(true);
+    } finally {
+      iframe.remove();
+    }
+  });
+
+  it("expands tall multi-section live visuals (3600px) without clipping at 2000px while preserving 20_000px cap", async () => {
+    expect(computeSteppedStreamHeight(220, 3600, false)).toBeGreaterThanOrEqual(3600);
+    expect(computeSteppedStreamHeight(220, 3600, true)).toBe(3600);
+    expect(computeSteppedStreamHeight(220, 25_000, true)).toBe(20_000);
+
+    const pool = createWidgetWebViewLruPool();
+    const mount = document.createElement("div");
+    document.body.appendChild(mount);
+    const r = createRoot(mount);
+    try {
+      await act(async () => {
+        r.render(
+          <LiveVisualWebView
+            id="mob-tall-3600"
+            html="<div>tall multi-section visual</div>"
+            isFinal
+            title="Tall Visual"
+            pool={pool}
+          />,
+        );
+      });
+      const wv = harness.webViews.at(-1)!;
+      const secret = extractSecretFromShell(wv.props.source?.html ?? "");
+      await act(async () => {
+        wv.props.onMessage?.({
+          nativeEvent: {
+            data: JSON.stringify({ secret, type: "goat/size", height: 3600, isFinal: true }),
+          },
+        });
+      });
+      expect(pool.getCachedHeight("mob-tall-3600")).toBe(3600);
+    } finally {
+      await act(async () => r.unmount());
+      mount.remove();
     }
   });
 });

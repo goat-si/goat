@@ -4,6 +4,7 @@ import * as ReactNative from "react-native";
 export const MAX_ACTIVE_MOBILE_WEBVIEWS_NORMAL = 2;
 export const MAX_ACTIVE_MOBILE_WEBVIEWS_MEMORY_WARNING = 1;
 export const MAX_ACTIVE_MOBILE_WEBVIEWS_BACKGROUND = 0;
+export const MOBILE_WIDGET_HYDRATION_DEBOUNCE_MS = 120;
 
 const MAX_CACHED_WIDGET_HEIGHTS = 512;
 const BRIDGE_SECRET_HEX_LENGTH = 32;
@@ -24,6 +25,23 @@ export function generateBridgeSecret(): string {
 export interface MobileWidgetVisibility {
   readonly visible: boolean;
   readonly sizeVisible: number;
+}
+
+/**
+ * Quantizes raw per-pixel viewability measurements into 3 coarse buckets
+ * (`0` = offscreen, `1` = partially visible, `2` = >=50% visible) so continuous
+ * thread scrolling never triggers per-pixel React state updates or LRU thrashing.
+ */
+export function quantizeMobileWidgetVisibilityBucket(
+  sizeVisible: number,
+  itemSize?: number | undefined,
+): 0 | 1 | 2 {
+  if (!Number.isFinite(sizeVisible) || sizeVisible <= 0) return 0;
+  const halfThreshold =
+    typeof itemSize === "number" && Number.isFinite(itemSize) && itemSize > 0
+      ? itemSize * 0.5
+      : 120;
+  return sizeVisible >= halfThreshold ? 2 : 1;
 }
 
 function readOptionalExport<T, K extends keyof T>(mod: T, key: K): T[K] | undefined {
@@ -61,6 +79,7 @@ interface SlotEntry {
 
 export class WidgetWebViewLruPool {
   private readonly entries = new Map<string, SlotEntry>();
+  private readonly hydrateTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private activeIds = new Set<string>();
   private readonly listeners = new Set<() => void>();
   private readonly cachedHeights = new Map<string, number>();
@@ -94,7 +113,19 @@ export class WidgetWebViewLruPool {
     return Array.from(this.activeIds);
   }
 
-  updateSlot(id: string, input: WidgetWebViewSlotRegistration): boolean {
+  private clearHydrateTimer(id: string): void {
+    const timer = this.hydrateTimers.get(id);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.hydrateTimers.delete(id);
+    }
+  }
+
+  updateSlot(
+    id: string,
+    input: WidgetWebViewSlotRegistration,
+    options?: { readonly debounceHydrationMs?: number | undefined },
+  ): boolean {
     const normalizedSizeVisible =
       typeof input.sizeVisible === "number" && Number.isFinite(input.sizeVisible)
         ? Math.max(0, input.sizeVisible)
@@ -102,11 +133,38 @@ export class WidgetWebViewLruPool {
           ? 1
           : 0;
     const existing = this.entries.get(id);
+    const debounceMs = options?.debounceHydrationMs ?? 0;
     if (existing) {
+      const enteredFromOffscreen = !existing.visible && input.visible;
       const gainedVisibility =
-        (!existing.visible && input.visible) ||
+        enteredFromOffscreen ||
         (!existing.streaming && input.streaming) ||
         normalizedSizeVisible > existing.sizeVisible;
+      if (!input.visible && !input.streaming) {
+        this.clearHydrateTimer(id);
+      }
+      if (
+        debounceMs > 0 &&
+        enteredFromOffscreen &&
+        !input.streaming &&
+        !this.activeIds.has(id)
+      ) {
+        existing.streaming = input.streaming;
+        existing.sizeVisible = normalizedSizeVisible;
+        if (!this.hydrateTimers.has(id)) {
+          const timer = setTimeout(() => {
+            this.hydrateTimers.delete(id);
+            const current = this.entries.get(id);
+            if (!current) return;
+            current.visible = true;
+            current.touchSeq = ++this.touchCounter;
+            this.reconcile();
+          }, debounceMs);
+          this.hydrateTimers.set(id, timer);
+        }
+        return this.activeIds.has(id);
+      }
+      this.clearHydrateTimer(id);
       existing.visible = input.visible;
       existing.streaming = input.streaming;
       existing.sizeVisible = normalizedSizeVisible;
@@ -114,6 +172,7 @@ export class WidgetWebViewLruPool {
         existing.touchSeq = ++this.touchCounter;
       }
     } else {
+      this.clearHydrateTimer(id);
       this.entries.set(id, {
         id,
         visible: input.visible,
@@ -129,12 +188,15 @@ export class WidgetWebViewLruPool {
   touchSlot(id: string): boolean {
     const existing = this.entries.get(id);
     if (!existing) return false;
+    this.clearHydrateTimer(id);
+    existing.visible = true;
     existing.touchSeq = ++this.touchCounter;
     this.reconcile();
     return this.activeIds.has(id);
   }
 
   unregisterSlot(id: string): void {
+    this.clearHydrateTimer(id);
     if (!this.entries.delete(id)) return;
     this.reconcile();
   }
@@ -179,6 +241,10 @@ export class WidgetWebViewLruPool {
   }
 
   reset(): void {
+    for (const timer of this.hydrateTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.hydrateTimers.clear();
     this.entries.clear();
     this.activeIds = new Set();
     this.cachedHeights.clear();
@@ -307,11 +373,15 @@ export function useWidgetWebViewSlot(
     if (pool === mobileWidgetWebViewLru) {
       ensureAppStateSubscription();
     }
-    pool.updateSlot(id, {
-      visible: options.visible,
-      streaming: options.streaming,
-      sizeVisible: options.sizeVisible,
-    });
+    pool.updateSlot(
+      id,
+      {
+        visible: options.visible,
+        streaming: options.streaming,
+        sizeVisible: options.sizeVisible,
+      },
+      { debounceHydrationMs: MOBILE_WIDGET_HYDRATION_DEBOUNCE_MS },
+    );
   }, [pool, id, enabled, options.visible, options.streaming, options.sizeVisible]);
 
   React.useEffect(() => {

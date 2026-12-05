@@ -8,7 +8,7 @@ import {
   type NormalizedChartSpec,
 } from "@goat/shared/chartJson";
 import { CheckIcon, CopyIcon } from "~/components/solar";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { memo, type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "~/components/ui/button";
 import { observeResize } from "../../../lib/observeResize";
 import { cn } from "~/lib/utils";
@@ -30,7 +30,12 @@ function resolveSeriesColor(color: string | undefined, colorIndex: number): stri
   return `var(--chart-${idx + 1}, ${fallback})`;
 }
 
-export function ChartJsonCard({ code, isFinal, title, fallback }: ChartJsonCardProps) {
+export const ChartJsonCard = memo(function ChartJsonCard({
+  code,
+  isFinal,
+  title,
+  fallback,
+}: ChartJsonCardProps) {
   const t = useWebT();
   const containerRef = useRef<HTMLDivElement>(null);
   const [measuredWidth, setMeasuredWidth] = useState(DEFAULT_SVG_WIDTH);
@@ -70,9 +75,7 @@ export function ChartJsonCard({ code, isFinal, title, fallback }: ChartJsonCardP
       ? (lastValid?.spec ?? null)
       : null;
 
-  const layout = activeSpec
-    ? computeChartLayout(activeSpec, measuredWidth, { hiddenSeries })
-    : null;
+  const layout = activeSpec ? computeChartLayout(activeSpec, measuredWidth, { hiddenSeries }) : null;
 
   // Invalid final JSON silently falls back to standard highlighted code block.
   if (!activeSpec || !layout) {
@@ -409,4 +412,4 @@ export function ChartJsonCard({ code, isFinal, title, fallback }: ChartJsonCardP
       ) : null}
     </div>
   );
-}
+});

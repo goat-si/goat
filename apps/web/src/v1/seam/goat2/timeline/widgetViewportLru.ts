@@ -1,17 +1,21 @@
 // Shared Viewport LRU pool for Web / Desktop Visualize iframes (Part 12 Visualize).
-// Enforces MAX_ACTIVE_WEB_WIDGETS = 4 concurrent live iframes across a thread timeline using one
-// shared IntersectionObserver, dehydrating offscreen widgets to exact-height placeholders (0px scroll jump).
+// Enforces MAX_ACTIVE_WEB_WIDGETS = 4 concurrent live iframes across a thread timeline using
+// shared IntersectionObservers with asymmetric mount/evict hysteresis, 120ms scroll-fling
+// hydration debounce, and strict in-viewport visibility tracking for rAF pause/resume.
 
 export const MAX_ACTIVE_WEB_WIDGETS = 4;
+export const WIDGET_HYDRATION_DEBOUNCE_MS = 120;
+export const WIDGET_MOUNT_ROOT_MARGIN = "250px 0px";
+export const WIDGET_EVICT_ROOT_MARGIN = "600px 0px";
 
 const MAX_HEIGHT_CACHE_ENTRIES = 512;
-const VIEWPORT_ROOT_MARGIN = "400px 0px";
 
 export interface WidgetViewportRegistration {
   readonly id: string;
   readonly element: Element | null;
   readonly pinned: boolean;
   readonly onActiveChange: (active: boolean) => void;
+  readonly onInViewportChange?: ((inViewport: boolean) => void) | undefined;
 }
 
 interface WidgetSlot {
@@ -19,9 +23,14 @@ interface WidgetSlot {
   element: Element | null;
   pinned: boolean;
   visible: boolean;
+  inMountZone: boolean;
+  inEvictZone: boolean;
+  inViewport: boolean;
   active: boolean;
   lastTouchedAt: number;
+  hydrateTimer: ReturnType<typeof setTimeout> | null;
   onActiveChange: (active: boolean) => void;
+  onInViewportChange?: ((inViewport: boolean) => void) | undefined;
 }
 
 export interface WidgetViewportLru {
@@ -33,6 +42,7 @@ export interface WidgetViewportLru {
   setCachedHeight(id: string, height: number): void;
   getCachedHeight(id: string): number | undefined;
   isActive(id: string): boolean;
+  isInViewport(id: string): boolean;
   getActiveCount(): number;
   dispose(): void;
 }
@@ -44,13 +54,22 @@ export function createWidgetViewportLru(
   const slots = new Map<string, WidgetSlot>();
   const elementToId = new WeakMap<Element, string>();
   const heightCache = new Map<string, number>();
-  let observer: IntersectionObserver | null = null;
+  let mountObserver: IntersectionObserver | null = null;
+  let evictObserver: IntersectionObserver | null = null;
+  let viewportObserver: IntersectionObserver | null = null;
   let touchClock = 0;
 
-  const ensureObserver = (): IntersectionObserver | null => {
-    if (observer !== null) return observer;
-    if (typeof IntersectionObserver === "undefined") return null;
-    observer = new IntersectionObserver(
+  const clearHydrateTimer = (slot: WidgetSlot): void => {
+    if (slot.hydrateTimer !== null) {
+      clearTimeout(slot.hydrateTimer);
+      slot.hydrateTimer = null;
+    }
+  };
+
+  const ensureObservers = (): boolean => {
+    if (mountObserver !== null) return true;
+    if (typeof IntersectionObserver === "undefined") return false;
+    mountObserver = new IntersectionObserver(
       (entries) => {
         let changed = false;
         for (const entry of entries) {
@@ -58,18 +77,93 @@ export function createWidgetViewportLru(
           if (!id) continue;
           const slot = slots.get(id);
           if (!slot) continue;
-          const nextVisible = entry.isIntersecting;
-          if (slot.visible !== nextVisible) {
-            slot.visible = nextVisible;
-            if (nextVisible) slot.lastTouchedAt = ++touchClock;
-            changed = true;
+          const entered = entry.isIntersecting;
+          slot.inMountZone = entered;
+          if (entered) {
+            slot.inEvictZone = true;
+            if (slot.visible || slot.pinned) {
+              clearHydrateTimer(slot);
+              if (!slot.visible) {
+                slot.visible = true;
+                slot.lastTouchedAt = ++touchClock;
+                changed = true;
+              }
+            } else if (slot.hydrateTimer === null) {
+              slot.hydrateTimer = setTimeout(() => {
+                slot.hydrateTimer = null;
+                if (slots.get(slot.id) !== slot || !slot.inMountZone) return;
+                if (!slot.visible) {
+                  slot.visible = true;
+                  slot.lastTouchedAt = ++touchClock;
+                  rebalance();
+                }
+              }, WIDGET_HYDRATION_DEBOUNCE_MS);
+            }
+          } else {
+            // Left inner mount zone before debounce fired -> cancel scroll-fling hydration.
+            clearHydrateTimer(slot);
           }
         }
         if (changed) rebalance();
       },
-      { rootMargin: VIEWPORT_ROOT_MARGIN },
+      { rootMargin: WIDGET_MOUNT_ROOT_MARGIN },
     );
-    return observer;
+
+    evictObserver = new IntersectionObserver(
+      (entries) => {
+        let changed = false;
+        for (const entry of entries) {
+          const id = elementToId.get(entry.target);
+          if (!id) continue;
+          const slot = slots.get(id);
+          if (!slot) continue;
+          const insideEvictZone = entry.isIntersecting;
+          slot.inEvictZone = insideEvictZone;
+          if (!insideEvictZone) {
+            clearHydrateTimer(slot);
+            if (slot.visible) {
+              slot.visible = false;
+              changed = true;
+            }
+          }
+        }
+        if (changed) rebalance();
+      },
+      { rootMargin: WIDGET_EVICT_ROOT_MARGIN },
+    );
+
+    viewportObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const id = elementToId.get(entry.target);
+          if (!id) continue;
+          const slot = slots.get(id);
+          if (!slot) continue;
+          const nextInViewport = entry.isIntersecting;
+          if (slot.inViewport !== nextInViewport) {
+            slot.inViewport = nextInViewport;
+            slot.onInViewportChange?.(nextInViewport);
+          }
+        }
+      },
+      { rootMargin: "0px" },
+    );
+    return true;
+  };
+
+  const unobserveElement = (el: Element): void => {
+    mountObserver?.unobserve(el);
+    evictObserver?.unobserve(el);
+    viewportObserver?.unobserve(el);
+  };
+
+  const disconnectObservers = (): void => {
+    mountObserver?.disconnect();
+    evictObserver?.disconnect();
+    viewportObserver?.disconnect();
+    mountObserver = null;
+    evictObserver = null;
+    viewportObserver = null;
   };
 
   const rebalance = (): void => {
@@ -106,39 +200,49 @@ export function createWidgetViewportLru(
 
   const register = (input: WidgetViewportRegistration): (() => void) => {
     const existing = slots.get(input.id);
-    if (existing?.element && observer) {
-      observer.unobserve(existing.element);
+    if (existing) {
+      clearHydrateTimer(existing);
+      if (existing.element) unobserveElement(existing.element);
     }
 
-    const io = input.element ? ensureObserver() : null;
-    const initialVisible = input.pinned || io === null;
+    const hasObservers = input.element ? ensureObservers() : false;
+    const initialVisible = input.pinned || !hasObservers;
     const slot: WidgetSlot = {
       id: input.id,
       element: input.element,
       pinned: input.pinned,
       visible: initialVisible,
+      inMountZone: initialVisible,
+      inEvictZone: initialVisible,
+      inViewport: initialVisible,
       active: false,
       lastTouchedAt: ++touchClock,
+      hydrateTimer: null,
       onActiveChange: input.onActiveChange,
+      onInViewportChange: input.onInViewportChange,
     };
     slots.set(input.id, slot);
     if (input.element) {
       elementToId.set(input.element, input.id);
-      io?.observe(input.element);
+      if (hasObservers) {
+        mountObserver?.observe(input.element);
+        evictObserver?.observe(input.element);
+        viewportObserver?.observe(input.element);
+      }
     }
     rebalance();
 
     return () => {
       const current = slots.get(input.id);
       if (current !== slot) return;
+      clearHydrateTimer(slot);
       if (slot.element) {
-        observer?.unobserve(slot.element);
+        unobserveElement(slot.element);
         elementToId.delete(slot.element);
       }
       slots.delete(input.id);
-      if (slots.size === 0 && observer) {
-        observer.disconnect();
-        observer = null;
+      if (slots.size === 0) {
+        disconnectObservers();
       } else {
         rebalance();
       }
@@ -149,14 +253,20 @@ export function createWidgetViewportLru(
     const slot = slots.get(id);
     if (!slot || slot.pinned === pinned) return;
     slot.pinned = pinned;
-    if (pinned) slot.lastTouchedAt = ++touchClock;
+    if (pinned) {
+      clearHydrateTimer(slot);
+      slot.lastTouchedAt = ++touchClock;
+    }
     rebalance();
   };
 
   const setVisible = (id: string, visible: boolean): void => {
     const slot = slots.get(id);
     if (!slot || slot.visible === visible) return;
+    clearHydrateTimer(slot);
     slot.visible = visible;
+    slot.inMountZone = visible;
+    slot.inEvictZone = visible;
     if (visible) slot.lastTouchedAt = ++touchClock;
     rebalance();
   };
@@ -164,7 +274,10 @@ export function createWidgetViewportLru(
   const touch = (id: string): void => {
     const slot = slots.get(id);
     if (!slot) return;
+    clearHydrateTimer(slot);
     slot.visible = true;
+    slot.inMountZone = true;
+    slot.inEvictZone = true;
     slot.lastTouchedAt = ++touchClock;
     rebalance();
   };
@@ -185,6 +298,8 @@ export function createWidgetViewportLru(
 
   const isActive = (id: string): boolean => slots.get(id)?.active === true;
 
+  const isInViewport = (id: string): boolean => slots.get(id)?.inViewport === true;
+
   const getActiveCount = (): number => {
     let count = 0;
     for (const slot of slots.values()) {
@@ -194,8 +309,10 @@ export function createWidgetViewportLru(
   };
 
   const dispose = (): void => {
-    observer?.disconnect();
-    observer = null;
+    for (const slot of slots.values()) {
+      clearHydrateTimer(slot);
+    }
+    disconnectObservers();
     slots.clear();
     heightCache.clear();
   };
@@ -209,6 +326,7 @@ export function createWidgetViewportLru(
     setCachedHeight,
     getCachedHeight,
     isActive,
+    isInViewport,
     getActiveCount,
     dispose,
   };

@@ -13,7 +13,6 @@ import {
   LIVE_VISUAL_PATCH_THROTTLE_MS,
   LIVE_VISUAL_READY_MIN_HEIGHT_PX,
   WIDGET_STREAM_MAX_BYTES,
-  buildLiveVisualShellHtml,
   goatVizPatchMessage,
   goatVizThemeMessage,
   readGoatVizError,
@@ -21,11 +20,15 @@ import {
   readGoatVizOpenLink,
   readGoatVizReady,
   readGoatVizResize,
-  stepLiveVisualHeight,
   truncateWidgetHtmlToBudget,
   type GoatVizErrorKind,
   type WidgetDisplayMode,
 } from "@goat/shared/htmlRender";
+import {
+  buildLiveVisualShellHtml,
+  goatVizVisibilityMessage,
+  stepLiveVisualHeight,
+} from "./liveVisualShell";
 
 const FAST_CHART_SIGNAL_HINT_RE = /\bchart\b|chart(?:\.umd)?(?:\.min)?\.js|chart\.js|goatviz/i;
 const EXTERNAL_CHART_SCRIPT_STRIP_RE =
@@ -47,7 +50,7 @@ import {
   WrenchIcon,
   XIcon,
 } from "~/components/solar";
-import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
 import {
   isEnvironmentUrlUnreachableError,
   openEnvironmentUrlExternally,
@@ -82,6 +85,7 @@ export interface LiveVisualFrameProps {
   readonly html: string;
   readonly isFinal: boolean;
   readonly mode?: WidgetDisplayMode | undefined;
+  readonly compact?: boolean | undefined;
   readonly title?: string | undefined;
   readonly threadRef?: ScopedThreadRef | undefined;
   readonly onFixVisual?: ((request: LiveVisualFixRequest) => void) | undefined;
@@ -89,7 +93,7 @@ export interface LiveVisualFrameProps {
   readonly onFullscreenChange?: ((fullscreen: boolean) => void) | undefined;
 }
 
-// Shared window file-drag tracker (Aside v2 pattern): disables iframe pointer-events while a file
+// Shared window file-drag tracker: disables iframe pointer-events while a file
 // is dragged across the window so dropping attachments onto the chat composer is never intercepted.
 let fileDragDepth = 0;
 let fileDragActive = false;
@@ -154,15 +158,25 @@ interface VisualRuntimeError {
   readonly line?: number | undefined;
 }
 
-export function LiveVisualFrame(props: LiveVisualFrameProps) {
+export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFrameProps) {
   const t = useWebT();
   const mode: WidgetDisplayMode = props.mode === "wide" ? "wide" : "inline";
+  const compact = props.compact === true;
   const displayTitle = props.title?.trim() || t("chat.liveVisual");
   const theme = useHtmlRenderTheme();
   const isDraggingFiles = useWindowFileDragActive();
 
-  // 1-time opaque-origin srcdoc shell: MUST NEVER change across streaming chunks.
-  const [shellHtml] = useState(() => buildLiveVisualShellHtml(theme));
+  // 1-time opaque-origin srcdoc shell per density: MUST NEVER change across streaming chunks.
+  const initialThemeRef = useRef(theme);
+  const shellKey = compact ? "1" : "0";
+  const shellRef = useRef<{ key: string; html: string } | null>(null);
+  if (shellRef.current === null || shellRef.current.key !== shellKey) {
+    shellRef.current = {
+      key: shellKey,
+      html: buildLiveVisualShellHtml(initialThemeRef.current, { compact }),
+    };
+  }
+  const shellHtml = shellRef.current.html;
   const [containerEl, setContainerEl] = useState<HTMLDivElement | null>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const portRef = useRef<MessagePort | null>(null);
@@ -170,6 +184,7 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
   const patchSeqRef = useRef(0);
   const lastPatchAtRef = useRef(0);
   const chartRuntimeSentRef = useRef(false);
+  const inViewportRef = useRef(true);
   const pendingPatchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const heightDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestPropsRef = useRef({ html: props.html, isFinal: props.isFinal });
@@ -182,6 +197,14 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
   const [height, setHeight] = useState<number>(() => cachedHeight ?? HTML_RENDER_DEFAULT_HEIGHT);
   const heightRef = useRef(height);
   heightRef.current = height;
+  const lastIdRef = useRef(props.id);
+  if (lastIdRef.current !== props.id) {
+    lastIdRef.current = props.id;
+    const nextHeight = cachedHeight ?? HTML_RENDER_DEFAULT_HEIGHT;
+    heightRef.current = nextHeight;
+    setHeight(nextHeight);
+    setReady(cachedHeight !== undefined);
+  }
   const [runtimeError, setRuntimeError] = useState<VisualRuntimeError | null>(null);
   const [errorDismissed, setErrorDismissed] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -191,8 +214,15 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
     WIDGET_STREAM_MAX_BYTES,
   );
 
+  const postVisibility = useEffectEvent((inViewport: boolean) => {
+    inViewportRef.current = inViewport;
+    const visible =
+      inViewport && (typeof document === "undefined" || document.visibilityState !== "hidden");
+    portRef.current?.postMessage(goatVizVisibilityMessage(visible));
+  });
+
   // Register with shared Viewport LRU (MAX_ACTIVE_WEB_WIDGETS = 4). Streaming widgets stay pinned.
-  // oxlint-disable-next-line goat/react-effect-budget -- Subscribes DOM node to shared IntersectionObserver LRU pool.
+  // oxlint-disable-next-line goat/react-effect-budget -- Subscribes DOM node to shared IntersectionObserver LRU pool and visibility pause/resume.
   useEffect(() => {
     const unsubscribe = lru.register({
       id: props.id,
@@ -201,8 +231,20 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
       onActiveChange: (nextActive) => {
         setIsActive(nextActive);
       },
+      onInViewportChange: (nextInViewport) => {
+        postVisibility(nextInViewport);
+      },
     });
+    const onDocVisibility = () => {
+      postVisibility(inViewportRef.current);
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onDocVisibility);
+    }
     return () => {
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onDocVisibility);
+      }
       unsubscribe();
     };
   }, [lru, props.id, containerEl]);
@@ -325,7 +367,9 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
     const stripped = latest.html.replace(EXTERNAL_CHART_SCRIPT_STRIP_RE, "");
     const clipped = truncateWidgetHtmlToBudget(stripped, WIDGET_STREAM_MAX_BYTES);
     const maybeNeedsChartRuntime =
-      latest.isFinal && !chartRuntimeSentRef.current && FAST_CHART_SIGNAL_HINT_RE.test(latest.html);
+      latest.isFinal &&
+      !chartRuntimeSentRef.current &&
+      FAST_CHART_SIGNAL_HINT_RE.test(latest.html);
     if (maybeNeedsChartRuntime) {
       void loadVizChartRuntimeModule().then(
         (mod) => {
@@ -468,8 +512,20 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
       frame.contentWindow?.postMessage({ type: GOAT_VIZ_HANDSHAKE_TYPE }, "*");
     }
     port1.postMessage(goatVizThemeMessage(theme));
+    postVisibility(inViewportRef.current);
     flushPatch();
   };
+
+  // Reset iframe bridge counter cleanly whenever shell density switches.
+  // oxlint-disable-next-line goat/react-effect-budget -- Releases previous MessagePort when iframe key remounts on density toggle.
+  useEffect(() => {
+    loadCountRef.current = 0;
+    chartRuntimeSentRef.current = false;
+    return () => {
+      portRef.current?.close();
+      portRef.current = null;
+    };
+  }, [compact]);
 
   const triggerFixVisual = () => {
     if (!runtimeError) return;
@@ -492,8 +548,8 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
 
   const containerStyle =
     mode === "wide"
-      ? { contain: "layout style" as const, maxWidth: `${HTML_RENDER_WIDE_WIDTH}px` }
-      : { contain: "layout style" as const };
+      ? { contain: "layout style paint" as const, maxWidth: `${HTML_RENDER_WIDE_WIDTH}px` }
+      : { contain: "layout style paint" as const };
 
   return (
     <div
@@ -501,6 +557,7 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
       data-live-visual="true"
       data-visual-id={props.id}
       data-visual-mode={mode}
+      data-visual-density={compact ? "compact" : "default"}
       data-visual-active={isActive ? "true" : "false"}
       className={cn("group/live-visual relative my-2 w-full min-w-0")}
       style={containerStyle}
@@ -519,6 +576,7 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
             </div>
           ) : null}
           <iframe
+            key={`${props.id}:${compact ? "compact" : "default"}`}
             ref={frameRef}
             srcDoc={shellHtml}
             title={displayTitle}
@@ -536,24 +594,26 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
               pointerEvents: isDraggingFiles ? "none" : "auto",
             }}
           />
-          <div className="absolute end-2 top-2 flex gap-1 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/live-visual:opacity-100 pointer-coarse:opacity-100">
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    aria-label={t("chat.visualFullScreen")}
-                    size="icon-xs"
-                    variant="outline"
-                    className="bg-card/95"
-                    onClick={() => setExpanded(true)}
-                  />
-                }
-              >
-                <Maximize2Icon className="size-3.5" />
-              </TooltipTrigger>
-              <TooltipPopup side="left">{t("chat.visualFullScreen")}</TooltipPopup>
-            </Tooltip>
+          <div className="absolute end-2 top-2 flex items-center gap-1">
+            <div className="flex gap-1 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/live-visual:opacity-100 pointer-coarse:opacity-100">
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      type="button"
+                      aria-label={t("chat.visualFullScreen")}
+                      size="icon-xs"
+                      variant="outline"
+                      className="bg-card/95"
+                      onClick={() => setExpanded(true)}
+                    />
+                  }
+                >
+                  <Maximize2Icon className="size-3.5" />
+                </TooltipTrigger>
+                <TooltipPopup side="left">{t("chat.visualFullScreen")}</TooltipPopup>
+              </Tooltip>
+            </div>
           </div>
         </div>
       ) : (
@@ -607,7 +667,7 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
 
       {expanded ? (
         <HtmlRenderDialog
-          liveHtml={{ html: bounded.html, isFinal: props.isFinal, mode }}
+          liveHtml={{ html: bounded.html, isFinal: props.isFinal, mode, compact }}
           htmlRender={{ attachmentId: props.id, title: displayTitle, height, mode }}
           threadRef={props.threadRef}
           onClose={() => setExpanded(false)}
@@ -615,4 +675,4 @@ export function LiveVisualFrame(props: LiveVisualFrameProps) {
       ) : null}
     </div>
   );
-}
+});
