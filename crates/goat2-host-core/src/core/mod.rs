@@ -1918,8 +1918,10 @@ impl Host {
             .clone()
     }
 
-    /// Overrides the fleet auto-updater coordinator (useful for deterministic tests).
+    /// Overrides the fleet auto-updater coordinator (useful for deterministic tests). It asks OpenCodex Children
+    /// for their fenced sync over this host's Pen links (P1-03.1).
     pub fn set_fleet_updater(&self, updater: Arc<crate::service::fleet_updater::FleetUpdater>) {
+        updater.set_child_syncer(crate::opencodex_child_sync::PeerChildSyncer::new(self));
         *self
             .inner
             .fleet_updater
@@ -2122,6 +2124,10 @@ impl Host {
         // the built-in bot thread on a brand-new host, so a fresh host never performs unnecessary
         // terminal-daemon IPC while every restarted host runs startup orphan terminal reaping.
         let had_prior_threads = !self.inner.store.cards().is_empty();
+        // opencodex_sync reaches each OpenCodex Child's own host over Pen for its fenced sync (P1-03.1). Here, not in
+        // open: its weak reference to the host would end Arc::get_mut(&mut host.inner) right after Host::open.
+        self.fleet_updater()
+            .set_child_syncer(crate::opencodex_child_sync::PeerChildSyncer::new(self));
         // Restore completion watchers BEFORE settle_and_resume resumes queued runs (P1-NEW-2).
         self.inner.remote_dispatch.restore_watchers(self);
         settle::settle_and_resume(self, settled).await?;

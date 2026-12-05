@@ -3767,7 +3767,8 @@ export class HostClient {
         ...(input.dryRun !== undefined ? { dryRun: input.dryRun } : {}),
         ...(input.hostIds !== undefined ? { hostIds: input.hostIds } : {}),
       },
-      120_000,
+      // The host may wait up to 5.5 minutes on one OpenCodex Child (P1-03.1): wait longer than it.
+      480_000,
       clientRequestId,
     );
     if (!result.ok) {

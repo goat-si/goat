@@ -2483,6 +2483,8 @@ async fn handle_merge_back_inner(
             Command::FleetUpdateCheck { .. }
             | Command::IdentityRead { .. }
             | Command::IdentitySet { .. }
+            // Waits minutes on OpenCodex Children (P1-03.1); FleetUpdater runs one sync at a time itself.
+            | Command::OpencodexSync { .. }
             | Command::SearchAcpRegistry { .. }
             | Command::PrepareAcpRegistryAgent { .. }
             | Command::RescanGlobalSkills { .. }
