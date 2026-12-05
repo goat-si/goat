@@ -40,6 +40,18 @@ fn agent_owner_metadata_round_trips() {
 }
 
 #[test]
+fn agent_owner_metadata_rejects_oversized_or_null_values() {
+    let base = json!({"type":"browser_tab_owner", "subId":"s", "threadId":"t", "tabId":"tab", "generation":1, "owner":"agent", "sequence":2});
+    for field in ["title", "url"] {
+        for bad in [json!(null), json!("x".repeat(4097))] {
+            let mut value = base.clone();
+            value[field] = bad;
+            assert!(serde_json::from_value::<HostFrame>(value).is_err(), "{field} must be non-null and bounded");
+        }
+    }
+}
+
+#[test]
 fn screen_tab_event_accepts_redacted_owner_metadata() {
     let value = json!({"type":"screen_tab_event", "threadKey":"goat2-local:t", "tabRef":{"threadId":"goat2-local:t", "tabId":"tab", "generation":1}, "kind":"state", "controller":"agent", "title":"Example", "url":"https://example.test/"});
     let frame: ClientFrame = serde_json::from_value(value.clone()).unwrap();
