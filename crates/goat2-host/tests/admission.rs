@@ -70,7 +70,7 @@ async fn setup() -> T {
 }
 
 async fn setup_with_disk_reader(
-    disk_reader: Option<Arc<dyn Fn(&std::path::Path) -> Option<(u64, u64)> + Send + Sync>>,
+    disk_reader: Option<goat2_host::core::DiskReader>,
     max_runs: Option<usize>,
     idle_stop: Duration,
 ) -> T {
