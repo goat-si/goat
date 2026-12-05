@@ -21,7 +21,18 @@ Two directions were weighed:
 
 The coordinator chose (b) (2026-12-05). (a) is in `docs/backlog/P2.md` as fix forward.
 
-The behaviour now: the key store's permissions are not owner-only, so GOAT will not open it, and keyed MCP calls are refused (`storage_failed`, nothing runs). The host logs the reason once as `mcp_keys` in host.jsonl. To reset it, quit GOAT, move the `mcp-keys` folder (and any `mcp-keys.untrusted-*` folder) out of the data folder, and start GOAT again. The saved outcomes in it are not carried over. Neither the refusal nor the docs suggest restoring permissions and retrying.
+The behaviour now: the key store's permissions are not owner-only, so GOAT will not open it, and keyed MCP calls are refused (`storage_failed`, nothing runs). The host logs each reason once as `mcp_keys` in host.jsonl. To reset it, quit GOAT, move the `mcp-keys` folder, any `mcp-keys.untrusted-*` folder and the `mcp-keys.refused` file out of the data folder, and start GOAT again. The saved outcomes in it are not carried over. Neither the refusal nor the docs suggest restoring permissions and retrying.
+
+## Refusal marker: decision (b) + refusal marker, coordinator 2026-12-05
+
+The light check on `9499cc850b` found that (b) was not enforced: the store checked only its current permissions, so if someone made them owner-only again outside GOAT, the next start reopened the same objects while foreign handles might survive (P1). The coordinator chose a refusal marker (option 1; the other option was to narrow the docs).
+
+- The first refusal of an existing store that is not exactly owner-only (folder, database, -wal, -shm, -journal, or a missing database) writes `mcp-keys.refused` in the data folder, created with the same owner-only helper (`Pinned::create`: CREATE_NEW with the exact descriptor, never following a junction or other reparse point).
+- The marker is checked before anything in `mcp-keys` is opened. While it exists, the store is refused even if its permissions read as exact again.
+- A marker with no `mcp-keys` folder still refuses, and the reason names the marker and says no folder is present. The folder may have been moved while the marker stayed, and only the full reset of all three items clears a refusal.
+- Anything at the marker path counts as a marker, a junction or other reparse point included; it is never written through.
+- If the marker cannot be written, this start still refuses, and the reason says the refusal could not be recorded (with the error kind), so a later start may not remember it.
+- The host logs each distinct reason once: the first refusal, then the recorded refusal on later tries.
 
 ## Limits
 
@@ -33,4 +44,5 @@ The behaviour now: the key store's permissions are not owner-only, so GOAT will 
 - `860d0def36`: durable keys on Windows behind a verified owner-only ACL (its subject starts with a UTF-8 BOM; drop it in the squash).
 - `7f5a858244`, `01648d6ad1`: review R1 (pinned handles, exact descriptor, journal checked before open).
 - `e216de75c8`: review R2 (fail closed, never reset; reason logged once).
-- This delta: decision (b) wording, reset test, docs and backlog rows.
+- `9499cc850b`: decision (b) wording, reset test, docs and backlog rows.
+- This delta: refusal marker `mcp-keys.refused` (decision (b) + refusal marker, coordinator 2026-12-05).

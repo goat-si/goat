@@ -6411,7 +6411,7 @@ mod keys_status_tests {
             .output()
             .unwrap();
         assert!(out.status.success(), "icacls failed");
-        for _ in 0..3 {
+        for _ in 0..4 {
             assert!(matches!(host.keys().0, Keys::Unavailable));
         }
         let warns = host.diagnostics().expect("diagnostics").host_log().recent(
@@ -6419,16 +6419,26 @@ mod keys_status_tests {
             Some(crate::diagnostics::HostLogLevel::Warn),
             Some("mcp_keys"),
         );
-        assert_eq!(warns.len(), 1, "reported once: {warns:?}");
-        let text = format!("{} {:?}", warns[0].message, warns[0].fields);
-        assert!(text.contains("refused"), "{text}");
-        assert!(text.contains("not owner-only"), "{text}");
-        assert!(text.contains("quit GOAT"), "{text}");
-        assert!(text.contains("not carried over"), "{text}");
-        let lower = text.to_lowercase();
+        // Each reason once: the first refusal (permissions, recorded in mcp-keys.refused), then
+        // the recorded refusal on every later try.
+        assert_eq!(warns.len(), 2, "each reason once: {warns:?}");
+        let first = format!("{} {:?}", warns[0].message, warns[0].fields);
+        let later = format!("{} {:?}", warns[1].message, warns[1].fields);
+        assert!(first.contains("not owner-only"), "{first}");
         assert!(
-            !lower.contains("restore") && !lower.contains("retry"),
-            "{text}"
+            later.contains("a refusal of the key store is recorded"),
+            "{later}"
         );
+        for text in [first, later] {
+            assert!(text.contains("refused"), "{text}");
+            assert!(text.contains("quit GOAT"), "{text}");
+            assert!(text.contains("mcp-keys.refused"), "{text}");
+            assert!(text.contains("not carried over"), "{text}");
+            let lower = text.to_lowercase();
+            assert!(
+                !lower.contains("restore") && !lower.contains("retry"),
+                "{text}"
+            );
+        }
     }
 }

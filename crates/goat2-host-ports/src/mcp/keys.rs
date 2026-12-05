@@ -755,39 +755,82 @@ mod windows {
         }
     }
 
+    /// The refusal marker in the data folder (decision (b) + refusal marker, coordinator
+    /// 2026-12-05): written owner-only on the first refusal of an existing store; while it
+    /// exists the store is refused even if its permissions read as exact again.
+    const MARKER: &str = "mcp-keys.refused";
+
     /// Why the store is refused, with the one thing the person can do: reset it on purpose
     /// (decision (b) after R2). Never "restore permissions and retry": another account may
     /// still hold handles it opened while the store was permissive, and an ACL change does not
-    /// revoke them.
-    fn refused(why: String) -> std::io::Error {
+    /// revoke them. `note` says whether the refusal was recorded.
+    fn refused(why: String, note: &str) -> std::io::Error {
         std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             format!(
-                "{why}. The key store's permissions are not owner-only, so GOAT will not open it \
-                 and keyed MCP calls are refused. To reset it, quit GOAT, move the mcp-keys \
-                 folder (and any mcp-keys.untrusted-* folder) out of the data folder, and start \
-                 GOAT again. The saved outcomes in it are not carried over"
+                "{why}, so GOAT will not open it and keyed MCP calls are refused. To reset it, \
+                 quit GOAT, move the mcp-keys folder, any mcp-keys.untrusted-* folder and the \
+                 {MARKER} file out of the data folder, and start GOAT again. The saved outcomes \
+                 in it are not carried over{note}"
             ),
         )
+    }
+
+    /// Write the owner-only marker (CREATE_NEW with the exact descriptor; a junction or other
+    /// reparse point at the path is never followed). Returns the note for the reason.
+    fn record_refusal(data_dir: &Path) -> String {
+        match Pinned::create(&data_dir.join(MARKER), Kind::File) {
+            Ok(_) => String::new(),
+            Err(err) => format!(
+                ". This refusal could not be recorded ({:?}), so a later start may not \
+                 remember it",
+                err.kind()
+            ),
+        }
     }
 
     pub(super) fn private_store(data_dir: &Path) -> std::io::Result<Pins> {
         // The data dir itself must be a real folder: a junction's target is not what is checked.
         let data = Pinned::open_readonly(data_dir, Kind::Dir)?;
         let dir = data_dir.join(DIR);
+        // A recorded refusal holds before anything in mcp-keys is opened, whatever the store's
+        // permissions read now, and also with no mcp-keys folder (it may have been moved while
+        // the marker stayed): only the full reset clears it.
+        let marker = data_dir.join(MARKER);
+        if exists(&marker)? {
+            let missing = if exists(&dir)? {
+                ""
+            } else {
+                " (no mcp-keys folder is present)"
+            };
+            return Err(refused(
+                format!(
+                    "a refusal of the key store is recorded in {}{missing}",
+                    marker.display()
+                ),
+                "",
+            ));
+        }
         if !exists(&dir)? {
             if let Some(aside) = set_aside_store(data_dir)? {
-                return Err(refused(format!(
-                    "a keyed-outcome store was set aside ({}) and none is in its place",
-                    aside.display()
-                )));
+                return Err(refused(
+                    format!(
+                        "a key store was set aside ({}) and none is in its place",
+                        aside.display()
+                    ),
+                    "",
+                ));
             }
             create(data_dir, &dir)?;
         }
         // A junction, symlink or file in place of the folder is refused. Only read: the folder
         // is never changed here.
         let folder = Pinned::open_readonly(&dir, Kind::Dir)?;
-        check(&folder, &dir)?;
+        if let Err(why) = check(&folder, &dir)? {
+            drop(folder);
+            let note = record_refusal(data_dir);
+            return Err(refused(why, &note));
+        }
         let path = dir.join(FILE);
         let db = Pinned::open(&path, Kind::File)?;
         db.make_exact()?;
@@ -835,19 +878,20 @@ mod windows {
     }
 
     /// The folder reads back as this host made it, its database is there, and every database
-    /// or side file is owner-only (exact, or the one entry inherited from the folder).
-    fn check(folder: &Pinned, dir: &Path) -> std::io::Result<()> {
+    /// or side file is owner-only (exact, or the one entry inherited from the folder);
+    /// `Ok(Err(why))` when it is not.
+    fn check(folder: &Pinned, dir: &Path) -> std::io::Result<Result<(), String>> {
         if folder.verdict()? != Verdict::Exact {
-            return Err(refused(format!(
-                "the keyed-outcome folder {} is not private to this user (its permissions changed)",
+            return Ok(Err(format!(
+                "the key store's permissions are not owner-only (the folder {} is not private \
+                 to this user)",
                 dir.display()
             )));
         }
         let path = dir.join(FILE);
         if !exists(&path)? {
-            return Err(refused(format!(
-                "the keyed-outcome folder {} has no database (it was emptied or made by \
-                 something else)",
+            return Ok(Err(format!(
+                "the key store is incomplete (the folder {} has no database)",
                 dir.display()
             )));
         }
@@ -858,19 +902,20 @@ mod windows {
                 continue;
             }
             let Ok(pinned) = Pinned::open_readonly(&file, Kind::File) else {
-                return Err(refused(format!(
-                    "{} is not a plain file (a junction, symlink or folder)",
+                return Ok(Err(format!(
+                    "the key store is not owner-only ({} is a junction, symlink or folder)",
                     file.display()
                 )));
             };
             if pinned.verdict()? == Verdict::Other {
-                return Err(refused(format!(
-                    "{} is not private to this user (its permissions changed)",
+                return Ok(Err(format!(
+                    "the key store's permissions are not owner-only ({} is not private to this \
+                     user)",
                     file.display()
                 )));
             }
         }
-        Ok(())
+        Ok(Ok(()))
     }
 
     /// After SQLite's open: the pathnames still name the pinned folder and file.
@@ -1704,6 +1749,7 @@ mod windows_tests {
             "will not open it",
             "quit goat",
             "mcp-keys.untrusted-",
+            "mcp-keys.refused",
             "out of the data folder",
             "not carried over",
         ] {
@@ -1712,10 +1758,11 @@ mod windows_tests {
         for banned in ["restore", "retry", "try again"] {
             assert!(!lower.contains(banned), "recommends {banned:?}: {reason}");
         }
-        // The reset the text describes: both folders moved out of the data folder.
+        // The reset the text describes: all three moved out of the data folder.
         let away = tempfile::tempdir().unwrap();
         std::fs::rename(&dir, away.path().join(DIR)).unwrap();
         std::fs::rename(&untrusted, away.path().join("untrusted")).unwrap();
+        std::fs::rename(marker(data.path()), away.path().join("refused")).unwrap();
         let handle = open_handle(Some(data.path().to_path_buf()));
         let store = handle.durable().expect("a fresh store after the reset");
         assert!(is_owner_only(&dir).unwrap() && is_owner_only(&dir.join(FILE)).unwrap());
@@ -1723,6 +1770,82 @@ mod windows_tests {
             store.reserve(&key("done"), &args, t0 + 1).unwrap(),
             Found::Reserved
         ));
+    }
+    fn marker(data: &Path) -> PathBuf {
+        data.join(format!("{DIR}.refused"))
+    }
+
+    /// Coordinator decision (b) + refusal marker: the first refusal writes an owner-only
+    /// mcp-keys.refused; while it exists the store stays refused even after its ACL reads exact
+    /// again (handles opened while it was permissive may survive). Reset = move mcp-keys, any
+    /// mcp-keys.untrusted-* and mcp-keys.refused out of the data folder: the next open makes a
+    /// fresh owner-only store.
+    #[test]
+    fn a_refusal_is_recorded_and_holds_after_the_acl_is_exact_again() {
+        let data = tempfile::tempdir().unwrap();
+        let (args, _, t0) = write_outcomes(data.path());
+        let dir = data.path().join(DIR);
+        icacls(&dir, &["/grant", "*S-1-1-0:(OI)(CI)R"]);
+        let (handle, _) = open_handle_explained(Some(data.path().to_path_buf()));
+        assert!(matches!(handle.0, Keys::Unavailable));
+        let mark = marker(data.path());
+        assert!(mark.exists(), "the refusal was not recorded");
+        assert!(
+            is_owner_only(&mark).unwrap(),
+            "the marker is not owner-only"
+        );
+        // Someone makes the ACL exact again outside GOAT.
+        icacls(&dir, &["/remove:g", "*S-1-1-0"]);
+        assert!(is_owner_only(&dir).unwrap());
+        for _ in 0..2 {
+            let (handle, reason) = open_handle_explained(Some(data.path().to_path_buf()));
+            assert!(
+                matches!(handle.0, Keys::Unavailable),
+                "reopened after the ACL fix"
+            );
+            assert!(reason.unwrap().contains("mcp-keys.refused"));
+        }
+        // The reset: all three moved out of the data folder.
+        let away = tempfile::tempdir().unwrap();
+        std::fs::rename(&dir, away.path().join(DIR)).unwrap();
+        std::fs::rename(&mark, away.path().join("refused")).unwrap();
+        let handle = open_handle(Some(data.path().to_path_buf()));
+        let store = handle.durable().expect("a fresh store after the reset");
+        assert!(is_owner_only(&dir).unwrap() && is_owner_only(&dir.join(FILE)).unwrap());
+        assert!(matches!(
+            store.reserve(&key("done"), &args, t0 + 1).unwrap(),
+            Found::Reserved
+        ));
+    }
+
+    /// A marker with no mcp-keys folder is still a refusal (the folder may have been moved
+    /// while the marker stayed): nothing is created and the reason names the marker.
+    #[test]
+    fn a_marker_without_a_store_still_refuses() {
+        let data = tempfile::tempdir().unwrap();
+        std::fs::write(marker(data.path()), b"").unwrap();
+        let (handle, reason) = open_handle_explained(Some(data.path().to_path_buf()));
+        assert!(matches!(handle.0, Keys::Unavailable), "a store was opened");
+        assert!(reason.unwrap().contains("mcp-keys.refused"));
+        assert!(!data.path().join(DIR).exists(), "an empty store was made");
+    }
+
+    /// When the marker cannot be written (here: this user may not add files to the data
+    /// folder), the store is still refused for this run and the reason says the refusal was
+    /// not recorded.
+    #[test]
+    fn a_refusal_that_cannot_be_recorded_still_refuses_and_says_so() {
+        let data = tempfile::tempdir().unwrap();
+        write_outcomes(data.path());
+        icacls(&data.path().join(DIR), &["/grant", "*S-1-1-0:(OI)(CI)R"]);
+        let deny = format!("*{}:(WD)", user_sid());
+        icacls(data.path(), &["/deny", &deny]);
+        let (handle, reason) = open_handle_explained(Some(data.path().to_path_buf()));
+        icacls(data.path(), &["/remove:d", &format!("*{}", user_sid())]);
+        assert!(matches!(handle.0, Keys::Unavailable));
+        let reason = reason.unwrap();
+        assert!(reason.contains("could not be recorded"), "{reason}");
+        assert!(!marker(data.path()).exists());
     }
 
     /// R2 P1: a junction where the database file should be fails closed; its target is never
