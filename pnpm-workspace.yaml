@@ -213,6 +213,8 @@ packageExtensions:
 allowBuilds:
   '@tsc-rs/typescript': true
   esbuild: true
+  # Loads its @koromix prebuild directly; its install script only rebuilds from source (GOAT 1 pnpm-workspace.yaml:20-21).
+  koffi: false
   browser-tabs-lock: false
   core-js: false
   'react-native-enriched-markdown@file:apps/mobile/deps/react-native-enriched-markdown-1.2.0-t3.18-16db4c75.tgz': true
