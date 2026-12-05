@@ -1859,6 +1859,12 @@ impl EngineSession for OnLaunch {
     async fn answer_request(&self, key: &str, answer: RequestAnswer) -> Result<(), EngineError> {
         self.session.answer_request(key, answer).await
     }
+    async fn withdraw_memory(
+        &self,
+        replacement: Option<goat2_engine_api::Instructions>,
+    ) -> Result<(), EngineError> {
+        self.session.withdraw_memory(replacement).await
+    }
     async fn set_config(&self, settings: &TurnSettings) -> Result<(), EngineError> {
         self.session.set_config(settings).await
     }

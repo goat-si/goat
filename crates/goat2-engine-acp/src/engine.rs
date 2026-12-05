@@ -96,6 +96,28 @@ impl std::fmt::Display for PromptNotSent {
         }
     }
 }
+
+/// A gated prompt whose answer failed before the writer's verdict: what the writer said by
+/// then (`try_recv` on its verdict). None when it was written (the failed answer settles it).
+/// Only a writer that ended without writing it (its verdict dropped) or refused it proves that
+/// nothing reached the agent; with no verdict yet the writer may be mid-write, and a write that
+/// failed part way may have reached the agent: both are Unknown.
+fn failed_before_verdict(
+    verdict: Result<crate::send_gate::Sent, tokio::sync::oneshot::error::TryRecvError>,
+) -> Option<PromptNotSent> {
+    use tokio::sync::oneshot::error::TryRecvError;
+    match verdict {
+        Ok(crate::send_gate::Sent::Written) => None,
+        Ok(crate::send_gate::Sent::Refused) => Some(PromptNotSent::Refused),
+        Err(TryRecvError::Closed) => Some(PromptNotSent::NotWritten),
+        Ok(crate::send_gate::Sent::WriteFailed) => Some(PromptNotSent::Failed(
+            "the session/prompt write to the agent failed".into(),
+        )),
+        Err(TryRecvError::Empty) => Some(PromptNotSent::Failed(
+            "the agent connection failed while the session/prompt was being written".into(),
+        )),
+    }
+}
 type ValueResponder = Responder<Value>;
 
 /// Finds the saved file of an attachment (the host knows the thread folder; v1
@@ -3471,12 +3493,8 @@ impl Shared {
                 answer = &mut response => {
                     if answer.is_err() {
                         self.gated.forget(&id);
-                        match verdict.try_recv() {
-                            Ok(crate::send_gate::Sent::Written) => {}
-                            Ok(crate::send_gate::Sent::Refused) => {
-                                return Err(PromptNotSent::Refused);
-                            }
-                            _ => return Err(PromptNotSent::NotWritten),
+                        if let Some(not_sent) = failed_before_verdict(verdict.try_recv()) {
+                            return Err(not_sent);
                         }
                     }
                     answered = Some(answer);
@@ -7031,6 +7049,39 @@ mod protocol_v2_tests {
             panic!("wrong event")
         };
         assert!(slash_commands.is_empty() && skills.is_empty());
+    }
+
+    /// Review R1 P3: an answer that fails before the writer's verdict leaves the prompt unknown
+    /// unless the writer already said it was never written. With no verdict yet the writer may be
+    /// mid-write (the agent may read the prompt), and a write that failed part way may have
+    /// reached it: both are Unknown (`Failed`), never a decline that resends.
+    #[test]
+    fn a_prompt_whose_answer_fails_before_the_verdict_is_unknown_unless_never_written() {
+        use crate::send_gate::Sent;
+        use tokio::sync::oneshot::error::TryRecvError;
+        assert!(failed_before_verdict(Ok(Sent::Written)).is_none());
+        assert!(matches!(
+            failed_before_verdict(Ok(Sent::Refused)),
+            Some(PromptNotSent::Refused)
+        ));
+        assert!(matches!(
+            failed_before_verdict(Err(TryRecvError::Closed)),
+            Some(PromptNotSent::NotWritten)
+        ));
+        assert!(
+            matches!(
+                failed_before_verdict(Err(TryRecvError::Empty)),
+                Some(PromptNotSent::Failed(_))
+            ),
+            "no verdict yet: the writer may be mid-write, so the turn is Unknown"
+        );
+        assert!(
+            matches!(
+                failed_before_verdict(Ok(Sent::WriteFailed)),
+                Some(PromptNotSent::Failed(_))
+            ),
+            "a write that failed part way may have reached the agent"
+        );
     }
 
     fn test_shared() -> (Arc<Shared>, mpsc::UnboundedReceiver<EngineEvent>) {
