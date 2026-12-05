@@ -354,6 +354,26 @@ it("masks local human input immediately and waits for a newer host claim", async
   await expect.poll(middleOfPicture).toBe(frame);
 });
 
+it("keeps the second input episode masked when an earlier agent claim arrives late", async () => {
+  const { id, frame, runtimeTabId, fake } = await mount({ width: 1600, height: 900 }, 120);
+  const { usePersonHeldBrowserTabs } = await import("../browser/personHold.ts");
+  await expect.poll(middleOfPicture).toBe(frame);
+  reportController(runtimeTabId, "human");
+  fake.emitBrowserTabOwner(id, runtimeTabId, "person");
+  await expect.poll(() => usePersonHeldBrowserTabs.getState().owners[runtimeTabId]?.sequence).toBe(2);
+  reportController(runtimeTabId, "none");
+  reportController(runtimeTabId, "human");
+  reportController(runtimeTabId, "none");
+  fake.emitBrowserTabOwner(id, runtimeTabId, "agent");
+  await expect.poll(() => usePersonHeldBrowserTabs.getState().owners[runtimeTabId]?.sequence).toBe(3);
+  expect(maskOf(article())).toBe("person");
+  expect(middleOfPicture()).not.toBe(frame);
+  fake.emitBrowserTabOwner(id, runtimeTabId, "person");
+  await expect.poll(() => usePersonHeldBrowserTabs.getState().owners[runtimeTabId]?.sequence).toBe(4);
+  fake.emitBrowserTabOwner(id, runtimeTabId, "agent");
+  await expect.poll(middleOfPicture).toBe(frame);
+});
+
 it("does not release one tab when a different tab receives an agent owner", async () => {
   const { id, frame, runtimeTabId, fake } = await mount({ width: 1600, height: 900 }, 120);
   await expect.poll(middleOfPicture).toBe(frame);
