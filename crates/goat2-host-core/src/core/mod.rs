@@ -33,6 +33,7 @@ pub mod memory_withdraw;
 mod memory_withdraw_tests;
 pub(crate) mod pr_sync;
 pub(crate) mod pr_watch;
+mod pressure_publication;
 mod pressure_schedule;
 pub mod production;
 pub mod provider_wait;
@@ -893,6 +894,7 @@ pub struct Inner {
     pub sched: Arc<Scheduler>,
     pub pressure: Arc<crate::pressure::Monitor>,
     pressure_now: tokio::sync::watch::Sender<crate::pressure::Snapshot>,
+    pressure_key: Mutex<Option<pressure_publication::Key>>,
     /// The last machine reading and this machine's name and id, for the fleet feed (lane R-E).
     fleet_reading: Mutex<Option<goat2_fleet::Reading>>,
     disk_reader: disk_reader::DiskService,
@@ -1662,6 +1664,7 @@ impl Host {
                     std::time::SystemTime::now(),
                 ))
                 .0,
+                pressure_key: Mutex::new(None),
                 fleet_reading: Mutex::new(None),
                 disk_volumes: Mutex::new(HashMap::new()),
                 disk_aliases: Mutex::new(HashMap::new()),
@@ -5817,7 +5820,7 @@ impl Host {
             .inner
             .pressure
             .feed(sample, interval, std::time::SystemTime::now());
-        self.publish_pressure(snapshot);
+        self.publish_resource_pressure(snapshot);
         if !self
             .inner
             .resource_sampled
@@ -5841,7 +5844,7 @@ impl Host {
             self.inner
                 .pressure
                 .feed_resources(sample, interval, std::time::SystemTime::now());
-        self.publish_pressure(snapshot);
+        self.publish_resource_pressure(snapshot);
         if !self
             .inner
             .resource_sampled
@@ -5852,6 +5855,18 @@ impl Host {
     }
 
     fn publish_pressure(&self, mut snapshot: crate::pressure::Snapshot) {
+        self.publish_pressure_with_readiness(&mut snapshot, false);
+    }
+
+    fn publish_resource_pressure(&self, mut snapshot: crate::pressure::Snapshot) {
+        self.publish_pressure_with_readiness(&mut snapshot, true);
+    }
+
+    fn publish_pressure_with_readiness(
+        &self,
+        snapshot: &mut crate::pressure::Snapshot,
+        resource_sample: bool,
+    ) {
         if let Some(overflow) = self
             .inner
             .disk_overflow
@@ -5868,6 +5883,7 @@ impl Host {
             snapshot.reasons.insert(0, crate::pressure::Reason {
                 signal: crate::pressure::Signal::Disk,
                 level: crate::pressure::Level::Critical,
+                cause: crate::pressure::ReasonCause::DiskOverflow,
                 message: "disk volume tracking is full; new runs are held until the additional volume recovers".to_owned(),
             });
         }
@@ -5895,13 +5911,30 @@ impl Host {
         // admission with the old pressure.
         let level = snapshot.level;
         let hard_hold = snapshot.hard_hold;
-        self.inner.pressure_now.send_replace(snapshot);
-        self.inner.sched.set_pressure(level, hard_hold);
+        let reading = self.inner.fleet_reading.lock().expect("fleet reading");
+        let key = pressure_publication::Key::new(
+            snapshot,
+            reading.as_ref(),
+            resource_sample || self.has_resource_reading(),
+            &self.inner.opts.pressure_settings,
+        );
+        drop(reading);
+        let mut previous = self.inner.pressure_key.lock().expect("pressure key");
+        let changed = previous.as_ref() != Some(&key);
+        *previous = Some(key);
+        self.inner.pressure_now.send_if_modified(|current| {
+            *current = snapshot.clone();
+            changed
+        });
+        drop(previous);
+        let admission_changed = self.inner.sched.set_pressure(level, hard_hold);
         if hard_hold && !before.hard_hold {
             self.inner.disk_refresh.notify_one();
             self.inner.pressure_refresh.notify_one();
         }
-        self.inner.sched.touch();
+        if changed && !admission_changed {
+            self.inner.sched.touch();
+        }
     }
 
     pub(crate) fn has_resource_reading(&self) -> bool {
@@ -5930,7 +5963,7 @@ impl Host {
                 && self.disk_overflow_active())
     }
 
-    /// Wakes on every pressure reading.
+    /// Wakes on a meaningful pressure or resource bucket change; reads always return the latest sample.
     pub fn watch_pressure(&self) -> tokio::sync::watch::Receiver<crate::pressure::Snapshot> {
         self.inner.pressure_now.subscribe()
     }
@@ -5956,7 +5989,7 @@ impl Host {
         self.inner.storage_cleanup.watch()
     }
 
-    /// Wakes when admission changes or a pressure reading arrives.
+    /// Wakes when admission or published host status changes.
     pub fn watch_admission(&self) -> tokio::sync::watch::Receiver<u64> {
         self.inner.sched.watch()
     }
@@ -8334,7 +8367,6 @@ mod disk_integration_tests {
         let latched_at = tokio::time::Instant::now();
         rx.recv().await.unwrap();
         assert!(tokio::time::Instant::now().duration_since(latched_at) <= Duration::from_secs(1));
-        updates.changed().await.unwrap();
         let sampled_at = tokio::time::Instant::now();
         rx.recv().await.unwrap();
         assert!(tokio::time::Instant::now().duration_since(sampled_at) <= Duration::from_secs(30));
@@ -8359,6 +8391,115 @@ mod disk_integration_tests {
             crate::stall::StallRecorder::open(path).unwrap(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn pressure_publication_keeps_raw_values_without_in_bucket_wakes() {
+        use crate::api::WsHost;
+        let dir = tempfile::tempdir().unwrap();
+        let host = host(dir.path());
+        let mut pressure = host.watch_pressure();
+        let mut status = host.watch_host_status().unwrap();
+        let sample = |load| crate::pressure::Sample {
+            load_per_core: Some(load),
+            cpu_utilization: Some(0.21),
+            memory_free_ratio: Some(0.61),
+            ..Default::default()
+        };
+        host.pressure_reading(&sample(0.51));
+        assert!(pressure.has_changed().unwrap());
+        assert!(status.has_changed().unwrap());
+        pressure.borrow_and_update();
+        status.borrow_and_update();
+        host.pressure_reading(&sample(0.52));
+        assert_eq!(host.pressure().load_per_core, Some(0.52));
+        assert!(!pressure.has_changed().unwrap());
+        assert!(!status.has_changed().unwrap());
+        assert_eq!(
+            WsHost::host_status(&host).unwrap().pressure.load_per_core,
+            Some(0.52)
+        );
+        host.pressure_reading(&sample(0.76));
+        assert!(pressure.has_changed().unwrap());
+        assert!(status.has_changed().unwrap());
+        pressure.borrow_and_update();
+        status.borrow_and_update();
+        host.notify_host_status();
+        assert!(status.has_changed().unwrap());
+        assert!(!pressure.has_changed().unwrap());
+    }
+
+    #[test]
+    fn pressure_publication_tracks_causes_and_recovery() {
+        use crate::api::WsHost;
+        use crate::pressure::{Level, Sample, Snapshot};
+        let dir = tempfile::tempdir().unwrap();
+        let host = host(dir.path());
+        let mut pressure = host.watch_pressure();
+        let mut status = host.watch_host_status().unwrap();
+        let mut snapshot = Snapshot::quiet(std::time::SystemTime::now());
+        snapshot.level = Level::Critical;
+        let settings = crate::pressure::Settings::default();
+        snapshot.reasons = crate::pressure::classify(
+            &Sample {
+                kernel_memory_pressure: Some(crate::pressure::KernelPressure::Critical),
+                ..Default::default()
+            },
+            &settings,
+            1.0,
+        )
+        .1;
+        host.publish_pressure(snapshot.clone());
+        assert!(pressure.has_changed().unwrap() && status.has_changed().unwrap());
+        pressure.borrow_and_update();
+        status.borrow_and_update();
+        snapshot.reasons[0].message = "kernel 42".into();
+        host.publish_pressure(snapshot.clone());
+        assert!(!pressure.has_changed().unwrap() && !status.has_changed().unwrap());
+        snapshot.reasons = crate::pressure::classify(
+            &Sample {
+                macos: true,
+                swap_bytes_per_sec: Some(150.0 * 1024.0 * 1024.0),
+                ..Default::default()
+            },
+            &settings,
+            1.0,
+        )
+        .1;
+        host.publish_pressure(snapshot.clone());
+        assert!(pressure.has_changed().unwrap() && status.has_changed().unwrap());
+        pressure.borrow_and_update();
+        status.borrow_and_update();
+        snapshot.level = Level::Ok;
+        snapshot.reasons.clear();
+        host.publish_pressure(snapshot);
+        assert!(pressure.has_changed().unwrap() && status.has_changed().unwrap());
+        assert_eq!(host.pressure().level, Level::Ok);
+    }
+
+    #[test]
+    fn pressure_publication_notifies_resource_arrival_and_loss() {
+        use crate::api::WsHost;
+        let dir = tempfile::tempdir().unwrap();
+        let host = host(dir.path());
+        let mut pressure = host.watch_pressure();
+        let mut status = host.watch_host_status().unwrap();
+        host.pressure_reading(&crate::pressure::Sample::default());
+        assert!(pressure.has_changed().unwrap() && status.has_changed().unwrap());
+        pressure.borrow_and_update();
+        status.borrow_and_update();
+        let known = crate::pressure::Sample {
+            cpu_utilization: Some(0.21),
+            memory_available_bytes: Some(60),
+            memory_total_bytes: Some(100),
+            ..Default::default()
+        };
+        host.pressure_reading(&known);
+        assert!(pressure.has_changed().unwrap() && status.has_changed().unwrap());
+        pressure.borrow_and_update();
+        status.borrow_and_update();
+        host.pressure_reading(&crate::pressure::Sample::default());
+        assert!(pressure.has_changed().unwrap() && status.has_changed().unwrap());
     }
 
     fn host_with_options(
@@ -8388,6 +8529,7 @@ mod disk_integration_tests {
 
     #[test]
     fn disk_updates_keep_resource_cache_and_share_volume_identity() {
+        use crate::api::WsHost;
         let dir = tempfile::tempdir().unwrap();
         let host = host(dir.path());
         let interval = Duration::from_secs(60);
@@ -8417,7 +8559,14 @@ mod disk_integration_tests {
         assert_eq!(reading.memory_available_bytes, Some(75));
         assert_eq!(reading.disk_available_bytes, Some(10));
         assert_eq!(host.inner.disk_volumes.lock().unwrap().len(), 1);
+        // A failed probe keeps the last known public disk reading; it is not a new status.
+        let before = host.host_status().unwrap().disk;
+        let pressure = host.watch_pressure();
+        let status = host.watch_host_status().unwrap();
         feed(&host, &home, None, interval);
+        assert_eq!(host.host_status().unwrap().disk, before);
+        assert!(!pressure.has_changed().unwrap());
+        assert!(!status.has_changed().unwrap());
         assert_eq!(
             host.latest_fleet_reading().unwrap().disk_available_bytes,
             Some(10)

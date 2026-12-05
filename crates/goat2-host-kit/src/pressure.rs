@@ -66,6 +66,24 @@ pub struct Reason {
     pub signal: Signal,
     pub level: Level,
     pub message: String,
+    /// Internal identity of the cause, independent of the changing numeric message.
+    pub cause: ReasonCause,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ReasonCause {
+    Load,
+    Cpu,
+    MemoryKernel,
+    MemorySwap,
+    MemoryAvailable,
+    MemoryPsi,
+    MemoryLow,
+    MemoryCommit,
+    Disk,
+    DiskOverflow,
+    EventLoop,
+    Thermal,
 }
 
 /// v1 DEFAULT_HOST_PRESSURE_SETTINGS (the parts admission uses).
@@ -264,11 +282,44 @@ fn disk_threshold_bytes(total: Option<u64>, gib: f64, percent: f64) -> f64 {
 }
 
 fn reason(signal: Signal, level: Level, message: String) -> Reason {
+    let cause = match signal {
+        Signal::Load => ReasonCause::Load,
+        Signal::Cpu => ReasonCause::Cpu,
+        Signal::Memory => ReasonCause::MemoryAvailable,
+        Signal::Disk => ReasonCause::Disk,
+        Signal::EventLoop => ReasonCause::EventLoop,
+        Signal::Thermal => ReasonCause::Thermal,
+    };
+    reason_with_cause(signal, level, message, cause)
+}
+
+fn reason_with_cause(signal: Signal, level: Level, message: String, cause: ReasonCause) -> Reason {
     Reason {
         signal,
         level,
         message,
+        cause,
     }
+}
+
+fn reason_memorykernel(signal: Signal, level: Level, message: String) -> Reason {
+    reason_with_cause(signal, level, message, ReasonCause::MemoryKernel)
+}
+
+fn reason_memoryswap(signal: Signal, level: Level, message: String) -> Reason {
+    reason_with_cause(signal, level, message, ReasonCause::MemorySwap)
+}
+
+fn reason_memorypsi(signal: Signal, level: Level, message: String) -> Reason {
+    reason_with_cause(signal, level, message, ReasonCause::MemoryPsi)
+}
+
+fn reason_memorylow(signal: Signal, level: Level, message: String) -> Reason {
+    reason_with_cause(signal, level, message, ReasonCause::MemoryLow)
+}
+
+fn reason_memorycommit(signal: Signal, level: Level, message: String) -> Reason {
+    reason_with_cause(signal, level, message, ReasonCause::MemoryCommit)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -431,12 +482,12 @@ pub fn classify(sample: &Sample, s: &Settings, scale: f64) -> (Level, Vec<Reason
         // macOS: the kernel's own level (Activity Monitor's yellow and red) and swap traffic. Free
         // pages are no sign of trouble there: file cache and compressed memory fill them on purpose.
         match sample.kernel_memory_pressure {
-            Some(KernelPressure::Critical) => reasons.push(reason(
+            Some(KernelPressure::Critical) => reasons.push(reason_memorykernel(
                 Signal::Memory,
                 Level::Critical,
                 "macOS memory pressure critical".to_owned(),
             )),
-            Some(KernelPressure::Warn) => reasons.push(reason(
+            Some(KernelPressure::Warn) => reasons.push(reason_memorykernel(
                 Signal::Memory,
                 Level::Elevated,
                 "macOS memory pressure warn".to_owned(),
@@ -455,10 +506,10 @@ pub fn classify(sample: &Sample, s: &Settings, scale: f64) -> (Level, Vec<Reason
             let reached = |t: f64| t > 0.0 && v >= t * scale;
             if reached(s.critical_swap_mib_per_sec) {
                 let m = describe(s.critical_swap_mib_per_sec);
-                reasons.push(reason(Signal::Memory, Level::Critical, m));
+                reasons.push(reason_memoryswap(Signal::Memory, Level::Critical, m));
             } else if reached(s.elevated_swap_mib_per_sec) {
                 let m = describe(s.elevated_swap_mib_per_sec);
-                reasons.push(reason(Signal::Memory, Level::Elevated, m));
+                reasons.push(reason_memoryswap(Signal::Memory, Level::Elevated, m));
             }
         }
     } else if let Some(ratio) = sample.memory_free_ratio {
@@ -487,18 +538,18 @@ pub fn classify(sample: &Sample, s: &Settings, scale: f64) -> (Level, Vec<Reason
                 num(round1(psi.full_avg10)),
                 num(s.critical_memory_psi_full_percent)
             );
-            reasons.push(reason(Signal::Memory, Level::Critical, m));
+            reasons.push(reason_memorypsi(Signal::Memory, Level::Critical, m));
         } else if reached(psi.some_avg60, s.elevated_memory_psi_some_percent) {
             let m = format!(
                 "memory stalls work {}% of the last minute (threshold {}%)",
                 num(round1(psi.some_avg60)),
                 num(s.elevated_memory_psi_some_percent)
             );
-            reasons.push(reason(Signal::Memory, Level::Elevated, m));
+            reasons.push(reason_memorypsi(Signal::Memory, Level::Elevated, m));
         }
     }
     if sample.low_memory == Some(true) {
-        reasons.push(reason(
+        reasons.push(reason_memorylow(
             Signal::Memory,
             Level::Critical,
             "Windows reports low memory".to_owned(),
@@ -516,10 +567,10 @@ pub fn classify(sample: &Sample, s: &Settings, scale: f64) -> (Level, Vec<Reason
         };
         if reached(s.critical_commit_percent) {
             let m = describe(s.critical_commit_percent);
-            reasons.push(reason(Signal::Memory, Level::Critical, m));
+            reasons.push(reason_memorycommit(Signal::Memory, Level::Critical, m));
         } else if reached(s.elevated_commit_percent) {
             let m = describe(s.elevated_commit_percent);
-            reasons.push(reason(Signal::Memory, Level::Elevated, m));
+            reasons.push(reason_memorycommit(Signal::Memory, Level::Elevated, m));
         }
     }
     if let Some(free) = sample.disk_available_bytes {
