@@ -107,6 +107,55 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 describe("cuaSafetyBridge", () => {
+  for (const kind of ["eof", "abort"] as const) {
+    it(`cancels the reader before releasing it on ${kind}`, async () => {
+      const calls: string[] = [];
+      let abortRead: (() => void) | undefined;
+      const reader = {
+        read: () => kind === "eof" ? Promise.resolve({ done: true }) : new Promise<never>((_resolve, reject) => { abortRead = () => reject(new Error("aborted")); }),
+        cancel: async () => { calls.push("cancel"); },
+        releaseLock: () => { calls.push("release"); },
+      };
+      const bridge = createCuaSafetyBridge({
+        powerMonitor: makeFakePowerMonitor(), globalShortcut: makeFakeGlobalShortcut(), powerGuard: makeFakePowerGuard().guard,
+        fetch: async (input, init) => {
+          if (!String(input).endsWith("/events")) return new Response(null, { status: 200 });
+          init?.signal?.addEventListener("abort", () => abortRead?.());
+          return { ok: true, body: { getReader: () => reader } } as unknown as Response;
+        },
+        setTimer: () => 1, clearTimer: () => {},
+      });
+      bridge.updateHost({ port: 1234, token: "test" });
+      await flushMicrotasks();
+      if (kind === "abort") bridge.dispose();
+      await flushMicrotasks();
+      assert.deepEqual(calls, ["cancel", "release"]);
+      bridge.dispose();
+    });
+  }
+  it("cancels an overflowing stream before releasing its reader without applying the remainder", async () => {
+    const calls: string[] = [];
+    const holds: unknown[] = [];
+    const active = JSON.stringify({ active: true, emergencyStopped: false, sessionLocked: false, escapeTapAvailable: true });
+    const reader = {
+      read: async () => ({ done: false, value: new TextEncoder().encode(` ${" ".repeat(65_536)}${active}`) }),
+      cancel: async () => { calls.push("cancel"); },
+      releaseLock: () => { calls.push("release"); },
+    };
+    const bridge = createCuaSafetyBridge({
+      powerMonitor: makeFakePowerMonitor(), globalShortcut: makeFakeGlobalShortcut(), powerGuard: { set: (_key, mode) => { holds.push(mode); } },
+      fetch: async (input) => String(input).endsWith("/events")
+        ? ({ ok: true, body: { getReader: () => reader } } as unknown as Response)
+        : new Response(null, { status: 200 }),
+      setTimer: () => 1, clearTimer: () => {},
+    });
+    bridge.updateHost({ port: 1234, token: "test" });
+    await flushMicrotasks();
+    assert.deepEqual(calls, ["cancel", "release"]);
+    assert.ok(!holds.includes("prevent-display-sleep"));
+    assert.equal(bridge.snapshot().activity.active, false);
+    bridge.dispose();
+  });
   it("tracks CUA activity, toggles powerSaveBlocker and Escape fallback only when escapeTapAvailable is false", async () => {
     const powerMonitor = makeFakePowerMonitor();
     const globalShortcut = makeFakeGlobalShortcut();

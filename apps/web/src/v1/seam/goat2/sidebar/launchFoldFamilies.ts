@@ -23,6 +23,24 @@ const subagentOwnerKeyOf = (thread: Pick<LaunchFoldThread, "environmentId" | "li
     ? scopedThreadKey(scopeThreadRef(thread.environmentId, thread.lineage.parentThreadId))
     : null;
 
+/** v1 decide() for a thread with nothing folded under it and no launcher row: its own lift (unseen only counts for a
+ * thread that may fold, which this one does not). Also the incremental sidebar pass's state for a changed plain row. */
+export function ownLaunchState(
+  thread: Pick<LaunchFoldThread, "hasPendingApprovals" | "hasPendingUserInput" | "runtime" | "pendingBackgroundTasks">,
+  delegatedAttention: Parameters<typeof ownLaunchLift>[1],
+): ReturnType<typeof launchStateOfLift> {
+  return launchStateOfLift(ownLaunchLift(
+    {
+      hasPendingApprovals: thread.hasPendingApprovals,
+      hasPendingUserInput: thread.hasPendingUserInput,
+      runtimeStatus: thread.runtime?.status,
+      pendingBackgroundTaskCount: thread.pendingBackgroundTasks.length,
+    },
+    delegatedAttention,
+    false,
+  ));
+}
+
 /** keyOf: the caller's (cached) scoped thread key; v1's scopedThreadKey by default. */
 export function foldLaunchedThreadsByFamily<T extends LaunchFoldThread>(input: FoldInput<T>, keyOf: (thread: Pick<LaunchFoldThread, "environmentId" | "id">) => string = defaultKeyOf): LaunchFold<T> {
   const visibleKeys = new Set(input.visible.map(keyOf));
@@ -51,19 +69,7 @@ export function foldLaunchedThreadsByFamily<T extends LaunchFoldThread>(input: F
       stateByKey.set(key, folded);
       continue;
     }
-    // v1 decide() for a thread with nothing folded under it and no launcher row: its own lift (unseen only counts for
-    // a thread that may fold, which this one does not).
-    const own = ownLaunchLift(
-      {
-        hasPendingApprovals: thread.hasPendingApprovals,
-        hasPendingUserInput: thread.hasPendingUserInput,
-        runtimeStatus: thread.runtime?.status,
-        pendingBackgroundTaskCount: thread.pendingBackgroundTasks.length,
-      },
-      input.delegatedAttentionByKey?.get(key),
-      false,
-    );
-    stateByKey.set(key, launchStateOfLift(own));
+    stateByKey.set(key, ownLaunchState(thread, input.delegatedAttentionByKey?.get(key)));
   }
   return {
     roots: input.visible.filter((thread) => !sub.parentKeyByKey.has(keyOf(thread))),

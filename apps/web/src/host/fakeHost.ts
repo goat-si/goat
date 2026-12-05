@@ -788,6 +788,20 @@ export class FakeHost implements Transport {
     if (this.usageLedgerOverride !== null) return this.usageLedgerOverride;
     return this.buildDemoUsageLedgerSnapshot();
   }
+  /**
+   * The demo history's GOAT-run Codex session: the Usage page joins a CLI session to a GOAT thread only through the
+   * thread's engineRef (goat2_ts_p6_usage_reconcile U2), so the linked demo thread names that session, as a real host
+   * does once the engine starts one. Sets it once, without moving the thread in the list.
+   */
+  private demoLinkedEngineSession(): string {
+    const t = this.world.threads["t-reviewer"] ?? Object.values(this.world.threads)[0];
+    if (!t) return "cli-codex-demo-1";
+    if (t.card.engineRef?.driver === "codex") return t.card.engineRef.id;
+    const id = `019ae0d1-demo-codex-${t.card.id}`;
+    t.card = { ...t.card, engineRef: { driver: "codex", id }, cardSeq: ++cardSeqCounter };
+    for (const sub of this.cardSubs) this.emit({ type: "card_changed", subId: sub, card: t.card });
+    return id;
+  }
   private buildDemoUsageLedgerSnapshot(): UsageLedgerSnapshot {
     const nowIso = this.opts.now();
     const nowMs = Number.isFinite(Date.parse(nowIso)) ? Date.parse(nowIso) : Date.now();
@@ -854,7 +868,7 @@ export class FakeHost implements Transport {
         unpricedEventCount: 0,
       };
     };
-    const linkedThreadId = this.world.threads["t-reviewer"] ? "t-reviewer" : Object.keys(this.world.threads)[0] ?? "cli-codex-demo-1";
+    const linkedThreadId = this.demoLinkedEngineSession();
 
     const todayCodex = makeAgg(6, 95_000, 320_000, 0, 48_000, 12_000, 1.42);
     const todayClaude = makeAgg(4, 62_000, 180_000, 44_000, 36_000, 0, 1.85, 1.85);

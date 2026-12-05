@@ -641,6 +641,10 @@ describe("packagePlatformRelease", () => {
       await assert.rejects(() => packagePlatformRelease(options, runner), /server archive is missing forge-helper\/dist\/main\.js/u);
       await writeFile(join(repoRoot, "build", "forge-helper-deploy", "dist", "main.js"), "// helper\n");
 
+      await rm(join(repoRoot, "build", "speech-helper-deploy", "dist", "main.js"));
+      await assert.rejects(() => packagePlatformRelease(options, runner), /server archive is missing speech-helper\/dist\/main\.js/u);
+      await writeFile(join(repoRoot, "build", "speech-helper-deploy", "dist", "main.js"), "// helper\n");
+
       await rm(join(serverRuntimeDir, "hc"));
       await assert.rejects(() => packagePlatformRelease(options, runner), /herdr-core hc/u);
       await writeFile(join(serverRuntimeDir, "hc"), buildMinimalElfBuffer("x64"), { mode: 0o755 });
@@ -768,6 +772,8 @@ describe("packagePlatformRelease", () => {
         if (program === "pwsh") {
           zipCalled = true;
           const dst = options?.env?.["GOAT2_ZIP_DST"] ?? "";
+          const src = options?.env?.["GOAT2_ZIP_SRC"] ?? "";
+          await assert.rejects(() => lstat(join(src, "speech-helper")), { code: "ENOENT" });
           await writeFile(dst, "PK-zip");
           return { exitCode: 0, stdout: "", stderr: "" };
         }
@@ -775,6 +781,7 @@ describe("packagePlatformRelease", () => {
           nsiScript = await readFile(args[0] ?? "", "utf8");
           const stageDir = /File \/r "([^"]+)\\\*\.\*"/u.exec(nsiScript)?.[1] ?? "";
           stagedFuseIssues = (await verifyDesktopFuses("windows", stageDir, join(stageDir, "GOAT 2.exe"))).issues;
+          await assert.rejects(() => lstat(join(stageDir, "resources", "speech-helper")), { code: "ENOENT" });
           const outMatch = /OutFile "([^"]+)"/u.exec(nsiScript);
           if (outMatch?.[1]) await writeFile(outMatch[1], buildMinimalNsisPeBuffer("x86"));
           return { exitCode: 0, stdout: "", stderr: "" };

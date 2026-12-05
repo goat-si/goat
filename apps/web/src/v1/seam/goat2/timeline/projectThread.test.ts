@@ -548,3 +548,97 @@ describe("decode cache (goat2_ts_web_perf: a new line decodes only what changed)
     expect(paged.visibleTurnItems.at(-1)!.item).toBe(tailOnly.visibleTurnItems.at(-1)!.item);
   });
 });
+
+describe("bot user.notified multi-bubble projection and dedup", () => {
+  const notified = (
+    seq: number,
+    runId: string | null,
+    kind: "ack" | "result",
+    text: string,
+    source?: "session" | "fallback" | "fixed",
+  ): LogLine =>
+    line(seq, at(seq), { type: "user.notified", runId, kind, text, ...(source ? { source } : {}) });
+
+  it("projects 2-3 sequential user.notified lines on a bot thread as distinct assistant_message bubbles", () => {
+    const lines: LogLine[] = [
+      accepted(1, "i-1", "Draft a reply to the launch thread"),
+      started(2, "r-1", ["i-1"]),
+      notified(3, "r-1", "ack", "Got it, drafting that now.", "session"),
+      notified(4, "r-1", "result", "Here's a short note you can send right away.", "session"),
+      notified(5, "r-1", "result", "Subject: Launch update\n\nAll checks are green and ready.", "session"),
+      finished(6, "r-1"),
+    ];
+    const projected = projectGoat2Thread({ threadId: "t", lines, streaming: {}, isBotThread: true });
+    expect(projected.undecodable).toEqual([]);
+    const assistantTexts = projected.visibleTurnItems
+      .filter((r) => r.item.type === "assistant_message")
+      .map((r) => (r.item.type === "assistant_message" ? r.item.text : ""));
+    expect(assistantTexts).toEqual([
+      "Got it, drafting that now.",
+      "Here's a short note you can send right away.",
+      "Subject: Launch update\n\nAll checks are green and ready.",
+    ]);
+  });
+
+  it("dedupes user.notified against run_finished last_answer / assistant_message mirror so 1-bubble replies never duplicate", () => {
+    const lines: LogLine[] = [
+      accepted(1, "i-1", "Status?"),
+      started(2, "r-1", ["i-1"]),
+      answer(3, "r-1", "a-1", "  All green   on main.  "),
+      finished(4, "r-1"),
+      notified(5, "r-1", "result", "All green on main.", "session"),
+    ];
+    const projected = projectGoat2Thread({ threadId: "t", lines, streaming: {}, isBotThread: true });
+    expect(projected.undecodable).toEqual([]);
+    const assistantTexts = projected.visibleTurnItems
+      .filter((r) => r.item.type === "assistant_message")
+      .map((r) => (r.item.type === "assistant_message" ? r.item.text : ""));
+    expect(assistantTexts).toHaveLength(1);
+    expect(assistantTexts[0]).toBe("  All green   on main.  ");
+  });
+
+  it("dedupes session_first ack mirror and final_text suffix mirror cleanly while keeping distinct multi-bubbles", () => {
+    const lines: LogLine[] = [
+      accepted(1, "i-1", "Check tests"),
+      started(2, "r-1", ["i-1"]),
+      answer(3, "r-1", "a-1", "Checking the tests."),
+      command(4, "r-1", "c-1", "pnpm test"),
+      notified(5, "r-1", "ack", "Checking the tests.", "session"),
+      answer(6, "r-1", "a-2", "Checking the tests. All 42 pass."),
+      finished(7, "r-1"),
+      notified(8, "r-1", "result", "All 42 pass.", "session"),
+    ];
+    const projected = projectGoat2Thread({ threadId: "t", lines, streaming: {}, isBotThread: true });
+    const assistantTexts = projected.visibleTurnItems
+      .filter((r) => r.item.type === "assistant_message")
+      .map((r) => (r.item.type === "assistant_message" ? r.item.text : ""));
+    expect(assistantTexts).toEqual(["Checking the tests.", "Checking the tests. All 42 pass."]);
+  });
+
+  it("dedupes an assistant_message that repeats an earlier user.notified in the same run", () => {
+    const lines: LogLine[] = [
+      accepted(1, "i-1", "Say hi"),
+      started(2, "r-1", ["i-1"]),
+      notified(3, "r-1", "ack", "First bubble.", "session"),
+      notified(4, "r-1", "result", "Second bubble.", "session"),
+      answer(5, "r-1", "a-1", "Second bubble."),
+      finished(6, "r-1"),
+    ];
+    const projected = projectGoat2Thread({ threadId: "t", lines, streaming: {}, isBotThread: true });
+    const assistantTexts = projected.visibleTurnItems
+      .filter((r) => r.item.type === "assistant_message")
+      .map((r) => (r.item.type === "assistant_message" ? r.item.text : ""));
+    expect(assistantTexts).toEqual(["First bubble.", "Second bubble."]);
+  });
+
+  it("keeps non-bot threads ignoring user.notified lines", () => {
+    const lines: LogLine[] = [
+      accepted(1, "i-1", "Hello"),
+      started(2, "r-1", ["i-1"]),
+      notified(3, "r-1", "ack", "Working on it", "session"),
+      finished(4, "r-1"),
+    ];
+    const projected = projectGoat2Thread({ threadId: "t", lines, streaming: {} });
+    expect(projected.visibleTurnItems.filter((r) => r.item.type === "assistant_message")).toHaveLength(0);
+  });
+});

@@ -19,20 +19,25 @@ test("Run on lists every machine with its status, opens from the keyboard and sw
 
   await page.getByLabel("Message", { exact: true }).click();
   await page.keyboard.press("ControlOrMeta+Shift+KeyH");
-  const search = page.getByRole("combobox", { name: "Search machines…" });
+  const search = page.getByRole("combobox", { name: "Search machines or projects…" });
   await expect(search).toBeFocused();
   await expect(page.locator('[data-machine-row="cc-07"]')).toContainText("Overloaded · 4 running · 2 waiting to start");
   await expect(page.locator('[data-machine-row="lidge"]')).toContainText("Offline");
   await expect(page.locator('[data-machine-row="lidge"]')).toHaveAttribute("data-disabled", "");
+  // Each machine that can take a thread lists its projects.
+  await expect(page.locator('[data-machine-row="studio-node"] [data-machine-projects]')).toHaveText("goat, remote-api");
+  await expect(page.locator('[data-machine-row="cc-07"] [data-machine-projects]')).toHaveText("No projects");
   await page.screenshot({ path: SHOTS + "/after-open.png" });
 
-  await search.fill("studio");
+  // Searching a project finds the machines that have it.
+  await search.fill("remote-api");
   await expect(page.locator("[data-machine-row]")).toHaveCount(1);
   await page.screenshot({ path: SHOTS + "/after-search.png" });
   await page.locator('[data-machine-row="studio-node"]').click();
   await expect(page.locator("[data-new-thread-toolbar]").getByLabel("Run on")).toHaveText("Mac Studio");
-  // The draft now offers that machine's projects.
-  await expect(page.getByLabel("Project").locator("option")).toContainText(["goat", "remote-api"]);
+  // The draft now offers that machine's projects and stays in goat, the same repository there.
+  await expect(page.getByLabel("Project", { exact: true }).locator("option")).toContainText(["goat", "remote-api"]);
+  await expect(page.getByLabel("Project", { exact: true })).toHaveValue("goat");
   await page.screenshot({ path: SHOTS + "/after-picked.png" });
 
   // Recent picks sit at the top next time.

@@ -44,7 +44,9 @@ describe("fetch-server-runtime", () => {
     const ps1 = await readFile(join(scripts, "install-goat2-server.ps1"), "utf8");
     const psBody = /^\$windowsServerPieces = @\(([^)]*)\)$/mu.exec(ps1)?.[1] ?? "";
     const psList = [...psBody.matchAll(/'([^']*)'/gu)].map((m) => m[1]);
-    assert.deepEqual(psList, [...requiredServerArchiveEntries("windows", "x64")]);
+    const speechBody = /^\$speechServerPieces = @\(([^)]*)\)$/mu.exec(ps1)?.[1] ?? "";
+    const speechList = [...speechBody.matchAll(/'([^']*)'/gu)].map((m) => m[1]);
+    assert.deepEqual([...psList, ...speechList], [...requiredServerArchiveEntries("windows", "x64")]);
     assert.deepEqual(psList, [...requiredServerArchiveEntries("windows", "arm64")]);
   });
 

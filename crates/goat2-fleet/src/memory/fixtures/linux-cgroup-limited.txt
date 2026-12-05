@@ -1,0 +1,23 @@
+# Recorded 2026-12-05 on pen-cc-03 (Cursor Cloud KVM VM, 4 cores, 16 GB) from a shell in the cursor-agent workload cgroup, where the GOAT host runs: own cgroup files, /proc/pressure/memory, MemTotal/MemAvailable.
+6.12.113+
+0::/system.slice/pod-d6fw2udi7vaohbjg6e65sg77ku-7c497292/cursor-agent/workload
+dir=/sys/fs/cgroup/system.slice/pod-d6fw2udi7vaohbjg6e65sg77ku-7c497292/cursor-agent/workload
+## memory.max
+15706882048
+## memory.high
+max
+## memory.current
+12204855296
+## memory.pressure
+some avg10=0.00 avg60=0.00 avg300=0.00 total=234461280
+full avg10=0.00 avg60=0.00 avg300=0.00 total=164187259
+anon 2945064960
+file 8546156544
+inactive_file 1178443776
+active_file 7367749632
+slab_reclaimable 624958800
+## /proc/pressure/memory
+some avg10=0.00 avg60=0.01 avg300=0.00 total=347111465
+full avg10=0.00 avg60=0.00 avg300=0.00 total=254979253
+MemTotal:       16387328 kB
+MemAvailable:   12443532 kB

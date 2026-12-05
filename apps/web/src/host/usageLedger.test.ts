@@ -84,6 +84,31 @@ describe("usage ledger feed (subscribe_usage / query_usage)", () => {
     expect(sentOfType("unsubscribe").filter((f) => f.subId === secondSubId)).toHaveLength(1);
   });
 
+  it("treats a malformed snapshot as unavailable, keeps the last good one and never hands rows the page cannot read", async () => {
+    const { client, fake } = setup();
+    await tick(5);
+    const unwatch = client.watchUsageLedger();
+    await tick(5);
+    const good = client.getSnapshot().usageLedger;
+    expect(good).not.toBeNull();
+    if (!good) throw new Error("expected a usage ledger");
+
+    fake.setUsageLedger({ ...good, generatedAt: "2026-12-02T00:00:00.000Z", week7d: { ...good.week7d, bySession: [{}] } } as never);
+    await tick(5);
+    expect(client.getSnapshot().usageLedgerUnavailable).toBe(true);
+    expect(client.getSnapshot().usageLedger?.generatedAt).toBe(good.generatedAt);
+
+    fake.setUsageLedger({ ...good, generatedAt: "2026-12-02T00:01:00.000Z", today: { ...good.today, totals: { totalTokens: "lots" } } } as never);
+    await tick(5);
+    expect(client.getSnapshot().usageLedger?.generatedAt).toBe(good.generatedAt);
+
+    fake.setUsageLedger({ ...good, generatedAt: "2026-12-02T00:02:00.000Z" });
+    await tick(5);
+    expect(client.getSnapshot().usageLedger?.generatedAt).toBe("2026-12-02T00:02:00.000Z");
+    expect(client.getSnapshot().usageLedgerUnavailable).toBe(false);
+    unwatch();
+  });
+
   it("tolerates not_available / unknown_frame usage errors on older hosts without breaking the connection", async () => {
     const { client, fake } = setup();
     await tick(5);

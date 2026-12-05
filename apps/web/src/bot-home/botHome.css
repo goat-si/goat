@@ -462,7 +462,6 @@
 .bh-return {
   align-items: center;
   background: var(--goat2-popover, #FFFFFF);
-  border: 1px solid var(--goat2-border, #ECECEC);
   border-radius: 999px;
   bottom: 20px;
   box-shadow: var(--goat2-shadow-popover, 0 8px 24px #0000001A);

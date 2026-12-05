@@ -40,6 +40,7 @@ import { extractThreadGoal } from "../composer/threadComposerBanners.ts";
 import { assignSidebarHostHues, sidebarHostHueClassName } from "../../../components/Sidebar.logic.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
 import { isFailedStartHold } from "../../../../host/cardSelectors.ts";
+import { folderPlacementOf } from "@goat2/contracts-rs";
 
 export type Goat2EnvironmentThreadShell = EnvironmentThreadShell & {
   readonly lastSnoozeWakeAt?: string | null | undefined;
@@ -84,6 +85,8 @@ export interface Goat2SidebarCard {
   readonly effectiveCwd?: string | undefined;
   /** The repository grouping key of the card's folder, served by its owning host (ThreadCard.repositoryKey). */
   readonly repositoryKey?: string | undefined;
+  /** The main checkout of the card's folder, served by its owning host (absent from older hosts; folderPlacement.ts). */
+  readonly checkout?: { readonly mainRoot?: string | null | undefined } | null | undefined;
   readonly engine: { readonly providerInstanceId: string; readonly modelSelection: { readonly instanceId: string; readonly model: string }; readonly runtimeMode: string; readonly cwd: string };
   readonly status: string;
   readonly needsYou: { readonly kind: string; readonly summary: string } | null;
@@ -141,8 +144,17 @@ export function cardEnvironmentId(card: Pick<Goat2SidebarCard, "machine">): Envi
   return nodeId !== null ? EnvironmentId.make(nodeId) : GOAT2_ENVIRONMENT_ID;
 }
 
-export function projectFolderOf(card: Pick<Goat2SidebarCard, "projectId" | "engine">): string {
-  return card.projectId ?? card.engine.cwd.split("/").filter(Boolean).at(-1) ?? "";
+/**
+ * A card's project id, or for a card without one the name of the checkout it works in: the main checkout of its
+ * repository (a linked worktree counts as its main checkout), "" outside every repository (@goat2/contracts-rs
+ * folderPlacement.ts; GOAT 1 AgentSessionScanner.ts:213-250 @ 916b5ccc1b2).
+ */
+export function projectFolderOf(
+  card: Pick<Goat2SidebarCard, "projectId" | "engine" | "workspace" | "checkout">,
+): string {
+  if (card.projectId !== null) return card.projectId;
+  const placement = folderPlacementOf(card);
+  return placement.kind === "checkout" ? placement.title : "";
 }
 
 interface BackgroundChild {

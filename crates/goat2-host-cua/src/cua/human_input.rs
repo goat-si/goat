@@ -7,9 +7,11 @@
 //! posts is told apart by the screen pause from the agents' call spans (cua::leases::ScreenPause,
 //! v1 agentInputLog.ts). Nothing listens after the monitor is dropped.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+#[cfg(any(target_os = "macos", test))]
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+#[cfg(target_os = "macos")]
+use std::time::Instant;
 
 use super::input_log::InputKind;
 
@@ -83,9 +85,11 @@ impl PolledKind {
 }
 
 /// v1 InputActivity.keyboard: keyDown (10), flagsChanged (12).
+#[cfg(target_os = "macos")]
 const KEYBOARD: &[u32] = &[10, 12];
 /// v1 PointerTap.types: mouseMoved (5), left/right/other down (1, 3, 25), scrollWheel (22),
 /// left/right/other dragged (6, 7, 27).
+#[cfg(target_os = "macos")]
 const POINTER: &[u32] = &[5, 1, 3, 25, 22, 6, 7, 27];
 
 #[cfg(target_os = "macos")]
@@ -94,24 +98,18 @@ unsafe extern "C" {
     fn CGEventSourceSecondsSinceLastEventType(state: i32, event_type: u32) -> f64;
 }
 
-/// Seconds since the newest event of any of these types (HID system state); infinite off macOS.
+/// Seconds since the newest event of any of these types (HID system state).
+#[cfg(target_os = "macos")]
 fn seconds_since(types: &[u32]) -> f64 {
-    #[cfg(target_os = "macos")]
-    {
-        const HID_SYSTEM_STATE: i32 = 1;
-        types
-            .iter()
-            // SAFETY: a read-only query of the window server's event times.
-            .map(|t| unsafe { CGEventSourceSecondsSinceLastEventType(HID_SYSTEM_STATE, *t) })
-            .fold(f64::INFINITY, f64::min)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = types;
-        f64::INFINITY
-    }
+    const HID_SYSTEM_STATE: i32 = 1;
+    types
+        .iter()
+        // SAFETY: a read-only query of the window server's event times.
+        .map(|t| unsafe { CGEventSourceSecondsSinceLastEventType(HID_SYSTEM_STATE, *t) })
+        .fold(f64::INFINITY, f64::min)
 }
 
+#[cfg(target_os = "macos")]
 fn wall_millis() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -121,59 +119,150 @@ fn wall_millis() -> i64 {
 
 /// Polls both kinds on its own thread and reports each new event as (wall ms, kind).
 pub struct InputMonitor {
-    stop: Arc<AtomicBool>,
+    #[cfg(target_os = "macos")]
+    _stop: PollStop,
+}
+
+#[cfg(any(target_os = "macos", test))]
+struct PollStop(Arc<(Mutex<bool>, Condvar)>);
+
+#[cfg(any(target_os = "macos", test))]
+impl Drop for PollStop {
+    fn drop(&mut self) {
+        let (lock, wake) = &*self.0;
+        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        wake.notify_all();
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn polling_loop(
+    stop: Arc<(Mutex<bool>, Condvar)>,
+    interval: Duration,
+    mut waiting: impl FnMut(),
+    mut poll: impl FnMut(),
+) {
+    let (lock, wake) = &*stop;
+    let mut stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
+    while !*stopped {
+        waiting();
+        let (guard, result) = wake
+            .wait_timeout(stopped, interval)
+            .unwrap_or_else(|e| e.into_inner());
+        stopped = guard;
+        if *stopped {
+            break;
+        }
+        if result.timed_out() {
+            drop(stopped);
+            poll();
+            stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
+        }
+    }
 }
 
 impl InputMonitor {
     /// Starts polling; None when the thread cannot start (then nothing pauses on a person's
     /// input, which the caller reports).
     pub fn start(report: impl Fn(i64, InputKind) + Send + 'static) -> Option<Self> {
-        let stop = Arc::new(AtomicBool::new(false));
-        let thread_stop = stop.clone();
-        let kinds = [
-            (InputKind::Keyboard, KEYBOARD),
-            (InputKind::Pointer, POINTER),
-        ];
-        std::thread::Builder::new()
-            .name("cua-human-input".into())
-            .spawn(move || {
-                let epoch = Instant::now();
-                let mut polled: Vec<(InputKind, &[u32], PolledKind)> = kinds
-                    .iter()
-                    .map(|(kind, types)| {
-                        let s = seconds_since(types);
-                        let after = epoch.elapsed().as_secs_f64();
-                        (*kind, *types, PolledKind::new_at(after, after, s))
-                    })
-                    .collect();
-                while !thread_stop.load(Ordering::Acquire) {
-                    std::thread::sleep(POLL);
-                    for (kind, types, state) in polled.iter_mut() {
-                        let before = epoch.elapsed().as_secs_f64();
-                        let s = seconds_since(types);
-                        let after = epoch.elapsed().as_secs_f64();
-                        if let Some(event_mono) = state.poll_bracketed(before, after, s) {
-                            let now_ms = wall_millis();
-                            let age_ms = ((after - event_mono).max(0.0) * 1000.0).round() as i64;
-                            report(now_ms.saturating_sub(age_ms), *kind);
-                        }
-                    }
-                }
-            })
-            .ok()?;
-        Some(Self { stop })
-    }
-}
-
-impl Drop for InputMonitor {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = report;
+            Some(Self {})
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let stop = PollStop(Arc::new((Mutex::new(false), Condvar::new())));
+            let thread_stop = stop.0.clone();
+            let kinds = [
+                (InputKind::Keyboard, KEYBOARD),
+                (InputKind::Pointer, POINTER),
+            ];
+            std::thread::Builder::new()
+                .name("cua-human-input".into())
+                .spawn(move || {
+                    let epoch = Instant::now();
+                    let mut polled: Vec<(InputKind, &[u32], PolledKind)> = kinds
+                        .iter()
+                        .map(|(kind, types)| {
+                            let s = seconds_since(types);
+                            let after = epoch.elapsed().as_secs_f64();
+                            (*kind, *types, PolledKind::new_at(after, after, s))
+                        })
+                        .collect();
+                    polling_loop(
+                        thread_stop,
+                        POLL,
+                        || {},
+                        || {
+                            for (kind, types, state) in polled.iter_mut() {
+                                let before = epoch.elapsed().as_secs_f64();
+                                let s = seconds_since(types);
+                                let after = epoch.elapsed().as_secs_f64();
+                                if let Some(event_mono) = state.poll_bracketed(before, after, s) {
+                                    let now_ms = wall_millis();
+                                    let age_ms =
+                                        ((after - event_mono).max(0.0) * 1000.0).round() as i64;
+                                    report(now_ms.saturating_sub(age_ms), *kind);
+                                }
+                            }
+                        },
+                    );
+                })
+                .ok()?;
+            Some(Self { _stop: stop })
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropping_stop_wakes_long_poll_wait() {
+        let shared = Arc::new((Mutex::new(false), Condvar::new()));
+        let stop = PollStop(shared.clone());
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let thread_shared = shared.clone();
+        let worker = std::thread::spawn(move || {
+            polling_loop(
+                thread_shared,
+                Duration::from_secs(5),
+                || {
+                    ready_tx.send(()).unwrap();
+                },
+                || panic!("unexpected poll"),
+            );
+            done_tx.send(()).unwrap();
+        });
+        ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        drop(shared.0.lock().unwrap());
+        drop(stop);
+        done_rx
+            .recv_timeout(Duration::from_millis(50))
+            .expect("worker did not wake");
+        worker.join().unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn non_macos_monitor_starts_without_a_polling_thread() {
+        fn monitor_threads() -> usize {
+            std::fs::read_dir("/proc/self/task")
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|entry| {
+                    std::fs::read_to_string(entry.path().join("comm"))
+                        .is_ok_and(|name| name.trim() == "cua-human-input")
+                })
+                .count()
+        }
+        let before = monitor_threads();
+        let _monitor = InputMonitor::start(|_, _| {}).expect("no-op monitor succeeds");
+        assert_eq!(monitor_threads(), before);
+    }
 
     /// v1 ComputerUseHelperInput.test.ts: an event before the start, or read twice, is not
     /// reported; each later newest event is, once.

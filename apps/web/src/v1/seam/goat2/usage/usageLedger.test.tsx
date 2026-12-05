@@ -17,6 +17,7 @@ import type {
   UsageLedgerSnapshot,
 } from "./usageData.ts";
 import { V1UsageScreen } from "./V1UsageScreen.tsx";
+import { resetUsageLimitsRefreshForTests } from "./limitsRefresh.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -38,7 +39,7 @@ function makeProvider(
       installed: true,
       version: "1.0.0",
       status: "ready",
-      auth: { status: "authenticated", label: `${driver} Pro`, email: `${driver}@example.com` },
+      auth: { status: "authenticated", label: `${driver} Pro`, email: `${instanceId}@example.com` },
       models: [],
       checkedAt: CHECKED_AT,
     },
@@ -305,6 +306,7 @@ function makeLedgerSnapshot(): UsageLedgerSnapshot {
 }
 
 beforeEach(() => {
+  resetUsageLimitsRefreshForTests();
   window.localStorage.clear();
   disposeSettings = __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS });
   if (typeof globalThis.ResizeObserver === "undefined") {
@@ -334,7 +336,10 @@ describe("V1UsageScreen live CLI usage ledger integration", () => {
     const onRefreshUsage = vi.fn().mockResolvedValue(undefined);
     const ledger = makeLedgerSnapshot();
     const cards: Record<string, ThreadCard> = {
-      "t-linked": makeCard("t-linked", "codex", "gpt-6.1-sol", undefined, { title: "Linked GOAT thread" }),
+      "t-linked": makeCard("t-linked", "codex", "gpt-6.1-sol", undefined, {
+        title: "Linked GOAT thread",
+        engineRef: { driver: "codex", id: "t-linked" },
+      }),
     };
 
     const screen = mountScreen({
@@ -355,7 +360,7 @@ describe("V1UsageScreen live CLI usage ledger integration", () => {
     await act(async () => {
       refreshBtn?.click();
     });
-    expect(onRefreshProviders).toHaveBeenCalledTimes(1);
+    expect(onRefreshProviders).toHaveBeenCalledTimes(2); // once automatically on opening Remaining (v1 UsagePage.tsx:324-331), once by the button
     expect(onRefreshUsage).toHaveBeenCalledTimes(1);
 
     // Switch to Tokens & cost tab.

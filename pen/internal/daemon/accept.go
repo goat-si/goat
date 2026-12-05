@@ -20,6 +20,10 @@ const meshSessionTimeout = 2 * time.Minute
 
 var errNotAdmitted = &relay.CloseError{Code: wire.CodeNotAdmitted}
 
+// errUnlisted refuses a key the current goat2 registration's applied list does not name: 4401, explained in message 2
+// to a phone that asks (contract "Service clients", v1.8).
+var errUnlisted = &session.Refusal{Reason: session.RefusedUnlisted}
+
 func (d *Daemon) acceptLoop(ctx context.Context) {
 	for {
 		var c relay.Conn

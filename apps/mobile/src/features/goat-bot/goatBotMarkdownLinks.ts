@@ -1,8 +1,8 @@
-import { scopeThreadRef } from "@goat/client-runtime/environment";
 import type { EnvironmentId, ScopedThreadRef } from "@goat/contracts";
-import { parseThreadLinkHref, resolveThreadLinkRef } from "@goat/shared/threadLinks";
+import { parseThreadLinkHref } from "@goat/shared/threadLinks";
 
 import { resolveMarkdownLinkPresentation } from "../../lib/markdownLinks";
+import { resolveMobileThreadLink } from "../../lib/mobileThreadLinks";
 
 export type GoatBotMarkdownLinkTarget =
   | { readonly kind: "thread"; readonly thread: ScopedThreadRef }
@@ -10,7 +10,8 @@ export type GoatBotMarkdownLinkTarget =
 
 /**
  * Where a link in bot text may go: a thread in the shown history's environment, or a web page.
- * Anything else (files, app schemes, scripts) opens nothing, as plain bot text never linked it.
+ * Anything else (files, app schemes, scripts) opens nothing, as plain bot text never linked it; nor does an id two
+ * other machines hold.
  */
 export function goatBotMarkdownLinkTarget(
   href: string,
@@ -20,8 +21,13 @@ export function goatBotMarkdownLinkTarget(
   const threadId = parseThreadLinkHref(href);
   if (threadId !== null) {
     if (environmentId === null) return null;
-    const source = scopeThreadRef(environmentId, threadId);
-    return { kind: "thread", thread: resolveThreadLinkRef(source, threadRefs) ?? source };
+    const resolved = resolveMobileThreadLink({
+      environmentId,
+      threadId,
+      contextThreadId: null,
+      refs: threadRefs,
+    });
+    return resolved.kind === "thread" ? { kind: "thread", thread: resolved.ref } : null;
   }
   const link = resolveMarkdownLinkPresentation(href);
   return link.kind === "external" ? { kind: "external", href: link.href } : null;
