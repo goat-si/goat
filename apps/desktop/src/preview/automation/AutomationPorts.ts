@@ -23,6 +23,7 @@
 // scrubbed, masked) and admits through the thread's delivery session.
 // Not yet (refused method_not_allowed until their slice): capture / fillSecret / requestHandoff (I4).
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
+import type { RemoteInputEcho } from "../Input.ts";
 import type { RedactedCaptureOptions } from "../Screencast.ts";
 import type { DomElementProbe, DomFetchError, DomFetchOk, DomFillOutcome } from "./AutomationDomHelpers.ts";
 import { createDocIdentityReader, createSecretFence, filterDraftElements } from "./AutomationSecretFence.ts";
@@ -105,6 +106,7 @@ export interface AutomationTabSource {
   cdp(runtimeTabId: string): Promise<AutomationCdpSession | "devtools_open" | "unavailable" | null>;
   state(runtimeTabId: string): DesktopPreviewTabState | null;
   subscribe(listener: (runtimeTabId: string, state: DesktopPreviewTabState) => void): () => void;
+  noteRemoteInput?(runtimeTabId: string, echo: RemoteInputEcho): void;
   /** deadlineAt: throw DispatchExpiredError instead of acting once it has passed (checked right before acting). */
   navigate(runtimeTabId: string, url: string, deadlineAt?: number): Promise<void>;
   goBack(runtimeTabId: string, deadlineAt?: number): Promise<void>;
@@ -270,6 +272,8 @@ interface AgentTab {
   controller: AutomationController;
   /** Whether a paired-person remote live-view takeover lease currently holds this tab. */
   remoteHumanTakeover?: boolean;
+  /** Whether the current live human-input episode originated from a remote CDP dispatch echo. */
+  remoteHumanEchoActive?: boolean;
   /** Whether the live desktop input indicator is in a human episode. */
   humanInputActive: boolean;
   webContentsId: number | null;
@@ -420,6 +424,7 @@ export function createAutomationPorts(deps: {
     if (deps.tabs.state(runtimeTabId) === null) {
       tab.closed = true;
       tab.remoteHumanTakeover = false;
+      tab.remoteHumanEchoActive = false;
       clearLiveControlTab(runtimeTabId);
       fence.onTabClosed(runtimeTabId);
       tab.logs?.stop();
@@ -436,22 +441,31 @@ export function createAutomationPorts(deps: {
       return;
     }
     // The live indicator delimits input episodes; sticky ownership persists after idle.
-    // Local desktop input during a remote live-view takeover revokes the remote lease immediately
-    // (Rules 1 & 4): bump generation so the host synchronously revokes and pauses live frames.
-    const localRevokedRemote = state.controller === "human" && tab.remoteHumanTakeover === true && !isDispatchingRemoteInput(runtimeTabId);
+    // Rising-edge local desktop input during remote takeover revokes remote immediately (Rules 1 & 4);
+    // trailing TabStore emissions during a remote-echoed episode never self-revoke or lock out Give back.
+    const risingHuman = state.controller === "human" && !tab.humanInputActive;
+    const remoteEcho = risingHuman && tab.remoteHumanTakeover === true && isDispatchingRemoteInput(runtimeTabId);
+    if (remoteEcho) tab.remoteHumanEchoActive = true;
+    else if (state.controller !== "human") tab.remoteHumanEchoActive = false;
+    const localRevokedRemote = risingHuman && tab.remoteHumanTakeover === true && !remoteEcho;
     if (localRevokedRemote) {
       tab.remoteHumanTakeover = false;
+      tab.remoteHumanEchoActive = false;
       tab.generation += 1;
       for (const lc of liveControls) void lc.releaseHeldOnLocalTakeover(runtimeTabId);
     }
-    const humanEpisode = state.controller === "human" && (!tab.humanInputActive || tab.controller !== "human" || localRevokedRemote);
+    const humanEpisode =
+      state.controller === "human" &&
+      !tab.remoteHumanEchoActive &&
+      (!tab.humanInputActive || tab.controller !== "human" || localRevokedRemote);
     tab.humanInputActive = state.controller === "human";
-    if (state.controller === "human") tab.controller = "human";
+    if (state.controller === "human" && !tab.remoteHumanEchoActive) tab.controller = "human";
     let reset: SurfaceResetReason | undefined;
     if (state.webContentsId !== null && state.webContentsId !== tab.webContentsId) {
       if (tab.webContentsId !== null) {
         tab.generation += 1;
         tab.remoteHumanTakeover = false;
+        tab.remoteHumanEchoActive = false;
         clearLiveControlTab(runtimeTabId);
         reset = "guest_replaced";
         fence.onGuestReplaced(runtimeTabId);

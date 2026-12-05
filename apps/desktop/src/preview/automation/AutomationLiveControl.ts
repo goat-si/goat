@@ -172,6 +172,7 @@ export interface LiveControlAgentTab {
   readonly generation: number;
   controller: AutomationController;
   remoteHumanTakeover?: boolean;
+  remoteHumanEchoActive?: boolean;
   closed: boolean;
 }
 
@@ -247,6 +248,9 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
     try {
       return await run();
     } finally {
+      // Flush one microtask before clearing the dispatch flag so async microtask echoes emitted
+      // during session.send are still recognized as remote-originated.
+      await Promise.resolve();
       const remaining = (dispatchingByTab.get(tabId) ?? 1) - 1;
       if (remaining <= 0) dispatchingByTab.delete(tabId);
       else dispatchingByTab.set(tabId, remaining);
@@ -327,7 +331,12 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
         if (tab.threadKey === ctx.threadKey && tab.remoteHumanTakeover === true) {
           tab.remoteHumanTakeover = false;
           const liveState = ctx.tabs.state(runtimeTabId);
-          if (!tab.closed && liveState !== null && liveState.controller !== "human" && tab.controller === "human") {
+          if (
+            !tab.closed &&
+            liveState !== null &&
+            (liveState.controller !== "human" || tab.remoteHumanEchoActive === true) &&
+            tab.controller === "human"
+          ) {
             tab.controller = "agent";
           }
           ownedRemoteTabs.push([runtimeTabId, tab]);
@@ -349,7 +358,10 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
         if ("kind" in resolved) return resolved;
         const { tab, state } = resolved;
         // Never hijack a tab already controlled by the local desktop user (Rules 1 & 4).
-        if (state.controller === "human" || (tab.controller === "human" && tab.remoteHumanTakeover !== true)) {
+        if (
+          (state.controller === "human" && tab.remoteHumanEchoActive !== true) ||
+          (tab.controller === "human" && tab.remoteHumanTakeover !== true)
+        ) {
           return refusal("user_in_control", "The person at the desktop has control of this tab.");
         }
         tab.remoteHumanTakeover = true;
@@ -373,7 +385,12 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
         const wasRemote = tab.remoteHumanTakeover === true;
         tab.remoteHumanTakeover = false;
         const currentState = ctx.tabs.state(ref.tabId);
-        if (wasRemote && tab.controller === "human" && currentState !== null && currentState.controller !== "human") {
+        if (
+          wasRemote &&
+          tab.controller === "human" &&
+          currentState !== null &&
+          (currentState.controller !== "human" || tab.remoteHumanEchoActive === true)
+        ) {
           tab.controller = "agent";
           ctx.emitState(ref.tabId, tab, currentState);
         }
@@ -412,6 +429,10 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
                 : event.action === "up"
                   ? "mouseReleased"
                   : "mouseMoved";
+            if (event.action === "down" && event.button !== "none") {
+              const domButton = event.button === "left" ? 0 : event.button === "middle" ? 1 : 2;
+              ctx.tabs.noteRemoteInput?.(ref.tabId, { kind: "pointer", x: event.x, y: event.y, button: domButton });
+            }
             await withRemoteDispatch(ref.tabId, () =>
               session.send("Input.dispatchMouseEvent", {
                 type,
@@ -455,6 +476,7 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
               return {};
             }
             const cmd = editingCommand(event.key, event.modifiers);
+            ctx.tabs.noteRemoteInput?.(ref.tabId, { kind: "key", key: event.key, code: event.code });
             await withRemoteDispatch(ref.tabId, () =>
               session.send("Input.dispatchKeyEvent", {
                 type: event.text ? "keyDown" : "rawKeyDown",

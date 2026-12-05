@@ -236,4 +236,62 @@ describe("createGuestInput IME protection and shortcut caching", () => {
 
     detach();
   });
+
+  it("absorbs noted remote CDP pointer/key echoes while letting real local input flip controller to human", () => {
+    const kit = makeTestPort("darwin");
+    const store = createTabStore(kit.port);
+    store.set("tab_remote_echo", {
+      tabId: "tab_remote_echo",
+      webContentsId: 42,
+      navStatus: { kind: "Success", url: "https://example.com/", title: "Example" },
+      canGoBack: false,
+      canGoForward: false,
+      zoomFactor: 1.25,
+      pictureInPicture: false,
+      colorScheme: "system",
+      audioMuted: false,
+      audible: false,
+      controller: "none",
+      capturing: false,
+      updatedAt: store.nowIso(),
+    });
+    const input = createGuestInput({ port: kit.port, store });
+    const guest = makeListenedWebContents(42);
+    guest.webContents.getZoomFactor = mock.fn(() => 1.25);
+    kit.setFromId(() => guest.webContents);
+
+    const detach = input.attach("tab_remote_echo", guest.webContents as unknown as Electron.WebContents);
+    const humanInput = guest.ipcListeners.get(HUMAN_INPUT_CHANNEL);
+    assert.ok(humanInput);
+    const controllers: string[] = [];
+    store.subscribe((_tabId, state) => controllers.push(state.controller));
+
+    // Matching remote pointer echo (even arriving 40ms later or zoom-scaled) does NOT flip controller.
+    input.noteRemoteInput("tab_remote_echo", { kind: "pointer", x: 250, y: 125, button: 0 });
+    kit.clock.advance(40);
+    humanInput({} as never, { kind: "pointer", x: 200, y: 100, button: 0 } as never);
+    assert.deepEqual(controllers, []);
+
+    // Matching remote key echo is consumed once; a subsequent real local keypress flips controller.
+    input.noteRemoteInput("tab_remote_echo", { kind: "key", key: "Enter", code: "Enter" });
+    kit.clock.advance(20);
+    humanInput({} as never, { kind: "key", key: "Enter", code: "Enter" } as never);
+    assert.deepEqual(controllers, []);
+
+    // Non-matching local click (different coords) immediately flips controller to "human".
+    input.noteRemoteInput("tab_remote_echo", { kind: "pointer", x: 100, y: 100, button: 0 });
+    humanInput({} as never, { kind: "pointer", x: 400, y: 400, button: 0 } as never);
+    assert.deepEqual(controllers, ["human"]);
+    kit.clock.advance(750);
+    assert.deepEqual(controllers, ["human", "none"]);
+
+    // Expired remote echo (>250ms TTL) does NOT swallow a later local click at the same spot.
+    controllers.length = 0;
+    input.noteRemoteInput("tab_remote_echo", { kind: "pointer", x: 100, y: 100, button: 0 });
+    kit.clock.advance(260);
+    humanInput({} as never, { kind: "pointer", x: 100, y: 100, button: 0 } as never);
+    assert.deepEqual(controllers, ["human"]);
+
+    detach();
+  });
 });

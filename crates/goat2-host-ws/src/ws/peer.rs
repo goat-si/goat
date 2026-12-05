@@ -1072,6 +1072,7 @@ async fn panel_stream_connection(
             changed = members.changed() => {
                 if changed.is_err() || !panel_stream_allowed(&app, &peer, &device_id) { break; }
                 if !panel_peer_allowed(&app, &peer, &device_id) {
+                    peer_live_view_queue.revoke_all_thread_tokens();
                     live_control_guard.revoke_and_rotate();
                 }
                 let revoked_ids: Vec<String> = subs
@@ -1084,12 +1085,11 @@ async fn panel_stream_connection(
                     if let Some(removed_tid) = browser_preview_subs.remove(&id)
                         && !browser_preview_subs.values().any(|t| t == &removed_tid)
                     {
-                        peer_live_view_queue.enqueue(super::LiveViewControlOp::Release {
-                            req_id: None,
-                            thread_id: removed_tid,
-                            surface: goat2_contracts::PreviewFrameSurface::Browser,
-                            tab_id: None,
-                        });
+                        peer_live_view_queue.release_thread_now(
+                            &removed_tid,
+                            goat2_contracts::PreviewFrameSurface::Browser,
+                            None,
+                        );
                     }
                     providers_subs
                         .lock()
@@ -1226,12 +1226,11 @@ async fn panel_stream_connection(
                             if let Some(prev_tid) = browser_preview_subs.remove(&sub_id)
                                 && !browser_preview_subs.values().any(|t| t == &prev_tid)
                             {
-                                peer_live_view_queue.enqueue(super::LiveViewControlOp::Release {
-                                    req_id: None,
-                                    thread_id: prev_tid,
-                                    surface: goat2_contracts::PreviewFrameSurface::Browser,
-                                    tab_id: None,
-                                });
+                                peer_live_view_queue.release_thread_now(
+                                    &prev_tid,
+                                    goat2_contracts::PreviewFrameSurface::Browser,
+                                    None,
+                                );
                             }
                             preview_keepalive = true;
                             let is_browser_surface =
@@ -1249,6 +1248,7 @@ async fn panel_stream_connection(
                         }
                         Ok(ClientFrame::LiveViewTakeControl { req_id, client_request_id: _, thread_id, machine: None, surface, tab_id }) => {
                             if !panel_peer_allowed(&app, &peer, &device_id) {
+                                peer_live_view_queue.revoke_all_thread_tokens();
                                 live_control_guard.revoke_and_rotate();
                                 send(&tx, HostFrame::command_err(req_id, super::live_view_control_err("not_allowed", "Peer is not permitted to control live views on this machine")));
                                 continue;
@@ -1272,33 +1272,36 @@ async fn panel_stream_connection(
                             }
                             // Re-check peer authorization AFTER async CWD validation (P0-4).
                             if !panel_peer_allowed(&app, &peer, &device_id) {
+                                peer_live_view_queue.revoke_all_thread_tokens();
                                 live_control_guard.revoke_and_rotate();
                                 send(&tx, HostFrame::command_err(req_id, super::live_view_control_err("not_allowed", "Peer is not permitted to control live views on this machine")));
                                 continue;
                             }
-                            peer_live_view_queue.enqueue(super::LiveViewControlOp::Take {
+                            peer_live_view_queue.enqueue_take(
                                 req_id,
-                                alive: live_control_guard.current_alive(),
+                                live_control_guard.current_alive(),
                                 thread_id,
                                 surface,
                                 tab_id,
-                            });
+                            );
                         }
                         Ok(ClientFrame::LiveViewReleaseControl { req_id, client_request_id: _, thread_id, machine: None, surface, tab_id }) => {
                             if !panel_peer_allowed(&app, &peer, &device_id) {
+                                peer_live_view_queue.revoke_all_thread_tokens();
                                 live_control_guard.revoke_and_rotate();
                                 send(&tx, HostFrame::command_err(req_id, super::live_view_control_err("not_allowed", "Peer is not permitted to control live views on this machine")));
                                 continue;
                             }
-                            peer_live_view_queue.enqueue(super::LiveViewControlOp::Release {
-                                req_id: Some(req_id),
+                            peer_live_view_queue.enqueue_release(
+                                req_id,
                                 thread_id,
                                 surface,
                                 tab_id,
-                            });
+                            );
                         }
                         Ok(ClientFrame::LiveViewInput { req_id, thread_id, machine: None, surface, tab_id, event }) => {
                             if !panel_peer_allowed(&app, &peer, &device_id) {
+                                peer_live_view_queue.revoke_all_thread_tokens();
                                 live_control_guard.revoke_and_rotate();
                                 send(&tx, HostFrame::command_err(req_id, super::live_view_control_err("not_allowed", "Peer is not permitted to control live views on this machine")));
                                 continue;
@@ -1309,13 +1312,13 @@ async fn panel_stream_connection(
                                 send(&tx, HostFrame::command_err(req_id, super::live_view_control_err("not_available", "Open remote live view before sending input.")));
                                 continue;
                             }
-                            peer_live_view_queue.enqueue(super::LiveViewControlOp::Input {
+                            peer_live_view_queue.enqueue_input(
                                 req_id,
                                 thread_id,
                                 surface,
                                 tab_id,
                                 event,
-                            });
+                            );
                         }
                         Ok(ClientFrame::SubscribeWorkspace { sub_id, cwd, directories, thread_id: Some(tid), machine: None }) => {
                             if !panel_peer_allowed(&app, &peer, &device_id) {
@@ -1568,12 +1571,11 @@ async fn panel_stream_connection(
                             if let Some(removed_tid) = browser_preview_subs.remove(&sub_id)
                                 && !browser_preview_subs.values().any(|t| t == &removed_tid)
                             {
-                                peer_live_view_queue.enqueue(super::LiveViewControlOp::Release {
-                                    req_id: None,
-                                    thread_id: removed_tid,
-                                    surface: goat2_contracts::PreviewFrameSurface::Browser,
-                                    tab_id: None,
-                                });
+                                peer_live_view_queue.release_thread_now(
+                                    &removed_tid,
+                                    goat2_contracts::PreviewFrameSurface::Browser,
+                                    None,
+                                );
                             }
                             providers_subs
                                 .lock()

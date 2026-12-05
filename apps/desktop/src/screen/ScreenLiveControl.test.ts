@@ -297,3 +297,136 @@ test("human_take_control / human_input / human_release_control: exclusive lease,
 
   ports.destroy();
 });
+
+test("R2-P1-1: remote CDP click echoing async controller=human + Loading navigation + Give back within 750ms does not self-revoke or jam release", async () => {
+  const states = new Map<string, DesktopPreviewTabState>();
+  const listeners = new Set<(id: string, state: DesktopPreviewTabState) => void>();
+  const notedEchoes: Array<unknown> = [];
+  const emit = (id: string, state: DesktopPreviewTabState) => {
+    states.set(id, state);
+    for (const l of listeners) l(id, state);
+  };
+  let runtimeTabId = "";
+  const ports = createAutomationPorts({
+    epoch: EPOCH,
+    renderer: {
+      open({ threadKey, tabId, url }) {
+        const id = runtimeTabIdFor(threadKey, tabId)!;
+        runtimeTabId = id;
+        emit(id, {
+          tabId: id,
+          webContentsId: 901,
+          navStatus: { kind: "Success", url, title: "Docs" },
+          canGoBack: false,
+          canGoForward: false,
+          zoomFactor: 1,
+          pictureInPicture: false,
+          colorScheme: "system",
+          audioMuted: false,
+          audible: false,
+          controller: "agent",
+          capturing: false,
+          updatedAt: "2026-12-06T00:00:00.000Z",
+        });
+        return true;
+      },
+      close: () => true,
+    },
+    tabs: {
+      state: (id) => states.get(id) ?? null,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      noteRemoteInput: (_id, echo) => {
+        notedEchoes.push(echo);
+      },
+      navigate: async () => undefined,
+      goBack: async () => undefined,
+      goForward: async () => undefined,
+      cdp: async () => ({
+        send: async (method, params) => {
+          if (method === "Page.getLayoutMetrics") {
+            return { cssVisualViewport: { clientWidth: 1024, clientHeight: 768 } };
+          }
+          // Simulate Electron guestPreload async microtask echoing controller="human" on CDP mousePressed.
+          if (method === "Input.dispatchMouseEvent" && params?.["type"] === "mousePressed") {
+            queueMicrotask(() => {
+              const cur = states.get(runtimeTabId);
+              if (cur) emit(runtimeTabId, { ...cur, controller: "human" });
+            });
+          }
+          return {};
+        },
+        onEvent: () => () => undefined,
+        onDetach: () => () => undefined,
+        devtoolsOpen: () => false,
+      }),
+      observeSources: async () => "unavailable",
+    },
+  });
+
+  const port = ports.portFor(THREAD);
+  const opened = await serveRequest(port, reqId(101), { op: "open", url: "https://docs.example/" }, 60_000, () => 0);
+  assert.equal(opened.kind, "ok");
+  const ref = opened.tabRef!;
+
+  assert.equal((await serveRequest(port, reqId(102), { op: "human_take_control", tabRef: ref }, 60_000, () => 0)).kind, "ok");
+
+  // Remote click triggers noteRemoteInput AND async microtask controller="human" echo.
+  const clicked = await serveRequest(
+    port,
+    reqId(103),
+    {
+      op: "human_input",
+      tabRef: ref,
+      event: { type: "mouse", action: "down", x: 120, y: 240, button: "left", buttons: 1, clickCount: 1, modifiers: 0 },
+    },
+    60_000,
+    () => 0,
+  );
+  assert.equal(clicked.kind, "ok");
+  assert.deepEqual(notedEchoes, [{ kind: "pointer", x: 120, y: 240, button: 0 }]);
+
+  // Clicking a link triggers navStatus: Loading while TabStore still holds controller="human" (inside 750ms window).
+  const cur = states.get(runtimeTabId)!;
+  emit(runtimeTabId, { ...cur, controller: "human", navStatus: { kind: "Loading", url: "https://docs.example/next", title: "Next" } });
+
+  // Remote takeover MUST still be alive (not self-revoked, generation unchanged) and accept follow-up input.
+  const mouseUp = await serveRequest(
+    port,
+    reqId(104),
+    {
+      op: "human_input",
+      tabRef: ref,
+      event: { type: "mouse", action: "up", x: 120, y: 240, button: "left", buttons: 0, clickCount: 1, modifiers: 0 },
+    },
+    60_000,
+    () => 0,
+  );
+  assert.equal(mouseUp.kind, "ok", "remote click + navigation echo must not self-revoke takeover");
+
+  // Tapping "Give back" WITHIN the 750ms window (while TabStore.controller is still "human") MUST restore agent control!
+  const released = await serveRequest(port, reqId(105), { op: "human_release_control", tabRef: ref }, 60_000, () => 0);
+  assert.equal(released.kind, "ok");
+  assert.equal((await serveRequest(port, reqId(106), { op: "status", tabRef: ref }, 60_000, () => 0)).kind, "ok");
+
+  // A trailing navStatus: Success still carrying controller="human" from that remote echo MUST NOT flip back to human!
+  emit(runtimeTabId, {
+    ...states.get(runtimeTabId)!,
+    controller: "human",
+    navStatus: { kind: "Success", url: "https://docs.example/next", title: "Next" },
+  });
+  assert.equal((await serveRequest(port, reqId(107), { op: "status", tabRef: ref }, 60_000, () => 0)).kind, "ok");
+
+  // Once the 750ms timer clears to "none", a real local desktop click STILL revokes a subsequent remote takeover.
+  emit(runtimeTabId, { ...states.get(runtimeTabId)!, controller: "none" });
+  assert.equal((await serveRequest(port, reqId(108), { op: "human_take_control", tabRef: ref }, 60_000, () => 0)).kind, "ok");
+  emit(runtimeTabId, { ...states.get(runtimeTabId)!, controller: "human" });
+  assert.deepEqual(
+    await serveRequest(port, reqId(109), { op: "human_input", tabRef: ref, event: { type: "text", text: "blocked" } }, 60_000, () => 0),
+    { kind: "refused", reason: "stale_generation" },
+  );
+
+  ports.destroy();
+});
