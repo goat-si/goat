@@ -668,8 +668,8 @@ async fn matching_thread_checkout(
     let warn = |stage: &'static str| {
         tracing::warn!(thread_id = %id, stage, "could not determine thread checkout");
     };
-    let cwd = std::path::Path::new(&raw_cwd)
-        .canonicalize()
+    let cwd = canonical_bounded(std::path::Path::new(&raw_cwd))
+        .await
         .map_err(|_| warn("thread_cwd"))
         .ok()?;
     let root = host
@@ -679,12 +679,12 @@ async fn matching_thread_checkout(
         .await
         .map_err(|_| warn("thread_git_root"))
         .ok()?;
-    let root = root
-        .canonicalize()
+    let root = canonical_bounded(&root)
+        .await
         .map_err(|_| warn("thread_git_root_path"))
         .ok()?;
-    let command_root = repo_root?
-        .canonicalize()
+    let command_root = canonical_bounded(repo_root?)
+        .await
         .map_err(|_| warn("command_git_root_path"))
         .ok()?;
     (root == command_root).then_some(ThreadCheckout {
@@ -694,7 +694,46 @@ async fn matching_thread_checkout(
     })
 }
 
-fn record_git_branch(
+/// `std::fs::canonicalize` off the runtime workers and bounded (fs_gate); a folder that does not
+/// answer in time is an `io::ErrorKind::TimedOut` error.
+async fn canonical_bounded(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    let probe_path = path.to_path_buf();
+    goat2_host_worktree::fs_gate::probe(path, move || std::fs::canonicalize(&probe_path))
+        .await
+        .unwrap_or_else(|err| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                err.to_string(),
+            ))
+        })
+}
+
+/// [canonical_bounded] for code that cannot await (a store write's decision): blocks the caller at
+/// most the probe bound, and answers at once for a folder known not to answer.
+fn canonical_blocking(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    let probe_path = path.to_path_buf();
+    goat2_host_worktree::fs_gate::probe_blocking(path, move || std::fs::canonicalize(&probe_path))
+        .unwrap_or_else(|err| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                err.to_string(),
+            ))
+        })
+}
+
+/// A folder from a request made canonical, bounded: `workspace_not_responding` when it does not
+/// answer, else `unavailable` as before.
+async fn canonical_request_folder(path: &std::path::Path) -> Result<std::path::PathBuf, Refused> {
+    canonical_bounded(path).await.map_err(|err| {
+        Refused::passing_error(if err.kind() == std::io::ErrorKind::TimedOut {
+            command_error(Reason::WorkspaceNotResponding, err.to_string())
+        } else {
+            command_error(Reason::NotAvailable, "Workspace folder is unavailable.")
+        })
+    })
+}
+
+async fn record_git_branch(
     host: &Host,
     thread_id: Option<&ThreadId>,
     checkout: Option<&ThreadCheckout>,
@@ -706,6 +745,14 @@ fn record_git_branch(
     let Some(checkout) = checkout else {
         return Ok(());
     };
+    // A folder that does not answer records nothing; this bounded probe off the workers also marks
+    // it, so the check under the store's write below answers at once instead of waiting.
+    if let Some(card) = host.inner.store.card(id)
+        && let Err(err) = canonical_bounded(std::path::Path::new(card.resolved_cwd())).await
+        && err.kind() == std::io::ErrorKind::TimedOut
+    {
+        return Ok(());
+    }
     host.append_decided(id, |card| {
         let Some(mut workspace) = card.workspace.clone() else {
             return Vec::new();
@@ -716,7 +763,10 @@ fn record_git_branch(
             && workspace.mode == checkout.workspace.mode
             && workspace.managed == checkout.workspace.managed
             && workspace.repository == checkout.workspace.repository;
-        let same_checkout = match std::path::Path::new(card.resolved_cwd()).canonicalize() {
+        // Resolved where the record is decided, as before the bounded probes: a link retargeted
+        // since the checkout (or since the probe above) is caught. Bounded (fs_gate): a folder that
+        // stopped answering refuses within the probe bound, at once when it is known not to answer.
+        let same_checkout = match canonical_blocking(std::path::Path::new(card.resolved_cwd())) {
             Ok(current) => current == checkout.canonical_cwd,
             Err(err) => err.kind() == std::io::ErrorKind::NotFound,
         };
@@ -1678,19 +1728,23 @@ async fn handle_merge_back_inner(
     ) {
         Box::pin(local_machine_start(host, &mut frame)).await;
     }
-    let explicit_mode = match &frame {
+    // Plan off (HostOptions::plan_mode_enabled): refuse Plan from any client; an explicit default is what every
+    // current client sends and stays accepted.
+    let plan_requested = match &frame {
         Command::StartThread {
             interaction_mode, ..
         }
         | Command::ChangeThread {
             interaction_mode, ..
-        } => interaction_mode.is_some(),
+        } => interaction_mode
+            .as_ref()
+            .is_some_and(|mode| !matches!(mode, goat2_contracts::ProviderInteractionMode::Default)),
         _ => false,
     };
-    if explicit_mode && !host.inner.opts.plan_mode_enabled {
+    if plan_requested && !host.inner.opts.plan_mode_enabled {
         return Err(command_error(
             Reason::NotAllowed,
-            "interaction mode is not enabled",
+            "Plan mode is not enabled",
         ));
     }
     // A secret answer bypasses DedupeCache, in_flight, and command_lock completely (docs/structure/71
@@ -2862,6 +2916,39 @@ async fn warm_plan_probe(host: &Host, frame: &Command) {
     }
 }
 
+/// Probe every live thread's folder once, a few at a time, bounded and off the workers (fs_gate),
+/// before checks that resolve them again where they must not wait: a folder that does not answer
+/// is then known to the gate and answers at once there. Gives up after twice the probe bound.
+async fn warm_thread_folders(host: &Host) {
+    const AT_ONCE: usize = 8;
+    let mut folders: Vec<String> = host
+        .inner
+        .store
+        .cards()
+        .iter()
+        .map(|card| card.resolved_cwd().to_owned())
+        .filter(|folder| !folder.trim().is_empty())
+        .collect();
+    folders.sort();
+    folders.dedup();
+    let mut pending = folders.into_iter();
+    let mut running = tokio::task::JoinSet::new();
+    let deadline = tokio::time::Instant::now() + 2 * goat2_host_worktree::fs_gate::PROBE_TIMEOUT;
+    loop {
+        while running.len() < AT_ONCE
+            && let Some(folder) = pending.next()
+        {
+            running.spawn(async move {
+                let _ = canonical_bounded(std::path::Path::new(&folder)).await;
+            });
+        }
+        match tokio::time::timeout_at(deadline, running.join_next()).await {
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => break,
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) static MEMORY_TEST_PAUSE: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, MergeTestPause>>,
@@ -3173,10 +3260,15 @@ async fn send_with_attachments(
                 None | Some(goat2_contracts::WorktreePreparation::Ready)
             )
         })
-        && let Err(err) = crate::worktree::wiring::resolve_existing_thread_cwd(&card)
+        && let Err(err) = crate::worktree::wiring::resolve_thread_cwd(&card).await
     {
         match err {
             crate::worktree::wiring::WorktreeCwdError::WorktreePreparing => {}
+            crate::worktree::wiring::WorktreeCwdError::NotResponding(err) => {
+                return Err(Refused::passing_error(
+                    goat2_host_ports::ws::remote_panel::validate::fs_gate_error(err),
+                ));
+            }
             crate::worktree::wiring::WorktreeCwdError::WorktreeMissing { .. }
             | crate::worktree::wiring::WorktreeCwdError::WorktreeUnreadable { .. } => {
                 return Err(Refused::passing_error(CommandError {
@@ -3653,7 +3745,8 @@ fn execute_part(frame: &Command) -> u8 {
         Command::ResumeQueue { .. }
         | Command::SendInput { .. }
         | Command::StopAgents { .. }
-        | Command::StopThread { .. } => 3,
+        | Command::StopThread { .. }
+        | Command::StopHeldTurn { .. } => 3,
         Command::ArchiveThread { .. }
         | Command::DeleteThread { .. }
         | Command::ListDeleteReceipts { .. }
@@ -4504,8 +4597,9 @@ async fn execute_0(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     "The thread workspace is not ready.",
                 ));
             }
-            let cwd =
-                crate::worktree::wiring::resolve_existing_thread_cwd(&card).map_err(|_| {
+            let cwd = crate::worktree::wiring::resolve_thread_cwd(&card)
+                .await
+                .map_err(|_| {
                     Refused::passing(Reason::NotAvailable, "The thread workspace is unavailable.")
                 })?;
             if cwd.trim().is_empty() {
@@ -5160,7 +5254,7 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             };
 
             let cwd = if restore_files {
-                match crate::worktree::wiring::resolve_existing_thread_cwd(&card) {
+                match crate::worktree::wiring::resolve_thread_cwd(&card).await {
                     Ok(path) => path,
                     Err(err) => {
                         return Err(Refused::passing(
@@ -5174,8 +5268,31 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             } else {
                 card.resolved_cwd().to_owned()
             };
-            let canonical_cwd =
-                std::fs::canonicalize(&cwd).unwrap_or_else(|_| std::path::PathBuf::from(&cwd));
+            // The idle check below runs again under the restore's locks, so it must not touch the disk:
+            // the folders it compares are made canonical here, bounded and off the workers (a folder
+            // that never answers would otherwise park this worker; P0 2026-12-05).
+            let canonical_cwd = if restore_files {
+                let probe_cwd = cwd.clone();
+                goat2_host_worktree::fs_gate::probe(cwd.clone(), move || {
+                    std::fs::canonicalize(&probe_cwd)
+                        .unwrap_or_else(|_| std::path::PathBuf::from(&probe_cwd))
+                })
+                .await
+                .map_err(|err| {
+                    Refused::passing_error(
+                        goat2_host_ports::ws::remote_panel::validate::fs_gate_error(err),
+                    )
+                })?
+            } else {
+                std::path::PathBuf::from(&cwd)
+            };
+            // Every live folder is probed once here, bounded and off the workers: one that does not
+            // answer is then known to the gate, so the idle check below (which resolves folders
+            // again where it decides, under the restore's locks) answers at once for it instead of
+            // waiting the probe bound.
+            if restore_files {
+                warm_thread_folders(host).await;
+            }
             let check_idle = || -> Result<(), RestoreCheckpointError> {
                 let Some(fresh) = host.inner.store.card(&thread_id) else {
                     return Err(RestoreCheckpointError::Busy(
@@ -5183,6 +5300,7 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     ));
                 };
                 if restore_files {
+                    // Resolved again where it decides (bounded): a link retargeted since is caught.
                     let fresh_cwd =
                         crate::worktree::wiring::resolve_existing_thread_cwd(&fresh).map_err(
                             |err| {
@@ -5191,8 +5309,15 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                                 ))
                             },
                         )?;
-                    let fresh_canon = std::fs::canonicalize(&fresh_cwd)
-                        .unwrap_or_else(|_| std::path::PathBuf::from(&fresh_cwd));
+                    let fresh_canon = match canonical_blocking(std::path::Path::new(&fresh_cwd)) {
+                        Ok(canonical) => canonical,
+                        Err(err) if err.kind() == std::io::ErrorKind::TimedOut => {
+                            return Err(RestoreCheckpointError::Unsupported(format!(
+                                "{err} Rewinding the conversation still works; only files are not restored."
+                            )));
+                        }
+                        Err(_) => std::path::PathBuf::from(&fresh_cwd),
+                    };
                     if fresh_canon != canonical_cwd {
                         return Err(RestoreCheckpointError::Unsupported(
                             "Cannot restore files because this thread's workspace directory changed. Rewinding the conversation still works; only files are not restored."
@@ -5205,20 +5330,33 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                         "Interrupt the current turn before reverting checkpoints.".into(),
                     ));
                 }
-                if restore_files
-                    && !cwd.trim().is_empty()
-                    && host.inner.store.cards().into_iter().any(|other| {
-                        other.id != thread_id
-                            && crate::worktree::restore::card_is_busy(host, &other)
-                            && !other.resolved_cwd().trim().is_empty()
-                            && std::fs::canonicalize(other.resolved_cwd())
-                                .unwrap_or_else(|_| std::path::PathBuf::from(other.resolved_cwd()))
-                                == canonical_cwd
-                    })
-                {
-                    return Err(RestoreCheckpointError::Busy(
-                        "Another active thread is using this workspace folder.".into(),
-                    ));
+                if restore_files && !cwd.trim().is_empty() {
+                    for other in host.inner.store.cards() {
+                        let folder = other.resolved_cwd();
+                        if other.id == thread_id
+                            || folder.trim().is_empty()
+                            || !crate::worktree::restore::card_is_busy(host, &other)
+                        {
+                            continue;
+                        }
+                        // Resolved where it decides (bounded), as before the probes were bounded:
+                        // a link retargeted onto this folder since is caught. One that does not
+                        // answer may be this folder: fail closed.
+                        let same = match canonical_blocking(std::path::Path::new(folder)) {
+                            Ok(canonical) => canonical == canonical_cwd,
+                            Err(err) if err.kind() == std::io::ErrorKind::TimedOut => {
+                                return Err(RestoreCheckpointError::Busy(format!(
+                                    "Another active thread's workspace folder ({folder}) is not responding, so this restore cannot tell whether it uses the same folder. Try again later."
+                                )));
+                            }
+                            Err(_) => std::path::Path::new(folder) == canonical_cwd,
+                        };
+                        if same {
+                            return Err(RestoreCheckpointError::Busy(
+                                "Another active thread is using this workspace folder.".into(),
+                            ));
+                        }
+                    }
                 }
                 Ok(())
             };
@@ -5656,6 +5794,21 @@ async fn execute_3(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             .await
         }
         Command::StopThread { thread_id, .. } => {
+            if let Some(run_id) = host.stop_pending_start(&thread_id).await {
+                // Fire Msg::Stop without awaiting a reply so StopThread never deadlocks behind
+                // `begin_run -> session.start_turn` while holding `command_lock`.
+                let _ = host.send(
+                    &thread_id,
+                    Msg::Stop {
+                        hold: true,
+                        reply: None,
+                    },
+                );
+                return Ok(CommandValue {
+                    run_id: Some(run_id),
+                    ..thread_value(&thread_id)
+                });
+            }
             let run_id = ask(host, &thread_id, |tx| Msg::Stop {
                 hold: true,
                 reply: Some(tx),
@@ -5663,6 +5816,17 @@ async fn execute_3(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             .await?;
             Ok(CommandValue {
                 run_id,
+                ..thread_value(&thread_id)
+            })
+        }
+        Command::StopHeldTurn {
+            thread_id,
+            native_turn_id,
+            ..
+        } => {
+            let outcome = host.stop_held_turn(&thread_id, &native_turn_id).await?;
+            Ok(CommandValue {
+                stop_held_turn_outcome: Some(outcome),
                 ..thread_value(&thread_id)
             })
         }
@@ -6951,6 +7115,7 @@ async fn execute_14(host: &Host, frame: Command) -> Executed {
                         && let Some(branch) = result.branch.name.as_deref()
                     {
                         record_git_branch(host, thread_id.as_ref(), record_cwd.as_ref(), branch)
+                            .await
                             .map_err(store_error)?;
                     }
                     Ok(CommandValue {
@@ -6972,6 +7137,7 @@ async fn execute_14(host: &Host, frame: Command) -> Executed {
                         && let Some(name) = branch.name.as_deref()
                         && let Err(store_err) =
                             record_git_branch(host, thread_id.as_ref(), record_cwd.as_ref(), name)
+                                .await
                     {
                         tracing::error!(error = %store_err, "failed to record branch after partial git action");
                     }
@@ -7123,6 +7289,7 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                             record_cwd.as_ref(),
                             &result.branch,
                         )
+                        .await
                         .map_err(store_error)?;
                     }
                     Ok(CommandValue {
@@ -7212,6 +7379,7 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                         record_cwd.as_ref(),
                         &result.branch,
                     )
+                    .await
                     .map_err(store_error)?;
                     Ok(CommandValue {
                         git_checkout_branch: Some(result),
@@ -7263,12 +7431,7 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                         "cwd must be an absolute path.",
                     )));
                 }
-                let cwd_path = tokio::fs::canonicalize(requested).await.map_err(|_| {
-                    Refused::passing_error(command_error(
-                        Reason::NotAvailable,
-                        "Workspace folder is unavailable.",
-                    ))
-                })?;
+                let cwd_path = canonical_request_folder(&requested).await?;
                 if let Err(err) = crate::forge::ws::validate_cwd_and_thread(
                     host,
                     cwd_path.clone(),
@@ -7332,9 +7495,16 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                     "cwd must be an absolute path.",
                 )));
             }
-            let cwd_path = tokio::fs::canonicalize(cwd.as_str())
-                .await
-                .unwrap_or_else(|_| std::path::PathBuf::from(cwd.as_str()));
+            let cwd_path = match canonical_bounded(std::path::Path::new(cwd.as_str())).await {
+                Ok(path) => path,
+                Err(err) if err.kind() == std::io::ErrorKind::TimedOut => {
+                    return Err(Refused::passing_error(command_error(
+                        Reason::WorkspaceNotResponding,
+                        err.to_string(),
+                    )));
+                }
+                Err(_) => std::path::PathBuf::from(cwd.as_str()),
+            };
             if let Err(err) = crate::forge::ws::validate_cwd_and_thread(
                 host,
                 cwd_path.clone(),
@@ -7443,7 +7613,9 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                     "forge is not available on this host",
                 ));
             };
-            let thread_cwd = crate::forge::ws::thread_cwd_for_card(&card);
+            let thread_cwd = crate::forge::ws::thread_cwd_for_card(&card)
+                .await
+                .map_err(Refused::passing_error)?;
             let enriched = if forge.serves_forge()
                 && let Some(cwd) = thread_cwd.clone()
             {
@@ -7520,7 +7692,9 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                     "forge is not available on this host",
                 ));
             };
-            let thread_cwd = crate::forge::ws::thread_cwd_for_card(&card);
+            let thread_cwd = crate::forge::ws::thread_cwd_for_card(&card)
+                .await
+                .map_err(Refused::passing_error)?;
             forge.unlink_thread_pr(&thread_id, &pull_request);
             let status = forge
                 .thread_pull_request(&thread_id, thread_cwd, false)
@@ -8789,7 +8963,7 @@ impl WsHost for Host {
         Some(Host::soft_delete_receipts_enabled(self))
     }
     fn overlaid_threads(&self) -> Vec<ThreadId> {
-        self.fenced_threads()
+        self.overlaid_threads()
     }
     fn read_refreshed_since(&self, card_seq: u64) -> Vec<ThreadId> {
         Host::read_refreshed_since(self, card_seq)
@@ -9267,10 +9441,11 @@ impl WsHost for Host {
             Some(s) => (Some(s.pressure), Some(s.disk), Some(s.admission)),
             None => (None, None, None),
         };
-        Some(
-            diag.collect_snapshot(opts, pressure, disk, admission, Some(&self.inner.stall))
-                .await,
-        )
+        let mut snapshot = diag
+            .collect_snapshot(opts, pressure, disk, admission, Some(&self.inner.stall))
+            .await;
+        snapshot.mcp_servers = Some(self.mcp_telemetry_snapshot().await);
+        Some(snapshot)
     }
 
     fn assets(&self) -> Option<Arc<crate::assets::AssetService>> {
@@ -10580,7 +10755,10 @@ mod dedupe_tests {
         .unwrap();
         let (store, _) = LaneAStore::open(dir.path()).unwrap();
         let host = Host::open(
-            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            HostOptions {
+                plan_mode_enabled: true,
+                ..HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into())
+            },
             Arc::new(store),
             Arc::new(FakeEngine::new(FakeScript::default())),
             StallRecorder::open(dir.path()).unwrap(),
@@ -10609,24 +10787,69 @@ mod dedupe_tests {
     }
 
     #[tokio::test]
-    async fn interaction_mode_disabled_accepts_omission_and_refuses_explicit_values() {
+    async fn plan_mode_off_by_default_refuses_plan_and_serves_saved_plan_threads_as_default() {
+        // Owner 2026-12-05: Plan mode is off. The default host refuses Plan from any client, accepts an explicit
+        // default (what current clients send) and omission, and a thread saved in Plan loads and runs as default.
         use crate::api::WsHost;
         use crate::core::HostOptions;
         use crate::engine::fake::{FakeEngine, FakeScript};
         use crate::stall::StallRecorder;
         use crate::store::LaneAStore;
         use std::sync::Arc;
+        let plan_capable = || {
+            let fake = FakeEngine::new(FakeScript::default());
+            fake.set_supports_plan_mode(true);
+            fake.set_probe(Ok(serde_json::from_value(serde_json::json!({"installed":true,"version":"1.0.0","status":"ready","auth":{"status":"authenticated","type":"chatgpt"},"models":[],"checkedAt":"2026-11-29T00:00:00Z"})).unwrap()));
+            fake
+        };
         let dir = tempfile::tempdir().unwrap();
+        let saved = {
+            let (store, _) = LaneAStore::open(dir.path()).unwrap();
+            let mut opts =
+                HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
+            opts.plan_mode_enabled = true;
+            let host = Host::open(
+                opts,
+                Arc::new(store),
+                Arc::new(plan_capable()),
+                StallRecorder::open(dir.path()).unwrap(),
+            )
+            .unwrap();
+            host.start(&[]).await.unwrap();
+            let start = serde_json::json!({"type":"start_thread","reqId":"r","clientRequestId":"saved-plan","kind":"user","interactionMode":"plan","modelSelection":{"instanceId":"codex","model":"m"}});
+            let thread = host
+                .command(serde_json::from_value(start).unwrap())
+                .await
+                .unwrap()
+                .thread_id
+                .unwrap();
+            assert!(host.is_thread_in_plan_mode(&thread));
+            host.shutdown().await;
+            thread
+        };
         let (store, _) = LaneAStore::open(dir.path()).unwrap();
-        let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
-        opts.plan_mode_enabled = false;
+        let opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
+        assert!(!opts.plan_mode_enabled);
         let host = Host::open(
             opts,
             Arc::new(store),
-            Arc::new(FakeEngine::new(FakeScript::default())),
+            Arc::new(plan_capable()),
             StallRecorder::open(dir.path()).unwrap(),
         )
         .unwrap();
+        host.start(&[]).await.unwrap();
+        assert_eq!(
+            host.store().card(&saved).unwrap().engine.interaction_mode,
+            Some(goat2_contracts::ProviderInteractionMode::Plan)
+        );
+        assert!(!host.is_thread_in_plan_mode(&saved));
+        assert_eq!(
+            host.serve_card(host.store().card(&saved).unwrap())
+                .interaction_mode
+                .unwrap()
+                .as_str(),
+            "default"
+        );
         let start = serde_json::json!({"type":"start_thread","reqId":"r","clientRequestId":"start", "kind":"user", "modelSelection":{"instanceId":"codex","model":"m"}});
         let thread = host
             .command(serde_json::from_value(start.clone()).unwrap())
@@ -10634,22 +10857,39 @@ mod dedupe_tests {
             .unwrap()
             .thread_id
             .unwrap();
-        for mode in ["default", "plan"] {
-            let mut request = start.clone();
-            request["clientRequestId"] = serde_json::json!(format!("start-{mode}"));
-            request["interactionMode"] = serde_json::json!(mode);
-            assert!(
-                host.command(serde_json::from_value(request).unwrap())
-                    .await
-                    .is_err()
-            );
-            let change = serde_json::json!({"type":"change_thread","reqId":"r","clientRequestId":format!("change-{mode}"),"threadId":thread,"interactionMode":mode});
-            assert!(
-                host.command(serde_json::from_value(change).unwrap())
-                    .await
-                    .is_err()
-            );
+        let mut explicit_default = start.clone();
+        explicit_default["clientRequestId"] = serde_json::json!("start-default");
+        explicit_default["interactionMode"] = serde_json::json!("default");
+        let default_thread = host
+            .command(serde_json::from_value(explicit_default).unwrap())
+            .await
+            .unwrap()
+            .thread_id
+            .unwrap();
+        assert!(!host.is_thread_in_plan_mode(&default_thread));
+        let mut plan = start.clone();
+        plan["clientRequestId"] = serde_json::json!("start-plan");
+        plan["interactionMode"] = serde_json::json!("plan");
+        let refused = host
+            .command(serde_json::from_value(plan).unwrap())
+            .await
+            .unwrap_err();
+        assert_eq!(refused.reason, "not_allowed");
+        assert_eq!(refused.message, "Plan mode is not enabled");
+        for target in [&thread, &saved] {
+            let change = serde_json::json!({"type":"change_thread","reqId":"r","clientRequestId":format!("plan-{target}"),"threadId":target,"interactionMode":"plan"});
+            let refused = host
+                .command(serde_json::from_value(change).unwrap())
+                .await
+                .unwrap_err();
+            assert_eq!(refused.reason, "not_allowed");
+            let change = serde_json::json!({"type":"change_thread","reqId":"r","clientRequestId":format!("default-{target}"),"threadId":target,"interactionMode":"default"});
+            host.command(serde_json::from_value(change).unwrap())
+                .await
+                .unwrap();
+            assert!(!host.is_thread_in_plan_mode(target));
         }
+        host.shutdown().await;
     }
 
     #[tokio::test]

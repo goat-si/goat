@@ -40,8 +40,8 @@ or decode a thread's whole log, or a whole table, when it needs only a few lines
 | `goat2_perf_gate_log` | `549c223613` | crates desk (as `goat2_perf_gate_log_desk@443fbf135c3`), LANDED goat2 `04927114ea1` | rows 1-2 (approval gate view, incarnation token) |
 | `goat2_perf_cua_desk_next` | `9a0ad4a26a` (= `46c04c70a0`) | crates desk (as `goat2_perf_cua_desk_next_desk@f070127711e`), LANDED goat2 `494ec4a7d7f` | computer use desk (Open, first item) |
 | `goat2_perf_load_warnings` | `82e66d7530` | self-landed, LANDED goat2 `36a72822b84` | row + (load warnings) |
-| `goat2_perf_view_bound` | `432c93fc82` | crates desk, READY | view memory bound (Open, first item) |
-| `goat2_perf_load_stale` | `a71dce3b91` | self-landed | row + reconnect fix (P2 of `82e66d7530`) |
+| `goat2_perf_view_bound` | `432c93fc82` | crates desk, LANDED goat2 `7ebfd041326` (train B18, macOS gate green) | view memory bound (Open, first item) |
+| `goat2_perf_load_stale` | `a71dce3b91` | self-landed, LANDED goat2 `91c95cc2e46` | row + reconnect fix (P2 of `82e66d7530`) |
 
 Gate for both on cursor (Linux, 4 cores) at goat2 `c6ffb50b84`: fmt, clippy (`goat2-thread-store`, `goat2-host-store`,
 `goat2-host-search`, `goat2-host-core`), `cargo test` of those crates and `goat2-host`, `cargo check --workspace --all-targets
@@ -58,7 +58,7 @@ Whole-log readers left after this lane's fixes, by how often they run:
   Red-first: `a_repeated_desk_answer_reads_only_the_new_lines`, `a_restore_between_the_desk_read_and_its_decision_is_read_again`;
   also `a_revoke_and_a_deny_after_the_desk_view_is_warm_count`. Full review (codex gpt-6.1-terra xhigh) APPROVE; P2 open
   (fix forward): a view keeps every person input and run start, so its memory grows with the thread.
-- View memory: FIXED on `goat2_perf_view_bound` @ `432c93fc82` (READY, crates desk). A compaction keeps only what a
+- View memory: FIXED on `goat2_perf_view_bound` @ `432c93fc82` (LANDED goat2 `7ebfd041326`). A compaction keeps only what a
   later decision reads: the gates keep each person run's Always allow (request, resolution, run start, inputs), the
   desk keeps per app key its unrevoked Always allow and its newest revoke request; inputs no completed run started stay,
   and every event keeps only the fields the readers match. A view still holding more than `MAX_HELD` (2,048) entries

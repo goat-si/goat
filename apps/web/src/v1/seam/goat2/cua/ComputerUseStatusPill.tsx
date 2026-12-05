@@ -2,7 +2,7 @@
 // Color appears only in semantic status dots (#0169CC waiting blue, ready green, warn amber).
 import type { CSSProperties } from "react";
 import {
-  getCuaCopy,
+  useCuaCopy,
   type ComputerUseSessionStatus,
   type CuaLocale,
 } from "./cuaCopy.ts";
@@ -143,7 +143,7 @@ export function ComputerUseStatusPill({
   locale,
   className,
 }: ComputerUseStatusPillProps) {
-  const copy = getCuaCopy(locale);
+  const copy = useCuaCopy(locale);
   const resolvedBot = botName && botName.trim().length > 0 ? botName.trim() : "GOAT";
   const label = copy.statusPills.labels[status];
 

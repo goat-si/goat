@@ -6,9 +6,12 @@
 //! - Coalesces concurrent refreshes into a single-flight scan (no scan stampedes).
 //! - Refreshes periodically every 60s ONLY while at least one subscriber is active.
 //! - Caps `by_session` per bucket to [`MAX_WIRE_SESSIONS`] to keep WebSocket frames bounded.
+//! - Holds the parsed events in memory only while they are used: with no subscriber, a ledger left
+//!   unused for [`DEFAULT_RELEASE_AFTER`] is dropped and reopened from the cursor file by the next
+//!   scan (PERF-P0-02; 128K events held ~47 MB live plus allocator retention).
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -43,6 +46,10 @@ pub const PRICING_REFRESH_ERROR_BACKOFF: Duration = Duration::from_secs(60 * 60)
 /// Maximum sessions included per window bucket on the wire to keep WS frames small and bounded.
 pub const MAX_WIRE_SESSIONS: usize = 50;
 
+/// How long a ledger may sit unused with no subscriber before the service drops its parsed events.
+/// The cursor file holds everything needed to reopen it on the next scan.
+pub const DEFAULT_RELEASE_AFTER: Duration = Duration::from_secs(120);
+
 /// Non-blocking host service wrapping [`UsageLedger`].
 #[derive(Clone)]
 pub struct UsageLedgerService {
@@ -55,6 +62,12 @@ struct Inner {
     pricing_fetcher: Arc<dyn PricingFetcher>,
     pricing_auto_refresh: bool,
     ledger: Mutex<Option<UsageLedger>>,
+    /// Idle time after which a ledger nobody subscribes to is released (milliseconds).
+    release_after_ms: AtomicU64,
+    /// When the resident ledger was last used (opened, scanned, repriced).
+    ledger_used_at: Mutex<Instant>,
+    /// The last cursor save failed: the resident ledger holds state the cursor file lacks.
+    cursor_unsaved: AtomicBool,
     tx: watch::Sender<WireSnapshot>,
     has_scanned: AtomicBool,
     last_scan_at: Mutex<Option<Instant>>,
@@ -70,6 +83,98 @@ struct Inner {
     /// Test hook run once by the next scan after it has read the disk, before it publishes.
     #[cfg(test)]
     scan_gate: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl Inner {
+    /// Marks the resident ledger used now. With no subscriber this also wakes the idle background
+    /// loop, which may be parked with nothing resident and must arm the release timer (a peer's
+    /// fresh query or a pricing change opens the ledger without subscribing).
+    fn touch_ledger(&self) {
+        *self
+            .ledger_used_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        if self.tx.receiver_count() == 0 {
+            self.wake.notify_one();
+        }
+    }
+
+    /// Everything a released ledger holds must be on disk to reopen: its events (cursor file),
+    /// fetched prices (pricing cache) and price overrides. Without any of the three it stays.
+    fn releasable(&self) -> bool {
+        self.config.cursor_path.is_some()
+            && self.config.pricing_cache_path.is_some()
+            && self.config.pricing_overrides_path.is_some()
+    }
+
+    fn release_after(&self) -> Duration {
+        Duration::from_millis(self.release_after_ms.load(Ordering::Acquire))
+    }
+
+    fn idle_for(&self) -> Duration {
+        self.ledger_used_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .elapsed()
+    }
+
+    /// How long the idle background loop waits before trying to release the resident ledger, or
+    /// `None` when there is nothing it may release. A ledger already idle past the delay (a
+    /// release was refused) waits a full delay again, so a refusal never spins.
+    fn release_delay(&self) -> Option<Duration> {
+        if !self.releasable() {
+            return None;
+        }
+        let resident = match self.ledger.try_lock() {
+            Ok(guard) => guard.is_some(),
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner().is_some(),
+            Err(std::sync::TryLockError::WouldBlock) => true,
+        };
+        if !resident {
+            return None;
+        }
+        let after = self.release_after();
+        let remaining = after.saturating_sub(self.idle_for());
+        let wait = if remaining.is_zero() {
+            after
+        } else {
+            remaining
+        };
+        Some(wait.max(Duration::from_millis(10)))
+    }
+
+    /// Drops the parsed events when nothing subscribes and the ledger sat unused for the release
+    /// delay; the next scan reopens it from the cursor file. A ledger without a cursor file, or
+    /// holding state the cursor file lacks and cannot take, stays. Blocking: run off the runtime.
+    fn release_if_idle(&self) -> bool {
+        if !self.releasable() {
+            return false;
+        }
+        let mut guard = match self.ledger.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return false,
+        };
+        if self.tx.receiver_count() > 0 || self.idle_for() < self.release_after() {
+            return false;
+        }
+        let Some(ledger) = guard.as_ref() else {
+            return false;
+        };
+        if self.cursor_unsaved.load(Ordering::Acquire) {
+            if let Err(err) = ledger.save_cursor() {
+                tracing::debug!(error = %err, "usage ledger kept in memory: cursor save failed");
+                return false;
+            }
+            self.cursor_unsaved.store(false, Ordering::Release);
+        }
+        let released = guard.take();
+        drop(guard);
+        drop(released);
+        goat2_host_kit::heap::release_free_heap();
+        tracing::debug!("usage ledger released: no subscriber and idle");
+        true
+    }
 }
 
 /// Single-flight scan state: whether a scan runs and how many scans have started.
@@ -121,6 +226,9 @@ impl UsageLedgerService {
                 pricing_fetcher,
                 pricing_auto_refresh,
                 ledger: Mutex::new(None),
+                release_after_ms: AtomicU64::new(duration_ms(DEFAULT_RELEASE_AFTER)),
+                ledger_used_at: Mutex::new(Instant::now()),
+                cursor_unsaved: AtomicBool::new(false),
                 tx,
                 has_scanned: AtomicBool::new(false),
                 last_scan_at: Mutex::new(None),
@@ -204,6 +312,23 @@ impl UsageLedgerService {
         {
             handle.abort();
         }
+    }
+
+    /// Sets how long a ledger with no subscriber may sit unused before its events are released.
+    pub fn set_release_after(&self, after: Duration) {
+        self.inner
+            .release_after_ms
+            .store(duration_ms(after), Ordering::Release);
+        self.inner.wake.notify_one();
+    }
+
+    /// True while the parsed events are held in memory.
+    pub fn ledger_resident(&self) -> bool {
+        self.inner
+            .ledger
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
     }
 
     /// True once at least one scan has completed.
@@ -305,6 +430,7 @@ impl UsageLedgerService {
     ) -> Result<(), String> {
         let mut guard = self.inner.ledger.lock().unwrap_or_else(|e| e.into_inner());
         let ledger = guard.get_or_insert_with(|| UsageLedger::open(self.inner.config.clone()));
+        self.inner.touch_ledger();
         ledger.set_pricing_overrides(overrides)?;
         if self.has_scanned() {
             let wire = to_wire_snapshot(&ledger.snapshot_local());
@@ -360,6 +486,7 @@ impl UsageLedgerService {
         let parsed = parse_litellm_catalog(&body)?;
         let mut guard = self.inner.ledger.lock().unwrap_or_else(|e| e.into_inner());
         let ledger = guard.get_or_insert_with(|| UsageLedger::open(self.inner.config.clone()));
+        self.inner.touch_ledger();
         let count = ledger.install_pricing_entries(url, parsed)?;
         if self.has_scanned() {
             let wire = to_wire_snapshot(&ledger.snapshot_local());
@@ -502,7 +629,20 @@ impl UsageLedgerService {
                     }
                 }
             } else {
-                self.inner.wake.notified().await;
+                match self.inner.release_delay() {
+                    None => self.inner.wake.notified().await,
+                    Some(delay) => {
+                        tokio::select! {
+                            _ = self.inner.wake.notified() => {}
+                            _ = tokio::time::sleep(delay) => {
+                                let inner = self.inner.clone();
+                                let _ = tokio::task::spawn_blocking(move || inner.release_if_idle())
+                                    .await;
+                                continue;
+                            }
+                        }
+                    }
+                }
                 if self.inner.tx.receiver_count() == 0
                     && self.inner.explicit_wake.swap(false, Ordering::AcqRel)
                 {
@@ -589,8 +729,11 @@ impl UsageLedgerService {
             let mut guard = inner.ledger.lock().unwrap_or_else(|e| e.into_inner());
             let ledger = guard.get_or_insert_with(|| UsageLedger::open(inner.config.clone()));
             if let Err(err) = ledger.scan() {
+                // Cleared only by a successful save: a later unchanged scan does not save again.
+                inner.cursor_unsaved.store(true, Ordering::Release);
                 tracing::debug!(error = %err, "usage ledger cursor save skipped");
             }
+            inner.touch_ledger();
             #[cfg(test)]
             if let Some(gate) = inner
                 .scan_gate
@@ -627,6 +770,10 @@ impl UsageLedgerService {
             Err(_) => self.snapshot(),
         }
     }
+}
+
+fn duration_ms(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Empty wire snapshot with zeroed aggregates across all four windows.

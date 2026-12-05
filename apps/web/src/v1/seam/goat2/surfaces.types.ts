@@ -734,6 +734,8 @@ export declare const V1AgentsDetailsSection: ComponentType<{
 export declare function openThreadFindForId(threadId: string): void;
 export declare const V1ThreadTimeline: ComponentType<{
   readonly onShowTurnDiff?: (() => void) | undefined;
+  /** The provider list of the machine a remote thread runs on (useMachineProviders): drivers for its child rows. */
+  readonly threadMachineProviders?: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null | undefined;
   parentThreadLink?: { readonly threadId: string; readonly title: string } | null;
   forkedFromLink?: { readonly threadId: string; readonly title: string } | null;
   enableFind?: boolean;
@@ -750,6 +752,8 @@ export declare const V1ThreadTimeline: ComponentType<{
   onOpenThread: (threadId: string) => void;
   /** Rows after the last entry (GOAT 2's outbox). */
   footer?: import("react").ReactNode;
+  /** S5c-C2: a caption under bot replies (what each ran on, confirmed facts only), by assistant message id. */
+  replyCaptions?: ReadonlyMap<string, import("react").ReactNode> | undefined;
   /** Older log pages (v1 TimelineHistoryControl). */
   history?: { readonly hasOlder: boolean; readonly loading: boolean; readonly error?: string | null; readonly onLoadOlder: () => void } | undefined;
   cwd?: string | undefined;
@@ -828,8 +832,8 @@ export declare const V1ThreadTimeline: ComponentType<{
   onOpenAgentsPanel?: ((selectedAgentKey?: string) => void) | undefined;
   /** Active bot display name used for Computer Use approval receipt rows. */
   botName?: string | null | undefined;
-  /** Optional locale override ("en" | "ko") for Computer Use receipt rows. */
-  locale?: "en" | "ko" | undefined;
+  /** Optional locale override for Computer Use receipt rows. */
+  locale?: CuaLocale | undefined;
   /** The composer area below the timeline (for ScrollToEndButton clearance and centering parity with GOAT 1). */
   composerArea?: HTMLElement | null | undefined;
 }>;
@@ -863,8 +867,8 @@ export declare function useV1RequestDock(input: {
   readonly botName?: string;
   /** Opens Settings > Computer use directly from the permission-needed dock card. */
   readonly onOpenComputerUseSettings?: () => void;
-  /** Optional locale override ("en" | "ko") for Computer Use dock copy. */
-  readonly locale?: "en" | "ko";
+  /** Optional locale override for Computer Use dock copy. */
+  readonly locale?: CuaLocale;
   /** Optional Code Mode (`goat_run`) approval context panel rendered beneath the active approval row. */
   readonly renderCodeCellApproval?: (meta: import("@goat2/contracts-rs").CodeCellApprovalMeta) => import("react").ReactNode;
 }): {
@@ -979,6 +983,7 @@ export declare const V1ThreadComposerBannerStack: ComponentType<{
   readonly providers?: ReadonlyArray<Pick<import("@goat2/contracts-rs").ServerProviderEntry, "instanceId" | "driver">> | null | undefined;
   readonly forceStopping?: boolean;
   readonly onForceStop?: () => void;
+  readonly onStopHeldTurn?: () => void;
   readonly stoppingBackgroundWork: boolean;
   readonly currentCheckoutBranch: string | null;
   readonly restoringBranch: boolean;
@@ -1363,6 +1368,7 @@ export declare function useV1InboxSummary(): { readonly count: number; readonly 
 export declare function setGoat2InboxSource(source: {
   readonly connected: boolean;
   readonly waiting: ReadonlyArray<string>;
+  readonly unwatched?: ReadonlyArray<string>;
   readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
   readonly threads: Readonly<Record<string, {
     readonly open: ReadonlyArray<import("@goat2/contracts-rs").RequestOpened & { readonly at?: string }>;
@@ -1651,9 +1657,16 @@ export declare function openThreadPullRequest(
   summary: import("@goat2/contracts-rs").PullRequestSummary,
 ): void;
 export declare function openThreadPullRequestsList(threadId: string | null): void;
+/** GOAT 1's work-row pull request chips for a bot home task row (lane goat2_pr_presentation_parity S3). */
+export declare const V1BotTaskPullRequestChips: ComponentType<{
+  readonly pullRequests: ReadonlyArray<{ readonly repository: string; readonly number: number; readonly state: string; readonly watching?: boolean | undefined }> | null | undefined;
+}>;
+export declare function botTaskPullRequestsSpokenLabel(
+  pullRequests: ReadonlyArray<{ readonly repository: string; readonly number: number; readonly state: string; readonly watching?: boolean | undefined }> | null | undefined,
+): string | null;
 
 // Computer Use thread status strip, status pills, Esc emergency stop notice/hook, and concise timeline receipts.
-export type CuaLocale = "en" | "ko";
+export type CuaLocale = import("../../../i18n/index.ts").WebLocale;
 export type ComputerUseSessionStatus =
   | "agent_controlling"
   | "user_controlling"

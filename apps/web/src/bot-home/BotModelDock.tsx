@@ -1,0 +1,291 @@
+// S5c-C2 (Clean-Slate Bot PRD v3 §2.4 B1-B3): the inline dock above a bot's composer when its model cannot run or its
+// machine is away, and the caption under a reply saying what it ran on. Wire facts come from S5c-C1b only
+// (run.finished.modelUnavailable with its resend hold, CommandError.details on a refused send, run.accepted.actualExecution,
+// host_status.botModelPolicy); a host without the policy sends none of them and nothing shows. The dock names one cause
+// with one action, never sends the draft by itself (B2: checking and an offline machine hold it in the box), and a
+// one-reply model goes out as send_input.modelOverride with a new clientRequestId: the bot's profile and its thread's
+// model are never changed here.
+import { useState, type ReactNode } from "react";
+import {
+  botApprovedFallbacks,
+  executionCaptionParts,
+  confirmedExecution,
+  modelDockPlan,
+  policyThreadFacts,
+  replyModelOverride,
+  replyOverrideCandidates,
+  type LogLine,
+  type MachineRef,
+  type ModelDockAction,
+  type ModelDockCause,
+  type ModelSelection,
+  type PolicyModelUnavailable,
+  type ServerProviderEntry,
+} from "@goat2/contracts-rs";
+import { useClient, useHostSelector, useMachineOpenState } from "../host/HostProvider.tsx";
+import type { HostClient } from "../host/client.ts";
+import type { OutboxEntry } from "../host/outbox.ts";
+import type { BotRowData } from "../host/store.ts";
+import type { InputModeKnown } from "../host/wire.ts";
+import { useBotModelPolicySupported } from "../host/botModelPolicyCapability.ts";
+import type { WebLocale } from "../i18n/index.ts";
+import { useProviderEntries } from "../providers/context.tsx";
+import { openProviders } from "../providers/navigation.ts";
+import { Button, FAINT, INK, MUTED, text } from "../providers/ui.tsx";
+import { findLocalFleetMachine } from "../fleet/localMachine.ts";
+import { useFleetLoad } from "../v1/seam/goat2/hostLoad.ts";
+import { modelDockActionLabel, replyCaptionAriaPrefix, modelDockText, replyFallbackLabel, replyOverrideModelLabel, type ModelDockLocale } from "@goat2/contracts-rs";
+
+const OFFLINE_STATES = new Set(["offline", "goat_off"]);
+const NO_CAPTIONS: ReadonlyMap<string, ReactNode> = new Map();
+
+export const modelDockLocale = (locale: WebLocale): ModelDockLocale => (locale === "ko" ? "ko" : "en");
+
+function formatChecked(iso: string | null | undefined, locale: ModelDockLocale): string | null {
+  if (!iso) return null;
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return null;
+  return new Intl.DateTimeFormat(locale === "ko" ? "ko-KR" : "en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(at);
+}
+
+const providerName = (entries: ReadonlyArray<ServerProviderEntry> | null, instanceId: string): string =>
+  entries?.find((e) => e.instanceId === instanceId)?.displayName?.trim() || instanceId;
+
+const modelName = (entries: ReadonlyArray<ServerProviderEntry> | null, s: ModelSelection): string =>
+  entries?.find((e) => e.instanceId === s.instanceId)?.probe.models.find((m) => m.slug === s.model)?.name?.trim() || s.model;
+
+/** A refusal and where it came from: a refused send still in the outbox, or a run held behind its resend request. */
+type RefusalSource =
+  | { readonly kind: "outbox"; readonly entry: OutboxEntry; readonly unavailable: PolicyModelUnavailable }
+  | {
+      readonly kind: "run";
+      readonly unavailable: PolicyModelUnavailable;
+      readonly requestId: string | null;
+      readonly text: string;
+      readonly resendable: boolean;
+    };
+
+export interface BotModelDockArgs {
+  readonly bot: BotRowData;
+  readonly lines: ReadonlyArray<LogLine> | undefined;
+  /** This bot's outbox entries (BotChat's filtered list). */
+  readonly outbox: ReadonlyArray<OutboxEntry>;
+  readonly locale: WebLocale;
+  /** The send mode a new message to this bot takes now. */
+  readonly mode: InputModeKnown;
+  readonly onOpenModelPicker: () => void;
+  readonly onOpenBotSettings?: (() => void) | undefined;
+  readonly onOpenProviderSettings?: ((instanceId: string) => void) | undefined;
+}
+
+export interface BotModelDockState {
+  /** The dock above the composer, or null when nothing is wrong. */
+  readonly element: ReactNode;
+  /** True while the composer must keep its draft (checking, or the bot's machine is offline). */
+  readonly holdsDraft: boolean;
+  /** Caption under the last reply of each run whose actualExecution confirms something, by assistant item id. */
+  readonly captions: ReadonlyMap<string, ReactNode>;
+}
+
+export function useBotModelDock(args: BotModelDockArgs): BotModelDockState {
+  const { bot, lines, outbox, locale: webLocale, mode } = args;
+  const locale = modelDockLocale(webLocale);
+  const client = useClient();
+  const supported = useBotModelPolicySupported(client);
+  const providers = useProviderEntries();
+  const profile = useHostSelector((s) => s.state.bots[bot.botId] ?? null, Object.is);
+  const connected = useHostSelector((s) => s.connection === "open", Object.is);
+  const facts = policyThreadFacts(lines);
+  const machine: MachineRef | null = bot.card?.machine ?? null;
+  const needsMachineNames = [...facts.executions.values()].some((e) => e.machine.status === "confirmed" && e.machine.value !== machine?.nodeId);
+  const fleet = useFleetLoad(machine !== null || needsMachineNames);
+  const opening = useMachineOpenState(machine?.nodeId ?? null);
+  const [pick, setPick] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const fleetMachine = machine ? fleet.snapshot?.machines.find((m) => m.status.machine.nodeId === machine.nodeId) ?? null : null;
+  const outboxRefusal = [...outbox].reverse().find((e) => e.status === "failed" && e.modelUnavailable);
+  const refusal: RefusalSource | null = outboxRefusal?.modelUnavailable
+    ? { kind: "outbox", entry: outboxRefusal, unavailable: outboxRefusal.modelUnavailable }
+    : facts.refusal
+      ? {
+          kind: "run",
+          unavailable: facts.refusal.unavailable,
+          requestId: facts.refusal.requestId,
+          text: facts.refusal.inputs.map((i) => i.text).join("\n\n"),
+          resendable: facts.refusal.inputs.length > 0 && facts.refusal.inputs.every((i) => !i.extras && i.text.trim().length > 0),
+        }
+      : null;
+
+  let cause: ModelDockCause | null = null;
+  if (machine && connected && opening.status === "opening") {
+    cause = { kind: "checking" };
+  } else if (machine && connected && fleetMachine && OFFLINE_STATES.has(fleetMachine.status.state)) {
+    cause = { kind: "machine_offline", machineName: machine.name || null, lastCheckedAt: fleetMachine.status.lastSeenAt ?? null };
+  } else if (refusal) {
+    cause = { kind: "refusal", unavailable: refusal.unavailable };
+  }
+
+  const captions = replyCaptions(facts, providers, (nodeId) => machineLabel(nodeId, machine, fleet.snapshot), locale);
+  if (cause === null) return { element: null, holdsDraft: false, captions };
+
+  const unavailable = cause.kind === "refusal" ? cause.unavailable : null;
+  const catalog = unavailable ? providers?.find((e) => e.instanceId === unavailable.selection.instanceId)?.probe.models.map((m) => m.slug) ?? [] : [];
+  const candidates = unavailable ? replyOverrideCandidates(unavailable, botApprovedFallbacks(profile), catalog) : [];
+  const resendable = refusal?.kind === "outbox" || (refusal?.kind === "run" && refusal.resendable);
+  const canOverride = supported === true && resendable && candidates.length > 0;
+  const plan = modelDockPlan(cause, { canOverride, hasMachine: machine !== null });
+  const chosen = candidates[Math.min(pick, candidates.length - 1)] ?? null;
+  const target = { ...(bot.threadId ? { threadId: bot.threadId } : {}), botId: bot.botId, ...(machine ? { machine } : {}) };
+  const threadProvider = bot.card?.engine.modelSelection.instanceId ?? unavailable?.selection.instanceId ?? "";
+
+  const run = async (work: () => Promise<string | null>) => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const problem = await work();
+      if (problem) setError(problem);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const resolveHold = (outcome: "resend" | "dropped") => async (): Promise<string | null> => {
+    if (refusal?.kind !== "run" || !refusal.requestId || !bot.threadId) return null;
+    const r = await client.command({ type: "resolve_request", threadId: bot.threadId, requestId: refusal.requestId, outcome, ...(machine ? { machine } : {}) } as Parameters<HostClient["command"]>[0]);
+    return r.ok ? null : r.error?.message ?? (locale === "ko" ? "호스트가 받지 않았어요." : "The host did not take this.");
+  };
+  const useForReply = async (): Promise<string | null> => {
+    if (!chosen || !refusal || supported !== true) return null;
+    const override = replyModelOverride(chosen, threadProvider);
+    // Another provider than the thread's needs one_reply consent, which this host refuses today
+    // (cross_provider_unsupported): say so instead of sending a request bound to fail.
+    if (!override) return locale === "ko" ? "이 모델은 다른 제공자라서 이번 답에 쓸 수 없어요." : "This model is on another provider, so it can't answer this reply.";
+    if (refusal.kind === "outbox") {
+      const e = refusal.entry;
+      client.discard(e.clientRequestId);
+      client.sendMessage(target, e.text, e.mode, e.attachments, e.contextRecords, override);
+      return null;
+    }
+    const dropped = await resolveHold("dropped")();
+    if (dropped) return dropped;
+    client.sendMessage(target, refusal.text, mode, undefined, undefined, override);
+    return null;
+  };
+  const act = (action: ModelDockAction) => {
+    switch (action) {
+      case "sign_in":
+      case "setup_guide": {
+        const instanceId = unavailable?.selection.instanceId ?? threadProvider;
+        if (args.onOpenProviderSettings) args.onOpenProviderSettings(instanceId);
+        else openProviders({ instanceId });
+        return;
+      }
+      case "view_models":
+      case "choose_chat_model":
+        args.onOpenModelPicker();
+        return;
+      case "bot_settings":
+        args.onOpenBotSettings?.();
+        return;
+      case "reconnect_machine":
+        if (machine) void run(async () => { const r = await client.openMachine(machine); return r.ok ? null : r.error?.message ?? null; });
+        return;
+      case "check_again":
+        if (refusal?.kind === "run" && refusal.requestId) void run(resolveHold("resend"));
+        // A refused send in the outbox (nothing was written): the same message again as a new send, so the host checks
+        // anew instead of answering a reused clientRequestId with its earlier refusal.
+        else if (refusal?.kind === "outbox") {
+          const e = refusal.entry;
+          client.discard(e.clientRequestId);
+          client.sendMessage(target, e.text, e.mode, e.attachments, e.contextRecords, e.modelOverride);
+        }
+        else if (machine) void run(async () => { const r = await client.openMachine(machine); return r.ok ? null : r.error?.message ?? null; });
+        return;
+      case "use_for_reply":
+        void run(useForReply);
+        return;
+    }
+  };
+  // An action this surface cannot take is not offered.
+  const available = (a: ModelDockAction | null): ModelDockAction | null => {
+    if (a === "bot_settings" && !args.onOpenBotSettings) return null;
+    if (a === "check_again" && !(refusal?.kind === "run" && refusal.requestId) && refusal?.kind !== "outbox" && !machine) return null;
+    return a;
+  };
+  const primary = available(plan.primary);
+  const secondary = available(plan.secondary);
+  const facts2 = {
+    provider: unavailable ? providerName(providers, unavailable.selection.instanceId) : providerName(providers, threadProvider),
+    model: unavailable ? modelName(providers, unavailable.selection) : "",
+    options: unavailable?.unsupportedOptions?.join(", ") ?? "",
+    machine: machine?.name || null,
+    lastChecked: formatChecked(cause.kind === "machine_offline" ? cause.lastCheckedAt : unavailable?.checkedAt, locale),
+  };
+  const copy = modelDockText(plan.variant, facts2, locale);
+  const checking = plan.variant === "checking" || plan.variant === "unknown";
+  const element = (
+    <div data-bot-model-dock="" data-variant={plan.variant} role={checking ? "status" : "alert"} aria-live="polite"
+      aria-busy={checking || busy ? "true" : undefined}
+      style={{ alignItems: "center", backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)", border: "1px solid var(--goat2-border, #ECECEE)", borderRadius: 12, boxSizing: "border-box", display: "flex", flexWrap: "wrap", gap: 10, justifyContent: "space-between", margin: "0 24px 8px", maxWidth: 652, padding: "10px 12px", width: "calc(100% - 48px)" }}>
+      <div style={{ display: "flex", flex: "1 1 220px", flexDirection: "column", gap: 2, minWidth: 0 }}>
+        <div data-model-dock-title="" style={text(13, INK, 500)}>{copy.title}</div>
+        {copy.detail ? <div data-model-dock-detail="" style={text(12, MUTED)}>{copy.detail}</div> : null}
+        {error ? <div role="alert" data-model-dock-error="" style={text(12, MUTED)}>{error}</div> : null}
+      </div>
+      <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6 }}>
+        {primary === "use_for_reply" && candidates.length > 1 ? (
+          <select aria-label={replyOverrideModelLabel(locale)} data-model-dock-pick="" value={String(Math.min(pick, candidates.length - 1))} disabled={busy}
+            onChange={(e) => setPick(Number(e.target.value))}
+            style={{ ...text(12, INK), backgroundColor: "var(--goat2-canvas, #FFFFFF)", border: "1px solid var(--goat2-border-strong, #DFDFDF)", borderRadius: 8, height: 28, maxWidth: 180, padding: "0 6px" }}>
+            {candidates.map((c, i) => <option key={i} value={String(i)}>{modelName(providers, c)}</option>)}
+          </select>
+        ) : primary === "use_for_reply" && chosen ? (
+          <span data-model-dock-pick-label="" style={text(12, MUTED)}>{modelName(providers, chosen)}</span>
+        ) : null}
+        {secondary ? <span data-model-dock-secondary=""><Button onClick={() => act(secondary)} disabled={busy}>{modelDockActionLabel(secondary, locale)}</Button></span> : null}
+        {primary ? <span data-model-dock-primary=""><Button primary onClick={() => act(primary)} disabled={busy}>{modelDockActionLabel(primary, locale)}</Button></span> : null}
+      </div>
+    </div>
+  );
+  return { element, holdsDraft: plan.holdsDraft, captions };
+}
+
+function machineLabel(nodeId: string, machine: MachineRef | null, snapshot: ReturnType<typeof useFleetLoad>["snapshot"]): string {
+  if (machine?.nodeId === nodeId && machine.name.trim()) return machine.name;
+  const fleetName = snapshot?.machines.find((m) => m.status.machine.nodeId === nodeId)?.status.machine.name?.trim();
+  if (fleetName) return fleetName;
+  const local = findLocalFleetMachine(snapshot);
+  return local?.status.machine.nodeId === nodeId && local.status.machine.name.trim() ? local.status.machine.name : nodeId;
+}
+
+function replyCaptions(
+  facts: ReturnType<typeof policyThreadFacts>,
+  providers: ReadonlyArray<ServerProviderEntry> | null,
+  machine: (nodeId: string) => string,
+  locale: ModelDockLocale,
+): ReadonlyMap<string, ReactNode> {
+  if (facts.executions.size === 0) return NO_CAPTIONS;
+  const out = new Map<string, ReactNode>();
+  for (const [runId, execution] of facts.executions) {
+    const itemId = facts.lastReplyByRun.get(runId);
+    if (!itemId) continue;
+    const parts = executionCaptionParts(execution, { provider: (id) => providerName(providers, id), machine });
+    const fallback = confirmedExecution(execution).fallback;
+    if (fallback) parts.push(replyFallbackLabel(fallback, locale));
+    if (parts.length === 0) continue;
+    out.set(itemId, <ReplyExecutionCaption parts={parts} locale={locale} />);
+  }
+  return out;
+}
+
+/** The neutral line under a reply: confirmed facts only, joined with middots. */
+export function ReplyExecutionCaption({ parts, locale }: { parts: ReadonlyArray<string>; locale: ModelDockLocale }): ReactNode {
+  const line = parts.join(" · ");
+  return (
+    <div data-reply-execution="" aria-label={replyCaptionAriaPrefix(locale) + ": " + line} style={{ ...text(11, FAINT), padding: "0 0 4px" }}>
+      {line}
+    </div>
+  );
+}

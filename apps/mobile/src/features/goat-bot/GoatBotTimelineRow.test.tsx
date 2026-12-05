@@ -20,6 +20,8 @@ const appearance = vi.hoisted(() => ({ mode: "light" as "light" | "dark", baseFo
 // Event lines resolve their routine or task against the home's reads, which this test does not load.
 // Chat file cards read the Library through the environment runtime; GoatBotTimelineRow.files.test covers them.
 // Editing a member from its chat reads secure storage and bot permissions; these tests do not.
+// S5c-C2: the bot model policy dock reads the session's goat2 methods; GoatBotScreen.modelDock.test covers it.
+vi.mock("./useGoatBotScreenModelPolicy", () => ({ useGoatBotScreenModelPolicy: () => ({ dock: null, holdsDraft: false, replacesBanner: false, captions: new Map(), locale: "en" }) }));
 vi.mock("./MobileNewBotNameRow", () => ({
   useMobileBotEditing: () => ({ nameRow: null, editSheet: null, openEdit: undefined }),
 }));

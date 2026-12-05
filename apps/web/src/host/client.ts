@@ -6,7 +6,7 @@ import { effectiveThreadCwd, isLegacyWorktreeCard, LEGACY_WORKTREE_UPDATE_REASON
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
 import type { StorageCleanupReport, StorageCleanupSettingsPatch } from "./wire.ts";
 import type { ProjectCloneSnapshot, SourceControlCloneProtocol, SshConnectResult, SshForgetResult, SshHostList } from "@goat2/contracts-rs";
-import { remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
+import { hostStatusBotModelPolicy, remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
 import { goat2PerfHook } from "./perfHook.ts";
 import { apply, botRows, clearEndedThreadTransient, presentFenced, dropToolOutput, emptyState, emptyThread, isEndedCardStatus, isToolOutputFrame, type HostState, type ThreadView } from "./store.ts";
 import { Outbox, type OutboxEntry, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
@@ -199,7 +199,7 @@ interface CardWatcher {
 
 /** Trailing debounce window for synchronous localStorage cache writes (avoids main-thread stalls on reconnect bursts). */
 export const LOCAL_STORAGE_CACHE_DEBOUNCE_MS = 2_000;
-/** Maximum cards persisted to localStorage cache (keeps waiting, pinned, bot, and most recently updated cards). */
+/** Maximum cards persisted to localStorage cache (keeps waiting, running, pinned, bot, and most recently updated cards). */
 export const CACHE_CARDS_MAX = 200;
 /** Maximum thread transcripts persisted to localStorage cache (never serializes up-to-200 InboxBridge watches). */
 export const CACHE_THREADS_MAX = 8;
@@ -466,6 +466,8 @@ export class HostClient {
   private remoteSettings = false;
   private remoteSettingsSupported: boolean | null = null;
   private remoteThreadContextSupported: boolean | null = null;
+  /** S5c-C1b host_status.botModelPolicy: one-reply overrides, approved fallbacks, actualExecution; null before a status. */
+  private botModelPolicySupported: boolean | null = null;
   /** The host forwards mark_read for another machine's thread (host_status remoteMarkRead); null until a status. */
   private remoteMarkReadSupported: boolean | null = null;
   /** The host forwards the other thread commands naming another machine (host_status remoteThreadCommands). */
@@ -658,7 +660,8 @@ export class HostClient {
           : event === "error"
             ? false
             : null;
-      if (this.remoteThreadContextSupported !== null) {
+      this.botModelPolicySupported = event === "status" ? hostStatusBotModelPolicy(status) : event === "error" ? false : null;
+      if (this.remoteThreadContextSupported !== null || this.botModelPolicySupported !== null) {
         this.flushOutbox();
       }
     });
@@ -1561,20 +1564,24 @@ export class HostClient {
       this.cardsShared = true;
     } else {
       const priority: ThreadCard[] = [];
+      const running: ThreadCard[] = [];
       const rest: ThreadCard[] = [];
       for (const c of cardList) {
         if (c.kind === "bot" || Boolean(c.pinnedAt) || c.status === "needs_you" || (c.openAsks ?? 0) > 0 || (c.openResends ?? 0) > 0) {
           priority.push(c);
+        } else if (c.status === "running") {
+          // Running work next (docs/lanes/goat2_fleet_scale_100.md W5): at 100 machines the first paint after a
+          // restart shows the threads in flight, not only the newest idle ones; waiting ones still come first.
+          running.push(c);
         } else {
           rest.push(c);
         }
       }
       const byRecent = (a: ThreadCard, b: ThreadCard) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id);
       priority.sort(byRecent);
+      running.sort(byRecent);
       rest.sort(byRecent);
-      const selected = priority.length >= CACHE_CARDS_MAX
-        ? priority.slice(0, CACHE_CARDS_MAX)
-        : [...priority, ...rest.slice(0, CACHE_CARDS_MAX - priority.length)];
+      const selected = [...priority, ...running, ...rest].slice(0, CACHE_CARDS_MAX);
       cards = Object.fromEntries(selected.map((c) => [threadKey(c.id, c.machine), c]));
     }
     const lines: Record<string, LogLine[]> = {};
@@ -1677,6 +1684,12 @@ export class HostClient {
   };
 
   private checkOutboxEntryCapability = (entry: OutboxEntry): "defer" | string | null => {
+    // S5c-C2: a one-reply model override goes only to a host that runs the bot model policy; an older host would
+    // ignore the field and answer on the thread's own model, the silent switch B1 forbids.
+    if (entry.modelOverride) {
+      if (this.botModelPolicySupported === null) return "defer";
+      if (!this.botModelPolicySupported) return "This host can't switch the model for one reply. Update GOAT on it to use this.";
+    }
     if (!hasRemoteThreadContextRecord(entry.contextRecords)) return null;
     if (this.remoteThreadContextSupported === null) return "defer";
     return remoteThreadContextUnsupportedError(
@@ -1703,8 +1716,9 @@ export class HostClient {
     mode: InputModeKnown,
     attachments?: ReadonlyArray<import("@goat2/contracts-rs").ChatAttachmentInput>,
     contextRecords?: ReadonlyArray<ComposerContextRecord>,
+    modelOverride?: import("@goat2/contracts-rs").PolicyReplyOverride,
   ) {
-    const entry = this.outbox.add(target, text, mode, attachments, contextRecords);
+    const entry = this.outbox.add(target, text, mode, attachments, contextRecords, modelOverride);
     this.flushOutbox();
     return entry;
   }
@@ -3054,6 +3068,8 @@ export class HostClient {
   /** host_status.sshConnect: this host answers ssh_hosts_list / ssh_connect / ssh_forget (Add a machine). */
   watchSshConnectCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "sshConnect"); }
   getRemoteThreadContextSupported(): boolean | null { return this.remoteThreadContextSupported; }
+  /** S5c-C1b host_status.botModelPolicy: send modelOverride / approvedFallbacks only while this is true. */
+  watchBotModelPolicyCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "botModelPolicy"); }
   /** Live `subscribe_pull_request` / `pull_request_changed` subscription (P3-G / S12). */
   subscribePullRequest(
     input: {

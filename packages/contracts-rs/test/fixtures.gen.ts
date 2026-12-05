@@ -2273,6 +2273,14 @@ export const client_frame__stop_computer_use = {
   "type": "stop_computer_use"
 } satisfies ClientFrame;
 
+export const client_frame__stop_held_turn = {
+  "clientRequestId": "example",
+  "nativeTurnId": "turn-1",
+  "reqId": "example",
+  "threadId": "example",
+  "type": "stop_held_turn"
+} satisfies ClientFrame;
+
 export const client_frame__stop_thread = {
   "clientRequestId": "example",
   "reqId": "example",
@@ -7765,16 +7773,7 @@ export const log_event__item_dynamic_tool_output_meta = {
       "htmlRender": {
         "attachmentId": "att-html-1",
         "height": 480,
-        "heights": [
-          [
-            640,
-            520
-          ],
-          [
-            1024,
-            480
-          ]
-        ],
+        "mode": "wide",
         "title": "Report"
       },
       "isError": true,
@@ -9410,16 +9409,7 @@ export const log_line__item_dynamic_tool_output_meta = {
       "htmlRender": {
         "attachmentId": "att-html-1",
         "height": 480,
-        "heights": [
-          [
-            640,
-            520
-          ],
-          [
-            1024,
-            480
-          ]
-        ],
+        "mode": "wide",
         "title": "Report"
       },
       "isError": true,
@@ -14671,16 +14661,7 @@ export const turn_item__item_dynamic_tool_output_meta = {
     "htmlRender": {
       "attachmentId": "att-html-1",
       "height": 480,
-      "heights": [
-        [
-          640,
-          520
-        ],
-        [
-          1024,
-          480
-        ]
-      ],
+      "mode": "wide",
       "title": "Report"
     },
     "isError": true,
@@ -15242,16 +15223,7 @@ export const turn_item_body__item_dynamic_tool_output_meta = {
     "htmlRender": {
       "attachmentId": "att-html-1",
       "height": 480,
-      "heights": [
-        [
-          640,
-          520
-        ],
-        [
-          1024,
-          480
-        ]
-      ],
+      "mode": "wide",
       "title": "Report"
     },
     "isError": true,

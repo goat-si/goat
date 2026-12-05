@@ -177,9 +177,10 @@ function fleetSubscribe(client: FleetClient): (notify: () => void) => () => void
  * The fleet snapshot sent on the current connection and whether that connection is open, watched while the caller is
  * mounted. After a reconnect the snapshot is null until the host sends a new one.
  */
-export function useFleetLoad(): { readonly snapshot: FleetSnapshot | null; readonly connected: boolean } {
+export function useFleetLoad(enabled = true): { readonly snapshot: FleetSnapshot | null; readonly connected: boolean } {
   const client = useOptionalHostClient();
-  const watchable = client !== null && typeof client.watchFleet === "function";
+  // enabled=false holds no fleet watch (a bot chat with no remote machine reads none).
+  const watchable = enabled && client !== null && typeof client.watchFleet === "function";
   const snapshot = useSyncExternalStore(
     watchable ? fleetSubscribe(client) : noSubscribe,
     () => (watchable ? currentFleet(client) : null),

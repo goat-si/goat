@@ -12,6 +12,7 @@ const { mocks, Children } = vi.hoisted(() => ({
     openURL: vi.fn(),
     alert: vi.fn(),
     check: vi.fn(),
+    gt: (s: string) => s,
   },
   Children: ({ children }: { children?: ReactNode }) => children,
 }));
@@ -34,7 +35,7 @@ vi.mock("../../components/ui/AppText", () => ({ AppText: Children }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../i18n/I18nProvider", () => ({
   I18nProvider: Children,
-  useGT: () => (s: string) => s,
+  useGT: () => mocks.gt,
 }));
 vi.mock("../../lib/clock", () => ({ useDeadlinePassed: () => false }));
 vi.mock("./components/SettingsScreen", () => ({ SettingsScreen: Children }));
@@ -155,4 +156,31 @@ describe("About update actions (#3810)", () => {
       mocks.applicationId = "si.goat.goat2.mobile";
     },
   );
+});
+
+describe("About GOAT 2 rows", () => {
+  it("names this phone's cache in plain words and translates every row", async () => {
+    mocks.platform = "ios";
+    mocks.applicationId = "si.goat.goat2.mobile.dev";
+    mocks.available = false;
+    mocks.gt = (s: string) => `«${s}»`;
+    try {
+      const { SettingsAboutRouteScreen } = await import("./SettingsAboutRouteScreen");
+      (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+      const container = document.createElement("div");
+      const root = createRoot(container);
+      await act(async () => root.render(<SettingsAboutRouteScreen />));
+      expect([...container.querySelectorAll("button")].map((b) => b.textContent)).toEqual([
+        "«Storage on this device»",
+        "«Diagnostics»",
+        "«Open source licenses»",
+        "«Legal»",
+      ]);
+      expect(container.textContent).toContain("«Version»");
+      expect(container.textContent).not.toContain("Client Storage");
+      await act(async () => root.unmount());
+    } finally {
+      mocks.gt = (s: string) => s;
+    }
+  });
 });

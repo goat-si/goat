@@ -1,5 +1,7 @@
 import { act } from "react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
+// S5c-C2: the bot model policy dock reads the session's goat2 methods; GoatBotScreen.modelDock.test covers it.
+vi.mock("./useGoatBotScreenModelPolicy", () => ({ useGoatBotScreenModelPolicy: () => ({ dock: null, holdsDraft: false, replacesBanner: false, captions: new Map(), locale: "en" }) }));
 vi.mock("./GoatBotHeroFace", () => ({ GoatBotHeroFace: () => null }));
 import type { GoatBotRow } from "@goat/client-runtime/goatBot";
 import {

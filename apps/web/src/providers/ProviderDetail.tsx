@@ -6,11 +6,12 @@ import { confirmDialog } from "@v1/surfaces";
 import type { ServerProviderEntry } from "./wire.ts";
 import { PROVIDER_LIFECYCLE_CAPABILITIES, type UnservedProviderLifecycleMethod } from "./hostProviderPort.ts";
 import { useAction, useProviderCall, useProviderEntries } from "./context.tsx";
-import { CLOUD, CLOUD_LATER, DRIVERS } from "./catalogMeta.ts";
+import { CLOUD, DRIVERS } from "./catalogMeta.ts";
 import { SEPARATE_ACCOUNT_DRIVERS, routedVia, headerLine, maskEmail, nextInstanceId, providerState, readyNote, title, titleParts, iconOf } from "./view.ts";
 import { Button, Chevron, DotMark, ErrorLine, FAINT, INK, LinkButton, Logo, MUTED, Plus, Row, Section, Toggle, text } from "./ui.tsx";
 import { CodeModeSection } from "./CodeModeSection.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
+import { getWebLocale, useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
 
 const INSTALLING = new Set(["downloading", "extracting", "verifying"]);
 
@@ -35,6 +36,7 @@ const wireInstance = (e: ServerProviderEntry, patch: Partial<{ enabled: boolean;
 };
 
 export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted, onSelect }: DetailProps) {
+  const tr = useWebT();
   const call = useProviderCall();
   const entries = useProviderEntries() ?? [];
   const act = useAction();
@@ -56,9 +58,8 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
     onRemoved(e.instanceId);
   });
   const deleteInstance = () => act.run("delete", async () => {
-    const kind = e.driver === "acpRegistry" ? "agent" : "account";
     const confirmed = await confirmDialog(
-      `Delete ${title(e)}?\nThis removes this ${kind}'s settings and stored credentials from GOAT.`,
+      tr(e.driver === "acpRegistry" ? "providers.detail.deleteConfirmAgent" : "providers.detail.deleteConfirmAccount", { name: title(e) }),
       { variant: "destructive", initialFocus: "cancel" },
     );
     if (!confirmed) return;
@@ -70,7 +71,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
   const addAccount = () => act.run("account", async () => {
     const instanceId = nextInstanceId(entries, e.driver);
     const n = entries.filter((x) => x.driver === e.driver).length + 1;
-    await call("goat2.setProviderInstance", { instanceId, driver: e.driver, enabled: true, displayName: `Account ${n}` });
+    await call("goat2.setProviderInstance", { instanceId, driver: e.driver, enabled: true, displayName: tr("providers.detail.accountN", { count: n }) });
     onKeptOff(instanceId, false);
     onSelect(instanceId);
   });
@@ -89,21 +90,21 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
           </div>
         </div>
         <div style={{ alignItems: "center", display: "flex", flexShrink: 0, gap: 8 }}>
-          <span style={text(12, MUTED)}>{e.enabled ? "On" : "Off"}</span>
-          <Toggle on={e.enabled} label={`${t.name} on`} disabled={act.busy === "toggle" || removing} onChange={(on) => void setEnabled(on)} />
+          <span style={text(12, MUTED)}>{e.enabled ? tr("providers.detail.on") : tr("providers.state.off")}</span>
+          <Toggle on={e.enabled} label={tr("providers.detail.toggleAria", { name: t.name })} disabled={act.busy === "toggle" || removing} onChange={(on) => void setEnabled(on)} />
           <Button actionId="check" disabled={act.busy !== null} onClick={() => void refresh()}>
             <RefreshIcon />
-            {checking ? "Checking\u2026" : "Check"}
+            {checking ? tr("providers.action.checking") : tr("providers.action.check")}
           </Button>
           {isDeletable ? (
             <Button danger actionId="delete" disabled={act.busy !== null} onClick={() => void deleteInstance()}>
               <TrashIcon />
-              {deleting ? "Deleting\u2026" : e.driver === "acpRegistry" ? "Delete agent" : "Delete account"}
+              {deleting ? tr("providers.action.deleting") : e.driver === "acpRegistry" ? tr("providers.detail.deleteAgent") : tr("providers.detail.deleteAccount")}
             </Button>
           ) : (
             <Button danger actionId="remove" disabled={act.busy !== null} onClick={() => void remove()}>
               <TrashIcon />
-              {act.busy === "remove" ? "Removing\u2026" : "Remove"}
+              {act.busy === "remove" ? tr("providers.action.removing") : tr("providers.action.remove")}
             </Button>
           )}
         </div>
@@ -118,11 +119,11 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
       <UsageSection e={e} now={now} />
       <ModelsSection key={e.instanceId} e={e} />
       <CodeModeSection e={e} />
-      <Section title="Runs on">
-        <Row label="This Mac">
+      <Section title={tr("providers.detail.runsOn")}>
+        <Row label={tr("providers.detail.thisMac")}>
           <span style={{ alignItems: "center", display: "flex", gap: 6 }}>
             <DotMark dot={state.dot === "green" ? "green" : e.probe.installed ? "green" : "grey"} />
-            <span>{state.dot === "green" ? "Online" : e.probe.installed ? `Installed${e.probe.version ? ` · v${e.probe.version}` : ""}` : "Not installed"}</span>
+            <span>{state.dot === "green" ? tr("providers.detail.online") : e.probe.installed ? (e.probe.version ? tr("providers.detail.installedVersion", { version: e.probe.version }) : tr("providers.badge.installed")) : tr("providers.badge.notInstalled")}</span>
           </span>
         </Row>
       </Section>
@@ -150,13 +151,14 @@ function TrashIcon() {
 
 /** Board 1Q0P-2: one blue line saying why sign-in matters. */
 function Banner({ e }: { e: ServerProviderEntry }) {
+  const tr = useWebT();
   const s = providerState(e);
   if (s.need !== "sign-in" || !e.enabled) return null;
   // A host message that sends the user to provider settings (v1 ACP probes: 'Sign in in provider settings using "…"')
   // is shown here, on that page, above the Sign in button: it adds nothing, so the board's sentence stands instead.
   const hostWhy = e.probe.message && e.probe.message !== "Not signed in" && !/provider settings/i.test(e.probe.message) ? e.probe.message : null;
   const why = e.probe.auth.action?.message ?? hostWhy
-    ?? `Sign in so GOAT can run ${titleParts(e).name}.`;
+    ?? tr("providers.banner.signInWhy", { name: titleParts(e).name });
   return (
     <div style={{ alignItems: "center", backgroundColor: "var(--goat2-banner-info-bg, #F4F7FE)", borderRadius: 10, display: "flex", gap: 10, marginTop: 10, paddingBlock: 12, paddingInline: 14 }}>
       <DotMark dot="blue" />
@@ -167,16 +169,17 @@ function Banner({ e }: { e: ServerProviderEntry }) {
 
 /** Board 2LEU-2: the provider cannot start. */
 function RepairCard({ e, onReinstall, busy }: { e: ServerProviderEntry; onReinstall: (() => void) | null; busy: boolean }) {
+  const tr = useWebT();
   const [open, setOpen] = useState(false);
   const name = titleParts(e).name;
   return (
-    <div role="group" aria-label="Needs repair" style={{ borderRadius: 10, boxShadow: "var(--goat2-danger-border, #F2C9C9) 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", gap: 10, marginTop: 10, padding: 14 }}>
-      <div style={text(14, INK, 600)}>{name} can’t start{e.probe.message ? ": " + lower(e.probe.message) : "."}</div>
-      <div style={text(13, MUTED)}>{onReinstall ? "Reinstalling keeps your settings and account. It takes about a minute." : `Reinstall ${name} on this Mac, then check again.`}</div>
-      {onReinstall ? <div style={{ display: "flex", gap: 8 }}><Button primary onClick={onReinstall} disabled={busy}>Reinstall</Button></div> : null}
+    <div role="group" aria-label={tr("providers.state.needsRepair")} style={{ borderRadius: 10, boxShadow: "var(--goat2-danger-border, #F2C9C9) 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", gap: 10, marginTop: 10, padding: 14 }}>
+      <div style={text(14, INK, 600)}>{e.probe.message ? tr("providers.repair.cantStartReason", { name, reason: lower(e.probe.message) }) : tr("providers.repair.cantStart", { name })}</div>
+      <div style={text(13, MUTED)}>{onReinstall ? tr("providers.repair.reinstallNote") : tr("providers.repair.reinstallManual", { name })}</div>
+      {onReinstall ? <div style={{ display: "flex", gap: 8 }}><Button primary onClick={onReinstall} disabled={busy}>{tr("providers.action.reinstall")}</Button></div> : null}
       {e.probe.message ? (
         <>
-          <LinkButton onClick={() => setOpen((o) => !o)} expanded={open}><Chevron open={open} /><span style={text(12, MUTED, 500)}>Show what failed</span></LinkButton>
+          <LinkButton onClick={() => setOpen((o) => !o)} expanded={open}><Chevron open={open} /><span style={text(12, MUTED, 500)}>{tr("providers.repair.showFailure")}</span></LinkButton>
           {open ? <pre style={{ margin: 0, whiteSpace: "pre-wrap", ...text(12, MUTED), fontFamily: "ui-monospace, Menlo, monospace" }}>{e.probe.message}</pre> : null}
         </>
       ) : null}
@@ -187,38 +190,44 @@ function RepairCard({ e, onReinstall, busy }: { e: ServerProviderEntry; onReinst
 const lower = (s: string) => { const t = s.replace(/\.$/, ""); return t.charAt(0).toLowerCase() + t.slice(1) + "."; };
 
 function InstallCard({ e, onInstall, busy }: { e: ServerProviderEntry; onInstall: (() => void) | null; busy: boolean }) {
+  const tr = useWebT();
   const name = titleParts(e).name;
   return (
-    <div role="group" aria-label="Not installed" style={{ borderRadius: 10, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", gap: 10, marginTop: 10, padding: 14 }}>
-      <div style={text(14, INK, 600)}>{name} isn’t installed on this Mac.</div>
-      <div style={text(13, MUTED)}>{onInstall ? `GOAT installs ${name} for you. It takes about a minute.` : `Install ${name}, then check again.`}</div>
-      {onInstall ? <div style={{ display: "flex", gap: 8 }}><Button primary onClick={onInstall} disabled={busy}>Install</Button></div> : null}
+    <div role="group" aria-label={tr("providers.badge.notInstalled")} style={{ borderRadius: 10, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", gap: 10, marginTop: 10, padding: 14 }}>
+      <div style={text(14, INK, 600)}>{tr("providers.install.notInstalled", { name })}</div>
+      <div style={text(13, MUTED)}>{onInstall ? tr("providers.install.auto", { name }) : tr("providers.install.manual", { name })}</div>
+      {onInstall ? <div style={{ display: "flex", gap: 8 }}><Button primary onClick={onInstall} disabled={busy}>{tr("providers.action.install")}</Button></div> : null}
     </div>
   );
 }
 
 function InstallProgress({ e, onCancel, onRetry }: { e: ServerProviderEntry; onCancel: () => void; onRetry: () => void }) {
+  const tr = useWebT();
   const i = e.install!;
   const name = titleParts(e).name;
   const pct = i.totalBytes ? Math.min(100, Math.round((i.downloadedBytes / i.totalBytes) * 100)) : null;
-  const verb = i.phase === "downloading" ? "Downloading" : i.phase === "extracting" ? "Unpacking" : i.phase === "verifying" ? "Checking" : "Install failed";
+  // Shown while downloading, extracting or verifying (failed shows its message instead).
+  const step: readonly [WebTranslationKey, WebTranslationKey] = i.phase === "downloading" ? ["providers.install.downloading", "providers.install.downloadingPercent"]
+    : i.phase === "extracting" ? ["providers.install.unpacking", "providers.install.unpackingPercent"] : ["providers.install.verifying", "providers.install.verifyingPercent"];
+  const target = name + (i.version ? " " + i.version : "");
   const reinstall = e.probe.installed;
   return (
-    <Section title={i.phase === "failed" ? "Install" : reinstall ? "Reinstalling" : "Installing"}>
+    <Section title={i.phase === "failed" ? tr("providers.action.install") : reinstall ? tr("providers.install.reinstalling") : tr("providers.state.installing")}>
       <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-        <div style={text(13)}>{i.phase === "failed" ? (i.message ?? `Installing ${name} failed.`) : `${verb} ${name}${i.version ? " " + i.version : ""}\u2026${pct === null ? "" : ` ${pct}%`}`}</div>
+        <div style={text(13)}>{i.phase === "failed" ? (i.message ?? tr("providers.install.failed", { name })) : pct === null ? tr(step[0], { name: target }) : tr(step[1], { name: target, percent: pct })}</div>
         {i.phase !== "failed" ? (
           <div role="progressbar" aria-valuenow={pct ?? undefined} aria-valuemin={0} aria-valuemax={100} style={{ backgroundColor: "var(--goat2-input-bg, #EDEDED)", borderRadius: 99, height: 4 }}>
             <div style={{ backgroundColor: INK, borderRadius: 99, height: 4, width: `${pct ?? 0}%` }} />
           </div>
         ) : null}
-        <div style={{ display: "flex" }}>{i.phase === "failed" ? <Button onClick={onRetry}>Retry</Button> : <Button onClick={onCancel}>Cancel</Button>}</div>
+        <div style={{ display: "flex" }}>{i.phase === "failed" ? <Button onClick={onRetry}>{tr("providers.action.retry")}</Button> : <Button onClick={onCancel}>{tr("providers.action.cancel")}</Button>}</div>
       </div>
     </Section>
   );
 }
 
 function AccountSection({ e, onAddAccount }: { e: ServerProviderEntry; onAddAccount: (() => void) | null }) {
+  const tr = useWebT();
   const call = useProviderCall();
   const act = useAction();
   const a = e.probe.auth;
@@ -256,7 +265,7 @@ function AccountSection({ e, onAddAccount }: { e: ServerProviderEntry; onAddAcco
   const acceptUrl = () => act.run("accept", async () => {
     const action = a.action!;
     const r = await call<{ accepted: boolean }>("server.acceptAcpRegistryUrlAuth", { instanceId: e.instanceId, elicitationId: action.elicitationId });
-    if (!r?.accepted) throw new Error("This sign-in link is no longer valid. Check again to get a new one.");
+    if (!r?.accepted) throw new Error(tr("providers.auth.linkInvalid"));
     openUrl(action.url);
   });
   const waiting = flow && (flow.phase === "starting" || flow.phase === "waiting" || flow.phase === "verifying");
@@ -265,33 +274,33 @@ function AccountSection({ e, onAddAccount }: { e: ServerProviderEntry; onAddAcco
   if (waiting) {
     const methods = flow.methods ?? [];
     const step = flow.interaction ?? null;
-    const cancel = <Button onClick={() => { setSecrets({}); setTerminalLine(""); void act.run("cancel", () => call("providerAuth.cancel", { instanceId: e.instanceId, flowId: flow.flowId ?? "" })); }}>Cancel</Button>;
+    const cancel = <Button onClick={() => { setSecrets({}); setTerminalLine(""); void act.run("cancel", () => call("providerAuth.cancel", { instanceId: e.instanceId, flowId: flow.flowId ?? "" })); }}>{tr("providers.action.cancel")}</Button>;
     const respond = (interactionId: string, response: unknown) => call("providerAuth.respond", { instanceId: e.instanceId, flowId: flow.flowId ?? "", interactionId, response });
     const signInUrl = flow.authorizationUrl ?? (step?.type === "browser" ? step.url : null);
     const pageOpened = flow.flowId !== null && opened.current.has(flow.flowId);
-    let heading = flow.phase === "verifying" ? "Checking your sign-in\u2026" : flow.phase === "starting" && !flow.authorizationUrl ? "Starting sign-in\u2026" : "Finish signing in in your browser.";
-    let detail: ReactNode = <div style={text(13, MUTED)}>{flow.message ?? (pageOpened ? "We opened the sign-in page. When you approve there, this updates by itself." : "Open the sign-in page. When you approve there, this updates by itself.")}</div>;
+    let heading = flow.phase === "verifying" ? tr("providers.auth.checking") : flow.phase === "starting" && !flow.authorizationUrl ? tr("providers.auth.starting") : tr("providers.auth.finishInBrowser");
+    let detail: ReactNode = <div style={text(13, MUTED)}>{flow.message ?? (pageOpened ? tr("providers.auth.pageOpened") : tr("providers.auth.openPage"))}</div>;
     let actions: ReactNode = (
       <>
-        {signInUrl ? <Button primary onClick={() => { if (flow.flowId) opened.current.add(flow.flowId); openUrl(signInUrl); }}>{pageOpened ? "Open browser again" : "Open browser"}</Button> : null}
-        {signInUrl ? <Button onClick={() => void navigator.clipboard?.writeText(signInUrl)}>Copy sign-in link</Button> : null}
+        {signInUrl ? <Button primary onClick={() => { if (flow.flowId) opened.current.add(flow.flowId); openUrl(signInUrl); }}>{pageOpened ? tr("providers.auth.openBrowserAgain") : tr("providers.auth.openBrowser")}</Button> : null}
+        {signInUrl ? <Button onClick={() => void navigator.clipboard?.writeText(signInUrl)}>{tr("providers.auth.copyLink")}</Button> : null}
         {cancel}
       </>
     );
     if (step?.type === "browser" && step.requiresConsent && flow.phase !== "verifying") {
       // v1 browser interaction with consent: the person allows or declines before the provider opens the page.
-      heading = `Allow ${titleParts(e).name} to open its sign-in page?`;
-      detail = <div style={text(13, MUTED)}>{flow.message ?? "It opens in your browser. Nothing is shared until you approve there."}</div>;
+      heading = tr("providers.auth.consentHeading", { name: titleParts(e).name });
+      detail = <div style={text(13, MUTED)}>{flow.message ?? tr("providers.auth.consentDetail")}</div>;
       actions = (
         <>
-          <Button primary disabled={act.busy !== null} onClick={() => void act.run("consent", async () => { await respond(step.id, { type: "browser", action: "accept" }); openUrl(step.url); })}>Allow</Button>
-          <Button disabled={act.busy !== null} onClick={() => void act.run("consent", () => respond(step.id, { type: "browser", action: "decline" }))}>Decline</Button>
+          <Button primary disabled={act.busy !== null} onClick={() => void act.run("consent", async () => { await respond(step.id, { type: "browser", action: "accept" }); openUrl(step.url); })}>{tr("providers.auth.allow")}</Button>
+          <Button disabled={act.busy !== null} onClick={() => void act.run("consent", () => respond(step.id, { type: "browser", action: "decline" }))}>{tr("providers.auth.decline")}</Button>
           {cancel}
         </>
       );
     }
     if (step?.type === "credentials" && flow.phase !== "verifying") {
-      heading = "Enter your credentials.";
+      heading = tr("providers.auth.credentialsHeading");
       detail = <Credentials fields={step.fields} values={secrets} onChange={setSecrets} />;
       actions = (
         <>
@@ -300,32 +309,32 @@ function AccountSection({ e, onAddAccount }: { e: ServerProviderEntry; onAddAcco
               const values = Object.fromEntries(step.fields.map((f) => [f.name, secrets[f.name] ?? ""]));
               setSecrets({});
               await respond(step.id, { type: "credentials", values });
-            })}>Sign in</Button>
+            })}>{tr("providers.auth.signIn")}</Button>
           {cancel}
         </>
       );
     } else if (step?.type === "deviceCode") {
-      heading = "Enter this code on the sign-in page.";
+      heading = tr("providers.auth.deviceCodeHeading");
       detail = <div style={{ ...text(18, INK, 600), letterSpacing: "0.08em", fontFamily: "ui-monospace, Menlo, monospace" }}>{step.userCode}</div>;
       actions = (
         <>
-          <Button primary onClick={() => openUrl(step.url)}>Open sign-in page</Button>
-          <Button onClick={() => void navigator.clipboard?.writeText(step.userCode)}>Copy code</Button>
+          <Button primary onClick={() => openUrl(step.url)}>{tr("providers.auth.openSignInPage")}</Button>
+          <Button onClick={() => void navigator.clipboard?.writeText(step.userCode)}>{tr("providers.auth.copyCode")}</Button>
           {cancel}
         </>
       );
     } else if (step?.type === "terminal") {
       // Input goes to the provider's sign-in terminal once, with Enter; it may be a secret, so it is masked and not kept.
       const sendLine = () => { const data = terminalLine + "\r"; setTerminalLine(""); void act.run("terminal", () => respond(step.id, { type: "terminal", data })); };
-      heading = "Finish signing in in the provider\u2019s terminal.";
+      heading = tr("providers.auth.terminalHeading");
       detail = <pre style={{ margin: 0, maxHeight: 160, overflow: "auto", whiteSpace: "pre-wrap", ...text(12, MUTED), fontFamily: "ui-monospace, Menlo, monospace" }}>{step.output}</pre>;
       actions = (
         <>
-          <input aria-label="Type into the sign-in terminal" type="password" autoComplete="off" value={terminalLine} placeholder="Type, then Send"
+          <input aria-label={tr("providers.auth.terminalAria")} type="password" autoComplete="off" value={terminalLine} placeholder={tr("providers.auth.terminalPlaceholder")}
             onChange={(ev) => setTerminalLine(ev.target.value)}
             onKeyDown={(ev) => { if (isImeComposingEvent(ev)) return; if (ev.key === "Enter") { ev.preventDefault(); sendLine(); } }}
             style={{ all: "unset", boxSizing: "border-box", flex: "1 1 0%", height: 28, paddingInline: 8, borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", ...text(13) }} />
-          <Button disabled={act.busy !== null} onClick={sendLine}>Send</Button>
+          <Button disabled={act.busy !== null} onClick={sendLine}>{tr("providers.auth.send")}</Button>
           {cancel}
         </>
       );
@@ -341,11 +350,11 @@ function AccountSection({ e, onAddAccount }: { e: ServerProviderEntry; onAddAcco
             {PROVIDER_LIFECYCLE_CAPABILITIES["providerAuth.complete"].reason}
           </div>
         ) : null}
-        {flow.expiresAt ? <div style={text(12, FAINT)}>The link stops working at {clockTime(flow.expiresAt)}. If it does, start again here.</div> : null}
+        {flow.expiresAt ? <div style={text(12, FAINT)}>{tr("providers.auth.linkExpires", { time: clockTime(flow.expiresAt) })}</div> : null}
         {methods.length > 0 ? (
           <>
             <LinkButton onClick={() => setOther((o) => !o)} expanded={other}>
-              <Chevron open={other} /><span style={text(13, MUTED, 500)}>Use another way to sign in</span>
+              <Chevron open={other} /><span style={text(13, MUTED, 500)}>{tr("providers.auth.otherWay")}</span>
               <span style={text(12, FAINT)}>{methods.map((m) => m.name).join(" · ")}</span>
             </LinkButton>
             {other ? <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>{methods.map((m) => <Button key={m.id} onClick={() => void start(m.id)}>{m.name}</Button>)}</div> : null}
@@ -354,36 +363,36 @@ function AccountSection({ e, onAddAccount }: { e: ServerProviderEntry; onAddAcco
       </div>
     );
   } else if (a.status === "authenticated") {
-    const who = [a.email ? maskEmail(a.email) : null, a.label].filter(Boolean).join(" · ") || "Signed in";
+    const who = [a.email ? maskEmail(a.email) : null, a.label].filter(Boolean).join(" · ") || tr("providers.auth.signedIn");
     body = (
-      <Row label="Signed in as" actions={<>
-        {canAuth ? <Button onClick={() => void start()} disabled={act.busy !== null}>Change account</Button> : null}
-        {a.canLogout ? <Button onClick={() => void act.run("logout", () => call("providerAuth.logout", { instanceId: e.instanceId }))} disabled={act.busy !== null}>Sign out</Button> : null}
+      <Row label={tr("providers.auth.signedInAs")} actions={<>
+        {canAuth ? <Button onClick={() => void start()} disabled={act.busy !== null}>{tr("providers.auth.changeAccount")}</Button> : null}
+        {a.canLogout ? <Button onClick={() => void act.run("logout", () => call("providerAuth.logout", { instanceId: e.instanceId }))} disabled={act.busy !== null}>{tr("providers.auth.signOut")}</Button> : null}
       </>}>{who}</Row>
     );
   } else if (a.action) {
-    body = <Row label="Account" actions={<Button primary onClick={() => void acceptUrl()} disabled={act.busy !== null}>Continue authentication</Button>}>Not signed in</Row>;
+    body = <Row label={tr("providers.auth.account")} actions={<Button primary onClick={() => void acceptUrl()} disabled={act.busy !== null}>{tr("providers.auth.continue")}</Button>}>{tr("providers.auth.notSignedIn")}</Row>;
   } else if (a.status === "unauthenticated") {
-    body = <Row label="Account" actions={canAuth ? <Button primary onClick={() => void start()} disabled={act.busy !== null}>Sign in</Button> : null}>{flow?.phase === "failed" ? (flow.message ?? "Sign-in failed.") : "Not signed in"}</Row>;
+    body = <Row label={tr("providers.auth.account")} actions={canAuth ? <Button primary onClick={() => void start()} disabled={act.busy !== null}>{tr("providers.auth.signIn")}</Button> : null}>{flow?.phase === "failed" ? (flow.message ?? tr("providers.auth.failed")) : tr("providers.auth.notSignedIn")}</Row>;
   } else {
     const routed = routedVia(e);
-    body = <Row label="Account">{routed ? `Routed through ${routed} · no sign-in needed` : e.driver === "omo" ? "Uses your Pi sign-in" : "Uses its own sign-in"}</Row>;
+    body = <Row label={tr("providers.auth.account")}>{routed ? tr("providers.auth.routedNoSignIn", { endpoint: routed }) : e.driver === "omo" ? tr("providers.auth.usesPi") : tr("providers.auth.usesOwn")}</Row>;
   }
   return (
-    <Section title="Account">
+    <Section title={tr("providers.auth.account")}>
       {body}
       <ErrorLine error={act.error} />
       {onAddAccount ? (
         <div style={{ alignItems: "center", display: "flex", gap: 8, paddingTop: 4 }}>
           {SEPARATE_ACCOUNT_DRIVERS.has(e.driver) ? (
             <>
-              <LinkButton onClick={onAddAccount}><Plus /><span style={text(13, INK, 500)}>Add another account</span></LinkButton>
-              <span style={text(12, FAINT)}>Each account keeps its own sign-in and limits.</span>
+              <LinkButton onClick={onAddAccount}><Plus /><span style={text(13, INK, 500)}>{tr("providers.auth.addAccount")}</span></LinkButton>
+              <span style={text(12, FAINT)}>{tr("providers.auth.addAccountNote")}</span>
             </>
           ) : (
             <>
-              <LinkButton disabled><Plus /><span style={text(13, INK, 500)}>Add another account</span></LinkButton>
-              <span style={text(12, FAINT)}>Separate {titleParts(e).name} accounts come with a later GOAT 2 update.</span>
+              <LinkButton disabled><Plus /><span style={text(13, INK, 500)}>{tr("providers.auth.addAccount")}</span></LinkButton>
+              <span style={text(12, FAINT)}>{tr("providers.auth.addAccountLater", { name: titleParts(e).name })}</span>
             </>
           )}
         </div>
@@ -415,35 +424,36 @@ function validIsoTime(value: string | undefined): string | null {
 }
 
 function formatResetCountdown(deltaMs: number): string {
-  if (deltaMs < 60_000) return "Resets momentarily";
+  if (deltaMs < 60_000) return webT("providers.usage.resetsSoon");
   const totalMins = Math.round(deltaMs / 60_000);
-  if (totalMins < 60) return `Resets in ${totalMins}m`;
+  if (totalMins < 60) return webT("providers.usage.resetsMinutes", { minutes: totalMins });
   const totalHours = Math.floor(totalMins / 60);
   const mins = totalMins % 60;
-  if (totalHours < 24) return mins > 0 ? `Resets in ${totalHours}h ${mins}m` : `Resets in ${totalHours}h`;
+  if (totalHours < 24) return mins > 0 ? webT("providers.usage.resetsHoursMinutes", { hours: totalHours, minutes: mins }) : webT("providers.usage.resetsHours", { hours: totalHours });
   const days = Math.floor(totalHours / 24);
   const hours = totalHours % 24;
-  return hours > 0 ? `Resets in ${days}d ${hours}h` : `Resets in ${days}d`;
+  return hours > 0 ? webT("providers.usage.resetsDaysHours", { days, hours }) : webT("providers.usage.resetsDays", { days });
 }
 
 function formatUsageResetNote(resetMs: number | null, now: number, stale: boolean): string | null {
-  if (resetMs === null) return stale ? "Stale" : null;
-  const resetText = resetMs <= now ? "Resetting" : formatResetCountdown(resetMs - now);
-  return stale ? `Stale · ${resetText}` : resetText;
+  if (resetMs === null) return stale ? webT("providers.usage.stale") : null;
+  const resetText = resetMs <= now ? webT("providers.usage.resetting") : formatResetCountdown(resetMs - now);
+  return stale ? webT("providers.usage.staleWith", { reset: resetText }) : resetText;
 }
 
 export function UsageSection({ e, now }: { e: ServerProviderEntry; now: number }) {
+  const tr = useWebT();
   const usage = e.usage;
   if (!usage) return null;
   const checkedAt = validIsoTime(usage.checkedAt);
 
   if (usage.status === "unavailable") {
     return (
-      <Section title="Usage">
-        <Row label="Limits">
-          <span style={text(13, MUTED)}>Usage limits unavailable</span>
+      <Section title={tr("providers.usage.title")}>
+        <Row label={tr("providers.usage.limits")}>
+          <span style={text(13, MUTED)}>{tr("providers.usage.unavailable")}</span>
         </Row>
-        {checkedAt ? <div style={text(12, FAINT)}>As of {clockTime(checkedAt)}</div> : null}
+        {checkedAt ? <div style={text(12, FAINT)}>{tr("providers.usage.asOf", { time: clockTime(checkedAt) })}</div> : null}
       </Section>
     );
   }
@@ -452,7 +462,7 @@ export function UsageSection({ e, now }: { e: ServerProviderEntry; now: number }
   const isStale = usage.status === "stale";
 
   return (
-    <Section title="Usage">
+    <Section title={tr("providers.usage.title")}>
       {usage.windows.map((w) => {
         const clampedUsed = Number.isFinite(w.usedPercent) ? Math.max(0, Math.min(100, w.usedPercent)) : 0;
         const leftPercent = Math.max(0, Math.min(100, Math.round(100 - clampedUsed)));
@@ -465,12 +475,12 @@ export function UsageSection({ e, now }: { e: ServerProviderEntry; now: number }
           <Row key={w.id} label={w.label}>
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               <div style={{ alignItems: "baseline", display: "flex", gap: 8, justifyContent: "space-between" }}>
-                <span style={text(13, dimmed ? MUTED : INK, 500)}>{leftPercent}% left</span>
+                <span style={text(13, dimmed ? MUTED : INK, 500)}>{tr("providers.usage.left", { percent: leftPercent })}</span>
                 {resetNote ? <span style={text(12, FAINT)}>{resetNote}</span> : null}
               </div>
               <div
                 role="progressbar"
-                aria-label={`${w.label} remaining`}
+                aria-label={tr("providers.usage.remainingAria", { label: w.label })}
                 aria-valuenow={leftPercent}
                 aria-valuemin={0}
                 aria-valuemax={100}
@@ -489,12 +499,13 @@ export function UsageSection({ e, now }: { e: ServerProviderEntry; now: number }
           </Row>
         );
       })}
-      {checkedAt ? <div style={text(12, FAINT)}>As of {clockTime(checkedAt)}</div> : null}
+      {checkedAt ? <div style={text(12, FAINT)}>{tr("providers.usage.asOf", { time: clockTime(checkedAt) })}</div> : null}
     </Section>
   );
 }
 
 function ModelsSection({ e }: { e: ServerProviderEntry }) {
+  const tr = useWebT();
   const call = useProviderCall();
   const act = useAction();
   const models = e.probe.models;
@@ -506,14 +517,14 @@ function ModelsSection({ e }: { e: ServerProviderEntry }) {
   const refreshAction = canRefreshModels ? (
     <Button actionId="refresh-models" disabled={act.busy !== null} onClick={() => void refreshModels()}>
       <RefreshIcon />
-      {refreshing ? "Refreshing\u2026" : "Refresh models"}
+      {refreshing ? tr("providers.models.refreshing") : tr("providers.models.refresh")}
     </Button>
   ) : null;
   if (models.length === 0) {
     return (
-      <Section title="Models">
-        <Row label="Available" actions={refreshAction}>
-          {e.probe.installed ? "No models reported yet." : "Shown once it is installed."}
+      <Section title={tr("providers.models.title")}>
+        <Row label={tr("providers.models.available")} actions={refreshAction}>
+          {e.probe.installed ? tr("providers.models.noneYet") : tr("providers.models.afterInstall")}
         </Row>
         <ErrorLine error={act.error} />
       </Section>
@@ -523,9 +534,9 @@ function ModelsSection({ e }: { e: ServerProviderEntry }) {
   const names = models.map((m) => m.name);
   const shown = names.slice(0, 3).join(", ");
   return (
-    <Section title="Models">
-      {def ? <Row label="Default" actions={refreshAction}>{def.name}</Row> : null}
-      <Row label="Available">{names.length > 3 ? `${shown} and ${names.length - 3} more` : shown}</Row>
+    <Section title={tr("providers.models.title")}>
+      {def ? <Row label={tr("providers.models.default")} actions={refreshAction}>{def.name}</Row> : null}
+      <Row label={tr("providers.models.available")}>{names.length > 3 ? tr("providers.models.andMore", { models: shown, count: names.length - 3 }) : shown}</Row>
       <ErrorLine error={act.error} />
     </Section>
   );
@@ -563,35 +574,39 @@ function DisabledLifecycleButton({ method, children }: { method: UnservedProvide
 
 /** Board 2LET-2: the cloud counterpart, off; GOAT 2 runs cloud work in a later part. */
 function CloudSection({ cloud }: { cloud: string }) {
+  const tr = useWebT();
   const c = CLOUD[cloud]!;
   return (
-    <Section title="Also run in the cloud">
+    <Section title={tr("providers.cloud.section")}>
       <div style={{ alignItems: "start", borderRadius: 10, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", display: "flex", gap: 12, padding: 14 }}>
         <Logo icon={{ driver: cloud }} tile={32} />
         <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 4 }}>
           <div style={text(14, INK, 600)}>{c.label}</div>
           <div style={text(13, MUTED)}>{c.blurbOptIn}</div>
-          <div style={text(12, FAINT)}>Off · nothing is sent to the cloud until you turn this on. {CLOUD_LATER}</div>
+          <div style={text(12, FAINT)}>{tr("providers.cloud.offNote")}</div>
         </div>
-        <Toggle on={false} disabled label={`${c.label} on`} title={CLOUD_LATER} />
+        <Toggle on={false} disabled label={tr("providers.detail.toggleAria", { name: c.label })} title={tr("providers.cloud.later")} />
       </div>
     </Section>
   );
 }
 
-const ANTIGRAVITY_AUTH_MODES: ReadonlyArray<readonly [string, string]> = [
-  ["oauth-personal", "Google account"],
-  ["oauth-business", "Gemini Enterprise"],
-  ["gemini-api-key", "Gemini API key"],
-  ["agent-platform", "Agent Platform"],
+/** Mode id and its label: a catalog key, or a product name shown as is. */
+const ANTIGRAVITY_AUTH_MODES: ReadonlyArray<readonly [string, { key: WebTranslationKey } | { text: string }]> = [
+  ["oauth-personal", { key: "providers.details.agyGoogleAccount" }],
+  ["oauth-business", { text: "Gemini Enterprise" }],
+  ["gemini-api-key", { key: "providers.details.geminiApiKey" }],
+  ["agent-platform", { text: "Agent Platform" }],
 ];
 
-const ACP_DISTRIBUTIONS: ReadonlyArray<readonly [string, string]> = [
-  ["auto", "Auto"],
-  ["binary", "Binary"],
-  ["npx", "npx"],
-  ["uvx", "uvx"],
+const ACP_DISTRIBUTIONS: ReadonlyArray<readonly [string, { key: WebTranslationKey } | { text: string }]> = [
+  ["auto", { key: "providers.details.distAuto" }],
+  ["binary", { key: "providers.details.distBinary" }],
+  ["npx", { text: "npx" }],
+  ["uvx", { text: "uvx" }],
 ];
+
+const optionLabel = (label: { key: WebTranslationKey } | { text: string }, tr: (key: WebTranslationKey) => string) => ("key" in label ? tr(label.key) : label.text);
 
 /** Match GOAT v1 `CLAUDE_AUTO_COMPACT_WINDOW_PATTERN` (`100_000..=1_000_000`). */
 const CLAUDE_AUTO_COMPACT_WINDOW_PATTERN = /^(?:[1-9]\d{5}|1000000)$/;
@@ -601,7 +616,7 @@ export function validateAutoCompactWindow(raw: string): string | null {
   if (!trimmed) return null;
   return CLAUDE_AUTO_COMPACT_WINDOW_PATTERN.test(trimmed)
     ? null
-    : "Enter an integer between 100000 and 1000000 tokens.";
+    : webT("providers.details.autoCompactInvalid");
 }
 
 /** Validate OpenCode external `serverUrl` (`http://` or `https://`, no embedded credentials). */
@@ -609,23 +624,24 @@ export function validateOpenCodeServerUrl(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   if (/[\r\n\0\s]/.test(trimmed)) {
-    return "Enter a valid http:// or https:// URL.";
+    return webT("providers.details.urlInvalid");
   }
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return "Server URL must start with http:// or https://.";
+      return webT("providers.details.urlScheme");
     }
     if (parsed.username || parsed.password) {
-      return "Do not include credentials in the URL; use Server password instead.";
+      return webT("providers.details.urlCredentials");
     }
     return null;
   } catch {
-    return "Enter a valid http:// or https:// URL.";
+    return webT("providers.details.urlInvalid");
   }
 }
 
 function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boolean; onToggle: () => void }) {
+  const tr = useWebT();
   const call = useProviderCall();
   const act = useAction();
   const [name, setName] = useState(e.displayName ?? "");
@@ -680,14 +696,14 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
   const showMiniMaxQuota = isAcp && (e.acpAgentId === "minimax-code" || config.includes("source") || config.includes("readMiniMaxCodeQuota"));
   // Board 1PBB-2 / principle 5: the collapsed row prints what is inside.
   const summary = [
-    e.probe.binaryPath ? `Program ${e.probe.binaryPath}` : null,
-    config.includes("launchArgs") ? "custom args" : null,
-    config.includes("autoCompactWindow") ? "auto-compact" : null,
-    config.includes("serverUrl") ? "external server" : null,
-    variables.length ? `${variables.length} variable${variables.length === 1 ? "" : "s"}` : null,
-    customHome ? "custom home" : null,
-    config.includes("shadowHomePath") ? "shadow home" : null,
-    `id ${e.instanceId}`,
+    e.probe.binaryPath ? tr("providers.details.summary.program", { path: e.probe.binaryPath }) : null,
+    config.includes("launchArgs") ? tr("providers.details.summary.customArgs") : null,
+    config.includes("autoCompactWindow") ? tr("providers.details.summary.autoCompact") : null,
+    config.includes("serverUrl") ? tr("providers.details.summary.externalServer") : null,
+    variables.length ? tr(variables.length === 1 ? "providers.details.summary.variablesOne" : "providers.details.summary.variablesOther", { count: variables.length }) : null,
+    customHome ? tr("providers.details.summary.customHome") : null,
+    config.includes("shadowHomePath") ? tr("providers.details.summary.shadowHome") : null,
+    tr("providers.details.summary.id", { id: e.instanceId }),
   ].filter(Boolean).join(" · ");
   // Settings go to the host with set_provider_instance (lane E: config keys per driver, variables write-only; the
   // providers frame lists names only). Omitted keys stay; null removes.
@@ -716,41 +732,41 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
     <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingBlock: 16 }}>
       <LinkButton onClick={onToggle} expanded={open}>
         {/* A long program path wraps the summary, never the label. */}
-        <Chevron open={open} /><span style={{ ...text(13, INK, 500), flexShrink: 0, whiteSpace: "nowrap" }}>Details</span><span style={{ ...text(12, FAINT), minWidth: 0, overflowWrap: "anywhere" }}>{summary}</span>
+        <Chevron open={open} /><span style={{ ...text(13, INK, 500), flexShrink: 0, whiteSpace: "nowrap" }}>{tr("providers.details.title")}</span><span style={{ ...text(12, FAINT), minWidth: 0, overflowWrap: "anywhere" }}>{summary}</span>
       </LinkButton>
       {open ? (
         <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingLeft: 22 }}>
-          <Row label="Program" actions={config.includes("binaryPath")
-            ? <Button onClick={() => void patch("program-clear", { config: { binaryPath: null } })} disabled={act.busy !== null}>Use the default</Button>
-            : <Button onClick={() => void patch("program", { config: { binaryPath: program.trim() } }).then((ok) => { if (ok) setProgram(""); })} disabled={act.busy !== null || !program.trim()}>Set</Button>}>
+          <Row label={tr("providers.details.program")} actions={config.includes("binaryPath")
+            ? <Button onClick={() => void patch("program-clear", { config: { binaryPath: null } })} disabled={act.busy !== null}>{tr("providers.action.useDefault")}</Button>
+            : <Button onClick={() => void patch("program", { config: { binaryPath: program.trim() } }).then((ok) => { if (ok) setProgram(""); })} disabled={act.busy !== null || !program.trim()}>{tr("providers.action.set")}</Button>}>
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              <span>{e.probe.binaryPath ?? "Not found"}{config.includes("binaryPath") ? <span style={{ color: FAINT }}> · set here</span> : null}</span>
-              {!config.includes("binaryPath") ? field("Program path", program, setProgram, "/path/to/program or ~/...") : null}
+              <span>{e.probe.binaryPath ?? tr("providers.details.notFound")}{config.includes("binaryPath") ? <span style={{ color: FAINT }}>{" · "}{tr("providers.details.setHere")}</span> : null}</span>
+              {!config.includes("binaryPath") ? field(tr("providers.details.programPath"), program, setProgram, tr("providers.details.programPlaceholder")) : null}
             </div>
           </Row>
-          <Row label="Launch arguments" actions={config.includes("launchArgs")
-            ? <Button onClick={() => void patch("launch-args-clear", { config: { launchArgs: null } })} disabled={act.busy !== null}>Use the default</Button>
-            : <Button onClick={() => void patch("launch-args", { config: { launchArgs: launchArgs.trim() } }).then((ok) => { if (ok) setLaunchArgs(""); })} disabled={act.busy !== null || !launchArgs.trim()}>Set</Button>}>
-            {config.includes("launchArgs") ? "Custom launch arguments set" : field("Launch arguments", launchArgs, setLaunchArgs, "Extra CLI flags, e.g. --flag value")}
+          <Row label={tr("providers.details.launchArgs")} actions={config.includes("launchArgs")
+            ? <Button onClick={() => void patch("launch-args-clear", { config: { launchArgs: null } })} disabled={act.busy !== null}>{tr("providers.action.useDefault")}</Button>
+            : <Button onClick={() => void patch("launch-args", { config: { launchArgs: launchArgs.trim() } }).then((ok) => { if (ok) setLaunchArgs(""); })} disabled={act.busy !== null || !launchArgs.trim()}>{tr("providers.action.set")}</Button>}>
+            {config.includes("launchArgs") ? tr("providers.details.launchArgsSet") : field(tr("providers.details.launchArgs"), launchArgs, setLaunchArgs, tr("providers.details.launchArgsPlaceholder"))}
           </Row>
           {isClaude ? (
-            <Row label="Auto-compact after" actions={config.includes("autoCompactWindow")
-              ? <Button onClick={() => { setAutoCompactError(null); void patch("auto-compact-clear", { config: { autoCompactWindow: null } }); }} disabled={act.busy !== null}>Clear</Button>
+            <Row label={tr("providers.details.autoCompact")} actions={config.includes("autoCompactWindow")
+              ? <Button onClick={() => { setAutoCompactError(null); void patch("auto-compact-clear", { config: { autoCompactWindow: null } }); }} disabled={act.busy !== null}>{tr("providers.action.clear")}</Button>
               : <Button onClick={() => {
                   const trimmed = autoCompactWindow.trim();
                   const validationError = validateAutoCompactWindow(trimmed);
                   if (validationError) { setAutoCompactError(validationError); return; }
                   setAutoCompactError(null);
                   void patch("auto-compact", { config: { autoCompactWindow: trimmed } }).then((ok) => { if (ok) setAutoCompactWindow(""); });
-                }} disabled={act.busy !== null || !autoCompactWindow.trim()}>Set</Button>}>
+                }} disabled={act.busy !== null || !autoCompactWindow.trim()}>{tr("providers.action.set")}</Button>}>
               {config.includes("autoCompactWindow") ? (
-                "Configured"
+                tr("providers.details.configured")
               ) : (
                 <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                  {field("Auto-compact after", autoCompactWindow, (v) => {
+                  {field(tr("providers.details.autoCompact"), autoCompactWindow, (v) => {
                     setAutoCompactWindow(v);
                     setAutoCompactError(v.trim() ? validateAutoCompactWindow(v) : null);
-                  }, "100000–1000000 (tokens)")}
+                  }, tr("providers.details.autoCompactPlaceholder"))}
                   <ErrorLine error={autoCompactError} />
                 </div>
               )}
@@ -758,20 +774,20 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
           ) : null}
           {isOpencode ? (
             <>
-              <Row label="Server URL" actions={config.includes("serverUrl")
-                ? <Button onClick={() => { setOpencodeServerUrlError(null); void patch("opencode-url-clear", { config: { serverUrl: null } }); }} disabled={act.busy !== null}>Clear</Button>
+              <Row label={tr("providers.details.serverUrl")} actions={config.includes("serverUrl")
+                ? <Button onClick={() => { setOpencodeServerUrlError(null); void patch("opencode-url-clear", { config: { serverUrl: null } }); }} disabled={act.busy !== null}>{tr("providers.action.clear")}</Button>
                 : <Button onClick={() => {
                     const trimmed = opencodeServerUrl.trim();
                     const validationError = validateOpenCodeServerUrl(trimmed);
                     if (validationError) { setOpencodeServerUrlError(validationError); return; }
                     setOpencodeServerUrlError(null);
                     void patch("opencode-url", { config: { serverUrl: trimmed } }).then((ok) => { if (ok) setOpencodeServerUrl(""); });
-                  }} disabled={act.busy !== null || !opencodeServerUrl.trim()}>Set</Button>}>
+                  }} disabled={act.busy !== null || !opencodeServerUrl.trim()}>{tr("providers.action.set")}</Button>}>
                 {config.includes("serverUrl") ? (
-                  "Configured"
+                  tr("providers.details.configured")
                 ) : (
                   <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                    {field("Server URL", opencodeServerUrl, (v) => {
+                    {field(tr("providers.details.serverUrl"), opencodeServerUrl, (v) => {
                       setOpencodeServerUrl(v);
                       setOpencodeServerUrlError(v.trim() ? validateOpenCodeServerUrl(v) : null);
                     }, "http://127.0.0.1:4096")}
@@ -779,58 +795,58 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
                   </div>
                 )}
               </Row>
-              <Row label="Server password" actions={config.includes("serverPassword")
-                ? <Button onClick={() => void patch("opencode-password-clear", { config: { serverPassword: null } })} disabled={act.busy !== null}>Clear</Button>
-                : <Button onClick={() => { const val = opencodeServerPassword.trim(); setOpencodeServerPassword(""); void patch("opencode-password", { config: { serverPassword: val } }); }} disabled={act.busy !== null || !opencodeServerPassword.trim()}>Set</Button>}>
-                {config.includes("serverPassword") ? "Configured" : field("Server password", opencodeServerPassword, setOpencodeServerPassword, "Optional (kept private)", true)}
+              <Row label={tr("providers.details.serverPassword")} actions={config.includes("serverPassword")
+                ? <Button onClick={() => void patch("opencode-password-clear", { config: { serverPassword: null } })} disabled={act.busy !== null}>{tr("providers.action.clear")}</Button>
+                : <Button onClick={() => { const val = opencodeServerPassword.trim(); setOpencodeServerPassword(""); void patch("opencode-password", { config: { serverPassword: val } }); }} disabled={act.busy !== null || !opencodeServerPassword.trim()}>{tr("providers.action.set")}</Button>}>
+                {config.includes("serverPassword") ? tr("providers.details.configured") : field(tr("providers.details.serverPassword"), opencodeServerPassword, setOpencodeServerPassword, tr("providers.details.serverPasswordPlaceholder"), true)}
               </Row>
             </>
           ) : null}
           {homeKey ? (
-            <Row label="Home folder" actions={customHome
-              ? <Button onClick={() => void patch("home-clear", { config: { [homeKey]: null } })} disabled={act.busy !== null}>Use the default</Button>
-              : <Button onClick={() => void patch("home", { config: { [homeKey]: home.trim() } }).then((ok) => { if (ok) setHome(""); })} disabled={act.busy !== null || !home.trim()}>Set</Button>}>
-              {customHome ? "Custom home set" : field("Home folder", home, setHome, "Default; or an absolute path or ~/...")}
+            <Row label={tr("providers.details.homeFolder")} actions={customHome
+              ? <Button onClick={() => void patch("home-clear", { config: { [homeKey]: null } })} disabled={act.busy !== null}>{tr("providers.action.useDefault")}</Button>
+              : <Button onClick={() => void patch("home", { config: { [homeKey]: home.trim() } }).then((ok) => { if (ok) setHome(""); })} disabled={act.busy !== null || !home.trim()}>{tr("providers.action.set")}</Button>}>
+              {customHome ? tr("providers.details.customHomeSet") : field(tr("providers.details.homeFolder"), home, setHome, tr("providers.details.homePlaceholder"))}
             </Row>
           ) : null}
           {isCodexExtra ? (
-            <Row label="Shadow home" actions={config.includes("shadowHomePath")
-              ? <Button onClick={() => void patch("shadow-home-clear", { config: { shadowHomePath: null } })} disabled={act.busy !== null}>Use the default</Button>
-              : <Button onClick={() => void patch("shadow-home", { config: { shadowHomePath: shadowHome.trim() } }).then((ok) => { if (ok) setShadowHome(""); })} disabled={act.busy !== null || !shadowHome.trim()}>Set</Button>}>
-              {config.includes("shadowHomePath") ? "Custom shadow home set" : field("Shadow home", shadowHome, setShadowHome, "Default isolated overlay; or an absolute path or ~/...")}
+            <Row label={tr("providers.details.shadowHome")} actions={config.includes("shadowHomePath")
+              ? <Button onClick={() => void patch("shadow-home-clear", { config: { shadowHomePath: null } })} disabled={act.busy !== null}>{tr("providers.action.useDefault")}</Button>
+              : <Button onClick={() => void patch("shadow-home", { config: { shadowHomePath: shadowHome.trim() } }).then((ok) => { if (ok) setShadowHome(""); })} disabled={act.busy !== null || !shadowHome.trim()}>{tr("providers.action.set")}</Button>}>
+              {config.includes("shadowHomePath") ? tr("providers.details.shadowHomeSet") : field(tr("providers.details.shadowHome"), shadowHome, setShadowHome, tr("providers.details.shadowHomePlaceholder"))}
             </Row>
           ) : null}
           {isAntigravity ? (
             <>
-              <Row label="Authentication mode">
-                <select aria-label="Authentication mode" value={agyMethod} disabled={act.busy !== null} style={selectStyle}
+              <Row label={tr("providers.details.authMode")}>
+                <select aria-label={tr("providers.details.authMode")} value={agyMethod} disabled={act.busy !== null} style={selectStyle}
                   onChange={(ev) => {
                     const prev = agyMethod;
                     const next = ev.target.value;
                     setAgyMethod(next);
                     void patch("agy-method", { config: { authMethod: next } }).then((ok) => { if (!ok) setAgyMethod(prev); });
                   }}>
-                  {ANTIGRAVITY_AUTH_MODES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                  {ANTIGRAVITY_AUTH_MODES.map(([id, label]) => <option key={id} value={id}>{optionLabel(label, tr)}</option>)}
                 </select>
               </Row>
               {showAgyApiKey ? (
-                <Row label="API key" actions={config.includes("apiKey")
-                  ? <Button onClick={() => void patch("agy-key-clear", { config: { apiKey: null } })} disabled={act.busy !== null}>Clear</Button>
-                  : <Button onClick={() => { const val = agyApiKey.trim(); setAgyApiKey(""); void patch("agy-key", { config: { apiKey: val } }); }} disabled={act.busy !== null || !agyApiKey.trim()}>Set</Button>}>
-                  {config.includes("apiKey") ? "API key stored" : field("Gemini API key", agyApiKey, setAgyApiKey, "API key (kept private)", true)}
+                <Row label={tr("providers.details.apiKey")} actions={config.includes("apiKey")
+                  ? <Button onClick={() => void patch("agy-key-clear", { config: { apiKey: null } })} disabled={act.busy !== null}>{tr("providers.action.clear")}</Button>
+                  : <Button onClick={() => { const val = agyApiKey.trim(); setAgyApiKey(""); void patch("agy-key", { config: { apiKey: val } }); }} disabled={act.busy !== null || !agyApiKey.trim()}>{tr("providers.action.set")}</Button>}>
+                  {config.includes("apiKey") ? tr("providers.details.apiKeyStored") : field(tr("providers.details.geminiApiKey"), agyApiKey, setAgyApiKey, tr("providers.details.apiKeyPlaceholder"), true)}
                 </Row>
               ) : null}
               {showAgyGcp ? (
                 <>
-                  <Row label="GCP project" actions={config.includes("gcpProject")
-                    ? <Button onClick={() => void patch("agy-project-clear", { config: { gcpProject: null } })} disabled={act.busy !== null}>Clear</Button>
-                    : <Button onClick={() => void patch("agy-project", { config: { gcpProject: agyGcpProject.trim() } }).then((ok) => { if (ok) setAgyGcpProject(""); })} disabled={act.busy !== null || !agyGcpProject.trim()}>Set</Button>}>
-                    {config.includes("gcpProject") ? "GCP project set" : field("GCP project", agyGcpProject, setAgyGcpProject, "my-gcp-project")}
+                  <Row label={tr("providers.details.gcpProject")} actions={config.includes("gcpProject")
+                    ? <Button onClick={() => void patch("agy-project-clear", { config: { gcpProject: null } })} disabled={act.busy !== null}>{tr("providers.action.clear")}</Button>
+                    : <Button onClick={() => void patch("agy-project", { config: { gcpProject: agyGcpProject.trim() } }).then((ok) => { if (ok) setAgyGcpProject(""); })} disabled={act.busy !== null || !agyGcpProject.trim()}>{tr("providers.action.set")}</Button>}>
+                    {config.includes("gcpProject") ? tr("providers.details.gcpProjectSet") : field(tr("providers.details.gcpProject"), agyGcpProject, setAgyGcpProject, "my-gcp-project")}
                   </Row>
-                  <Row label="GCP location" actions={config.includes("gcpLocation")
-                    ? <Button onClick={() => void patch("agy-location-clear", { config: { gcpLocation: null } })} disabled={act.busy !== null}>Clear</Button>
-                    : <Button onClick={() => void patch("agy-location", { config: { gcpLocation: agyGcpLocation.trim() } }).then((ok) => { if (ok) setAgyGcpLocation(""); })} disabled={act.busy !== null || !agyGcpLocation.trim()}>Set</Button>}>
-                    {config.includes("gcpLocation") ? "GCP location set" : field("GCP location", agyGcpLocation, setAgyGcpLocation, "us-central1")}
+                  <Row label={tr("providers.details.gcpLocation")} actions={config.includes("gcpLocation")
+                    ? <Button onClick={() => void patch("agy-location-clear", { config: { gcpLocation: null } })} disabled={act.busy !== null}>{tr("providers.action.clear")}</Button>
+                    : <Button onClick={() => void patch("agy-location", { config: { gcpLocation: agyGcpLocation.trim() } }).then((ok) => { if (ok) setAgyGcpLocation(""); })} disabled={act.busy !== null || !agyGcpLocation.trim()}>{tr("providers.action.set")}</Button>}>
+                    {config.includes("gcpLocation") ? tr("providers.details.gcpLocationSet") : field(tr("providers.details.gcpLocation"), agyGcpLocation, setAgyGcpLocation, "us-central1")}
                   </Row>
                 </>
               ) : null}
@@ -838,64 +854,64 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
           ) : null}
           {isAcp ? (
             <>
-              <Row label="Command path" actions={config.includes("commandPath")
-                ? <Button onClick={() => void patch("acp-cmd-clear", { config: { commandPath: null } })} disabled={act.busy !== null}>Use the default</Button>
-                : <Button onClick={() => void patch("acp-cmd", { config: { commandPath: acpCommandPath.trim() } }).then((ok) => { if (ok) setAcpCommandPath(""); })} disabled={act.busy !== null || !acpCommandPath.trim()}>Set</Button>}>
-                {config.includes("commandPath") ? "Custom command set" : field("ACP command path", acpCommandPath, setAcpCommandPath, "mcode or /path/to/agent")}
+              <Row label={tr("providers.catalog.customCommandPath")} actions={config.includes("commandPath")
+                ? <Button onClick={() => void patch("acp-cmd-clear", { config: { commandPath: null } })} disabled={act.busy !== null}>{tr("providers.action.useDefault")}</Button>
+                : <Button onClick={() => void patch("acp-cmd", { config: { commandPath: acpCommandPath.trim() } }).then((ok) => { if (ok) setAcpCommandPath(""); })} disabled={act.busy !== null || !acpCommandPath.trim()}>{tr("providers.action.set")}</Button>}>
+                {config.includes("commandPath") ? tr("providers.details.customCommandSet") : field(tr("providers.details.acpCommandPath"), acpCommandPath, setAcpCommandPath, tr("providers.details.acpCommandPathPlaceholder"))}
               </Row>
-              <Row label="Command arguments" actions={config.includes("commandArgs")
-                ? <Button onClick={() => void patch("acp-args-clear", { config: { commandArgs: null } })} disabled={act.busy !== null}>Use the default</Button>
-                : <Button onClick={() => void patch("acp-args", { config: { commandArgs: acpCommandArgs.trim() } }).then((ok) => { if (ok) setAcpCommandArgs(""); })} disabled={act.busy !== null || !acpCommandArgs.trim()}>Set</Button>}>
-                {config.includes("commandArgs") ? "Custom command arguments set" : field("ACP command arguments", acpCommandArgs, setAcpCommandArgs, "acp --stdio")}
+              <Row label={tr("providers.details.commandArgs")} actions={config.includes("commandArgs")
+                ? <Button onClick={() => void patch("acp-args-clear", { config: { commandArgs: null } })} disabled={act.busy !== null}>{tr("providers.action.useDefault")}</Button>
+                : <Button onClick={() => void patch("acp-args", { config: { commandArgs: acpCommandArgs.trim() } }).then((ok) => { if (ok) setAcpCommandArgs(""); })} disabled={act.busy !== null || !acpCommandArgs.trim()}>{tr("providers.action.set")}</Button>}>
+                {config.includes("commandArgs") ? tr("providers.details.commandArgsSet") : field(tr("providers.details.acpCommandArgs"), acpCommandArgs, setAcpCommandArgs, "acp --stdio")}
               </Row>
-              <Row label="Auth method" actions={config.includes("authMethodId")
-                ? <Button onClick={() => void patch("acp-auth-clear", { config: { authMethodId: null } })} disabled={act.busy !== null}>Use the default</Button>
-                : <Button onClick={() => void patch("acp-auth", { config: { authMethodId: acpAuthMethodId.trim() } }).then((ok) => { if (ok) setAcpAuthMethodId(""); })} disabled={act.busy !== null || !acpAuthMethodId.trim()}>Set</Button>}>
-                {config.includes("authMethodId") ? "Preferred auth method set" : field("ACP auth method id", acpAuthMethodId, setAcpAuthMethodId, "Agent auth method id")}
+              <Row label={tr("providers.details.authMethod")} actions={config.includes("authMethodId")
+                ? <Button onClick={() => void patch("acp-auth-clear", { config: { authMethodId: null } })} disabled={act.busy !== null}>{tr("providers.action.useDefault")}</Button>
+                : <Button onClick={() => void patch("acp-auth", { config: { authMethodId: acpAuthMethodId.trim() } }).then((ok) => { if (ok) setAcpAuthMethodId(""); })} disabled={act.busy !== null || !acpAuthMethodId.trim()}>{tr("providers.action.set")}</Button>}>
+                {config.includes("authMethodId") ? tr("providers.details.authMethodSet") : field(tr("providers.details.acpAuthMethod"), acpAuthMethodId, setAcpAuthMethodId, tr("providers.details.authMethodPlaceholder"))}
               </Row>
-              <Row label="Distribution" actions={config.includes("distribution")
+              <Row label={tr("providers.details.distribution")} actions={config.includes("distribution")
                 ? <Button onClick={() => {
                   const prev = acpDistribution;
                   setAcpDistribution("auto");
                   void patch("acp-dist-clear", { config: { distribution: null } }).then((ok) => { if (!ok) setAcpDistribution(prev); });
-                }} disabled={act.busy !== null}>Use Auto</Button>
+                }} disabled={act.busy !== null}>{tr("providers.details.useAuto")}</Button>
                 : null}>
-                <select aria-label="Distribution preference" value={acpDistribution} disabled={act.busy !== null} style={selectStyle}
+                <select aria-label={tr("providers.details.distributionAria")} value={acpDistribution} disabled={act.busy !== null} style={selectStyle}
                   onChange={(ev) => {
                     const prev = acpDistribution;
                     const next = ev.target.value;
                     setAcpDistribution(next);
                     void patch("acp-dist", { config: { distribution: next } }).then((ok) => { if (!ok) setAcpDistribution(prev); });
                   }}>
-                  {ACP_DISTRIBUTIONS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                  {ACP_DISTRIBUTIONS.map(([id, label]) => <option key={id} value={id}>{optionLabel(label, tr)}</option>)}
                 </select>
               </Row>
               {showMiniMaxQuota ? (
-                <Row label="MiniMax Code quota">
-                  <Toggle on={config.includes("readMiniMaxCodeQuota")} label="Read MiniMax Code quota" disabled={act.busy !== null}
+                <Row label={tr("providers.details.minimaxQuota")}>
+                  <Toggle on={config.includes("readMiniMaxCodeQuota")} label={tr("providers.details.minimaxQuotaAria")} disabled={act.busy !== null}
                     onChange={(on) => void patch("minimax-quota", { config: { readMiniMaxCodeQuota: on ? "true" : "false" } })} />
                 </Row>
               ) : null}
             </>
           ) : null}
-          <Row label="Variables">
+          <Row label={tr("providers.details.variables")}>
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              {variables.length === 0 ? <span style={{ color: FAINT }}>None</span> : variables.map((v) => (
+              {variables.length === 0 ? <span style={{ color: FAINT }}>{tr("providers.details.none")}</span> : variables.map((v) => (
                 <span key={v} style={{ alignItems: "center", display: "flex", gap: 8 }}>
                   <span style={{ fontFamily: "ui-monospace, Menlo, monospace", fontSize: 12 }}>{v}</span>
-                  <Button label={`Remove ${v}`} onClick={() => void patch(`var-${v}`, { environment: [{ name: v, value: null }] })} disabled={act.busy !== null}>Remove</Button>
+                  <Button label={tr("providers.details.removeVar", { name: v })} onClick={() => void patch(`var-${v}`, { environment: [{ name: v, value: null }] })} disabled={act.busy !== null}>{tr("providers.action.remove")}</Button>
                 </span>
               ))}
               <span style={{ alignItems: "center", display: "flex", gap: 6 }}>
-                {field("Variable name", varName, setVarName, "NAME")}
-                {field("Variable value", varValue, setVarValue, "value (kept private)", true)}
+                {field(tr("providers.details.varName"), varName, setVarName, "NAME")}
+                {field(tr("providers.details.varValue"), varValue, setVarValue, tr("providers.details.varValuePlaceholder"), true)}
                 <Button disabled={act.busy !== null || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(varName.trim())}
-                  onClick={() => { const nm = varName.trim(); const val = varValue; setVarValue(""); void patch("var-add", { environment: [{ name: nm, value: val, sensitive: true }] }).then((ok) => { if (ok) setVarName(""); }); }}>Add</Button>
+                  onClick={() => { const nm = varName.trim(); const val = varValue; setVarValue(""); void patch("var-add", { environment: [{ name: nm, value: val, sensitive: true }] }).then((ok) => { if (ok) setVarName(""); }); }}>{tr("providers.action.add")}</Button>
               </span>
             </div>
           </Row>
           <Row
-            label="Version"
+            label={tr("providers.details.version")}
             actions={e.probe.installed ? (
               <>
                 {canReinstall ? (
@@ -904,37 +920,37 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
                     disabled={act.busy !== null}
                     onClick={() => void act.run("reinstall", () => call("providerInstall.start", { instanceId: e.instanceId }))}
                   >
-                    {act.busy === "reinstall" ? "Reinstalling\u2026" : "Reinstall"}
+                    {act.busy === "reinstall" ? tr("providers.action.reinstalling") : tr("providers.action.reinstall")}
                   </Button>
                 ) : null}
-                <DisabledLifecycleButton method="server.updateProvider">Update CLI</DisabledLifecycleButton>
+                <DisabledLifecycleButton method="server.updateProvider">{tr("providers.details.updateCli")}</DisabledLifecycleButton>
               </>
             ) : undefined}
           >
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              <span>{e.probe.version ?? "Unknown"}</span>
+              <span>{e.probe.version ?? tr("providers.details.unknown")}</span>
               {e.probe.installed ? <span style={text(12, FAINT)}>{updateCapability.reason}</span> : null}
             </div>
           </Row>
           {isAcp && e.probe.installed ? (
             <Row
-              label="Managed binary"
-              actions={<DisabledLifecycleButton method="server.uninstallAcpRegistryManagedBinary">Uninstall binary</DisabledLifecycleButton>}
+              label={tr("providers.details.managedBinary")}
+              actions={<DisabledLifecycleButton method="server.uninstallAcpRegistryManagedBinary">{tr("providers.details.uninstallBinary")}</DisabledLifecycleButton>}
             >
               <span style={text(12, FAINT)}>{acpBinaryCapability.reason}</span>
             </Row>
           ) : showManagedCliRemove ? (
             <Row
-              label="Managed CLI"
-              actions={<DisabledLifecycleButton method="providerInstall.remove">Remove CLI</DisabledLifecycleButton>}
+              label={tr("providers.details.managedCli")}
+              actions={<DisabledLifecycleButton method="providerInstall.remove">{tr("providers.details.removeCli")}</DisabledLifecycleButton>}
             >
               <span style={text(12, FAINT)}>{removeCliCapability.reason}</span>
             </Row>
           ) : null}
-          <Row label="Instance id">{e.instanceId}</Row>
+          <Row label={tr("providers.details.instanceId")}>{e.instanceId}</Row>
           {e.driver !== "acpRegistry" ? (
-            <Row label="Account label" actions={<Button onClick={() => void save()} disabled={act.busy !== null || name.trim() === (e.displayName ?? "")}>Save</Button>}>
-              {field("Account label", name, setName, "Work, Personal, ...")}
+            <Row label={tr("providers.details.accountLabel")} actions={<Button onClick={() => void save()} disabled={act.busy !== null || name.trim() === (e.displayName ?? "")}>{tr("providers.action.save")}</Button>}>
+              {field(tr("providers.details.accountLabel"), name, setName, tr("providers.details.accountLabelPlaceholder"))}
             </Row>
           ) : null}
           <ErrorLine error={act.error} />
@@ -955,6 +971,6 @@ export function openUrl(url: string) {
 
 function clockTime(iso: string) {
   const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleTimeString(getWebLocale(), { hour: "numeric", minute: "2-digit" });
 }
 

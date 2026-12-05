@@ -18,6 +18,7 @@ import { SettingsProjectOverridesSection } from "./components/SettingsProjectOve
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { ToolCallVisibilitySection } from "./ToolCallVisibilitySection";
+import { useGT } from "../../i18n/I18nProvider";
 import {
   AndroidSettingsEnvironmentFilter,
   SettingsEnvironmentFilterHeader,
@@ -35,12 +36,13 @@ import {
 } from "./settings-scoped-server";
 
 export function SettingsThreadsRouteScreen() {
+  const gt = useGT();
   const insets = useSafeAreaInsets();
 
   return (
     <>
       <SettingsEnvironmentFilterHeader />
-      <SettingsScreen title="Thread behavior" trailing={<AndroidSettingsEnvironmentFilter />}>
+      <SettingsScreen title={gt("Thread behavior")} trailing={<AndroidSettingsEnvironmentFilter />}>
         <ScrollView
           contentInsetAdjustmentBehavior="automatic"
           showsVerticalScrollIndicator={false}
@@ -250,6 +252,7 @@ function AutoSettleSettingsRows() {
 }
 
 function BetaSettingsSection() {
+  const gt = useGT();
   const savePreferences = useAtomSet(updateMobilePreferencesAtom);
   const preferences = useAtomValue(mobilePreferencesAtom);
   const workingShelfEnabled =
@@ -257,17 +260,18 @@ function BetaSettingsSection() {
 
   return (
     <View className="gap-3">
-      <SettingsSection title="Beta">
+      <SettingsSection title={gt("Beta")}>
         <SettingsSwitchRow
           icon="bolt.circle"
-          label="Working section"
+          label={gt("Working section")}
           value={workingShelfEnabled}
           onValueChange={(value) => savePreferences({ workingShelfEnabled: value })}
         />
       </SettingsSection>
       <Text className="px-2 text-sm text-foreground-muted">
-        Order active threads by when each last came back to you. Running work stays in Priority at
-        the top of the list. While this is on, active threads cannot be moved.
+        {gt(
+          "Order active threads by when each last came back to you. Running work stays in Priority at the top of the list. While this is on, active threads cannot be moved.",
+        )}
       </Text>
     </View>
   );
@@ -298,13 +302,14 @@ function LegacySettingsSection() {
 }
 
 function NewThreadProjectSettingsSection() {
+  const gt = useGT();
   const savePreferences = useAtomSet(updateMobilePreferencesAtom);
   const preferences = useAtomValue(mobilePreferencesAtom);
   return (
-    <SettingsSection title="New threads">
+    <SettingsSection title={gt("New threads")}>
       <SettingsSwitchRow
         icon="folder"
-        label="Use last project"
+        label={gt("Use last project")}
         value={
           AsyncResult.isSuccess(preferences) &&
           preferences.value.useLastProjectForNewThreads !== false
@@ -316,14 +321,17 @@ function NewThreadProjectSettingsSection() {
 }
 
 function ThreadListSettingsSection() {
+  const gt = useGT();
   const savePreferences = useAtomSet(updateMobilePreferencesAtom);
   const preferences = useAtomValue(mobilePreferencesAtom);
   return (
-    <SettingsSection title="Thread list">
+    <SettingsSection title={gt("Thread list")}>
       <SettingsSwitchRow
         icon="bubble.left.and.bubble.right"
-        label="Show GOAT Bot threads"
-        subtitle="List bot conversations and the work bots keep under their tasks. Search finds them either way. Applies to this device."
+        label={gt("Show GOAT Bot threads")}
+        subtitle={gt(
+          "List bot conversations and the work bots keep under their tasks. Search finds them either way. Applies to this device.",
+        )}
         value={AsyncResult.isSuccess(preferences) && preferences.value.showGoatBotThreads === true}
         onValueChange={(value) => savePreferences({ showGoatBotThreads: value })}
       />

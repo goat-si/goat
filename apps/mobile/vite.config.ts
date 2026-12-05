@@ -5,6 +5,7 @@ import "vite-plus/test/config";
 
 const reactTests = [
   "src/features/threads/DraftThreadHeader.test.tsx",
+  "src/features/threads/TurnThreadCards.test.tsx",
   "src/features/threads/ThreadGitControls.draft.test.tsx",
   "src/features/threads/ThreadGitControls.terminalClose.test.tsx",
   "src/features/terminal/TerminalHeader.close.test.tsx",
@@ -161,6 +162,8 @@ const reactTests = [
   "src/features/goat-bot/GoatBotScreen.composerMenu.test.tsx",
   "src/features/goat-bot/GoatBotScreen.draftOwner.test.tsx",
   "src/features/goat-bot/GoatBotScreen.offlineTask.test.tsx",
+  "src/features/goat-bot/GoatBotScreen.modelDock.test.tsx",
+  "src/features/settings/MobileBackupModelsSection.test.tsx",
   "src/features/goat-bot/GoatBotScreen.approvals.test.tsx",
   "src/features/goat-bot/MobileRoutineRunStrip.test.tsx",
   "src/features/goat-bot/useGoatBotDraftAttachments.test.tsx",

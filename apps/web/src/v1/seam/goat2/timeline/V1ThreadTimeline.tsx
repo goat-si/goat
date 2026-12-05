@@ -51,9 +51,10 @@ import {
   type PendingOutboxMeta,
   type PendingTimelineMessage,
 } from "./outboxTimeline.tsx";
+import { replyCaptionFor, withReplyCaptionRows, type ReplyCaptionProps } from "./replyCaptionRows.tsx";
 import { composerDraftKeyForThread, setComposerDraftText } from "../composer/composerDraftStore.ts";
 import { runProjectScriptInDrawer, setProjectScriptRunError } from "../terminal/projectScriptRun.ts";
-import { useChildCardsForThread } from "./childSubagentRows.ts";
+import { useChildCardsForThread, type ThreadMachineProviders } from "./childSubagentRows.ts";
 import { installTimelineHost } from "./hostItems.ts";
 import {
   extractConversationSubagents,
@@ -102,7 +103,7 @@ import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { DefaultHtmlRenderRow, NO_OPTIMISTIC_MESSAGES, NO_SUBSCRIBE, READ_FALSE, READ_NULL_CARD, remotePanelsSubscriber, cachedScreenCellImagesByToolItem, cardActiveRun, latestRunOf, noop, renderComputerUseHistoryEntry, reportedUndecodable } from "./timelineHelpers.tsx";
 import { itemsMayNameSkills, useThreadMessageSkills } from "./messageSkills.ts";
 
-export interface V1ThreadTimelineProps extends Goat2ThreadInput {
+export interface V1ThreadTimelineProps extends Goat2ThreadInput, ReplyCaptionProps {
   readonly onOpenThread: (threadId: string) => void;
   readonly parentThreadLink?: { readonly threadId: string; readonly title: string } | null;
   readonly forkedFromLink?: { readonly threadId: string; readonly title: string } | null;
@@ -173,6 +174,8 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly onResumeComputerUse?: (() => void | Promise<unknown>) | undefined;
   /** The composer area below the timeline (for ScrollToEndButton clearance and centering parity with GOAT 1). */
   readonly composerArea?: HTMLElement | null | undefined;
+  /** The provider list of the machine a remote thread runs on (useMachineProviders): drivers for its child rows. */
+  readonly threadMachineProviders?: ThreadMachineProviders | undefined;
 }
 export { renderComputerUseHistoryEntry };
 export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
@@ -188,7 +191,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     botName,
     locale,
     onResumeComputerUse,
-    composerArea = null,
+    composerArea = null, threadMachineProviders = null, replyCaptions,
   } = props;
   const webT = useWebT();
   const listRef = useRef<LegendListRef | null>(null);
@@ -269,7 +272,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   // Optional: a timeline rendered without a host (browser tests) has none, and its inspector says not connected.
   const client = useOptionalHostClient();
   const providers = useProviderEntries();
-  const hostChildCards = useChildCardsForThread(client, threadId, providers);
+  const hostChildCards = useChildCardsForThread(client, threadId, providers, threadMachineProviders);
   const childCards = childCardsProp ?? hostChildCards;
   useLayoutEffect(() => (client ? installTimelineHost(client) : undefined), [client]);
 
@@ -371,13 +374,14 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
       if (entry.outbox) outboxById.set(resolvePendingMessageId(entry), entry.outbox);
     }
   }
-  const effectiveRowsFilter =
+  const effectiveRowsFilter = withReplyCaptionRows(
     outboxById.size > 0
       ? (rows: MessagesTimelineRow[]) => insertOutboxStatusRows(rowsFilter ? rowsFilter(rows) : rows, outboxById)
-      : rowsFilter;
+      : rowsFilter, replyCaptions);
   const renderCuaOrHtmlRow =
-    projectedLines.computerUseHistoryByAttachmentId.size > 0 || outboxById.size > 0
+    projectedLines.computerUseHistoryByAttachmentId.size > 0 || outboxById.size > 0 || (replyCaptions?.size ?? 0) > 0
       ? (row: Extract<MessagesTimelineRow, { kind: "html-render" }>) => {
+          const caption = replyCaptionFor(row.htmlRender.attachmentId, replyCaptions); if (caption !== undefined) return caption;
           if (row.htmlRender.attachmentId.startsWith(OUTBOX_STATUS_PREFIX)) {
             const outboxId = row.htmlRender.attachmentId.slice(OUTBOX_STATUS_PREFIX.length);
             const meta = outboxById.get(outboxId);

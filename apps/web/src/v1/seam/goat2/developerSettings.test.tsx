@@ -29,6 +29,7 @@ import {
 } from "./developerDiagnostics.ts";
 import { DeveloperSettingsScreen } from "./DeveloperSettingsScreen.tsx";
 import { V1I18n } from "./i18n.tsx";
+import { loadWebLocale, setWebLocaleForTest } from "../../../i18n/index.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -484,5 +485,21 @@ describe("Settings › Developer", () => {
     expect(formatCpuTimeMs(65_000)).toBe("1.08m");
     expect(formatProcessName("/usr/local/bin/goat-host --port 8080")).toBe("goat-host");
     expect(formatShortProcessName("short-proc")).toBe("short-proc");
+  });
+});
+
+describe("Settings › Developer in Korean", () => {
+  afterEach(() => setWebLocaleForTest(null));
+
+  it("renders section titles, stat labels and counts from the GOAT 2 catalog", async () => {
+    await loadWebLocale("ko");
+    setWebLocaleForTest("ko");
+    const container = renderDeveloperScreen(makeSampleData());
+    const text = container.textContent ?? "";
+    expect(text).toContain("연결 및 런타임");
+    expect(text).toContain("실시간 스토어 수");
+    expect(text).toContain("확인 필요 2개");
+    expect(text).toContain("프로바이더 상태");
+    expect(text).not.toContain("Connection & runtime");
   });
 });

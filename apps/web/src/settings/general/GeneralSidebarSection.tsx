@@ -13,32 +13,7 @@ import {
   V1SettingsSelect,
   type GeneralClientSettings,
 } from "@v1/surfaces";
-
-const PROJECT_GROUPING_OPTIONS: ReadonlyArray<{
-  readonly value: GeneralClientSettings["sidebarProjectGroupingMode"];
-  readonly label: string;
-}> = [
-  { value: "repository", label: "By repository" },
-  { value: "repository_path", label: "By repository path" },
-  { value: "separate", label: "Separate" },
-];
-
-const PROJECT_SORT_OPTIONS: ReadonlyArray<{
-  readonly value: GeneralClientSettings["sidebarProjectSortOrder"];
-  readonly label: string;
-}> = [
-  { value: "updated_at", label: "Recent activity" },
-  { value: "created_at", label: "Creation date" },
-  { value: "manual", label: "Manual order" },
-];
-
-const THREAD_SORT_OPTIONS: ReadonlyArray<{
-  readonly value: GeneralClientSettings["sidebarThreadSortOrder"];
-  readonly label: string;
-}> = [
-  { value: "updated_at", label: "Recent activity" },
-  { value: "created_at", label: "Creation date" },
-];
+import { useWebT } from "../../i18n/index.ts";
 
 export interface GeneralSidebarSectionProps {
   readonly railCustomized?: boolean | undefined;
@@ -49,37 +24,62 @@ export function GeneralSidebarSection({
   railCustomized = false,
   onResetRail,
 }: GeneralSidebarSectionProps = {}) {
+  const webT = useWebT();
   const settings = useGeneralClientSettings();
   const rowLayout = useSidebarRowLayout();
 
+  const projectGroupingOptions: ReadonlyArray<{
+    readonly value: GeneralClientSettings["sidebarProjectGroupingMode"];
+    readonly label: string;
+  }> = [
+    { value: "repository", label: webT("settings.general.sidebar.groupingRepository") },
+    { value: "repository_path", label: webT("settings.general.sidebar.groupingRepositoryPath") },
+    { value: "separate", label: webT("settings.general.sidebar.groupingSeparate") },
+  ];
+  const projectSortOptions: ReadonlyArray<{
+    readonly value: GeneralClientSettings["sidebarProjectSortOrder"];
+    readonly label: string;
+  }> = [
+    { value: "updated_at", label: webT("settings.general.sidebar.sortRecent") },
+    { value: "created_at", label: webT("settings.general.sidebar.sortCreated") },
+    { value: "manual", label: webT("settings.general.sidebar.sortManual") },
+  ];
+  const threadSortOptions: ReadonlyArray<{
+    readonly value: GeneralClientSettings["sidebarThreadSortOrder"];
+    readonly label: string;
+  }> = [
+    { value: "updated_at", label: webT("settings.general.sidebar.sortRecent") },
+    { value: "created_at", label: webT("settings.general.sidebar.sortCreated") },
+  ];
+
   return (
-    <V1SettingsSection id="sidebar-navigation" title="Sidebar & navigation">
+    <V1SettingsSection id="sidebar-navigation" title={webT("settings.general.sidebar.sectionTitle")}>
       <V1SettingsRow
         id="sidebar-view"
-        title="Sidebar view"
-        description="Choose how threads are organized in the sidebar."
-        control={<V1SettingsSelect ariaLabel="Sidebar view" value={settings.projectsSidebarEnabled ? "projects" : "activity"}
-          options={[{ value: "activity", label: "Activity" }, { value: "projects", label: "Projects" }]}
+        title={webT("settings.general.sidebar.viewTitle")}
+        description={webT("settings.general.sidebar.viewDescription")}
+        control={<V1SettingsSelect ariaLabel={webT("settings.general.sidebar.viewTitle")} value={settings.projectsSidebarEnabled ? "projects" : "activity"}
+          options={[{ value: "activity", label: webT("settings.general.sidebar.viewActivity") }, { value: "projects", label: webT("settings.general.sidebar.viewProjects") }]}
           onValueChange={(next) => { if (next === "activity" || next === "projects") void updateGeneralClientSettings({ projectsSidebarEnabled: next === "projects" }); }} />}
       />
       <V1SettingsRow
         id="sidebar-row-layout"
-        title="Sidebar row layout"
-        description="Choose how many lines each thread uses."
-        resetAction={rowLayout !== DEFAULT_SIDEBAR_ROW_LAYOUT ? <V1SettingResetButton label="sidebar row layout" onClick={() => setSidebarRowLayout(DEFAULT_SIDEBAR_ROW_LAYOUT)} /> : null}
-        control={<V1SettingsSelect ariaLabel="Sidebar row layout" value={rowLayout}
-          options={[{ value: "auto", label: "Auto" }, { value: "two-line", label: "Two-line" }, { value: "one-line", label: "One-line" }]}
+        title={webT("settings.general.sidebar.rowLayoutTitle")}
+        description={webT("settings.general.sidebar.rowLayoutDescription")}
+        resetAction={rowLayout !== DEFAULT_SIDEBAR_ROW_LAYOUT ? <V1SettingResetButton label={webT("settings.general.sidebar.rowLayoutResetLabel")} onClick={() => setSidebarRowLayout(DEFAULT_SIDEBAR_ROW_LAYOUT)} /> : null}
+        control={<V1SettingsSelect ariaLabel={webT("settings.general.sidebar.rowLayoutTitle")} value={rowLayout}
+          options={[{ value: "auto", label: webT("settings.general.sidebar.rowLayoutAuto") }, { value: "two-line", label: webT("settings.general.sidebar.rowLayoutTwoLine") }, { value: "one-line", label: webT("settings.general.sidebar.rowLayoutOneLine") }]}
           onValueChange={(next) => { if (next === "auto" || next === "two-line" || next === "one-line") setSidebarRowLayout(next); }} />}
       />
       <V1SettingsRow
         id="sidebar-project-grouping"
-        title="Project grouping"
-        description="How projects with multiple folders are grouped in the command palette and new thread header."
+        title={webT("settings.general.sidebar.groupingTitle")}
+        description={webT("settings.general.sidebar.groupingDescription")}
         resetAction={
           settings.sidebarProjectGroupingMode !==
           DEFAULT_GENERAL_CLIENT_SETTINGS.sidebarProjectGroupingMode ? (
             <V1SettingResetButton
-              label="project grouping"
+              label={webT("settings.general.sidebar.groupingResetLabel")}
               onClick={() => {
                 void updateGeneralClientSettings({
                   sidebarProjectGroupingMode:
@@ -92,10 +92,10 @@ export function GeneralSidebarSection({
         control={
           <V1SettingsSelect
             value={settings.sidebarProjectGroupingMode}
-            options={PROJECT_GROUPING_OPTIONS}
-            ariaLabel="Project grouping"
+            options={projectGroupingOptions}
+            ariaLabel={webT("settings.general.sidebar.groupingTitle")}
             onValueChange={(next) => {
-              const match = PROJECT_GROUPING_OPTIONS.find((option) => option.value === next);
+              const match = projectGroupingOptions.find((option) => option.value === next);
               if (match) {
                 void updateGeneralClientSettings({ sidebarProjectGroupingMode: match.value });
               }
@@ -106,13 +106,13 @@ export function GeneralSidebarSection({
 
       <V1SettingsRow
         id="sidebar-project-sort"
-        title="Project sort order"
-        description="Default ordering of projects in the command palette."
+        title={webT("settings.general.sidebar.projectSortTitle")}
+        description={webT("settings.general.sidebar.projectSortDescription")}
         resetAction={
           settings.sidebarProjectSortOrder !==
           DEFAULT_GENERAL_CLIENT_SETTINGS.sidebarProjectSortOrder ? (
             <V1SettingResetButton
-              label="project sort order"
+              label={webT("settings.general.sidebar.projectSortResetLabel")}
               onClick={() => {
                 void updateGeneralClientSettings({
                   sidebarProjectSortOrder: DEFAULT_GENERAL_CLIENT_SETTINGS.sidebarProjectSortOrder,
@@ -124,10 +124,10 @@ export function GeneralSidebarSection({
         control={
           <V1SettingsSelect
             value={settings.sidebarProjectSortOrder}
-            options={PROJECT_SORT_OPTIONS}
-            ariaLabel="Project sort order"
+            options={projectSortOptions}
+            ariaLabel={webT("settings.general.sidebar.projectSortTitle")}
             onValueChange={(next) => {
-              const match = PROJECT_SORT_OPTIONS.find((option) => option.value === next);
+              const match = projectSortOptions.find((option) => option.value === next);
               if (match) {
                 void updateGeneralClientSettings({ sidebarProjectSortOrder: match.value });
               }
@@ -138,13 +138,13 @@ export function GeneralSidebarSection({
 
       <V1SettingsRow
         id="sidebar-thread-sort"
-        title="Thread sort order"
-        description="Default ordering of threads in the command palette."
+        title={webT("settings.general.sidebar.threadSortTitle")}
+        description={webT("settings.general.sidebar.threadSortDescription")}
         resetAction={
           settings.sidebarThreadSortOrder !==
           DEFAULT_GENERAL_CLIENT_SETTINGS.sidebarThreadSortOrder ? (
             <V1SettingResetButton
-              label="thread sort order"
+              label={webT("settings.general.sidebar.threadSortResetLabel")}
               onClick={() => {
                 void updateGeneralClientSettings({
                   sidebarThreadSortOrder: DEFAULT_GENERAL_CLIENT_SETTINGS.sidebarThreadSortOrder,
@@ -156,10 +156,10 @@ export function GeneralSidebarSection({
         control={
           <V1SettingsSelect
             value={settings.sidebarThreadSortOrder}
-            options={THREAD_SORT_OPTIONS}
-            ariaLabel="Thread sort order"
+            options={threadSortOptions}
+            ariaLabel={webT("settings.general.sidebar.threadSortTitle")}
             onValueChange={(next) => {
-              const match = THREAD_SORT_OPTIONS.find((option) => option.value === next);
+              const match = threadSortOptions.find((option) => option.value === next);
               if (match) {
                 void updateGeneralClientSettings({ sidebarThreadSortOrder: match.value });
               }
@@ -170,12 +170,12 @@ export function GeneralSidebarSection({
 
       <V1SettingsRow
         id="destination-rail-layout"
-        title="Destination rail layout"
-        description="Left-rail destination order and visibility can be customized from the More (…) menu on the rail."
+        title={webT("settings.general.sidebar.railTitle")}
+        description={webT("settings.general.sidebar.railDescription")}
         status={
           railCustomized
-            ? "Custom destination order or visibility is active on this device."
-            : "Using default destination rail layout."
+            ? webT("settings.general.sidebar.railCustomized")
+            : webT("settings.general.sidebar.railDefault")
         }
         control={
           onResetRail ? (
@@ -185,7 +185,7 @@ export function GeneralSidebarSection({
               disabled={!railCustomized}
               onClick={onResetRail}
             >
-              Reset rail
+              {webT("settings.general.sidebar.railReset")}
             </V1SettingsButton>
           ) : null
         }

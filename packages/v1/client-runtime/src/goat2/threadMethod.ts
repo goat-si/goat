@@ -10,7 +10,12 @@ import {
   type OrchestrationV2TurnItem,
   type ThreadId,
 } from "@goat/contracts";
-import { isKnownTurnItem, type LogLine, type ThreadCursor } from "@goat2/contracts-rs";
+import {
+  isKnownTurnItem,
+  type LogLine,
+  type ThreadCard,
+  type ThreadCursor,
+} from "@goat2/contracts-rs";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -65,6 +70,7 @@ import {
   type Goat2ThreadState,
 } from "./threadProjection.ts";
 import { deriveGoat2PendingQueueIds } from "./threadProjectionQueue.ts";
+import { recordGoat2BotModelPolicyLines } from "./botModelPolicyMethods.ts";
 import {
   createIncrementalThreadStreamCache,
   findProjectedItem,
@@ -425,6 +431,28 @@ export function loadEarlierGoat2ThreadHistory(
   });
 }
 
+function threadCardOverlayEqual(
+  a: ThreadCard | null | undefined,
+  b: ThreadCard | null | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.cardSeq === b.cardSeq &&
+    Boolean(a.fenced) === Boolean(b.fenced) &&
+    a.fenced?.reason === b.fenced?.reason &&
+    a.activeRunId === b.activeRunId &&
+    a.status === b.status &&
+    a.startHold?.runId === b.startHold?.runId &&
+    a.startHold?.reason === b.startHold?.reason &&
+    a.startHold?.nativeTurnId === b.startHold?.nativeTurnId &&
+    a.runStop?.runId === b.runStop?.runId &&
+    a.runStop?.requestedAt === b.runStop?.requestedAt &&
+    a.runStop?.unresponsiveAt === b.runStop?.unresponsiveAt &&
+    a.runStop?.background === b.runStop?.background
+  );
+}
+
 /**
  * v1 `subscribeThread` over GOAT 2 `subscribe_thread`.
  *
@@ -582,7 +610,7 @@ export function subscribeGoat2Thread(
           saveCursor();
         });
         yield* Effect.addFinalizer(() => Effect.sync(stopChildCardsListen));
-        // Keep the thread's own latest card synced on card_changed (P0 card-ahead-of-log activeRunId & card.fenced parity).
+        // Keep the thread's own latest card synced on card_changed (P0 card-ahead-of-log activeRunId, card.fenced, startHold, runStop).
         const stopOwnCardListen = onGoat2ThreadCardChange(wire, input.threadId, () => {
           if (!live || closed) return;
           flushPendingText();
@@ -647,6 +675,8 @@ export function subscribeGoat2Thread(
         const syncThreadRegistry = (nextState: Goat2ThreadState, projection: OrchestrationV2ThreadProjection) => {
           const lastSeq = nextState.lines[nextState.lines.length - 1]?.seq ?? nextState.cursor?.seq;
           if (lastSeq !== undefined && lastSeq > 0) recordGoat2ThreadSeq(wire, input.threadId, lastSeq);
+          // S5c-C2: a refused bot run and what each reply ran on, for the phone's model dock and reply captions.
+          recordGoat2BotModelPolicyLines(wire, input.threadId, nextState.lines);
           const queuedIds = deriveGoat2PendingQueueIds(nextState);
           if (nextState.checkpointFold) {
             for (const req of nextState.checkpointFold.openRequests) {
@@ -897,14 +927,28 @@ export function subscribeGoat2Thread(
               }
 
               case "thread_caught_up": {
+                const clearedOverlayWithoutCard =
+                  frame.card === undefined &&
+                  (state.checkpointCard?.startHold !== undefined ||
+                    state.checkpointCard?.runStop !== undefined);
+                const cardChanged =
+                  clearedOverlayWithoutCard ||
+                  (frame.card !== undefined &&
+                    !threadCardOverlayEqual(state.checkpointCard, frame.card));
                 if (live) {
                   flushPendingText();
                   state = applyThreadCaughtUp(state, frame);
+                  if (cardChanged) {
+                    emit(emitSnapshot());
+                  }
                   saveCursor();
                   return;
                 }
                 flushPendingReplayLines();
                 state = applyThreadCaughtUp(state, frame);
+                if (resumed && cardChanged) {
+                  replayChanged = true;
+                }
                 const needsEmptyBackfill = state.lines.length === 0 && frame.cursor.seq > 0;
                 const firstLine = state.lines[0];
                 const needsVisibleBackfill =

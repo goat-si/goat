@@ -21,6 +21,7 @@ import {
 import { useMobileBotManage } from "../goat-bot/useMobileBotManage";
 import { useMobileGoatBotHomeSettings } from "../goat-bot/useMobileGoatBotHomeSettings";
 import { useMobileGoatBotModel } from "../goat-bot/useMobileGoatBotModel";
+import { MobileBackupModelsSection } from "./MobileBackupModelsSection";
 import { SettingsChoiceRow } from "./components/SettingsChoiceRow";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { SettingsRow } from "./components/SettingsRow";
@@ -51,7 +52,9 @@ export function SettingsGoatBotRouteScreen() {
       >
         {!supported ? (
           <Text className="text-foreground-muted">
-            Update a connected server to choose where GOAT Bot runs.
+            {environments.length === 0
+              ? "Pair a machine to choose where GOAT Bot runs."
+              : "Update GOAT on your computer to choose where GOAT Bot runs."}
           </Text>
         ) : (
           <>
@@ -617,6 +620,16 @@ function GoatBotModelSection({
       <Text className="text-foreground-muted">
         The model GOAT Bot uses when it looks into something itself.
       </Text>
+      {mainBot ? (
+        <MobileBackupModelsSection
+          environmentId={environmentId}
+          botId={mainBot.botId}
+          botName="GOAT Bot"
+          botSelection={{ instanceId: modelState.selection.instanceId, model: modelState.selection.model }}
+          choices={modelState.choices}
+          allowed={modelAllowed}
+        />
+      ) : null}
       {error ? (
         <Text accessibilityRole="alert" className="text-danger-foreground">
           {error}
