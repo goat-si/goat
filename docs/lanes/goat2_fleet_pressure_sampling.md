@@ -11,7 +11,7 @@ not authorize enabling the switch by default.
 |---|---|---|
 | Adaptive resource timer and Linux PSI/cgroup wakeups | `goat2_fleet_pressure_sampling@e462702d4`, `goat2_fleet_pressure_linux_events@95eadff98` | Landed together at `6ddd159fdaee5e04db09ca69bac5b49d4c1bcee4` in train 37. Coordinator accepted the 293-unit sharded macOS gate. |
 | macOS/Windows events, independent disk reads, volume identity, pre-start checks | `goat2_fleet_pressure_disk@279880bca5a57b9a16050cff39b6628c608da803` | Landed as one squash at `6c85f16cc2a52022357c223d2b522532c135843c` in train 44, integration tip `5005151a1e2`. Includes native watcher top `fe5864a62`, the separately approved two-file domain split `9eb5fbe89` and the disk admission remainder `b514111f3`. |
-| First critical observation holds new runs; release after 90 s of observed health, per source and volume | `goat2_fleet_pressure_critical@12e7274439745b6bed8aa0aa2c3245e3bbffd991` | READY, default **OFF**. Desk B requested a replant on train 44 for train 45. Do not use withdrawn `30b5c6371`. |
+| First critical observation holds new runs; release after 90 s of observed health, per source and volume | `goat2_fleet_pressure_critical@6b7d9377c2f9cdda7c240e619d571c67ffc73382` | READY, default **OFF**. Refreshed from approved head `12e727443` onto train 44 (`5005151a1`) and re-sent for train 45. Independent merge verification confirmed that the only conflict resolution removed markers around the Darwin thermal reader. Do not use withdrawn `30b5c6371`. |
 | Level/bucket-only publication and native event availability fallback | `goat2_fleet_pressure_publication@043b2fd35262b37a8ed10484761be152cf05d67e` | **Open, unlanded.** Pushed for review and measurement before wind-down. No READY or landing requested. |
 | Q16 owner-editable per-OS thresholds and Settings UI | Research only | **Open.** No host settings or UI for editing these thresholds shipped in this lane. |
 
@@ -109,5 +109,5 @@ or zero host activity. The Air and mini figures must not be combined into a befo
    lock, preserve other OS fields, enforce owner-only updates and make old-host support
    explicit in the per-machine Settings UI. Verify save, reload, validation and live
    application through the actual client. Do the Rust contract/host and TS UI slices separately.
-4. Remain reachable for Desk B's critical replant and landing. Keep the active
+4. Remain reachable for Desk B's critical landing or any requested corrections. Keep the active
    checkout until that handoff is complete; sweep it and lane scratch when the lane closes.
