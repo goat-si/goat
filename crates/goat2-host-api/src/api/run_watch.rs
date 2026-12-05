@@ -2,7 +2,13 @@
 //! not own only watches it (docs/lanes/MCP-T3.md section 1), so the host needs which run is awaited
 //! and the reply, apart from the waiter path a parent uses for its own children.
 
-use goat2_contracts::{LogEvent, LogLine, RunFinished, RunId, ThreadId};
+use std::collections::{HashMap, HashSet};
+
+use goat2_contracts::{
+    AssistantDelivery, AssistantMessagePhase, DeliveryOutcome, InputId, LogEvent, LogLine,
+    RequestId, RunFinished, RunId, RunOutcome, THREAD_REPLY_TEXT_MAX_CHARS, ThreadId,
+    ThreadReplyOutcome, ThreadReplyWait, TurnItemBody,
+};
 use serde_json::{Value, json};
 
 /// The awaited run: the one the caller pinned, else the active one, else the next one to start.
@@ -66,6 +72,257 @@ pub fn run_watch_reply(
     }
 }
 
+/// What a reply wait resolved on ([ReplyWatch::feed]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplyEnd {
+    /// The awaited run finished on line `seq`.
+    Finished {
+        run_id: RunId,
+        outcome: RunOutcome,
+        reason: Option<String>,
+        seq: u64,
+    },
+    /// The followed input never runs: cancelled from the queue or refused by the engine.
+    InputDropped { reason: &'static str, seq: u64 },
+}
+
+/// The final assistant message of one run seen so far.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplyItem {
+    pub seq: u64,
+    pub text: String,
+    /// The line keeps only the start of the body (the rest moved to a blob).
+    pub cut: bool,
+}
+
+/// Follows a thread's log for the reply to a send (docs/lanes/goat2_mcp_reply_delivery.md S1): the first
+/// run end after `after_seq`, or, with an input, the end of the run that carries it. Fed every line in
+/// order from the start of the log (the run that carries the input, its requests and its messages may
+/// come before `after_seq`); only a run end or a dropped input after `after_seq` resolves it. GOAT 1's
+/// CLI waits the same way for the run of its own message (apps/server/src/cli/thread.ts:578-652
+/// @916b5ccc1b2), so another caller's message cannot stand in for the reply.
+#[derive(Debug, Clone, Default)]
+pub struct ReplyWatch {
+    after_seq: u64,
+    input: Option<InputId>,
+    /// The run that carries the input (latest delivery), with an input.
+    run: Option<RunId>,
+    /// Open requests: id, run, line.
+    open: Vec<(RequestId, Option<RunId>, u64)>,
+    /// Per run not yet finished: the best answer and the last message of any kind.
+    replies: HashMap<RunId, (Option<ReplyItem>, Option<ReplyItem>)>,
+    finished: HashSet<RunId>,
+    last_seq: u64,
+}
+
+impl ReplyWatch {
+    pub fn new(after_seq: u64, input: Option<InputId>) -> Self {
+        Self {
+            after_seq,
+            input,
+            ..Self::default()
+        }
+    }
+
+    /// The highest line seen.
+    pub fn last_seq(&self) -> u64 {
+        self.last_seq
+    }
+
+    /// Feeds the next line; lines at or below [Self::last_seq] are ignored (a live line the log
+    /// read already held).
+    pub fn feed(&mut self, line: &LogLine) -> Option<ReplyEnd> {
+        if line.seq <= self.last_seq {
+            return None;
+        }
+        self.last_seq = line.seq;
+        let after = line.seq > self.after_seq;
+        let input = self.input.clone();
+        let mine = |id: &InputId| input.as_ref() == Some(id);
+        match &line.event {
+            LogEvent::RunStarted(s) if s.input_ids.iter().any(mine) => {
+                self.run = Some(s.run_id.clone());
+            }
+            LogEvent::InputSteering(s) if mine(&s.input_id) => {
+                self.run = Some(s.run_id.clone());
+            }
+            LogEvent::InputDelivered(d) if mine(&d.input_id) => match d.outcome {
+                DeliveryOutcome::Declined => self.run = None,
+                DeliveryOutcome::Refused if after => {
+                    return Some(ReplyEnd::InputDropped {
+                        reason: "the engine refused the message, so it never ran",
+                        seq: line.seq,
+                    });
+                }
+                _ => self.run = Some(d.run_id.clone()),
+            },
+            LogEvent::InputChanged(c)
+                if mine(&c.input_id) && c.cancelled == Some(true) && after =>
+            {
+                return Some(ReplyEnd::InputDropped {
+                    reason: "the message was cancelled before it ran",
+                    seq: line.seq,
+                });
+            }
+            LogEvent::ItemCompleted(i) if !self.finished.contains(&i.run_id) => {
+                if let TurnItemBody::AssistantMessage {
+                    text,
+                    phase,
+                    delivery,
+                    ..
+                } = &i.item.body
+                {
+                    let item = ReplyItem {
+                        seq: line.seq,
+                        text: text.clone(),
+                        cut: i.blob.is_some(),
+                    };
+                    let slot = self.replies.entry(i.run_id.clone()).or_default();
+                    // The run's answer: not commentary and not an async mid-turn message, else the
+                    // last message of any kind.
+                    if phase.as_ref() != Some(&AssistantMessagePhase::Commentary)
+                        && delivery.as_ref() != Some(&AssistantDelivery::Async)
+                    {
+                        slot.0 = Some(item.clone());
+                    }
+                    slot.1 = Some(item);
+                }
+            }
+            LogEvent::RequestOpened(r) => {
+                self.open
+                    .push((r.request_id.clone(), r.run_id.clone(), line.seq));
+            }
+            LogEvent::RequestResolved(r) => self.open.retain(|(id, _, _)| id != &r.request_id),
+            LogEvent::RunFinished(f) => {
+                self.open
+                    .retain(|(_, run, _)| run.as_ref() != Some(&f.run_id));
+                let awaited = match &self.input {
+                    Some(_) => self.run.as_ref() == Some(&f.run_id),
+                    None => true,
+                };
+                if after && awaited {
+                    return Some(ReplyEnd::Finished {
+                        run_id: f.run_id.clone(),
+                        outcome: f.outcome.clone(),
+                        reason: f.reason.clone(),
+                        seq: line.seq,
+                    });
+                }
+                self.replies.remove(&f.run_id);
+                self.finished.insert(f.run_id.clone());
+            }
+            _ => {}
+        }
+        None
+    }
+
+    /// The open request the reply waits on, if any: one on the input's run, or, while the input is
+    /// not in a run yet, one on any run it may wait behind (GOAT 1 thread.ts:589-604); without an
+    /// input, one on any run.
+    pub fn needs_human(&self) -> Option<(&RequestId, Option<&RunId>, u64)> {
+        self.open
+            .iter()
+            .find(|(_, run, _)| match (&self.input, &self.run) {
+                (Some(_), Some(mine)) => run.as_ref() == Some(mine),
+                _ => run.is_some(),
+            })
+            .map(|(id, run, seq)| (id, run.as_ref(), *seq))
+    }
+
+    /// The final assistant message of `run` so far.
+    pub fn reply_of(&self, run: &RunId) -> Option<&ReplyItem> {
+        let (best, any) = self.replies.get(run)?;
+        best.as_ref().or(any.as_ref())
+    }
+
+    /// The wire answer for how the wait stopped.
+    pub fn result(
+        &self,
+        thread_id: &ThreadId,
+        state: ReplyWaitState,
+        return_reply: bool,
+    ) -> ThreadReplyWait {
+        let mut out = ThreadReplyWait {
+            thread_id: thread_id.clone(),
+            outcome: ThreadReplyOutcome::StillRunning,
+            run_id: self.run.clone(),
+            run_outcome: None,
+            input_id: self.input.clone(),
+            request_id: None,
+            reply_seq: None,
+            reply_text: None,
+            reply_truncated: None,
+            next_after_seq: self.after_seq,
+            reason: None,
+            host: None,
+        };
+        match state {
+            ReplyWaitState::End(ReplyEnd::Finished {
+                run_id,
+                outcome,
+                reason,
+                seq,
+            }) => {
+                out.outcome = if outcome == RunOutcome::Completed {
+                    ThreadReplyOutcome::Replied
+                } else {
+                    ThreadReplyOutcome::Failed
+                };
+                if let Some(item) = self.reply_of(&run_id) {
+                    out.reply_seq = Some(item.seq);
+                    if return_reply {
+                        let (text, cut) = clamp_reply(&item.text);
+                        out.reply_text = Some(text);
+                        out.reply_truncated = (cut || item.cut).then_some(true);
+                    }
+                }
+                out.run_id = Some(run_id);
+                out.run_outcome = Some(outcome);
+                out.reason = reason;
+                out.next_after_seq = seq;
+            }
+            ReplyWaitState::End(ReplyEnd::InputDropped { reason, seq }) => {
+                out.outcome = ThreadReplyOutcome::Failed;
+                out.reason = Some(reason.to_owned());
+                out.next_after_seq = seq;
+            }
+            ReplyWaitState::NeedsHuman => {
+                if let Some((request, run, seq)) = self.needs_human() {
+                    out.outcome = ThreadReplyOutcome::NeedsHuman;
+                    out.request_id = Some(request.clone());
+                    out.run_id = run.cloned().or(out.run_id);
+                    out.next_after_seq = self.after_seq.max(seq);
+                }
+            }
+            ReplyWaitState::Idle => {
+                out.outcome = ThreadReplyOutcome::Idle;
+                out.next_after_seq = self.after_seq.max(self.last_seq);
+            }
+            ReplyWaitState::TimedOut => {}
+        }
+        out
+    }
+}
+
+/// How a reply wait stopped, for [ReplyWatch::result].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplyWaitState {
+    End(ReplyEnd),
+    /// [ReplyWatch::needs_human] holds a request.
+    NeedsHuman,
+    /// Nothing runs or waits on the thread.
+    Idle,
+    TimedOut,
+}
+
+/// The reply cut to [THREAD_REPLY_TEXT_MAX_CHARS] characters, and whether it was cut.
+fn clamp_reply(text: &str) -> (String, bool) {
+    match text.char_indices().nth(THREAD_REPLY_TEXT_MAX_CHARS) {
+        Some((at, _)) => (text[..at].to_owned(), true),
+        None => (text.to_owned(), false),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -78,6 +335,242 @@ mod tests {
     }
     fn finished(run: &str) -> LogEvent {
         event(json!({"type": "run.finished", "runId": run, "outcome": "completed"}))
+    }
+
+    fn line(seq: u64, value: Value) -> LogLine {
+        LogLine::new(seq, "2026-12-05T00:00:00Z", event(value))
+    }
+    fn run_started(seq: u64, run: &str, inputs: &[&str]) -> LogLine {
+        line(
+            seq,
+            json!({"type": "run.started", "runId": run, "inputIds": inputs, "generation": 1}),
+        )
+    }
+    fn run_finished(seq: u64, run: &str, outcome: &str) -> LogLine {
+        line(
+            seq,
+            json!({"type": "run.finished", "runId": run, "outcome": outcome}),
+        )
+    }
+    fn said(seq: u64, run: &str, text: &str, phase: Option<&str>) -> LogLine {
+        let mut item = json!({"id": format!("i{seq}"), "messageId": format!("m{seq}"), "threadId": "t",
+            "ordinal": seq, "status": "completed", "streaming": false, "text": text,
+            "type": "assistant_message", "updatedAt": "2026-12-05T00:00:00Z", "runId": run,
+            "completedAt": null, "nativeItemRef": null, "parentItemId": null, "providerThreadId": null,
+            "providerTurnId": null, "startedAt": null, "title": null});
+        if let Some(phase) = phase {
+            item["phase"] = json!(phase);
+        }
+        line(
+            seq,
+            json!({"type": "item.completed", "runId": run, "item": item, "engineLocator": null}),
+        )
+    }
+    fn opened(seq: u64, request: &str, run: &str) -> LogLine {
+        line(
+            seq,
+            json!({"type": "request.opened", "requestId": request, "runId": run, "itemId": null,
+            "kind": "decision", "summary": "Which one?"}),
+        )
+    }
+    fn resolved(seq: u64, request: &str) -> LogLine {
+        line(
+            seq,
+            json!({"type": "request.resolved", "requestId": request, "outcome": "decided", "optionId": "yes"}),
+        )
+    }
+    fn feed_all(watch: &mut ReplyWatch, lines: &[LogLine]) -> Option<ReplyEnd> {
+        lines.iter().find_map(|l| watch.feed(l))
+    }
+
+    /// Another caller's run is in front of mine: with my inputId only my run's end and its final
+    /// answer count; without it the first run end after afterSeq does (GOAT 1 thread.ts:578-652).
+    #[test]
+    fn a_reply_wait_with_an_input_returns_the_reply_to_that_input_only() {
+        let log = vec![
+            run_started(1, "r1", &["other"]),
+            said(2, "r1", "other, early", None),
+            line(
+                3,
+                json!({"type": "input.accepted", "inputId": "mine", "from": {"kind": "system"}, "mode": "followup",
+                "text": "hi", "clientRequestId": "k"}),
+            ),
+            said(4, "r1", "other, final", None),
+            run_finished(5, "r1", "completed"),
+            run_started(6, "r2", &["mine"]),
+            said(7, "r2", "my answer", None),
+            said(8, "r2", "thinking aloud", Some("commentary")),
+            run_finished(9, "r2", "completed"),
+        ];
+        let thread = ThreadId::new("t");
+        let mut mine = ReplyWatch::new(2, Some(InputId::new("mine")));
+        let end = feed_all(&mut mine, &log).expect("my run ends");
+        assert_eq!(
+            end,
+            ReplyEnd::Finished {
+                run_id: RunId::new("r2"),
+                outcome: RunOutcome::Completed,
+                reason: None,
+                seq: 9
+            }
+        );
+        let out = mine.result(&thread, ReplyWaitState::End(end), true);
+        assert_eq!(out.outcome, ThreadReplyOutcome::Replied);
+        assert_eq!(out.run_id, Some(RunId::new("r2")));
+        assert_eq!(out.reply_seq, Some(7));
+        assert_eq!(out.reply_text.as_deref(), Some("my answer"));
+        assert_eq!(out.reply_truncated, None);
+        assert_eq!(out.next_after_seq, 9);
+        assert_eq!(out.input_id, Some(InputId::new("mine")));
+
+        let mut any = ReplyWatch::new(2, None);
+        let end = feed_all(&mut any, &log).expect("first run end");
+        let out = any.result(&thread, ReplyWaitState::End(end), false);
+        assert_eq!(out.run_id, Some(RunId::new("r1")));
+        assert_eq!(out.reply_seq, Some(4));
+        assert_eq!(
+            out.reply_text, None,
+            "returnReply false leaves the text out"
+        );
+        assert_eq!(out.next_after_seq, 5);
+
+        // Waiting again after that run end finds the next one.
+        let mut next = ReplyWatch::new(out.next_after_seq, None);
+        let end = feed_all(&mut next, &log).expect("next run end");
+        assert!(matches!(end, ReplyEnd::Finished { seq: 9, .. }));
+    }
+
+    #[test]
+    fn a_steered_input_follows_the_run_it_went_into_and_a_declined_steer_waits_for_its_turn() {
+        let thread = ThreadId::new("t");
+        let mut steered = ReplyWatch::new(1, Some(InputId::new("mine")));
+        let log = vec![
+            run_started(1, "r1", &["other"]),
+            line(
+                2,
+                json!({"type": "input.steering", "inputId": "mine", "runId": "r1"}),
+            ),
+            said(3, "r1", "both answered", None),
+            run_finished(4, "r1", "interrupted"),
+        ];
+        let end = feed_all(&mut steered, &log).expect("steered run ends");
+        let out = steered.result(&thread, ReplyWaitState::End(end), true);
+        assert_eq!(out.outcome, ThreadReplyOutcome::Failed);
+        assert_eq!(out.run_outcome, Some(RunOutcome::Interrupted));
+        assert_eq!(out.reply_text.as_deref(), Some("both answered"));
+
+        let mut declined = ReplyWatch::new(1, Some(InputId::new("mine")));
+        let log = vec![
+            run_started(1, "r1", &["other"]),
+            line(
+                2,
+                json!({"type": "input.steering", "inputId": "mine", "runId": "r1"}),
+            ),
+            line(
+                3,
+                json!({"type": "input.delivered", "inputId": "mine", "runId": "r1", "as": "steer", "outcome": "declined"}),
+            ),
+            run_finished(4, "r1", "completed"),
+            run_started(5, "r2", &["mine"]),
+            said(6, "r2", "later answer", None),
+            run_finished(7, "r2", "completed"),
+        ];
+        let end = feed_all(&mut declined, &log).expect("its own turn ends");
+        assert!(matches!(&end, ReplyEnd::Finished { run_id, .. } if run_id == &RunId::new("r2")));
+    }
+
+    #[test]
+    fn an_open_request_on_the_awaited_run_needs_a_human_until_it_is_answered() {
+        let thread = ThreadId::new("t");
+        let mut watch = ReplyWatch::new(1, Some(InputId::new("mine")));
+        assert_eq!(
+            feed_all(
+                &mut watch,
+                &[run_started(2, "r1", &["mine"]), opened(3, "q1", "r1")]
+            ),
+            None
+        );
+        let (request, run, seq) = watch.needs_human().expect("open request");
+        assert_eq!(
+            (request.as_str(), run.map(RunId::as_str), seq),
+            ("q1", Some("r1"), 3)
+        );
+        let out = watch.result(&thread, ReplyWaitState::NeedsHuman, true);
+        assert_eq!(out.outcome, ThreadReplyOutcome::NeedsHuman);
+        assert_eq!(out.request_id.as_ref().map(RequestId::as_str), Some("q1"));
+        assert_eq!(out.next_after_seq, 3);
+        assert_eq!(feed_all(&mut watch, &[resolved(4, "q1")]), None);
+        assert!(watch.needs_human().is_none());
+
+        // A request on another caller's run blocks a still-queued input, not a running one.
+        let mut queued = ReplyWatch::new(1, Some(InputId::new("mine")));
+        feed_all(
+            &mut queued,
+            &[run_started(2, "r0", &["other"]), opened(3, "q0", "r0")],
+        );
+        assert!(queued.needs_human().is_some());
+        let mut running = ReplyWatch::new(1, Some(InputId::new("mine")));
+        feed_all(
+            &mut running,
+            &[run_started(2, "r1", &["mine"]), opened(3, "q0", "r0")],
+        );
+        assert!(running.needs_human().is_none());
+    }
+
+    #[test]
+    fn a_cancelled_input_ends_the_wait_and_old_lines_never_resolve_it() {
+        let thread = ThreadId::new("t");
+        let mut watch = ReplyWatch::new(3, Some(InputId::new("mine")));
+        let log = vec![
+            run_started(1, "r1", &["mine"]),
+            run_finished(2, "r1", "failed"),
+            line(
+                4,
+                json!({"type": "input.changed", "inputId": "mine", "cancelled": true}),
+            ),
+        ];
+        let end = feed_all(&mut watch, &log).expect("dropped");
+        let out = watch.result(&thread, ReplyWaitState::End(end), true);
+        assert_eq!(out.outcome, ThreadReplyOutcome::Failed);
+        assert_eq!(out.next_after_seq, 4);
+        assert!(out.reason.unwrap().contains("cancelled"));
+        // A replayed line is ignored.
+        assert_eq!(watch.feed(&run_finished(2, "r1", "failed")), None);
+
+        let mut idle = ReplyWatch::new(5, None);
+        feed_all(&mut idle, &[run_finished(6, "r9", "completed")]);
+        let out = ReplyWatch::new(9, None).result(&thread, ReplyWaitState::TimedOut, true);
+        assert_eq!(
+            (out.outcome, out.next_after_seq),
+            (ThreadReplyOutcome::StillRunning, 9)
+        );
+        let mut quiet = ReplyWatch::new(2, None);
+        quiet.feed(&said(7, "r1", "late", None));
+        let out = quiet.result(&thread, ReplyWaitState::Idle, true);
+        assert_eq!(
+            (out.outcome, out.next_after_seq),
+            (ThreadReplyOutcome::Idle, 7)
+        );
+    }
+
+    #[test]
+    fn a_long_reply_is_cut_on_a_character_boundary() {
+        let thread = ThreadId::new("t");
+        let long = "é".repeat(THREAD_REPLY_TEXT_MAX_CHARS + 5);
+        let mut watch = ReplyWatch::new(0, None);
+        let end = feed_all(
+            &mut watch,
+            &[
+                run_started(1, "r1", &[]),
+                said(2, "r1", &long, None),
+                run_finished(3, "r1", "completed"),
+            ],
+        )
+        .expect("ends");
+        let out = watch.result(&thread, ReplyWaitState::End(end), true);
+        let text = out.reply_text.expect("text");
+        assert_eq!(text.chars().count(), THREAD_REPLY_TEXT_MAX_CHARS);
+        assert_eq!(out.reply_truncated, Some(true));
     }
 
     #[test]

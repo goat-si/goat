@@ -360,6 +360,8 @@ async fn inter_agent_thread_start_and_send_receive_sender_notes_distinct_from_us
                 text: "Steer while running".into(),
                 mode: Some(InputMode::Steer),
                 client_request_id: Some("child-steer-live".into()),
+                wait_for_reply: None,
+                wait_timeout_ms: None,
             },
         )
         .await
@@ -396,6 +398,8 @@ async fn inter_agent_thread_start_and_send_receive_sender_notes_distinct_from_us
                 text: "Also check error handling".into(),
                 mode: Some(InputMode::Followup),
                 client_request_id: Some("child-send-2".into()),
+                wait_for_reply: None,
+                wait_timeout_ms: None,
             },
         )
         .await

@@ -269,7 +269,7 @@ pub(crate) fn check_outside_client_policy(
     client: &crate::auth::ClientTokenGrant,
     path: &str,
     entry: &Value,
-    _args: Option<&Value>,
+    args: Option<&Value>,
 ) -> Result<(), api::SurfaceError> {
     use crate::auth::{
         ClientTokenMode, SCOPE_DIAGNOSTICS_READ, SCOPE_ENVIRONMENT_MAINTAIN, SCOPE_FILESYSTEM_READ,
@@ -288,7 +288,6 @@ pub(crate) fn check_outside_client_policy(
             | "task.read"
             | "task.cancel"
             | "thread.start"
-            | "thread.wait"
             | "thread.stop"
             | "thread.unwatch"
             | "thread.fork"
@@ -349,6 +348,24 @@ pub(crate) fn check_outside_client_policy(
     // 2. Meta tools are always callable by any authenticated outside client.
     if matches!(path, "surface.describe" | "surface.call") {
         return Ok(());
+    }
+
+    // An outside client waits only for a reply (lane goat2_mcp_reply_delivery S1): a plain wait on
+    // a child registers as the waiter of its run, and that run's result belongs to the thread that
+    // owns it (GOAT 1 keeps thread.wait thread-only, toolAvailability.ts:94-95 @916b5ccc1b2).
+    if path == "thread.wait"
+        && args.is_some_and(|a| {
+            !["afterSeq", "inputId", "returnReply"]
+                .iter()
+                .any(|k| a.get(*k).is_some_and(|v| !v.is_null()))
+        })
+    {
+        return Err(api::SurfaceError::new(
+            ErrorCode::Unauthenticated,
+            "thread_credential_required",
+            "thread.wait from outside a GOAT thread waits only for a reply: pass afterSeq (goat_thread_send's baselineSeq), inputId or returnReply.",
+            false,
+        ));
     }
 
     // 3. SSH-reaching calls are always refused for read-only clients (v1 `McpToolAccess.ts:121-123`).
@@ -413,6 +430,7 @@ pub(crate) fn check_outside_client_policy(
         "thread.list"
         | "thread.read"
         | "thread.status"
+        | "thread.wait"
         | "thread.search"
         | "thread.turn_diff"
         | "project.list"
@@ -1276,17 +1294,19 @@ async fn dispatch(
             if a.timeout_ms.is_some_and(|n| n > 60000) {
                 return invalid(e, "timeoutMs exceeds 60000".into());
             }
-            match tokio::time::timeout(
-                std::time::Duration::from_secs(60),
-                host.thread_wait(caller, a),
-            )
-            .await
-            {
+            // A remote reply wait adds the Pen handshake (up to 30 s) and GOAT 1's 60 s answer
+            // margin to its own wait; the host bounds each step, this is only the outer guard.
+            let guard = if a.host.is_some() && a.reply_mode() {
+                std::time::Duration::from_secs(60 + 95)
+            } else {
+                std::time::Duration::from_secs(60)
+            };
+            match tokio::time::timeout(guard, host.thread_wait(caller, a)).await {
                 Ok(result) => result,
                 Err(_) => SurfaceResult::err(
                     ErrorCode::Timeout,
                     "wait_timeout",
-                    "Thread wait exceeded 60 seconds",
+                    "Thread wait exceeded its time limit",
                     true,
                 ),
             }
@@ -3031,6 +3051,15 @@ impl Service {
                 .is_some_and(|n| n > 60000)
         {
             return invalid(e, "timeoutMs exceeds 60000".into());
+        }
+        // thread.send {waitForReply} waits at most 60 s too (lane goat2_mcp_reply_delivery S1).
+        if path == "thread.send"
+            && args
+                .get("waitTimeoutMs")
+                .and_then(Value::as_u64)
+                .is_some_and(|n| n > 60000)
+        {
+            return invalid(e, "waitTimeoutMs exceeds 60000".into());
         }
         if path == "request.ask"
             && args.get("kind") == Some(&json!("decision"))

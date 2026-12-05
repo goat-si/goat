@@ -888,6 +888,245 @@ impl Host {
         SurfaceResult::ok(crate::api::run_watch_reply(target, ended.ok(), card))
     }
 
+    /// Lines of `thread` after `after` (a reply wait's reads; runs in spawn_blocking).
+    async fn log_after(
+        &self,
+        thread: &ThreadId,
+        after: u64,
+    ) -> Result<Vec<goat2_contracts::LogLine>, Box<SurfaceResult>> {
+        let store = self.inner.store.clone();
+        let id = thread.clone();
+        let read = tokio::task::spawn_blocking(move || store.read_after(&id, after)).await;
+        let failure = match read {
+            Ok(Ok(lines)) => return Ok(lines),
+            Ok(Err(e)) => e.to_string(),
+            Err(e) => e.to_string(),
+        };
+        Err(Box::new(SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "log_unreadable",
+            format!("cannot read the thread log: {failure}"),
+            true,
+        )))
+    }
+
+    /// `thread.send`'s `baselineSeq`: the log sequence just before `input`'s `input.accepted` line,
+    /// looked for after `from` first (a send reads only what it just wrote), then in the whole log.
+    pub(crate) async fn accepted_baseline(
+        &self,
+        thread: &ThreadId,
+        input: &goat2_contracts::InputId,
+        from: u64,
+    ) -> Option<u64> {
+        let find = |lines: Vec<goat2_contracts::LogLine>| {
+            lines.into_iter().find_map(|l| match l.event {
+                LogEvent::InputAccepted(a) if &a.input_id == input => Some(l.seq.saturating_sub(1)),
+                _ => None,
+            })
+        };
+        if from > 0
+            && let Some(seq) = self.log_after(thread, from).await.ok().and_then(find)
+        {
+            return Some(seq);
+        }
+        self.log_after(thread, 0).await.ok().and_then(find)
+    }
+
+    /// Reply mode of `thread.wait` (docs/lanes/goat2_mcp_reply_delivery.md S1): follows `target`'s
+    /// log until the run that answers `after_seq` / `input` ends, a request it waits on is open,
+    /// the thread is idle or `timeout` passes. It only watches: a parent keeps its child's wake.
+    pub(crate) async fn wait_reply(
+        &self,
+        target: &ThreadId,
+        after_seq: u64,
+        input: Option<goat2_contracts::InputId>,
+        return_reply: bool,
+        timeout: Duration,
+    ) -> Result<goat2_contracts::ThreadReplyWait, Box<SurfaceResult>> {
+        use crate::api::{ReplyWaitState, ThreadLive};
+        use tokio::sync::broadcast::error::RecvError;
+        // Subscribe first: a line written after the log read is in `live`, an earlier one in the log.
+        let (mut live, _) = self.watch(target);
+        let mut watch = crate::api::ReplyWatch::new(after_seq, input);
+        let busy = || self.runtime_of(target).is_some_and(|rt| rt.busy);
+        let waited = tokio::time::timeout(timeout, async {
+            let mut check_log = true;
+            let mut closed = false;
+            loop {
+                let idle = closed || (!busy() && live.is_empty());
+                if std::mem::take(&mut check_log) || idle {
+                    for line in self.log_after(target, watch.last_seq()).await? {
+                        if let Some(end) = watch.feed(&line) {
+                            return Ok(ReplyWaitState::End(end));
+                        }
+                    }
+                    if watch.needs_human().is_some() {
+                        return Ok(ReplyWaitState::NeedsHuman);
+                    }
+                    if idle {
+                        return Ok(ReplyWaitState::Idle);
+                    }
+                }
+                match live.recv().await {
+                    // A gap (a line published before this one was missed): read the log instead.
+                    Ok(ThreadLive::Line(line)) if line.seq > watch.last_seq() + 1 => {
+                        check_log = true
+                    }
+                    Ok(ThreadLive::Line(line)) => {
+                        if let Some(end) = watch.feed(&line) {
+                            return Ok(ReplyWaitState::End(end));
+                        }
+                        if watch.needs_human().is_some() {
+                            return Ok(ReplyWaitState::NeedsHuman);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(_)) => check_log = true,
+                    Err(RecvError::Closed) => closed = true,
+                }
+            }
+        })
+        .await;
+        let state = match waited {
+            Ok(Ok(state)) => state,
+            Ok(Err(e)) => return Err(e),
+            Err(_) => ReplyWaitState::TimedOut,
+        };
+        Ok(watch.result(target, state, return_reply))
+    }
+
+    /// A reply wait on a thread of this machine, for a local caller or a peer: checks the reply
+    /// arguments, defaults `afterSeq` (with an input, the whole log, so the input's run is found even
+    /// if it already ended; without one, the thread's current end) and bounds the wait.
+    pub(crate) async fn reply_wait_on(
+        &self,
+        card: &ThreadCard,
+        args: &ThreadWaitArgs,
+    ) -> SurfaceResult {
+        if args.run_id.is_some() || args.until_delegated_work_settled.is_some() {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "afterSeq, inputId and returnReply cannot be combined with runId or untilDelegatedWorkSettled",
+            );
+        }
+        if args
+            .input_id
+            .as_ref()
+            .is_some_and(|id| id.as_str().trim().is_empty())
+        {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "inputId must not be empty",
+            );
+        }
+        let after_seq = args.after_seq.unwrap_or(if args.input_id.is_some() {
+            0
+        } else {
+            card.applied_seq
+        });
+        let max = self.inner.opts.max_wait;
+        let timeout = args
+            .timeout_ms
+            .map_or(max, |ms| Duration::from_millis(ms).min(max));
+        match self
+            .wait_reply(
+                &card.id,
+                after_seq,
+                args.input_id.clone(),
+                args.return_reply == Some(true),
+                timeout,
+            )
+            .await
+        {
+            Ok(reply) => match serde_json::to_value(reply) {
+                Ok(value) => SurfaceResult::ok(value),
+                Err(e) => internal(e),
+            },
+            Err(e) => *e,
+        }
+    }
+
+    /// `thread.wait` in reply mode: local, or on the peer that holds the thread.
+    async fn thread_wait_reply(&self, caller: &Caller, args: ThreadWaitArgs) -> SurfaceResult {
+        let remote_host =
+            match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
+                Ok(h) => h,
+                Err(e) => return e,
+            };
+        if let Some(peer_host) = remote_host {
+            return crate::mcp::remote_dispatch::thread_wait_remote(self, caller, &peer_host, args)
+                .await;
+        }
+        let card = match self.readable_local_thread(&args.thread_id) {
+            Ok(c) if c.id != caller.thread_id => c,
+            Ok(_) => {
+                return err(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    "cannot wait on itself",
+                );
+            }
+            Err(e) => return *e,
+        };
+        // Give up the run slot before the wait: the watched thread may need it to start.
+        let parked = self.park_caller(caller);
+        let result = self.reply_wait_on(&card, &args).await;
+        if let Some(parked) = parked {
+            parked.resume().await;
+        }
+        result
+    }
+
+    /// `thread.send {waitForReply}`: the send's result plus `reply` for its own input, or
+    /// `replyUnavailable` saying why there is none. The send stands whatever the wait does.
+    async fn attach_reply(
+        &self,
+        caller: &Caller,
+        host: Option<String>,
+        timeout_ms: Option<u64>,
+        mut sent: SurfaceResult,
+    ) -> SurfaceResult {
+        let SurfaceResult::Ok { value, .. } = &mut sent else {
+            return sent;
+        };
+        let thread_id = value["threadId"].as_str().map(ThreadId::new);
+        let input_id = value["inputId"].as_str().map(goat2_contracts::InputId::new);
+        let baseline = value["baselineSeq"].as_u64();
+        let (Some(thread_id), Some(input_id), Some(baseline)) = (thread_id, input_id, baseline)
+        else {
+            value["reply"] = serde_json::Value::Null;
+            value["replyUnavailable"] = json!(
+                "The machine that took the message did not return baselineSeq (it runs an older GOAT 2), so there is no reply wait: read the thread with thread.read."
+            );
+            return sent;
+        };
+        let wait = ThreadWaitArgs {
+            thread_id,
+            timeout_ms,
+            host,
+            run_id: None,
+            until_delegated_work_settled: None,
+            after_seq: Some(baseline),
+            input_id: Some(input_id),
+            return_reply: Some(true),
+        };
+        match self.thread_wait_reply(caller, wait).await {
+            SurfaceResult::Ok { value: reply, .. } => value["reply"] = reply,
+            SurfaceResult::Error { error } => {
+                value["reply"] = serde_json::Value::Null;
+                value["replyUnavailable"] = json!(error.message);
+            }
+            SurfaceResult::NeedsHuman { .. } => {
+                value["reply"] = serde_json::Value::Null;
+                value["replyUnavailable"] =
+                    json!("The reply wait needs a person first: read the thread with thread.read.");
+            }
+        }
+        sent
+    }
+
     fn mcp_fork_target(
         &self,
         caller: &Caller,
@@ -4810,7 +5049,22 @@ impl McpHost for Host {
         }
     }
 
-    async fn thread_send(&self, caller: &Caller, args: ThreadSendArgs) -> SurfaceResult {
+    async fn thread_send(&self, caller: &Caller, mut args: ThreadSendArgs) -> SurfaceResult {
+        // waitForReply (lane goat2_mcp_reply_delivery S1): send without it, so the fence and any
+        // child reservation end with the send, then wait for the reply to that input.
+        if args.wait_for_reply == Some(true) {
+            args.wait_for_reply = None;
+            let (host, timeout_ms) = (args.host.clone(), args.wait_timeout_ms.take());
+            let sent = Box::pin(self.thread_send(caller, args)).await;
+            return self.attach_reply(caller, host, timeout_ms, sent).await;
+        }
+        if args.wait_timeout_ms.is_some() {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "waitTimeoutMs needs waitForReply: true",
+            );
+        }
         let remote_host =
             match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
                 Ok(h) => h,
@@ -4901,12 +5155,16 @@ impl McpHost for Host {
             None => None,
         };
         if let Some(input_id) = found {
-            return SurfaceResult::ok(json!({
+            let mut value = json!({
                 "threadId": child.id,
                 "inputId": input_id,
                 "messageId": input_id,
                 "deduplicated": true,
-            }));
+            });
+            if let Some(seq) = self.accepted_baseline(&child.id, &input_id, 0).await {
+                value["baselineSeq"] = json!(seq);
+            }
+            return SurfaceResult::ok(value);
         }
         let child_busy = self.runtime_of(&child.id).is_some_and(|rt| rt.busy);
         // GOAT 1 checks the target's runtime mode on every send, a parent's to its own child
@@ -5082,18 +5340,33 @@ impl McpHost for Host {
                 ceiling
             }
         };
+        // Where to look for this input's line afterwards (`baselineSeq`).
+        let before_send = self
+            .inner
+            .store
+            .card(&child.id)
+            .map_or(0, |c| c.applied_seq);
         let admit = ask(self, &child.id, |tx| {
             Msg::InputWithCeiling(input, ceiling, tx)
         })
         .await;
         match admit {
-            Ok(InputAck { input_id, run_id }) => SurfaceResult::ok(json!({
-                "threadId": child.id,
-                "inputId": input_id,
-                "messageId": input_id,
-                "steeredInto": run_id,
-                "runId": run_id,
-            })),
+            Ok(InputAck { input_id, run_id }) => {
+                let mut value = json!({
+                    "threadId": child.id,
+                    "inputId": input_id,
+                    "messageId": input_id,
+                    "steeredInto": run_id,
+                    "runId": run_id,
+                });
+                if let Some(seq) = self
+                    .accepted_baseline(&child.id, &input_id, before_send)
+                    .await
+                {
+                    value["baselineSeq"] = json!(seq);
+                }
+                SurfaceResult::ok(value)
+            }
             Err(r) if r.code == crate::api::Reason::RuntimeModeEscalationDenied => {
                 SurfaceResult::err(
                     ErrorCode::PermissionDenied,
@@ -5621,6 +5894,9 @@ impl McpHost for Host {
                 "runId must not be empty",
             );
         }
+        if args.reply_mode() {
+            return self.thread_wait_reply(caller, args).await;
+        }
         let remote_host =
             match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
                 Ok(h) => h,
@@ -5630,7 +5906,9 @@ impl McpHost for Host {
             return err(
                 ErrorCode::Unavailable,
                 "not_supported",
-                format!("Remote thread.wait on host '{peer_host}' is not available yet"),
+                format!(
+                    "Remote thread.wait on host '{peer_host}' waits only for a reply: pass afterSeq (thread.send's baselineSeq), inputId or returnReply"
+                ),
             );
         }
         let card = match self.readable_local_thread(&args.thread_id) {
@@ -13050,6 +13328,9 @@ mod mcp3b_contract_tests {
                     host: None,
                     run_id: Some(RunId::new("run_missing")),
                     until_delegated_work_settled: None,
+                    after_seq: None,
+                    input_id: None,
+                    return_reply: None,
                 },
             )
             .await
@@ -13069,6 +13350,9 @@ mod mcp3b_contract_tests {
                     host: None,
                     run_id: Some(run_done.clone()),
                     until_delegated_work_settled: Some(true),
+                    after_seq: None,
+                    input_id: None,
+                    return_reply: None,
                 },
             )
             .await

@@ -16,6 +16,8 @@ mod launch_placement;
 mod provider_wait;
 #[path = "core_behaviour/queued_start.rs"]
 mod queued_start;
+#[path = "core_behaviour/reply_wait.rs"]
+mod reply_wait;
 #[path = "core_behaviour/restart_durability.rs"]
 mod restart_durability;
 #[path = "core_behaviour/reused_item_ids.rs"]
@@ -2304,6 +2306,8 @@ async fn mcp_keys_survive_a_restart() {
                         text: "more".into(),
                         mode: None,
                         client_request_id: Some("send-key".into()),
+                        wait_for_reply: None,
+                        wait_timeout_ms: None,
                     },
                 )
                 .await;
@@ -2349,6 +2353,8 @@ async fn mcp_keys_survive_a_restart() {
                 text: "more".into(),
                 mode: None,
                 client_request_id: Some("send-key".into()),
+                wait_for_reply: None,
+                wait_timeout_ms: None,
             },
         )
         .await;
@@ -2520,6 +2526,8 @@ async fn keyed_send_is_found_past_the_recent_lines() {
                 text: "x".into(),
                 mode: Some(InputMode::Followup),
                 client_request_id: Some("far-key".into()),
+                wait_for_reply: None,
+                wait_timeout_ms: None,
             },
         )
         .await;
@@ -2542,6 +2550,8 @@ async fn keyed_send_is_found_past_the_recent_lines() {
                 text: "x".into(),
                 mode: Some(InputMode::Followup),
                 client_request_id: Some("far-key".into()),
+                wait_for_reply: None,
+                wait_timeout_ms: None,
             },
         )
         .await;
@@ -2739,6 +2749,8 @@ async fn an_unreadable_log_refuses_a_keyed_write() {
                 text: "x".into(),
                 mode: Some(InputMode::Followup),
                 client_request_id: Some("ul-key".into()),
+                wait_for_reply: None,
+                wait_timeout_ms: None,
             },
         )
         .await;
