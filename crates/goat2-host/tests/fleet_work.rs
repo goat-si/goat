@@ -96,6 +96,118 @@ async fn the_fleet_feed_counts_a_running_thread_for_its_provider_instance() {
     assert!(matches!(parsed, goat2_contracts::HostFrame::Fleet { .. }));
 }
 
+/// Lane goat2_p6_fleet_usage: the host says it serves every machine's provider limits, and
+/// `subscribe_fleet_usage` answers with this machine once one of its providers reports limits
+/// (then only a delta). The fake provider reports no signed-in email, so no account key goes out:
+/// a reading of an unknown account is never given one.
+#[tokio::test]
+async fn the_fleet_usage_feed_lists_this_machine_once_a_provider_reports_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let cfg = HostConfig {
+        data_dir: dir.path().to_path_buf(),
+        port: 0,
+        ui_token: Some("ui-secret".into()),
+        engine: EngineChoice::Fake,
+        codex_bin: None,
+        claude_bin: None,
+        grok_bin: None,
+        fx_bin: None,
+        antigravity_bin: None,
+        exit_on_stdin_close: false,
+        owner: Default::default(),
+        owner_id: None,
+    };
+    let running = goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake.clone())))
+        .await
+        .unwrap();
+    let (mut ws, _) =
+        tokio_tungstenite::connect_async(format!("{}?token=ui-secret", running.ready.ws_url))
+            .await
+            .unwrap();
+    ws.send(Message::text(
+        json!({"type":"subscribe_host_status","subId":"hs"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let status = until(&mut ws, |f| {
+        f["type"] == "host_status" && f["subId"] == "hs"
+    })
+    .await;
+    assert_eq!(status["fleetUsage"], true, "{status}");
+
+    ws.send(Message::text(
+        json!({"type":"subscribe_fleet_usage","subId":"fu"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let first = until(&mut ws, |f| {
+        f["type"] == "fleet_usage" && f["subId"] == "fu"
+    })
+    .await;
+    assert_eq!(first["seq"], 1, "{first}");
+    assert_eq!(
+        first["machines"],
+        json!([]),
+        "no provider has limits yet: {first}"
+    );
+
+    ws.send(Message::text(json!({
+        "type":"start_thread","reqId":"r1","clientRequestId":"c1","kind":"user","title":"busy",
+        "modelSelection":{"instanceId":"codex","model":"m"},"runtimeMode":"full-access","cwd":"/tmp","text":"work"
+    }).to_string())).await.unwrap();
+    let started = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "r1"
+    })
+    .await;
+    assert_eq!(started["ok"], true, "{started}");
+    let thread_id = goat2_contracts::ThreadId::new(
+        started["value"]["threadId"]
+            .as_str()
+            .expect("threadId in the answer"),
+    );
+    let usage: goat2_contracts::ProviderUsageSnapshot = serde_json::from_value(json!({
+        "providerInstanceId": "codex",
+        "accountId": "acct-private",
+        "checkedAt": "2026-12-05T10:00:00Z",
+        "windows": [{"id": "weekly", "kind": "weekly", "label": "Weekly", "usedPercent": 37.0}]
+    }))
+    .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !fake.emit(
+        &thread_id,
+        goat2_host::engine::EngineEvent::ProviderUsage {
+            usage: usage.clone(),
+        },
+    ) {
+        assert!(std::time::Instant::now() < deadline, "no live session");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let delta = until(&mut ws, |f| {
+        f["type"] == "fleet_usage_delta" && f["subId"] == "fu"
+    })
+    .await;
+    assert_eq!(delta["seq"], 2, "{delta}");
+    let machine = &delta["updated"][0];
+    assert_eq!(machine["state"], "online", "{delta}");
+    let provider = &machine["providers"][0];
+    assert_eq!(provider["instanceId"], "codex", "{delta}");
+    assert_eq!(
+        provider["usage"]["windows"][0]["usedPercent"], 37.0,
+        "{delta}"
+    );
+    assert!(provider["usage"].get("accountKey").is_none(), "{delta}");
+    assert!(!delta.to_string().contains("acct-private"), "{delta}");
+    let parsed: goat2_contracts::HostFrame = serde_json::from_value(delta).unwrap();
+    assert!(matches!(
+        parsed,
+        goat2_contracts::HostFrame::FleetUsageDelta { .. }
+    ));
+}
+
 /// P0 "A linked machine shows 'Nothing running' when it is not connected":
 /// Captures the actual WebSocket `HostFrame::Fleet` frame for a Pen-connected worker
 /// (`m.info.online == true`) whose `goat2` host is down, covering automatic detection via the

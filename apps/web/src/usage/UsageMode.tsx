@@ -1,5 +1,5 @@
 // Usage mode (P6-U #6E + Wave A-3): opens from RailUsage, Cmd+U / Ctrl+U, or CommandPalette "Open usage".
-// Mounts V1UsageScreen inside a V1Boundary over live W4-1 ProviderUsage + CLI usage ledger + hostState.cards[*].contextUsage.
+// Mounts V1UsageScreen inside a V1Boundary over live W4-1 ProviderUsage + the CLI usage ledger (cards name GOAT threads).
 import { useCallback, useEffect, type ReactNode } from "react";
 import { setV1Location, V1Boundary, V1UsageScreen } from "@v1/surfaces";
 import * as P from "../paper/parts.tsx";
@@ -20,6 +20,7 @@ export function UsageMode(props: {
   const { setUi, top, rail, cards, bots } = props;
   const client = useClient();
   const usageLedger = useHostSelector((s) => s.usageLedger ?? null, Object.is);
+  const usageLedgerUnavailable = useHostSelector((s) => s.usageLedgerUnavailable === true, Object.is);
   const entries = useProviderEntries();
   const providersRefused = useProvidersRefused();
   const providerCall = useProviderCall();
@@ -83,6 +84,7 @@ export function UsageMode(props: {
             providersRefused={providersRefused}
             cards={cards}
             usageLedger={usageLedger}
+            usageLedgerUnavailable={usageLedgerUnavailable}
             onRefreshProviders={refreshProviders}
             onRefreshUsage={refreshUsage}
             onOpenThread={openThread}

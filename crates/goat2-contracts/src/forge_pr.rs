@@ -1,5 +1,5 @@
 //! PR read wire types, adapted from GOAT v1 `packages/contracts/src/pullRequest.ts:123-206,242-250,698-764`.
-use crate::{PullRequestRef, ThreadId};
+use crate::{ProjectId, PullRequestRef, ThreadId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
@@ -11,6 +11,20 @@ fn nonempty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> 
         return Err(serde::de::Error::custom("expected trimmed nonempty string"));
     }
     Ok(s)
+}
+fn thread_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ThreadId, D::Error> {
+    nonempty(d).map(ThreadId)
+}
+fn nullable_project_id<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<ProjectId>, D::Error> {
+    let value = Option::<String>::deserialize(d)?;
+    match value {
+        Some(s) if s.is_empty() || s.trim() != s => {
+            Err(serde::de::Error::custom("invalid project id"))
+        }
+        value => Ok(value.map(ProjectId)),
+    }
 }
 fn optional_nonempty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     nonempty(d).map(Some)
@@ -27,6 +41,12 @@ fn nullable_nonempty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<St
 fn nullable_nonempty_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({"type": ["string", "null"], "minLength": 1})
 }
+fn nullable_string_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type": ["string", "null"]})
+}
+fn nullable_project_id_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type": ["string", "null"], "minLength": 1})
+}
 fn nonempty_strings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
     let values = Vec::<String>::deserialize(d)?;
     if values.iter().any(|s| s.is_empty() || s.trim() != s) {
@@ -35,19 +55,6 @@ fn nonempty_strings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String
         ));
     }
     Ok(values)
-}
-fn thread_ids<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<ThreadId>, D::Error> {
-    let values = Vec::<ThreadId>::deserialize(d)?;
-    if values
-        .iter()
-        .any(|id| id.0.is_empty() || id.0.trim() != id.0)
-    {
-        return Err(serde::de::Error::custom("invalid thread id"));
-    }
-    Ok(values)
-}
-fn thread_ids_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schemars::json_schema!({"type": "array", "items": {"type": "string", "minLength": 1}})
 }
 fn optional_path<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     let s = String::deserialize(d)?;
@@ -401,7 +408,7 @@ pub struct PullRequestActivity {
     pub reactions: Option<Vec<PullRequestReaction>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PullRequestDiffRevision {
     #[serde(deserialize_with = "nonempty")]
@@ -530,8 +537,29 @@ pub struct PullRequestDiffFileContentsResult {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestLinkedThread {
+    #[serde(deserialize_with = "thread_id")]
+    #[schemars(with = "String", length(min = 1))]
+    pub id: ThreadId,
+    #[serde(deserialize_with = "nullable_project_id")]
+    #[schemars(schema_with = "nullable_project_id_schema", required)]
+    pub project_id: Option<ProjectId>,
+    pub title: String,
+    #[serde(deserialize_with = "Option::<String>::deserialize")]
+    #[schemars(schema_with = "nullable_string_schema", required)]
+    pub archived_at: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub settled: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PullRequestLinkedThreads {
-    #[serde(deserialize_with = "thread_ids")]
-    #[schemars(schema_with = "thread_ids_schema")]
-    pub threads: Vec<ThreadId>,
+    pub threads: Vec<PullRequestLinkedThread>,
 }

@@ -210,3 +210,15 @@ fn parse_auth_status_drops_blank_optional_strings() {
     assert_eq!(blank_label.email, None);
     assert_eq!(blank_label.label, None);
 }
+
+#[test]
+fn parse_auth_status_reads_the_organization_as_the_workspace() {
+    let parsed = goat2_engine_claude::probe::parse_auth_status(
+        r#"{"loggedIn":true,"authMethod":"claude.ai","email":"dev@example.com","orgId":" 6b1f-org ","orgName":"Acme"}"#,
+    );
+    assert_eq!(parsed.workspace_id.as_deref(), Some("6b1f-org"));
+    let without = goat2_engine_claude::probe::parse_auth_status(
+        r#"{"loggedIn":true,"authMethod":"claude.ai","email":"dev@example.com","orgId":"  "}"#,
+    );
+    assert_eq!(without.workspace_id, None);
+}

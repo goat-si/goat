@@ -24,13 +24,14 @@ import {
 import { HeaderHeightContext } from "@react-navigation/elements";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Platform, Pressable, Text, type TextInputInstance, View } from "react-native";
+import { Alert, Platform, Pressable, Text, View } from "react-native";
 import {
   KeyboardAvoidingView,
   useReanimatedKeyboardAnimation,
 } from "react-native-keyboard-controller";
 import { useAnimatedStyle } from "react-native-reanimated";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
+import type { ComposerEditorHandle } from "../../native/GoatComposerEditor";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { IOS_NAV_BAR_HEIGHT } from "../../lib/layoutMetrics";
@@ -75,6 +76,8 @@ import { GoatBotDeferredSwitch } from "./GoatBotDeferredSwitch";
 import { goatBotModelPillMenu } from "./goatBotModelPillMenu";
 import { GoatBotReplyCards } from "./GoatBotReplyCards";
 import { GoatBotDocumentCard } from "./GoatBotDocumentCard";
+import { goatBotDocumentOutline } from "./goatBotDocumentText";
+import { MobileBotLiveStatusFooter } from "./MobileBotLiveStatusFooter";
 import { useMobileBotEditing } from "./MobileNewBotNameRow";
 import { chatFilesScope, GoatBotFilesProvider, GoatBotReplyFiles } from "./GoatBotReplyFiles";
 import { useBotFileOpener } from "./MobileBotFileViewer";
@@ -244,6 +247,7 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
       </Text>
     );
   const memory = row.memory ? <MemoryReportLink reference={row.memory} /> : null;
+  const hasDocumentCard = !props.streaming && goatBotDocumentOutline(row.text) !== null;
   return (
     <View className="gap-1.5" style={{ marginTop }}>
       {row.firstInGroup && row.proactive ? (
@@ -291,7 +295,15 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
         </GoatBotQuestionCard>
       ) : (
         <>
-          <GoatBotReplyCards text={row.text} renderText={renderText} footer={memory} />
+          <GoatBotReplyCards
+            text={row.text}
+            renderText={renderText}
+            footer={memory}
+            groupPosition={row.groupPosition}
+            collapsible
+            streaming={props.streaming}
+            hasDocumentCard={hasDocumentCard}
+          />
           {props.streaming ? null : <GoatBotDocumentCard text={row.text} renderText={renderText} />}
         </>
       )}
@@ -470,7 +482,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     [answer, clearUnread],
   );
   // Something else hands a question to the message box, which then answers it until sent.
-  const inputRef = useRef<TextInputInstance>(null);
+  const inputRef = useRef<ComposerEditorHandle>(null);
   const answering = useGoatBotAnswering(
     session.taskChips,
     JSON.stringify([member?.botId ?? null, taskId ?? null, draftOwner]),
@@ -556,7 +568,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   const settingsOnDismiss = useRef<MobileBotSettingsPage | null>(null);
   const focusInput = (caret: number) => {
     inputRef.current?.focus();
-    inputRef.current?.setSelection(caret, caret);
+    inputRef.current?.setSelection({ start: caret, end: caret });
   };
   const sheetGone = () => {
     const caret = focusOnDismiss.current;
@@ -849,7 +861,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
               />
             }
             ListFooterComponent={
-              placement.trailing || (!taskId && session.activity) ? (
+              placement.trailing || (!taskId && session.activity && !session.liveStatus) ? (
                 <View>
                   {placement.trailing ? (
                     <GoatBotStepsMark
@@ -858,7 +870,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
                       onToggle={toggleSteps}
                     />
                   ) : null}
-                  {!taskId && session.activity ? (
+                  {!taskId && session.activity && !session.liveStatus ? (
                     // Only the progress line is measured: its motion runs while it shows.
                     <View
                       testID="goat-bot-progress-line"
@@ -938,6 +950,14 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             ) : null
           }
         >
+          {!taskId && session.liveStatus ? (
+            <MobileBotLiveStatusFooter
+              status={session.liveStatus}
+              botName={title}
+              inView={props.visible && props.foreground !== false && !opener.covered}
+              onOpenWork={openHome}
+            />
+          ) : null}
           {(taskId === undefined || session.taskChips.has(taskId)) && renderApprovals()}
           {editing.nameRow}
           {props.templateRetry}

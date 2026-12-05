@@ -26,6 +26,8 @@ import { resolveShortcutCommand, type ShortcutEventLike } from "../../keybinding
 import { isConfirmDialogActive } from "./confirmDialog";
 
 export const KEYBINDINGS_STORAGE_KEY = "goat2:keybindings.v1";
+/** Set once this browser profile's rules have been read from (or moved to) a host that keeps keybindings. */
+export const KEYBINDINGS_HOST_MOVED_KEY = "goat2:keybindings.hostMoved.v1";
 export const DEFAULT_HOST_KEYBINDINGS_CONFIG_PATH = "~/.goat2/keybindings.json";
 
 export type KeybindingMutationResult =
@@ -439,6 +441,26 @@ export function useKeybindingsConfigPath(): string | null {
   );
 }
 
+/** True once this browser profile's rules were moved to (or found already kept by) a host. */
+export function isKeybindingsHostMoved(): boolean {
+  if (typeof localStorage === "undefined") return true;
+  try {
+    return localStorage.getItem(KEYBINDINGS_HOST_MOVED_KEY) === "1";
+  } catch {
+    return true;
+  }
+}
+
+/** Marks the move done; only after the host answered the move. */
+export function markKeybindingsHostMoved(): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(KEYBINDINGS_HOST_MOVED_KEY, "1");
+  } catch {
+    // Blocked storage: the next attach asks again, which only repeats an idempotent save.
+  }
+}
+
 /** Synchronizes custom keybindings from the attached host bridge into the live store and local cache. */
 export async function syncKeybindingsFromHost(): Promise<KeybindingMutationResult> {
   ensureLoaded();
@@ -477,8 +499,19 @@ export async function syncKeybindingsFromHost(): Promise<KeybindingMutationResul
   }
 }
 
-/** Attaches a host keybindings bridge, reports its real configPath, and starts an initial host sync. */
-export function attachHostKeybindingsBridge(bridge: HostKeybindingsBridge): () => void {
+/** Counts every change to this profile's custom rules (edits here, other tabs, host loads that applied, pushes). */
+export function getKeybindingsChangeCount(): number {
+  ensureLoaded();
+  return mutationSeq;
+}
+
+/** Attaches a host keybindings bridge, reports its real configPath, and starts an initial host sync. With
+ * `sendLocal` (rules were edited while no bridge was attached) this profile's rules are saved to the host
+ * instead of being replaced by the host's. */
+export function attachHostKeybindingsBridge(
+  bridge: HostKeybindingsBridge,
+  options?: { readonly sendLocal?: boolean },
+): () => void {
   ensureLoaded();
   activeHostBridge = bridge;
   hostBridgeGeneration += 1;
@@ -486,7 +519,11 @@ export function attachHostKeybindingsBridge(bridge: HostKeybindingsBridge): () =
   lastConfirmedHostConfig = null;
   lastConfirmedHostGeneration = -1;
   setKeybindingsConfigPath(bridge.configPath);
-  void syncKeybindingsFromHost();
+  if (options?.sendLocal === true) {
+    flushRulesToHostInBackground(customRulesCache);
+  } else {
+    void syncKeybindingsFromHost();
+  }
   return () => {
     if (activeHostBridge !== bridge) return;
     activeHostBridge = null;
@@ -496,6 +533,20 @@ export function attachHostKeybindingsBridge(bridge: HostKeybindingsBridge): () =
     lastConfirmedHostGeneration = -1;
     setKeybindingsConfigPath(null);
   };
+}
+
+/** Applies a host `keybindings_updated` push (a save from any window on this machine) to the live store. */
+export function applyHostKeybindingsPush(rules: ReadonlyArray<unknown>): void {
+  ensureLoaded();
+  if (!activeHostBridge || !hostBridgeSupported) return;
+  const nextRules = sanitizeKeybindingRules(rules);
+  lastConfirmedHostConfig = nextRules;
+  lastConfirmedHostGeneration = hostBridgeGeneration;
+  // A host load that started before this push is older than it: it must not overwrite these rules.
+  mutationSeq += 1;
+  writeStoredCustomRules(nextRules);
+  recomputeResolved(nextRules);
+  emit();
 }
 
 function computeUpsertConfig(
@@ -889,6 +940,7 @@ export function __resetKeybindingsForTests(): void {
   loaded = true;
   if (typeof localStorage !== "undefined") {
     try {
+      localStorage.removeItem(KEYBINDINGS_HOST_MOVED_KEY);
       localStorage.removeItem(KEYBINDINGS_STORAGE_KEY);
     } catch {
       // ignore

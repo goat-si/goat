@@ -530,7 +530,13 @@ fn entry_from_peer_status(
         .sample
         .as_ref()
         .and_then(|s| s.load_per_core)
-        .or_else(|| status.pressure.as_ref().and_then(|p| p.load_per_core));
+        .or_else(|| status.pressure.as_ref().and_then(|p| p.load_per_core))
+        .or_else(|| {
+            status
+                .sample
+                .as_ref()
+                .map(goat2_fleet::placement::cpu_as_load)
+        });
     let running = status
         .admission
         .as_ref()

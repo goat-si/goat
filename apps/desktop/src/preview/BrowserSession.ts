@@ -1,3 +1,4 @@
+import { desktopText, DESKTOP_TEXT_EN } from "../i18n/desktopText.ts";
 // Multi-profile / ephemeral incognito browser session manager, cookie/cache clearing, and fail-closed local
 // self-signed HTTPS certificate-error overrides (GOAT 2 Wave 2 Lane W2-H: S2-11 & S2-14).
 // Adapted from GOAT v1 apps/desktop/src/preview/BrowserSession.ts @ 916b5ccc1b2 to plain TypeScript with
@@ -34,9 +35,9 @@ export const CLEARABLE_STORAGE_TYPES: ReadonlyArray<ClearableStorageType> = [
  * Every other error keeps Electron's denial.
  */
 export const OVERRIDABLE_CERTIFICATE_ERRORS: ReadonlyMap<string, string> = new Map([
-  ["net::ERR_CERT_AUTHORITY_INVALID", "No trusted authority issued this certificate."],
-  ["net::ERR_CERT_COMMON_NAME_INVALID", "This certificate is not for this address."],
-  ["net::ERR_CERT_DATE_INVALID", "This certificate has expired or is not valid yet."],
+  ["net::ERR_CERT_AUTHORITY_INVALID", DESKTOP_TEXT_EN.certAuthority],
+  ["net::ERR_CERT_COMMON_NAME_INVALID", DESKTOP_TEXT_EN.certName],
+  ["net::ERR_CERT_DATE_INVALID", DESKTOP_TEXT_EN.certDate],
 ]);
 
 export interface BrowserPartitionScope {
@@ -100,6 +101,8 @@ export interface BrowserSessionCreatedHooks {
 }
 
 export interface BrowserSessionManagerDeps<TSession extends BrowserSessionLike = BrowserSessionLike> {
+  readonly now?: () => number;
+  readonly admissionTtlMs?: number;
   readonly fromPartition: (partition: string) => TSession;
   readonly showMessageBox: (
     options: BrowserCertificateMessageBoxOptions,
@@ -124,6 +127,7 @@ export interface BrowserSessionManager<TSession extends BrowserSessionLike = Bro
   readonly isPartition: (partition: string) => boolean;
   readonly getSession: (input: BrowserSessionScopeInput) => Promise<TSession>;
   readonly getSessionByPartition: (partition: string) => TSession | undefined;
+  readonly releaseEphemeralSession: (partition: string) => Promise<boolean>;
   readonly listPartitions: () => ReadonlyArray<string>;
   readonly clearCookies: (partitions?: ReadonlyArray<string>) => Promise<void>;
   readonly cookiesCleared: (session: TSession) => Promise<void>;
@@ -196,6 +200,50 @@ export const resolvePartitionScope = (
 
 const PROFILE_PARTITION_PATTERN = /^persist:goat2-browser-profile-[0-9a-f]{20}$/;
 const EPHEMERAL_PARTITION_PATTERN = /^goat2-browser-ephemeral-[0-9a-f]{20}$/;
+
+interface EphemeralTracker {
+  readonly activeGuests: Set<number>;
+  readonly admissions: number[];
+  readonly now: () => number;
+  readonly release: () => Promise<boolean>;
+  readonly log: (error: unknown) => void;
+  timer?: ReturnType<typeof setTimeout> | undefined;
+}
+const ephemeralTrackers = new WeakMap<object, EphemeralTracker>();
+const cancelRecheck = (tracker: EphemeralTracker): void => {
+  if (tracker.timer !== undefined) clearTimeout(tracker.timer);
+  tracker.timer = undefined;
+};
+const prunePendingAdmissions = (tracker: EphemeralTracker): number => {
+  const now = tracker.now();
+  while (tracker.admissions.length && (tracker.admissions[0] ?? Infinity) <= now) tracker.admissions.shift();
+  return tracker.admissions.length;
+};
+export const trackEphemeralGuest = (session: BrowserSessionLike, webContentsId: number): void => {
+  const tracker = ephemeralTrackers.get(session);
+  if (!tracker || tracker.activeGuests.has(webContentsId)) return;
+  prunePendingAdmissions(tracker);
+  tracker.admissions.shift();
+  tracker.activeGuests.add(webContentsId);
+  cancelRecheck(tracker);
+};
+export const releaseEphemeralGuest = async (session: BrowserSessionLike, webContentsId: number): Promise<boolean> => {
+  const tracker = ephemeralTrackers.get(session);
+  if (!tracker || !tracker.activeGuests.delete(webContentsId) || tracker.activeGuests.size > 0) return false;
+  if (prunePendingAdmissions(tracker) > 0) { scheduleRecheck(tracker); return false; }
+  return tracker.release();
+};
+const scheduleRecheck = (tracker: EphemeralTracker): void => {
+  cancelRecheck(tracker);
+  const delay = Math.max(0, (tracker.admissions[0] ?? tracker.now()) - tracker.now());
+  tracker.timer = setTimeout(() => { tracker.timer = undefined; void recheckEphemeral(tracker).catch(tracker.log); }, delay);
+  tracker.timer.unref?.();
+};
+const recheckEphemeral = async (tracker: EphemeralTracker): Promise<void> => {
+  if (tracker.activeGuests.size > 0) return;
+  if (prunePendingAdmissions(tracker) === 0) { await tracker.release(); return; }
+  scheduleRecheck(tracker);
+};
 
 /** Fail-closed partition gate for `will-attach-webview`. */
 export const isBrowserPartition = (partition: string): boolean =>
@@ -320,6 +368,7 @@ export function createBrowserSessionManager<TSession extends BrowserSessionLike 
   const platform = deps.platform ?? process.platform;
 
   const sessions = new Map<string, SessionRegistryEntry<TSession>>();
+  const releasing = new Map<string, Promise<boolean>>();
   const certificateTrust = new WeakMap<TSession, CertificateTrust>();
   const sessionCreateLock = new AsyncLock();
   const certWriteLock = new AsyncLock();
@@ -465,20 +514,20 @@ export function createBrowserSessionManager<TSession extends BrowserSessionLike 
       .showMessageBox(
         {
           type: "warning",
-          buttons: ["Trust and Remember", "Cancel"],
+          buttons: [desktopText("certTrust"), desktopText("cancel")],
           defaultId: 1,
           cancelId: 1,
           signal: dismiss.signal,
-          message: `${host} has an untrusted certificate`,
+          message: desktopText("certUntrusted", { host }),
           detail: [
             reason,
             "",
-            `Issued to: ${promptCertificateName(certificate.subjectName)}`,
-            `Issued by: ${promptCertificateName(certificate.issuerName)}`,
-            `Valid: ${promptCertificateDate(certificate.validStart)} – ${promptCertificateDate(certificate.validExpiry)}`,
-            `Fingerprint: ${approval.fingerprint}`,
+            desktopText("certIssuedTo", { name: promptCertificateName(certificate.subjectName) }),
+            desktopText("certIssuedBy", { name: promptCertificateName(certificate.issuerName) }),
+            desktopText("certValid", { start: promptCertificateDate(certificate.validStart), end: promptCertificateDate(certificate.validExpiry) }),
+            desktopText("certFingerprint", { fingerprint: approval.fingerprint }),
             "",
-            "Trust it only if you know this certificate belongs to the site. Clearing this browser profile's cookies forgets it.",
+            desktopText("certWarning"),
           ].join("\n"),
         },
         parentWindow,
@@ -496,8 +545,8 @@ export function createBrowserSessionManager<TSession extends BrowserSessionLike 
             deps.log?.(`browser session failed to save certificate approval: ${String(error)}`);
             try {
               await deps.showErrorBox(
-                `Could not trust the certificate for ${host}`,
-                "GOAT could not save this approval, so the page stays blocked. Check that the disk is not full and its data folder is writable, then try again.",
+                desktopText("certSaveFailed", { host }),
+                desktopText("certSaveFailedDetail"),
               );
             } catch {
               // Ignore error-box failures and keep the certificate denied.
@@ -519,6 +568,7 @@ export function createBrowserSessionManager<TSession extends BrowserSessionLike 
     const cached = sessions.get(partition);
     if (cached !== undefined) return Promise.resolve(cached.session);
     return sessionCreateLock.run(async () => {
+      await releasing.get(partition);
       const existing = sessions.get(partition);
       if (existing !== undefined) return existing.session;
       const browserSession = deps.fromPartition(partition);
@@ -529,8 +579,42 @@ export function createBrowserSessionManager<TSession extends BrowserSessionLike 
         session: browserSession,
         clearOriginDecisions: hooks?.clearOriginDecisions,
       });
+      if (EPHEMERAL_PARTITION_PATTERN.test(partition)) {
+        ephemeralTrackers.set(browserSession, {
+          activeGuests: new Set(), admissions: [], now: deps.now ?? Date.now,
+          release: () => releaseEphemeralSession(partition),
+          log: (error) => deps.log?.(`browser session release failed: ${String(error)}`),
+        });
+      }
       return browserSession;
     });
+  };
+
+  const releaseEphemeralSession = (partition: string): Promise<boolean> => {
+    if (!EPHEMERAL_PARTITION_PATTERN.test(partition)) return Promise.resolve(false);
+    const inFlight = releasing.get(partition);
+    if (inFlight) return inFlight;
+    const entry = sessions.get(partition);
+    const tracker = entry && ephemeralTrackers.get(entry.session);
+    if (!entry || !tracker || tracker.activeGuests.size > 0 || prunePendingAdmissions(tracker) > 0) return Promise.resolve(false);
+    sessions.delete(partition);
+    cancelRecheck(tracker);
+    ephemeralTrackers.delete(entry.session);
+    const trust = certificateTrust.get(entry.session);
+    if (trust) { trust.revocations += 1; trust.approvals.clear(); certificateTrust.delete(entry.session); }
+    const result = Promise.resolve().then(async () => {
+      const results = await Promise.allSettled([
+        Promise.resolve().then(() => entry.clearOriginDecisions?.()),
+        Promise.resolve().then(() => entry.session.closeAllConnections?.()),
+        Promise.resolve().then(() => entry.session.clearCache()),
+        Promise.resolve().then(() => entry.session.clearStorageData()),
+      ]);
+      const failure = results.find((item) => item.status === "rejected");
+      if (failure?.status === "rejected") throw failure.reason;
+      return true;
+    }).finally(() => { releasing.delete(partition); });
+    releasing.set(partition, result);
+    return result;
   };
 
   const clearCookies = async (partitions?: ReadonlyArray<string>): Promise<void> => {
@@ -594,7 +678,8 @@ export function createBrowserSessionManager<TSession extends BrowserSessionLike 
     if (contents.isDestroyed()) return;
     const trust = certificateTrust.get(contents.session);
     const origin = certificateOrigin(url);
-    const reason = OVERRIDABLE_CERTIFICATE_ERRORS.get(error);
+    const reasonKey = error === "net::ERR_CERT_AUTHORITY_INVALID" ? "certAuthority" : error === "net::ERR_CERT_COMMON_NAME_INVALID" ? "certName" : "certDate";
+    const reason = OVERRIDABLE_CERTIFICATE_ERRORS.has(error) ? desktopText(reasonKey) : undefined;
     if (trust === undefined || origin === null || reason === undefined) return;
     const approval: CertificateApproval = {
       origin,
@@ -618,7 +703,17 @@ export function createBrowserSessionManager<TSession extends BrowserSessionLike 
     resolvePartition: (input) => resolvePartitionScope(input.environmentId, input.profileId, input.incognito),
     isPartition: isBrowserPartition,
     getSession,
-    getSessionByPartition: (partition) => sessions.get(partition)?.session,
+    getSessionByPartition: (partition) => {
+      const session = sessions.get(partition)?.session;
+      const tracker = session && ephemeralTrackers.get(session);
+      if (tracker) {
+        // Assumes will-attach to did-attach completes within this bounded window; later guests may race cleanup.
+        tracker.admissions.push(tracker.now() + (deps.admissionTtlMs ?? 10_000));
+        if (tracker.activeGuests.size === 0 && tracker.timer === undefined) scheduleRecheck(tracker);
+      }
+      return session;
+    },
+    releaseEphemeralSession,
     listPartitions: () => [...sessions.keys()],
     clearCookies,
     cookiesCleared,

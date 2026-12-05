@@ -223,6 +223,11 @@ pub struct AgentInputLog {
 }
 
 impl AgentInputLog {
+    #[cfg(test)]
+    pub(super) fn retained_entries(&self) -> usize {
+        self.open.len() + self.done.len() + self.keyboard.len() + self.pointer.len()
+    }
+
     fn spans(&mut self, kind: InputKind) -> &mut Vec<Span> {
         match kind {
             InputKind::Keyboard => &mut self.keyboard,

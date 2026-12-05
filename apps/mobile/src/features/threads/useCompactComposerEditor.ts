@@ -14,7 +14,11 @@ import { compactEditorInsets } from "./compactEditorInsets";
 
 const INLINE_EDITOR_HEIGHT = 36;
 
-export function useCompactComposerEditor(text: ScaledTextRole, value: string) {
+export function useCompactComposerEditor(
+  text: ScaledTextRole,
+  value: string,
+  options?: { readonly forceExpanded?: boolean },
+) {
   const [contentSize, setContentSize] = useState({ width: 0, height: 0 });
   const [compactWidth, setCompactWidth] = useState(0);
   const contentHeight = contentSize.height;
@@ -32,9 +36,10 @@ export function useCompactComposerEditor(text: ScaledTextRole, value: string) {
   // Compare its measured width too so widening cannot trigger a collapse loop.
   // iOS reports a ceiled width, so this can expand up to a point early; it never loops.
   const isExpanded =
-    value.length > 0 &&
-    (contentHeight > text.lineHeight * 1.5 ||
-      (compactWidth > 0 && contentSize.width > compactWidth));
+    options?.forceExpanded === true ||
+    (value.length > 0 &&
+      (contentHeight > text.lineHeight * 1.5 ||
+        (compactWidth > 0 && contentSize.width > compactWidth)));
   // The editor rises out of the toolbar row inside its compact slot; only once it has left the
   // row does it widen and the model label expand, so text never draws over the row's controls.
   // Collapsing narrows it first, then lowers it back into the slot.

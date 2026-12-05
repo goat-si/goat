@@ -327,9 +327,11 @@ func Pair(id *Identity, node *Node, service string, inviteSecret []byte, timeout
 }
 
 // Dial opens a stream to service on node as a client the node lists (after a pairing). A completed handshake is the
-// node's proof: only the holder of node's Noise key answers it.
+// node's proof: only the holder of node's Noise key answers it. It asks the node to explain a refusal (contract v1.8):
+// a node whose goat2 registration no longer lists this phone answers ErrNotListed; any other refusal, and any node
+// older than v1.8, stays the plain ErrNotAdmitted.
 func Dial(id *Identity, node *Node, service string, timeoutMs int) (*Stream, error) {
-	return open(id, node, session.KindSession, nil, session.Payload{V: 1, Stream: "service", Name: service}, timeoutMs)
+	return open(id, node, session.KindSession, nil, session.Payload{V: 1, Stream: "service", Name: service, Refusal: 1}, timeoutMs)
 }
 
 // phoneTunnels carries the phone's relay sessions on multiplexed tunnels where a relay offers them (contract
@@ -405,6 +407,10 @@ const (
 var (
 	// ErrNotAdmitted marks a relay 4401 refusal during Pair or Dial.
 	ErrNotAdmitted = errors.New("mobile: node refused this phone (4401)")
+	// ErrNotListed marks the node's own answer to a Dial that its goat2 registration no longer lists this phone
+	// (removed or replaced on that machine): definite, unlike a plain 4401, which may also mean GOAT is not registered
+	// with Pen right now. An error that is ErrNotListed is ErrNotAdmitted too.
+	ErrNotListed = errors.New("mobile: the node no longer lists this phone (4401)")
 	// ErrNodeOffline marks a relay 4404 offline error during Pair or Dial.
 	ErrNodeOffline = errors.New("mobile: node is offline (4404)")
 	// ErrNodeBusy marks a 4429 during Pair or Dial: a relay or node cap, phone slots included; try again later.
@@ -416,14 +422,18 @@ var (
 type relayOpenError struct {
 	code     int
 	sentinel error
-	message  string
-	cause    error
+	// also is a second sentinel the error matches (ErrNotAdmitted beside ErrNotListed), or nil.
+	also    error
+	message string
+	cause   error
 }
 
-func (e *relayOpenError) Error() string     { return e.message }
-func (e *relayOpenError) CloseCode() int    { return e.code }
-func (e *relayOpenError) Unwrap() error     { return e.cause }
-func (e *relayOpenError) Is(err error) bool { return err != nil && err == e.sentinel }
+func (e *relayOpenError) Error() string  { return e.message }
+func (e *relayOpenError) CloseCode() int { return e.code }
+func (e *relayOpenError) Unwrap() error  { return e.cause }
+func (e *relayOpenError) Is(err error) bool {
+	return err != nil && (err == e.sentinel || err == e.also)
+}
 
 // OverCapError is returned when the relay refuses or ends a metered session with close code 4430 (OverCap).
 type OverCapError struct {
@@ -484,6 +494,16 @@ func IsOverCap(err error) bool {
 func explain(err error) error {
 	switch relay.CodeOf(err) {
 	case wire.CodeNotAdmitted:
+		var refused *session.RefusedError
+		if errors.As(err, &refused) && refused.Reason == session.RefusedUnlisted {
+			return &relayOpenError{
+				code:     CloseCodeNotAdmitted,
+				sentinel: ErrNotListed,
+				also:     ErrNotAdmitted,
+				message:  "the node refused this phone (4401): GOAT there no longer lists this phone (it was removed or replaced there)",
+				cause:    err,
+			}
+		}
 		return &relayOpenError{
 			code:     CloseCodeNotAdmitted,
 			sentinel: ErrNotAdmitted,

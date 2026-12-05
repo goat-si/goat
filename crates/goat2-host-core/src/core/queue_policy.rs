@@ -8,14 +8,37 @@ fn child(q: &QueuedInput) -> bool {
     matches!(q.source, InputSource::Child { .. })
 }
 
-pub(super) fn take_batch(pending: &[QueuedInput]) -> Vec<QueuedInput> {
+/// The inputs the next run carries. An interrupt goes first, alone; then every child's report
+/// together; then the oldest input alone, or the collect run it starts.
+///
+/// A bot thread (`bot`) answers the person first (PRD bot redesign 4.1 #3, `user >
+/// child.reported > routine`): after an interrupt, the person's oldest message (with the collect
+/// run it starts among the person's messages) goes before child reports, and child reports go
+/// before routines and other system wakes. Each tier keeps its arrival order. Other threads keep
+/// the order above.
+pub(super) fn take_batch(pending: &[QueuedInput], bot: bool) -> Vec<QueuedInput> {
     if let Some(q) = pending.iter().find(|q| q.mode == InputMode::Interrupt) {
         return vec![q.clone()];
+    }
+    if bot {
+        let people: Vec<_> = pending
+            .iter()
+            .filter(|q| crate::bot::from_person(q))
+            .cloned()
+            .collect();
+        if !people.is_empty() {
+            return oldest_batch(&people);
+        }
     }
     let children: Vec<_> = pending.iter().filter(|q| child(q)).cloned().collect();
     if !children.is_empty() {
         return children;
     }
+    oldest_batch(pending)
+}
+
+/// The oldest input alone, or the contiguous collect run it starts.
+fn oldest_batch(pending: &[QueuedInput]) -> Vec<QueuedInput> {
     let Some(head) = pending.first() else {
         return Vec::new();
     };
@@ -30,13 +53,19 @@ pub(super) fn take_batch(pending: &[QueuedInput]) -> Vec<QueuedInput> {
     }
 }
 
-/// Native Codex control commands must occupy a run on their own, including in collect mode.
-pub(super) fn split_codex_controls(mut batch: Vec<QueuedInput>) -> Vec<QueuedInput> {
+/// Native compaction must occupy a run on its own, including in collect mode.
+pub(super) fn split_compact_controls(
+    mut batch: Vec<QueuedInput>,
+    driver: &goat2_contracts::EngineDriver,
+) -> Vec<QueuedInput> {
     let at = batch.iter().position(|q| {
         if !q.attachments.is_empty() || !q.context_records.is_empty() {
             return false;
         }
-        goat2_engine_api::codex_compact_arguments(&q.text).is_some()
+        matches!(
+            goat2_engine_api::classify_input(driver, &q.text, false),
+            goat2_engine_api::EngineInputKind::Compact { .. }
+        )
     });
     if let Some(at) = at {
         batch.truncate(if at == 0 { 1 } else { at });
@@ -176,6 +205,116 @@ mod tests {
     fn ids(items: &[QueuedInput]) -> Vec<InputId> {
         items.iter().map(|q| q.input_id.clone()).collect()
     }
+    fn coding(pending: &[QueuedInput]) -> Vec<QueuedInput> {
+        take_batch(pending, false)
+    }
+    fn bot(pending: &[QueuedInput]) -> Vec<QueuedInput> {
+        take_batch(pending, true)
+    }
+    fn routine(id: &str) -> QueuedInput {
+        QueuedInput {
+            source: InputSource::System,
+            ..input(id, InputMode::Followup, false)
+        }
+    }
+    fn agent_send(id: &str) -> QueuedInput {
+        QueuedInput {
+            created_by: Some(goat2_contracts::Actor::Agent),
+            sender_thread_id: Some(ThreadId::new("thr_agent")),
+            ..input(id, InputMode::Followup, false)
+        }
+    }
+
+    /// Drains the queue the way the actor does: one batch per run, in order.
+    fn runs(
+        mut pending: Vec<QueuedInput>,
+        take: fn(&[QueuedInput]) -> Vec<QueuedInput>,
+    ) -> Vec<Vec<InputId>> {
+        let mut out = Vec::new();
+        while !pending.is_empty() {
+            let batch = take(&pending);
+            assert!(!batch.is_empty());
+            pending.retain(|q| !batch.iter().any(|b| b.input_id == q.input_id));
+            out.push(ids(&batch));
+        }
+        out
+    }
+
+    /// PRD bot redesign 4.1 #3: on a bot thread the person's message goes before queued child
+    /// reports, and child reports before routines, each tier in arrival order.
+    #[test]
+    fn a_bot_answers_the_person_before_child_reports_and_routines() {
+        let r1 = routine("r1");
+        let c1 = input("c1", InputMode::Followup, true);
+        let p1 = input("p1", InputMode::Followup, false);
+        let r2 = routine("r2");
+        let c2 = input("c2", InputMode::Followup, true);
+        let p2 = input("p2", InputMode::Followup, false);
+        let queue = vec![
+            r1.clone(),
+            c1.clone(),
+            p1.clone(),
+            r2.clone(),
+            c2.clone(),
+            p2.clone(),
+        ];
+        assert_eq!(
+            runs(queue.clone(), bot),
+            vec![
+                vec![p1.input_id.clone()],
+                vec![p2.input_id.clone()],
+                ids(&[c1.clone(), c2.clone()]),
+                vec![r1.input_id.clone()],
+                vec![r2.input_id.clone()],
+            ]
+        );
+        // A coding thread keeps its order: every child report first, then arrival order.
+        assert_eq!(
+            runs(queue, coding),
+            vec![
+                ids(&[c1, c2]),
+                ids(&[r1]),
+                ids(&[p1]),
+                ids(&[r2]),
+                ids(&[p2]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bot_still_takes_an_interrupt_first_and_keeps_the_persons_collect_run() {
+        let c = input("c", InputMode::Followup, true);
+        let interrupt = input("i", InputMode::Interrupt, false);
+        assert_eq!(
+            ids(&bot(&[
+                c.clone(),
+                input("p", InputMode::Followup, false),
+                interrupt.clone()
+            ])),
+            ids(&[interrupt])
+        );
+        let a = input("a", InputMode::Collect, false);
+        let b = input("b", InputMode::Collect, false);
+        let tail = input("tail", InputMode::Followup, false);
+        assert_eq!(
+            ids(&bot(&[routine("r"), c, a.clone(), b.clone(), tail])),
+            ids(&[a, b])
+        );
+        assert!(bot(&[]).is_empty());
+    }
+
+    /// An agent's send to a bot thread (source user, created by an agent) is not the person: it
+    /// waits behind child reports like a routine.
+    #[test]
+    fn an_agents_send_to_a_bot_is_not_the_persons_message() {
+        let c = input("c", InputMode::Followup, true);
+        let sent = agent_send("agent");
+        assert_eq!(ids(&bot(&[sent.clone(), c.clone()])), ids(&[c]));
+        let r = routine("r");
+        assert_eq!(ids(&bot(&[r.clone(), sent.clone()])), ids(&[r]));
+        assert_eq!(ids(&bot(std::slice::from_ref(&sent))), ids(&[sent]));
+    }
+
     fn ready() -> PromoteState {
         PromoteState {
             continuation: false,
@@ -189,6 +328,9 @@ mod tests {
 
     #[test]
     fn codex_control_commands_split_collect_runs_without_losing_order() {
+        fn split_codex_controls(batch: Vec<QueuedInput>) -> Vec<QueuedInput> {
+            split_compact_controls(batch, &goat2_contracts::EngineDriver::Codex)
+        }
         let a = input("a", InputMode::Collect, false);
         let compact = input("/compact", InputMode::Collect, false);
         let b = input("b", InputMode::Collect, false);
@@ -217,40 +359,76 @@ mod tests {
     }
 
     #[test]
+    fn pi_and_omo_compaction_split_collect_but_structured_compact_does_not() {
+        for pi in [
+            goat2_contracts::EngineDriver::Pi,
+            goat2_contracts::EngineDriver::Omo,
+        ] {
+            let normal = input("first", InputMode::Collect, false);
+            let compact = input(" /compact notes", InputMode::Collect, false);
+            let after = input("after", InputMode::Collect, false);
+            assert_eq!(
+                ids(&split_compact_controls(
+                    vec![normal.clone(), compact.clone(), after.clone()],
+                    &pi
+                )),
+                ids(std::slice::from_ref(&normal))
+            );
+            assert_eq!(
+                ids(&split_compact_controls(
+                    vec![compact.clone(), after.clone()],
+                    &pi
+                )),
+                ids(std::slice::from_ref(&compact))
+            );
+            let mut structured = compact;
+            structured
+                .context_records
+                .push(goat2_contracts::ComposerContextRecord::App {
+                    mention_id: "m".into(),
+                    app_bundle_id: "test.app".into(),
+                    name: None,
+                });
+            assert_eq!(
+                ids(&split_compact_controls(
+                    vec![structured.clone(), after.clone()],
+                    &pi
+                )),
+                ids(&[structured, after])
+            );
+        }
+    }
+
+    #[test]
     fn batches_interrupts_then_all_children_or_contiguous_collect() {
         let h = input("h", InputMode::Collect, false);
         let c1 = input("c1", InputMode::Followup, true);
         let c2 = input("c2", InputMode::Collect, true);
         let h2 = input("h2", InputMode::Collect, false);
         assert_eq!(
-            ids(&take_batch(&[
-                h.clone(),
-                c1.clone(),
-                h2.clone(),
-                c2.clone()
-            ])),
+            ids(&coding(&[h.clone(), c1.clone(), h2.clone(), c2.clone()])),
             ids(&[c1, c2])
         );
         let interrupt = input("i", InputMode::Interrupt, false);
         assert_eq!(
-            ids(&take_batch(&[h.clone(), interrupt.clone()])),
+            ids(&coding(&[h.clone(), interrupt.clone()])),
             ids(&[interrupt])
         );
         let c = input("child", InputMode::Followup, true);
         let interrupt = input("interrupt", InputMode::Interrupt, false);
-        assert_eq!(ids(&take_batch(&[c, interrupt.clone()])), ids(&[interrupt]));
+        assert_eq!(ids(&coding(&[c, interrupt.clone()])), ids(&[interrupt]));
         assert_eq!(
-            ids(&take_batch(&[
+            ids(&coding(&[
                 h.clone(),
                 h2.clone(),
                 input("end", InputMode::Followup, false)
             ])),
             ids(&[h, h2])
         );
-        assert!(take_batch(&[]).is_empty());
+        assert!(coding(&[]).is_empty());
         let first = input("first", InputMode::Followup, false);
         assert_eq!(
-            ids(&take_batch(&[
+            ids(&coding(&[
                 first.clone(),
                 input("second", InputMode::Collect, false)
             ])),

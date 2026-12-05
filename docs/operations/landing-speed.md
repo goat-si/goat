@@ -132,6 +132,32 @@ interface is stable, before it lands. Dependent lanes start from its head (PART1
    pushed, and the desk drops that branch and its stacked children and gates the clean train. The bisect gates each prefix only up
    to the stage that went red (compile only after a compile red, compile + cheap checks after a cheap red), so a
    red cheap check costs minutes per bisect step instead of a full test run. The loop above is the manual fallback.
+
+   **Sharded long stage (opt-in, owner 2026-12-05; row 10 below).** Add `--shard local:2[,<ssh host>...]` (or
+   `GOAT2_MERGE_SHARD`) to the `--batch` call and stage 3's `cargo test -p ...` runs through
+   `scripts/lib/shard_gate.py`; without the flag the gate is unchanged. This machine and every idle shard host build
+   the test binaries of the exact candidate (a shard host in its fixed `~/Developer/goat2_shard`, starting at once,
+   while the desk is still in its compile, cheap and clippy stages), then one queue hands the binaries out, heaviest
+   first, to every free slot (by default one test binary at a time per 8 cores and 24 GB: 2 on mac-studio and
+   macbookpro2, 1 on macmini; `local:<n>` overrides; a third slot gained nothing on macbookpro2). The verdict rules
+   stay the serial gate's: per binary the exit code and the final
+   `test result:` lines; a red on a shard host runs again on the desk and only the desk's result counts; a lone red
+   (one binary, at most one failing test) is rerun alone three times on the desk, and three greens print
+   `FLAKE (not blamed): <binary> (<test>)` with the round green: report it to a deflake lane. Two or more reds, or
+   a lone red that fails a rerun, is a red gate and the train bisects as before. A shard host is skipped (its binaries
+   run elsewhere) when any cargo runs there, its 1-minute load is above its core count, `disk-preflight.sh` refuses,
+   its `goat2_shard` worktree is not clean (the tool never resets or cleans it), it is unreachable, it runs another
+   OS than the desk (`cfg(target_os)` changes the test set, so Linux machines never shard a macOS gate), or it is
+   the owner's daily MacBook Pro. Logs: `/tmp/goat2-shard-<sha12>/run.log` (live), one log per test binary under
+   `/tmp/goat2-shard-<sha12>/<host>/` and `summary.tsv` (verdict, seconds, host, binary, failing tests).
+   Differences from the serial gate: every binary runs (`--no-fail-fast`) instead of stopping at the first red, so a
+   red round names all red binaries; examples are compiled by `cargo check --all-targets` but not built by the
+   test pass; doc tests are one unit (`cargo test <selection> --doc`); a binary without a `test result:` line
+   (`harness = false`, none today) counts as red.
+   Shard hosts: Desk A (mac-studio) uses `--shard local:2` (its ssh key is not authorized on macbookpro2 or macmini;
+   once the owner adds it, `--shard local:2,jun@macbookpro2`). Desk B (macmini) uses `--shard local,jun@macbookpro2`
+   (`jun@mac-studio` too when Desk A is idle; the tool checks). macmini is not a shard host: a shard target holds about
+   30 GB of test binaries and macmini has about 60 GB free.
 5. **Push once**, plain (never force), under the merge locks (PART1 manual fallback shows them). If `goat2` moved
    since `BASE` and the new commits share no path, manifest or contracts with the train, rebase onto it and push
    without re-gating (the `lane-merge.sh` fast path rule); otherwise re-gate, except for the following desk rule.
@@ -224,7 +250,7 @@ known red first when it is an early step (Clippy, compile): it hides every later
 | 7 | Change-based Rust test selection (changed crates + reverse deps, full run periodically) | small until `goat2-host` is split: every `goat2-host-*` change pulls in `goat2-host` | medium |
 | 8 | Faster runners: self-hosted for `goat2` pushes only, or paid larger runners | large compile cut on warm self-hosted targets | medium; security review (public repo) or cost |
 | 9 | cargo-hakari workspace-hack crate | 1.1-1.7x on scoped `-p` builds | medium; new crate |
-| 10 | Shard the desk's host test run across idle machines on the exact candidate SHA, dispatched by `task.create` to cc-12/13/14, lidge or macbookpro2 after a disk check; target a round of at most 20 minutes. Build once (`cargo nextest archive`) and partition where practical | measure compile share, archive size and copy time; nextest gained nothing on 4-CPU CI runners (row 4), while the desks' long run is mostly test time on one machine | rule set; tooling still to build (lane `goat2_landing_speed_v5` built the precheck, fail-fast stage order and Desk B pre-gate) |
+| 10 | Shard the desk's long test stage across idle Macs on the exact candidate SHA: `lane-merge.sh --batch --shard local:2[,<ssh host>]` (`scripts/lib/shard_gate.py`, section 4.4). Each machine builds the test binaries itself (shard hosts in `~/Developer/goat2_shard`, starting while the desk compiles) and one queue hands binaries out, heaviest first | measured 2026-12-05 on macbookpro2 (15 cores, 48 GB). Train 31a candidate `88e7c90c8ef` (26 crates, 320 test binaries): test build 116-191 s, serial run 932 s (686 s inside the test harnesses), 1 slot 906 s, **2 slots 447 s**, 3 slots 429 s (CPU-bound: unit time 893 -> 1285 s), same 2 red binaries every time. Side by side on Desk B's train 32 (4 squashes, 9 crates, replayed on `cc0f9d54115`, dry run): serial round-1 gate 1042 s, `--shard local:2` 882 s, both GREEN; test run 687 s -> 373 s. Compile share of a round: about 6 min (fmt + check 43-73 s, cheap stage 1-2 min, clippy 76-127 s, test build 2-3 min). Build once and copy was rejected: 308 test binaries are 29.5 GB, and a 7.7 GB sample took 433 s to mac-studio and 386 s to macmini (18-20 MB/s), so 25-28 min per host against a 10-180 s warm build. No nextest on any machine (toolchain installs are owner-only), so the tool runs the binaries itself with cargo's own arguments and environment (a recording runner). Linux machines are refused (`cfg(target_os)` changes the test set). | done for Desk A with `local:2` (expected round about 15 min: 6 min compile share plus about 7.5 min run, against 35-60 min); Desk B adds `jun@macbookpro2`. Open: mac-studio's ssh key is not authorized on macbookpro2 or macmini (owner adds it, then Desk A adds `jun@macbookpro2`); macmini is too small (about 60 GB free) to be a shard host |
 
 ## 8. Research notes (public sources)
 

@@ -246,8 +246,10 @@ func OpenPaths(ctx context.Context, direct, relays []string, nodeID string, star
 			p, err := start(ctx, c)
 			if err != nil {
 				// A refusal ends the race only on a relay: a direct address comes from a record and may be stale or
-				// another host, so its close before message 2 verifies is that candidate's failure alone.
-				refusal := NodeRefused(err) && !isDirect[u]
+				// another host, so its close before message 2 verifies is that candidate's failure alone. The node's
+				// explained refusal is message 2 itself, which verified against the node's key: it ends the race on
+				// any path (contract v1.8).
+				refusal := (NodeRefused(err) && !isDirect[u]) || explainedRefusal(err)
 				mu.Lock()
 				delete(conns, u)
 				lost := decided
@@ -357,6 +359,12 @@ var ErrDirectFailed = errors.New("no direct path answered")
 func NodeRefused(err error) bool {
 	code := relay.CodeOf(err)
 	return (code == wire.CodeNotAdmitted || code == wire.CodeCrypto) && !errors.Is(err, session.ErrBadMessage2)
+}
+
+// explainedRefusal reports the node's explained refusal (session.RefusedError), read from a message 2 that verified.
+func explainedRefusal(err error) bool {
+	var refused *session.RefusedError
+	return errors.As(err, &refused)
 }
 
 // ControlServices are the service streams a relay carries as control (contract "Relay metering"):

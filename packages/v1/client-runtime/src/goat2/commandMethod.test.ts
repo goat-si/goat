@@ -1382,6 +1382,18 @@ describe("GOAT 2 command methods", () => {
 });
 
 describe("remote thread commands at the wire (REMOTE_THREAD_OPS)", () => {
+  it("forwards PR read frames to the owning machine", async () => {
+    const sent = await run(scoped((host, wire) => Effect.gen(function* () {
+      for (const type of ["pull_request_timeline", "pull_request_diff", "pull_request_diff_file_contents", "pull_request_linked_threads"]) {
+        const extra = type === "pull_request_diff_file_contents" ? { changeType: "change", oldPath: "a", newPath: "a" } : {};
+        yield* wire.command({ type, cwd: "/repo", threadId: "goat2-remote:peer-1:thread-1", pullRequest: { host: "github.com", repository: "a/b", number: 1 }, ...extra } as Parameters<typeof wire.command>[0]);
+      }
+      return host.sent;
+    })));
+    for (const type of ["pull_request_timeline", "pull_request_diff", "pull_request_diff_file_contents", "pull_request_linked_threads"]) {
+      expect(sent.find((frame) => frame.type === type)).toMatchObject({ threadId: "thread-1", machine: { nodeId: "peer-1" } });
+    }
+  });
   it("sends a forwarded frame with the thread's own id and machine, whatever method built it", async () => {
     const remoteId = "goat2-remote:peer-1:thread-1";
     const sent = await run(scoped((host, wire) => Effect.gen(function* () {

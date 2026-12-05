@@ -47,6 +47,8 @@
     ],
     "snoozeLimitedThreads": false,
     "autoResumeLimitedThreads": false,
+    "sidebarAutoSettleOnMerge": true,
+    "sidebarAutoSettleKeepPullRequests": false,
     "keepAwakeWhileAgentsWork": true,
     "automaticRuntimeUpdates": true,
     "automaticServerUpdates": true,

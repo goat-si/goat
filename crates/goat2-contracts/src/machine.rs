@@ -835,6 +835,67 @@ pub struct FleetMachineSummary {
 /// Peer supports placed remote starts on the Pen stream.
 pub const MESH_CAP_PLACEMENT_START: &str = "placement.start/1";
 
+/// Most provider instances one [FleetMachineUsage] carries (lane goat2_p6_fleet_usage).
+pub const MAX_FLEET_USAGE_PROVIDERS: usize = 64;
+
+/// One provider instance's latest limits on one machine, as that machine's host reported them in
+/// its status (`PeerHostStatus.providers[].usage`, or this host's own providers list). The
+/// account is [crate::ProviderWireUsage::account_key]; a UI merges readings across machines only
+/// on equal keys (docs/lanes/goat2_p6_fleet_usage.md section 3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetProviderUsage {
+    #[schemars(length(min = 1, max = 256))]
+    pub instance_id: String,
+    #[schemars(length(min = 1, max = 256))]
+    pub driver: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub display_name: Option<String>,
+    pub usage: crate::ProviderWireUsage,
+}
+
+/// One machine's provider limits for `subscribe_fleet_usage` (`fleet_usage` and `fleet_usage_delta`).
+/// Only machines with at least one provider reading are listed. `state` is the machine's state as
+/// the fleet shows it; `lastSeenAt` is when this host last heard from it (absent for this machine
+/// itself), so a reading from a machine gone offline keeps showing with its age. `providers` is
+/// sorted by instance id, at most [MAX_FLEET_USAGE_PROVIDERS].
+#[derive(Debug, Clone, PartialEq, Serialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetMachineUsage {
+    pub machine: MachineRef,
+    pub state: MachineState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_seen_at: Option<String>,
+    #[schemars(length(max = 64))]
+    pub providers: Vec<FleetProviderUsage>,
+}
+impl<'de> Deserialize<'de> for FleetMachineUsage {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Raw {
+            machine: MachineRef,
+            state: MachineState,
+            #[serde(default)]
+            last_seen_at: Option<String>,
+            providers: Vec<FleetProviderUsage>,
+        }
+        let r = Raw::deserialize(d)
+            .map_err(|_| serde::de::Error::custom("invalid FleetMachineUsage"))?;
+        if r.providers.len() > MAX_FLEET_USAGE_PROVIDERS {
+            return Err(serde::de::Error::custom("invalid FleetMachineUsage"));
+        }
+        Ok(Self {
+            machine: r.machine,
+            state: r.state,
+            last_seen_at: r.last_seen_at,
+            providers: r.providers,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MeshHello {

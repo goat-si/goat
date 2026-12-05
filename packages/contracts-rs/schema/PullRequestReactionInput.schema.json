@@ -1,0 +1,60 @@
+{
+  "$defs": {
+    "PullRequestReactionContent": {
+      "enum": [
+        "thumbs-up",
+        "thumbs-down",
+        "laugh",
+        "hooray",
+        "confused",
+        "heart",
+        "rocket",
+        "eyes"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "allowStale": {
+      "type": "boolean"
+    },
+    "content": {
+      "$ref": "#/$defs/PullRequestReactionContent"
+    },
+    "expectedAccountId": {
+      "type": "string"
+    },
+    "host": {
+      "type": "string"
+    },
+    "number": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "projectId": {
+      "type": "string"
+    },
+    "reacted": {
+      "type": "boolean"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "subjectId": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "projectId",
+    "repository",
+    "number",
+    "content",
+    "reacted"
+  ],
+  "title": "PullRequestReactionInput",
+  "type": "object"
+}

@@ -6,9 +6,16 @@ import type { PullRequestProviderApi, PullRequestProviderError } from "../../v1/
 import { parseDiffFilePaths } from "../../v1/packages/source-control-core/src/server/diffFileRevisions.ts";
 import { ForgeError, type CredentialSnapshot, type PullRequestKey } from "../protocol.ts";
 import type { DiffKey, ContentsKey } from "../pr-reads.ts";
+import { checkoutInfo } from "../checkout-info.ts";
 
 type Execute = <A>(effect: Effect.Effect<A, PullRequestProviderError>, key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal) => Promise<A>;
 export function prReaders(api: PullRequestProviderApi, execute: Execute) {
+  const checkout = async (key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal) => {
+    const ref = credential.provider === "gitlab" ? `refs/merge-requests/${key.number}/head`
+      : credential.provider === "github" || credential.provider === "forgejo" ? `refs/pull/${key.number}/head` : null;
+    if (ref === null) throw new ForgeError("checkout_unsupported");
+    return checkoutInfo(key, await execute(api.getChangeRequest(key), key, credential, signal), ref);
+  };
   const timeline = async (key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal) => {
     const value = await execute(api.getChangeRequestActivity(key), key, credential, signal);
     const complete = async <T extends (typeof value.reviewThreads)[number] | NonNullable<typeof value.overviewThreads>[number]>(thread: T): Promise<T> => {
@@ -65,5 +72,5 @@ export function prReaders(api: PullRequestProviderApi, execute: Execute) {
       cursor = slice.nextCursor;
     }
   };
-  return { timeline, diff, contents };
+  return { timeline, diff, contents, checkout };
 }
