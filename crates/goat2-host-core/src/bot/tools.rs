@@ -142,20 +142,18 @@ pub(crate) async fn stop_running(host: &Host, bot: &BotProfile) -> Vec<goat2_con
         }
     }
     let origins: HashSet<goat2_contracts::ThreadId> = owned.into_iter().map(|c| c.id).collect();
-    let remote = host.inner.remote_dispatch.dispatched_from(&origins);
-    if !remote.is_empty() {
-        for d in &remote {
-            host.inner.remote_dispatch.queue_cancel(
-                &d.correlation_id,
-                &reason,
-                Some(StoppedBy::ToolsChanged),
-            );
-        }
+    let (queued, _saved) = host.inner.remote_dispatch.queue_cancels_from(
+        &origins,
+        &reason,
+        Some(StoppedBy::ToolsChanged),
+    );
+    if queued > 0 {
         let host = host.clone();
         tokio::spawn(async move {
             crate::mcp::remote_dispatch::run_pending_cancels(
                 &host,
                 chrono::Utc::now().timestamp_millis(),
+                true,
             )
             .await;
         });
@@ -164,9 +162,22 @@ pub(crate) async fn stop_running(host: &Host, bot: &BotProfile) -> Vec<goat2_con
 }
 
 /// Try every queued remote cancel of narrowed bots now, whatever its backoff (tests, and a
-/// person's retry).
+/// person's retry); a failure still backs off from now.
 pub async fn retry_remote_cancels(host: &Host) {
-    crate::mcp::remote_dispatch::run_pending_cancels(host, i64::MAX).await;
+    crate::mcp::remote_dispatch::run_pending_cancels(
+        host,
+        chrono::Utc::now().timestamp_millis(),
+        true,
+    )
+    .await;
+}
+
+/// Tests only: the host's remote dispatch service (legacy-peer and lost-answer hooks).
+#[doc(hidden)]
+pub fn remote_dispatch_for_tests(
+    host: &Host,
+) -> std::sync::Arc<crate::mcp::remote_dispatch::RemoteDispatchService> {
+    host.inner.remote_dispatch.clone()
 }
 
 /// How many remote cancels still wait to reach their machine.

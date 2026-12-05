@@ -6046,3 +6046,120 @@ async fn a_remote_launch_racing_a_tools_narrowing_leaves_nothing_running() {
     a.host.shutdown().await;
     b.host.shutdown().await;
 }
+
+/// S1b review R1 P1: the launch reached peer-b but its answer was lost (no remote id here): the
+/// cancel names the launch by its correlation id and still reaches it.
+#[tokio::test]
+async fn a_remote_cancel_reaches_a_launch_whose_answer_was_lost() {
+    let (a, b, _dialer) = two_peers().await;
+    let bot_caller = create_bot_thread(&a.host, &a.fake, "bot-l").await;
+    let (tid, run) = remote_launch_running(&a, &b, &bot_caller, "tools-lost").await;
+    goat2_host::bot::tools::remote_dispatch_for_tests(&a.host).forget_remote_ids_for_tests();
+    narrow_bot_tools(&a.host, &bot_caller.thread_id, "narrow-l").await;
+    assert_eq!(
+        wait_run_finished(&b.host, &tid, &run).await,
+        goat2_contracts::RunOutcome::Interrupted
+    );
+    let f = last_finished(&b.host, &tid).unwrap();
+    assert_eq!(f.stopped_by, Some(goat2_contracts::StoppedBy::ToolsChanged));
+    let start = Instant::now();
+    while goat2_host::bot::tools::pending_remote_cancels(&a.host) != 0 {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the cancel stayed pending"
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+/// S1b review R1 P1: an older peer can only stop the current run, so its queue may start another:
+/// the cancel stays pending and the stop is repeated on each retry.
+#[tokio::test]
+async fn an_older_peer_is_stopped_again_until_its_queue_is_quiet() {
+    let (a, b, _dialer) = two_peers().await;
+    goat2_host::bot::tools::remote_dispatch_for_tests(&a.host).set_legacy_cancel_for_tests(true);
+    let bot_caller = create_bot_thread(&a.host, &a.fake, "bot-o").await;
+    let (tid, run) = remote_launch_running(&a, &b, &bot_caller, "tools-old").await;
+    b.host
+        .command(ClientFrame::SendInput {
+            machine: None,
+            context_records: None,
+            req_id: "r-o".into(),
+            client_request_id: "queued-old".into(),
+            thread_id: tid.clone(),
+            text: "and then this".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+    narrow_bot_tools(&a.host, &bot_caller.thread_id, "narrow-o").await;
+    assert_eq!(
+        wait_run_finished(&b.host, &tid, &run).await,
+        goat2_contracts::RunOutcome::Interrupted
+    );
+    // The old stop does not hold the queue: the follow-up starts a second run there.
+    let start = Instant::now();
+    let second = loop {
+        if let Some(r) = b.host.store().card(&tid).and_then(|c| c.active_run_id) {
+            if r != run {
+                break r;
+            }
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "no second run");
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    };
+    assert_eq!(
+        goat2_host::bot::tools::pending_remote_cancels(&a.host),
+        1,
+        "the cancel is kept for an older peer"
+    );
+    goat2_host::bot::tools::retry_remote_cancels(&a.host).await;
+    assert_eq!(
+        wait_run_finished(&b.host, &tid, &second).await,
+        goat2_contracts::RunOutcome::Interrupted
+    );
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+/// S1b review R1 P1: the remote worker's own work on its machine is cancelled with it (GOAT 1
+/// asks for stopCascade, ChannelRemoteWorkers.ts:2673-2686).
+#[tokio::test]
+async fn a_remote_cancel_reaches_the_threads_the_remote_worker_started_there() {
+    let (a, b, _dialer) = two_peers().await;
+    let bot_caller = create_bot_thread(&a.host, &a.fake, "bot-d").await;
+    let (tid, _run) = remote_launch_running(&a, &b, &bot_caller, "tools-desc").await;
+    let worker = wait_for_active_caller(&b.host, &b.fake, &tid).await;
+    let started = b
+        .host
+        .thread_start(
+            &worker,
+            goat2_host::api::ThreadStartMcpInput {
+                interaction_mode: None,
+                task: "Help with it".into(),
+                ..goat2_host::api::thread_start_input("")
+            },
+        )
+        .await;
+    let child = ThreadId::new(
+        unwrap_ok(started)["started"]["childThreadId"]
+            .as_str()
+            .unwrap(),
+    );
+    let child_run = wait_for_active_caller(&b.host, &b.fake, &child)
+        .await
+        .run_id;
+    narrow_bot_tools(&a.host, &bot_caller.thread_id, "narrow-d").await;
+    assert_eq!(
+        wait_run_finished(&b.host, &child, &child_run).await,
+        goat2_contracts::RunOutcome::Interrupted
+    );
+    let f = last_finished(&b.host, &child).unwrap();
+    assert_eq!(f.stopped_by, Some(goat2_contracts::StoppedBy::ToolsChanged));
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
