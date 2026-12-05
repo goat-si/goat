@@ -330,6 +330,27 @@ async fn an_update_that_leaves_the_version_unchanged_is_not_updated() {
     assert!(err.contains("still reports 1.5.22"), "{err}");
 }
 
+/// cc-09 "Codex: still on 0.167.2": when the update leaves what runs unchanged, the failure names
+/// the other copies on the login PATH, so the shadowing is visible.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_update_that_changed_nothing_names_the_other_copies_on_path() {
+    let m = Machine::new();
+    let first = m.home.join(".local/bin/agy");
+    m.runtime(&first, "agy", "1.5.22", OnUpdate::Nothing);
+    let second = m.root.join("other/bin/agy");
+    m.runtime(&second, "agy2", "1.5.24", OnUpdate::Nothing);
+    m.record(&[first.parent().unwrap(), second.parent().unwrap()]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let err = live
+        .apply_runtime_update(&local(), entry(&rows, "agy"))
+        .await
+        .unwrap_err();
+    assert!(err.contains("still reports 1.5.22"), "{err}");
+    assert!(err.contains(&second.display().to_string()), "{err}");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn desktop_only_opencodex_is_shown_but_never_offered_or_run() {
@@ -815,6 +836,8 @@ fn a_row_is_offered_only_with_a_channel_a_login_path_and_a_newer_version() {
         real: "/home/u/.local/bin/agy".into(),
         version_text: "1.5.22".into(),
         kind,
+        shadowed: Vec::new(),
+        first_on_path: true,
     };
     let native = install(InstallKind::native(&["update"]));
     let refused = install(InstallKind::Refused(

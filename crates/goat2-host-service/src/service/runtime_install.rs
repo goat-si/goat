@@ -261,6 +261,17 @@ for pair in {programs}; do\n\
   rt=${{pair%%:*}}; prog=${{pair#*:}}\n\
   p=$(command -v \"$prog\" 2>/dev/null || true)\n\
   emit \"$rt\" path \"$p\" \"$prog\"\n\
+  if [ -n \"$p\" ]; then\n\
+    set -f; old_ifs=$IFS; IFS=:\n\
+    for d in $PATH; do\n\
+      c=\"$d/$prog\"\n\
+      if [ -n \"$d\" ] && [ \"$c\" != \"$p\" ] && [ -f \"$c\" ] && [ -x \"$c\" ]; then\n\
+        cr=$(resolve \"$c\") || cr=\n\
+        printf 'ALSO\\t%s\\t%s\\t%s\\n' \"$rt\" \"$c\" \"$cr\"\n\
+      fi\n\
+    done\n\
+    IFS=$old_ifs; set +f\n\
+  fi\n\
 done\n\
 emit {OPENCODEX} desktop \"$HOME/.opencodex-desktop/bin/ocx\" ocx\n\
 for app in {apps}; do\n\
@@ -335,6 +346,9 @@ pub struct ProbeFacts {
     pub candidates: Vec<Candidate>,
     pub apps: Vec<DesktopApp>,
     pub platform: Option<RuntimePlatform>,
+    /// Further copies of each program on the login PATH after its first match:
+    /// (runtime, command, real path).
+    pub also: Vec<(String, String, String)>,
 }
 
 /// Reads [probe_script]'s output.
@@ -400,6 +414,15 @@ pub fn parse_probe(stdout: &str) -> ProbeFacts {
                     path: (*path).to_owned(),
                     version: (!version.trim().is_empty()).then(|| version.trim().to_owned()),
                 });
+            }
+            ["ALSO", runtime, command, real]
+                if program_of(runtime).is_some() && command.starts_with('/') =>
+            {
+                facts.also.push((
+                    (*runtime).to_owned(),
+                    (*command).to_owned(),
+                    (*real).to_owned(),
+                ));
             }
             _ => {}
         }
@@ -748,6 +771,11 @@ pub struct RuntimeInstall {
     pub real: String,
     pub version_text: String,
     pub kind: InstallKind,
+    /// Other copies of the same program on the login PATH, after this one (commands).
+    pub shadowed: Vec<String>,
+    /// Whether this is the first copy on the login PATH (false: the provider's own binary, which
+    /// another copy precedes on PATH).
+    pub first_on_path: bool,
 }
 
 impl RuntimeInstall {
@@ -784,6 +812,8 @@ fn install_of(row: &str, cand: &Candidate) -> RuntimeInstall {
         real: cand.real.clone(),
         version_text: cand.version_text.clone(),
         kind: classify(&cand.runtime, cand),
+        shadowed: Vec::new(),
+        first_on_path: true,
     }
 }
 
@@ -795,6 +825,8 @@ fn app_install(row: &str, app: &DesktopApp) -> RuntimeInstall {
         real: String::new(),
         version_text: app.version.clone().unwrap_or_default(),
         kind: InstallKind::OpenCodexDesktop,
+        shadowed: Vec::new(),
+        first_on_path: true,
     }
 }
 
@@ -813,7 +845,9 @@ pub fn installs(facts: &ProbeFacts) -> Vec<RuntimeInstall> {
         };
         if *runtime != OPENCODEX {
             if let Some(cand) = of(Source::Provider).or_else(|| of(Source::Path)) {
-                out.push(install_of(runtime, cand));
+                let mut install = install_of(runtime, cand);
+                with_other_copies(&mut install, facts, of(Source::Path));
+                out.push(install);
             }
             continue;
         }
@@ -846,6 +880,54 @@ pub fn installs(facts: &ProbeFacts) -> Vec<RuntimeInstall> {
         }
     }
     out
+}
+
+/// Records the other copies of `install`'s program on the login PATH (the PATH's first match when
+/// the install is the provider's own binary, then every later match), each once and never the
+/// install itself. A refused install first on PATH says so: updating a copy further down would
+/// not change what runs (cc-09, 2026-12-05: an npm Codex below ~/.local/bin/codex).
+fn with_other_copies(install: &mut RuntimeInstall, facts: &ProbeFacts, first: Option<&Candidate>) {
+    let same = |command: &str, real: &str| {
+        command == install.command || (!real.is_empty() && real == install.real)
+    };
+    let mut others: Vec<(String, String)> = Vec::new();
+    install.first_on_path = first.is_none_or(|c| same(&c.command, &c.real));
+    let copies = first
+        .map(|c| (c.command.as_str(), c.real.as_str()))
+        .into_iter()
+        .chain(
+            facts
+                .also
+                .iter()
+                .filter(|(runtime, _, _)| *runtime == install.runtime)
+                .map(|(_, command, real)| (command.as_str(), real.as_str())),
+        );
+    for (command, real) in copies {
+        // One entry per file: /usr/bin/codex and /bin/codex (a /bin symlink) are the same copy.
+        let known = others
+            .iter()
+            .any(|(c, r)| c == command || (!real.is_empty() && r == real));
+        if !same(command, real) && !known {
+            others.push((command.to_owned(), real.to_owned()));
+        }
+    }
+    let others: Vec<String> = others.into_iter().map(|(command, _)| command).collect();
+    if let InstallKind::Refused(why) = &install.kind
+        && !others.is_empty()
+    {
+        install.kind = InstallKind::Refused(if install.first_on_path {
+            format!(
+                "{why} It is first on PATH, so updating another copy ({}) would not change what runs.",
+                others.join(", ")
+            )
+        } else {
+            format!(
+                "{why} It is the copy GOAT's provider runs; other copies on the login PATH ({}) would not change that.",
+                others.join(", ")
+            )
+        });
+    }
+    install.shadowed = others;
 }
 
 // ---------------------------------------------------------------------------------------------

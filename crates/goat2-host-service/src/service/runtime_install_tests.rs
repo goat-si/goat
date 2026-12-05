@@ -376,6 +376,8 @@ fn opencodex_versions_gate_the_pinned_update() {
             installer: "pnpm",
             npm_prefix: None,
         },
+        shadowed: Vec::new(),
+        first_on_path: true,
     };
     assert_eq!(install("2.97.0").refusal(), None);
     assert!(
@@ -578,6 +580,73 @@ fn agy_only_on_the_recorded_login_path_updates_by_its_absolute_path() {
     assert!(m.log().starts_with("agy update "), "{}", m.log());
 }
 
+/// cc-09 (2026-12-05): a vendor-installed Codex in ~/.local/bin is first on the login PATH and an
+/// npm copy sits further down. The copy that runs is the one updated (GOAT 1 updates the
+/// provider's resolved command, maintenanceCache.ts:9-12); the npm copy is untouched and named.
+#[cfg(unix)]
+#[test]
+fn the_copy_first_on_the_login_path_is_the_one_updated_and_others_are_named() {
+    let m = Machine::new();
+    let standalone = m
+        .home
+        .join(".codex/packages/standalone/releases/0.167.2/bin/codex");
+    exe(
+        &standalone,
+        &cli("standalone-codex", "codex-cli 0.167.2", &m.log),
+    );
+    let local_bin = m.home.join(".local/bin");
+    link(&standalone, &local_bin.join("codex"));
+    let prefix = m.npm_prefix("nvm", "@openai/codex", "codex", "codex-cli 0.174.0", None);
+    m.record(&[&local_bin, &prefix.join("bin")], &[]);
+    let rows = installs(&m.probe());
+    let codex = row(&rows, "codex");
+    assert_eq!(codex.command, local_bin.join("codex").display().to_string());
+    assert!(
+        matches!(codex.kind, InstallKind::SelfUpdating { .. }),
+        "{codex:?}"
+    );
+    assert_eq!(codex.version_text, "codex-cli 0.167.2");
+    assert_eq!(
+        codex.shadowed,
+        vec![prefix.join("bin/codex").display().to_string()],
+        "the npm copy lower on PATH is known"
+    );
+    let update = update_command(codex, &m.login_path(), "0.174.0", None).unwrap();
+    assert_eq!(m.run(&update.script).0, 0);
+    assert!(
+        m.log().starts_with("standalone-codex update"),
+        "{}",
+        m.log()
+    );
+    assert!(
+        !m.log().contains("nvm-"),
+        "the npm copy was updated: {}",
+        m.log()
+    );
+}
+
+/// A copy GOAT does not update that is first on PATH is never worked around by updating a copy
+/// lower down (it would not change what runs); the refusal names both.
+#[cfg(unix)]
+#[test]
+fn a_shadowing_copy_blocks_the_update_and_both_paths_are_named() {
+    let m = Machine::new();
+    let mystery = m.root.join("opt/tools/codex");
+    exe(&mystery, &cli("mystery-codex", "codex-cli 0.167.2", &m.log));
+    let prefix = m.npm_prefix("nvm", "@openai/codex", "codex", "codex-cli 0.167.2", None);
+    m.record(&[mystery.parent().unwrap(), &prefix.join("bin")], &[]);
+    let rows = installs(&m.probe());
+    let codex = row(&rows, "codex");
+    let why = update_command(codex, &m.login_path(), "0.174.0", None).unwrap_err();
+    assert!(why.contains(&mystery.display().to_string()), "{why}");
+    assert!(
+        why.contains(&prefix.join("bin/codex").display().to_string()),
+        "{why}"
+    );
+    assert!(why.contains("first on PATH"), "{why}");
+    assert_eq!(m.log(), "");
+}
+
 #[cfg(unix)]
 #[test]
 fn antigravity_on_goats_managed_acp_runtime_is_not_an_agy_cli_and_is_never_run() {
@@ -608,6 +677,9 @@ fn the_provider_recorded_binary_wins_over_the_path_lookup() {
     let agy = row(&rows, "agy");
     assert_eq!(agy.command, pinned.display().to_string());
     assert_eq!(agy.version_text, "1.5.22");
+    // Review P2: the provider's own binary is not the PATH winner, and nothing says it is.
+    assert!(!agy.first_on_path);
+    assert_eq!(agy.shadowed, vec![on_path.display().to_string()]);
 }
 
 #[cfg(unix)]
