@@ -28,6 +28,9 @@ fn pen_refusal(error: &serde_json::Value) -> String {
     let Some(text) = error.as_str() else {
         return REFUSED.to_owned();
     };
+    // As GOAT 1 does with Pen's refusals (connect.rs map_pen_error -> scrub_text): no secret a future Pen error might
+    // name reaches the dialog or an agent.
+    let text = goat2_secret_redaction::redact_text(text);
     let cleaned: String = text
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -179,6 +182,14 @@ mod tests {
         })
     }
 
+    /// The fake answered within 10 s; a pen_invite that never reached it fails here instead of hanging at accept.
+    async fn finish(pen: tokio::task::JoinHandle<()>) {
+        tokio::time::timeout(Duration::from_secs(10), pen)
+            .await
+            .expect("pen_invite reached the fake Pen")
+            .unwrap();
+    }
+
     // #3761 (GOAT 1): Add a machine showed a guess instead of the reason Pen gave, so a person could not tell what
     // to fix (here: give this machine's Pen a relay).
     #[tokio::test]
@@ -190,7 +201,7 @@ mod tests {
         )
         .await;
         let err = pen_invite(dir.path()).await.unwrap_err();
-        pen.await.unwrap();
+        finish(pen).await;
         assert_eq!(
             err,
             "this machine's Pen refused to make an invite: no relay configured; invite tokens require at least one relay"
@@ -202,7 +213,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pen = fake_pen(dir.path(), "{\"error\":\"line one\\nline two\\u0007\"}\n").await;
         let err = pen_invite(dir.path()).await.unwrap_err();
-        pen.await.unwrap();
+        finish(pen).await;
         assert_eq!(
             err,
             "this machine's Pen refused to make an invite: line one line two"
@@ -211,7 +222,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pen = fake_pen(dir.path(), "{\"error\":{\"code\":7}}\n").await;
         let err = pen_invite(dir.path()).await.unwrap_err();
-        pen.await.unwrap();
+        finish(pen).await;
         assert_eq!(err, "this machine's Pen refused to make an invite");
     }
 
@@ -222,7 +233,7 @@ mod tests {
             Box::leak(format!("{{\"error\":\"{}\"}}\n", "x".repeat(5000)).into_boxed_str());
         let pen = fake_pen(dir.path(), reply).await;
         let err = pen_invite(dir.path()).await.unwrap_err();
-        pen.await.unwrap();
+        finish(pen).await;
         let reason = err
             .strip_prefix("this machine's Pen refused to make an invite: ")
             .unwrap();
