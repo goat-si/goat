@@ -12,25 +12,29 @@ import { DEFAULT_FOLLOW_UP_BEHAVIOR, type FollowUpBehavior } from "../../lib/fol
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";
 import { SettingsChoiceRow } from "./components/SettingsChoiceRow";
 import { SettingsSection } from "./components/SettingsSection";
+import { useGT } from "../../i18n/I18nProvider";
 
-const FOLLOW_UP_OPTIONS: ReadonlyArray<{
+function followUpOptions(gt: ReturnType<typeof useGT>): ReadonlyArray<{
   readonly behavior: FollowUpBehavior;
   readonly label: string;
   readonly description: string;
-}> = [
-  {
-    behavior: "queue",
-    label: "Queue",
-    description: "Your message waits and runs after the current turn finishes.",
-  },
-  {
-    behavior: "steer",
-    label: "Steer",
-    description: "Your message reaches the agent right away, changing what it is working on.",
-  },
-];
+}> {
+  return [
+    {
+      behavior: "queue",
+      label: gt("Queue"),
+      description: gt("Your message waits and runs after the current turn finishes."),
+    },
+    {
+      behavior: "steer",
+      label: gt("Steer"),
+      description: gt("Your message reaches the agent right away, changing what it is working on."),
+    },
+  ];
+}
 
 export function SettingsFollowUpRouteScreen() {
+  const gt = useGT();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
@@ -45,9 +49,11 @@ export function SettingsFollowUpRouteScreen() {
       {Platform.OS === "android" ? (
         <>
           <NativeStackScreenOptions options={{ headerShown: false }} />
-          <AndroidScreenHeader title="Follow-ups" onBack={() => navigation.goBack()} />
+          <AndroidScreenHeader title={gt("Follow-ups")} onBack={() => navigation.goBack()} />
         </>
-      ) : null}
+      ) : (
+        <NativeStackScreenOptions options={{ title: gt("Follow-ups") }} />
+      )}
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
@@ -55,8 +61,8 @@ export function SettingsFollowUpRouteScreen() {
         contentContainerClassName="gap-3 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
-        <SettingsSection title="While the agent is running">
-          {FOLLOW_UP_OPTIONS.map((option, index) => (
+        <SettingsSection title={gt("While the agent is running")}>
+          {followUpOptions(gt).map((option, index) => (
             <SettingsChoiceRow
               key={option.behavior}
               label={option.label}
@@ -69,8 +75,9 @@ export function SettingsFollowUpRouteScreen() {
           ))}
         </SettingsSection>
         <Text className="px-2 text-sm text-foreground-muted">
-          Long-press the send button to use the other option for a single message. With a hardware
-          keyboard, hold Command while sending.
+          {gt(
+            "Long-press the send button to use the other option for a single message. With a hardware keyboard, hold Command while sending.",
+          )}
         </Text>
       </ScrollView>
     </View>

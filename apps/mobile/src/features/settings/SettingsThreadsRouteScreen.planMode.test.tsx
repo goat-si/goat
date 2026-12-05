@@ -12,6 +12,7 @@ const { Children, saved } = vi.hoisted(() => ({
 }));
 vi.mock("react-native", () => ({ View: Children, Platform: { OS: "ios", select: (v: Record<string, unknown>) => v.ios } }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
+vi.mock("../../i18n/I18nProvider", () => ({ useGT: () => (source: string) => source }));
 vi.mock("@effect/atom-react", () => ({
   useAtomValue: () => AsyncResult.success({ planModeEnabled: true, workingShelfEnabled: true }),
   useAtomSet: () => saved,

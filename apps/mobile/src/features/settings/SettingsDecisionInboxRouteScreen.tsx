@@ -17,8 +17,10 @@ import {
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
+import { useGT } from "../../i18n/I18nProvider";
 
 export function SettingsDecisionInboxRouteScreen() {
+  const gt = useGT();
   const { selectedTargets } = useSettingsEnvironmentFilter();
   const { savedConnectionsById } = useSavedRemoteConnections();
   const navigation = useNavigation();
@@ -28,7 +30,7 @@ export function SettingsDecisionInboxRouteScreen() {
   return (
     <>
       <SettingsEnvironmentFilterHeader />
-      <SettingsScreen title="Decision inbox" trailing={<AndroidSettingsEnvironmentFilter />}>
+      <SettingsScreen title={gt("Decision inbox")} trailing={<AndroidSettingsEnvironmentFilter />}>
         <ScrollView
           contentInsetAdjustmentBehavior="automatic"
           className="flex-1"
@@ -39,25 +41,25 @@ export function SettingsDecisionInboxRouteScreen() {
             nothingPaired ? (
               <View className="gap-3">
                 <Text className="text-base text-foreground-muted">
-                  Pair a machine to see the decisions its agents ask for.
+                  {gt("Pair a machine to see the decisions its agents ask for.")}
                 </Text>
                 <Button
-                  label="Pair a machine"
+                  label={gt("Pair a machine")}
                   onPress={() => navigation.navigate("SettingsEnvironmentNew", { intent: "hub" })}
                 />
               </View>
             ) : (
               <Text className="text-base text-foreground-muted">
-                Decisions show here when a paired machine is connected.
+                {gt("Decisions show here when a paired machine is connected.")}
               </Text>
             )
           ) : (
             <>
               <Text className="text-sm text-foreground-muted">
-                Decisions your agents asked for. Answer open decisions in the Inbox tab.
+                {gt("Decisions your agents asked for. Answer open decisions in the Inbox tab.")}
               </Text>
               <Button
-                label={includeClosed ? "Show open only" : "Show answered and expired"}
+                label={includeClosed ? gt("Show open only") : gt("Show answered and expired")}
                 onPress={() => setIncludeClosed(!includeClosed)}
               />
               {selectedTargets.map((environment) => (
@@ -85,6 +87,7 @@ function EnvironmentDecisions({
   readonly label: string;
   readonly includeClosed: boolean;
 }) {
+  const gt = useGT();
   const query = useEnvironmentQuery(
     serverEnvironment.decisionItems({
       environmentId,
@@ -94,7 +97,7 @@ function EnvironmentDecisions({
   return (
     <SettingsSection title={label}>
       <View className="gap-3 p-4">
-        <Button label="Refresh" disabled={query.isPending} onPress={query.refresh} />
+        <Button label={gt("Refresh")} disabled={query.isPending} onPress={query.refresh} />
         {query.error ? (
           <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
             {query.error}
@@ -111,11 +114,11 @@ function EnvironmentDecisions({
         ))}
         {!query.data ? (
           <Text className="text-base text-foreground-muted">
-            {query.error ? "Could not load decisions. Try Refresh." : "Loading decisions…"}
+            {query.error ? gt("Could not load decisions. Try Refresh.") : gt("Loading decisions…")}
           </Text>
         ) : query.data.items.length === 0 ? (
           <Text className="text-base text-foreground-muted">
-            {includeClosed ? "No decisions yet." : "No open decisions."}
+            {includeClosed ? gt("No decisions yet.") : gt("No open decisions.")}
           </Text>
         ) : (
           query.data.items.map((item) => (
@@ -174,7 +177,7 @@ function EnvironmentDecisions({
           ))
         )}
         {query.data?.truncated ? (
-          <Text className="text-sm text-foreground-muted">Some decisions are not shown.</Text>
+          <Text className="text-sm text-foreground-muted">{gt("Some decisions are not shown.")}</Text>
         ) : null}
       </View>
     </SettingsSection>

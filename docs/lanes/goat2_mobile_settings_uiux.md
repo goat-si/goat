@@ -57,7 +57,8 @@ and answer the written question), measure (harness `measureInWindow`).
 | V-18 | All lists at accessibility-extra-large | Row glyphs stay at their default size while text scales (shared `ListRowLayout`). | S4 | — | owner: shared component outside Settings |
 | V-19 | All rows | Touch targets: Settings rows 49 pt, choice rows 49-50 pt, switches native. | — | measure: ≥ 44 pt | pass (no change) |
 | V-20 | Root, Machines, Thread behavior, About in dark | No contrast or color-only state found; controls stay neutral. | — | capture | pass (no change) |
-| V-21 | Remaining Settings pages | Strings outside the pages touched here (Thread behavior body, Follow-ups, Keyboard, Microphone body, Organization options, Archived threads) still skip `gt()`. | S3 | — | listed for a follow-up i18n slice |
+| V-21 | Pages the root opens | Thread behavior, Follow-ups, Keyboard and Decision inbox render English in Korean (no `gt()`; Follow-ups and Keyboard titles come from static Stack options). | S2 | screen test in Korean: Korean title, no catalog miss, no English left | fix, slice F. Still English after F: Microphone body, Appearance internals, Archived threads, the GOAT Bot page (bot lanes own it) and the v1-only auto-settle rows |
+| V-22 | Settings root, iOS large title | "Settings" stays English in Korean (`features/workspace/WorkspaceRootScreen.tsx:76`, `:252`, workspace shell). | S3 | — | owner/shell lane: outside Settings |
 
 ## Slices
 
@@ -66,7 +67,16 @@ and answer the written question), measure (harness `measureInWindow`).
 - C: Notifications, GOAT Bot fallback, About (V-9 to V-12).
 - D: Thread behavior and Microphone copy (V-13, V-15, V-16).
 - E: Decision inbox states and copy (V-17).
+- F: Thread behavior, Follow-ups, Keyboard and Decision inbox translated (V-21).
 
 ## Progress
 
-(filled per slice: head, light check, squash SHA, before/after captures)
+- A landed `857b31dc47d` (light check APPROVE `c389decda`, 2 Korean P2 fixed).
+- B-E landed `ceabb0bedb1` (B P1: header + opened Change machine, fixed `c561c48248`; round 2 APPROVE B/C/D/E at
+  `cf7e95542b`; 3 P2 fixed before landing).
+- F: this squash.
+- Landing ran `scripts/lane-merge.sh` from a scratch checkout on macbookpro2: on macbookair `scripts/disk-preflight.sh`
+  refuses every run because `dev-machine-check.sh` requires kache as cargo's rustc-wrapper there (owner config, AGENTS.md
+  section 7), even for a TS-only merge.
+- Red-first logs: `~/.cache/goat2/audits/goat2_mobile_settings_uiux/evidence/slice*-red.txt`; captures in `before/` and
+  `after/` beside them (macbookair).
