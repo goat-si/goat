@@ -5,6 +5,7 @@ import type { ApprovedFallback } from "./ApprovedFallback.ts";
 import type { AttachmentUploadRequest } from "./AttachmentUploadRequest.ts";
 import type { BotFace } from "./BotFace.ts";
 import type { BotId } from "./BotId.ts";
+import type { BotTools } from "./BotTools.ts";
 import type { CardCursor } from "./CardCursor.ts";
 import type { CardKey } from "./CardKey.ts";
 import type { CardsOptions } from "./CardsOptions.ts";
@@ -337,6 +338,12 @@ instructions?: string,
  */
 excludeSharedMemory?: boolean,
 /**
+ * `BotProfile.tools` (v1 `ChannelUpdateBotInput.tools`): absent leaves them unchanged.
+ * Narrowing them ends the bot's running work (`run.finished` `stoppedBy:
+ * "tools_changed"`) and replaces its session.
+ */
+tools?: BotTools,
+/**
  * Replaces `BotProfile.approvedFallbacks` (an empty list clears it); absent keeps it.
  * Checked against the bot's model after this change ([crate::validate_approved_fallbacks]):
  * `invalid_request` names the entry that fails.
@@ -443,7 +450,11 @@ acceptBatches?: boolean, includeInherited?: boolean, } | { "type": "unsubscribe"
 /**
  * Destination machine; omitted for this host.
  */
-machine?: MachineRef, before: number, limit: number, includeInherited?: boolean, inheritedCursor?: InheritedHistoryCursor, } | { "type": "resync_item", subId: string, itemId: ItemId, } | { "type": "vcs_diff", reqId: string, threadId: ThreadId, scope: DiffScope, runId?: RunId, ignoreWhitespace?: boolean,
+machine?: MachineRef, before: number, limit: number, includeInherited?: boolean, inheritedCursor?: InheritedHistoryCursor, } | { "type": "resync_item", subId: string, itemId: ItemId, } | { "type": "vcs_commits", reqId: string, threadId: ThreadId, runId?: RunId, machine?: MachineRef, } | { "type": "vcs_diff", reqId: string, threadId: ThreadId, scope: DiffScope,
+/**
+ * Full raw object ID for the commit scope; the host also checks issued membership.
+ */
+commitSha?: string, runId?: RunId, ignoreWhitespace?: boolean,
 /**
  * `branch` scope: the base to compare with (a branch name such as `main` or
  * `origin/main`, or a full `refs/heads/` / `refs/remotes/` ref; v1 `baseRef`). Absent:

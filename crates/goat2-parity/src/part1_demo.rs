@@ -1605,6 +1605,7 @@ fn start_main_bot(
             instructions: None,
             exclude_shared_memory: None,
             approved_fallbacks: None,
+            tools: None,
         },
     )?;
     host.subscribe(&parent)?;

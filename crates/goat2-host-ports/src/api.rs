@@ -522,6 +522,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn serves_ssh_connect(&self) -> bool {
         false
     }
+    /// This host keeps `update_bot.tools` (lane goat2_p7_host_events S1): sent as
+    /// `host_status.botTools`.
+    fn serves_bot_tools(&self) -> bool {
+        false
+    }
     /// This host answers `identity_read` and `identity_set` (owner and machine name, first run): sent as
     /// `host_status.machineIdentity`.
     fn serves_machine_identity(&self) -> bool {

@@ -22,3 +22,17 @@ Eight simultaneous passive readers in one worktree launched **64 Git children, 8
 Independent Terra review at `bf36904f5` found no P0/P1 blockers. The global two-read limit covers the raw scan. Discovery and optional branch totals can issue additional Git commands. The short TTL limits reuse, and idle snapshot storage is reclaimed on later worktree access. The reviewer identified both as P2 follow-ups. GOAT 1 queues refresh requests at `apps/server/src/vcs/VcsStatusBroadcaster.ts:520`.
 
 S2 and S3 were verified as existing behavior. Local thread/turn commit listing in S4 remains open.
+
+S2 has no new product diff. S1 READY. Verify existing mobile-to-host fast-forward pull at 3394f420d, including refusal to merge a divergent history. GOAT 2 baseline updated to `adab277a3`.
+
+S3 has no new product diff. S2 fast-forward tests passed. Verify safe publication and upstream counts against landed squash 18e9bb48c. GOAT 2 baseline updated to `adab277a3`.
+
+## S4 verification
+
+The PR side already serves timeline commits and scoped diff reads. On cc-12 the existing host WS tests for both PR reads and fast-forward pull passed, as did all five Rust seam checks on `bf36904f5`.
+
+The local host now serves `vcs_commits` for a thread or run and accepts `vcs_diff` with `scope: "commit"` and a full `commitSha`. Sealed turns store bounded metadata in the rebuildable checkpoint index. Current workspace refs identify the cached turn. Thread reads compare the branch with its review base. A selected commit issues the first-parent range (empty tree for a root) and listed paths for patch and file-content reads. Local, phone and peer handlers use the existing read permissions and concurrency limits. The web host client and client-runtime wire transport expose the reads. A visible picker needs changes across the lifted Changes panel, its selection state and preview cache; this slice delivers the host portion.
+
+The contract regression first failed on the unknown `vcs_commits` frame and lost `commitSha`. Generated artifacts, roundtrips and new contract tests passed (52 total). The real host WS test on `64a273d20` listed the same real commit at thread and turn scope, read its patch and rejected a base commit outside the turn. A separate red/green test covered reusing a thread index after changing workspace. Full pnpm workspace typecheck, repository ratchets, v1 lift check, web host/remote tests (21) and client-runtime wire tests (23) passed during verification.
+
+Independent R1 identified an omitted commit when a run switched to an unrelated branch. The regression failed with only the post-checkout commit. The fix reads creations between the two checkpoints' recorded HEAD reflog positions, including their intra-second ordinals. With both commits present the single-commit diff is selectable. Checkpoints without retained matching marks fall back to captured-head ancestry and the existing import filter. All 86 checkpoint unit tests passed after the fix.

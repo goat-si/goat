@@ -1410,7 +1410,8 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 | ClientFrame::TerminalInput { .. }
                                 | ClientFrame::TerminalResize { .. }
                                 | ClientFrame::SubscribeWorkspace { .. }
-                                | ClientFrame::VcsDiff { .. }
+                                | ClientFrame::VcsCommits { .. }
+        | ClientFrame::VcsDiff { .. }
                                 | ClientFrame::VcsPatch { .. }
                                 | ClientFrame::VcsDiffFileContents { .. }
                                 | ClientFrame::GitStatus { .. }
@@ -1483,7 +1484,8 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             }
                             if matches!(
                                 frame,
-                                ClientFrame::VcsDiff { .. }
+                                ClientFrame::VcsCommits { .. }
+                                    | ClientFrame::VcsDiff { .. }
                                     | ClientFrame::VcsPatch { .. }
                                     | ClientFrame::VcsDiffFileContents { .. }
                             ) {
@@ -1712,13 +1714,28 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             }
                             ClientFrame::Pong { .. } => {}
                             // Changes tab lists and patches (lane P3-D): read-only, outside the command lock.
-                            ClientFrame::VcsDiff { req_id, thread_id, scope, run_id, ignore_whitespace, base_ref, .. } => {
+                            ClientFrame::VcsCommits { req_id, thread_id, run_id, .. } => {
                                 let Some(svc)=app.host.checkpoints() else { error(&tx,None,Some(req_id),"not_available","this host serves no diffs"); continue; };
                                 let Ok(slot)=vcs_slots.clone().try_acquire_owned() else { error(&tx,None,Some(req_id),"busy","too many diff reads in flight on this connection"); continue; };
                                 let store=app.host.store(); let tx=tx.clone(); tokio::spawn(async move {
-                                    let answer = crate::checkpoint::serve_diff(store.as_ref(),&svc,&thread_id,&scope,run_id.as_ref(),ignore_whitespace.unwrap_or(true),base_ref.as_ref().map(|b| b.as_str())).await;
+                                    let answer=crate::checkpoint::serve_commits(store.as_ref(),&svc,&thread_id,run_id.as_ref()).await;
                                     tx.wait_drained().await;
-                                    match answer { Some(diff) => send(&tx,HostFrame::VcsDiff { machine: None,req_id,thread_id,diff}), None => error(&tx,None,Some(req_id),"thread_not_found","no such thread") }
+                                    match answer { Ok(list) => send(&tx,HostFrame::VcsCommits { machine: None,req_id,thread_id,list }), Err((code,message)) => error(&tx,None,Some(req_id),code,message) }
+                                    drop(slot);
+                                });
+                            }
+                            ClientFrame::VcsDiff { req_id, thread_id, scope, run_id, ignore_whitespace, base_ref, commit_sha, .. } => {
+                                if let Err((code,message)) = crate::checkpoint::validate_commit_selector(&scope, commit_sha.as_deref()) { error(&tx,None,Some(req_id),code,message); continue; }
+                                let Some(svc)=app.host.checkpoints() else { error(&tx,None,Some(req_id),"not_available","this host serves no diffs"); continue; };
+                                let Ok(slot)=vcs_slots.clone().try_acquire_owned() else { error(&tx,None,Some(req_id),"busy","too many diff reads in flight on this connection"); continue; };
+                                let store=app.host.store(); let tx=tx.clone(); tokio::spawn(async move {
+                                    let answer = if let Some(sha) = commit_sha.as_deref() {
+                                        crate::checkpoint::serve_commit_diff(store.as_ref(),&svc,&thread_id,run_id.as_ref(),sha,ignore_whitespace.unwrap_or(true)).await
+                                    } else {
+                                        crate::checkpoint::serve_diff(store.as_ref(),&svc,&thread_id,&scope,run_id.as_ref(),ignore_whitespace.unwrap_or(true),base_ref.as_ref().map(|b| b.as_str())).await.ok_or(("thread_not_found", "no such thread".to_owned()))
+                                    };
+                                    tx.wait_drained().await;
+                                    match answer { Ok(diff) => send(&tx,HostFrame::VcsDiff { machine: None,req_id,thread_id,diff}), Err((code,message)) => error(&tx,None,Some(req_id),code,message) }
                                     drop(slot);
                                 });
                             }
@@ -3040,6 +3057,8 @@ async fn host_status(
                         bot_work_ledger: host.serves_bot_work_ledger(),
                         // Add a machine over SSH (lane goat2_ssh_fleet_connect): ssh_hosts_list / ssh_connect / ssh_forget.
                         ssh_connect: host.serves_ssh_connect(),
+                        // lane goat2_p7_host_events S1: update_bot.tools is kept.
+                        bot_tools: host.serves_bot_tools(),
                         // Part 10 first run and account menu: identity_read / identity_set.
                         machine_identity: host.serves_machine_identity(),
                         // N10 Dev-to-Nightly/Release import offer (owner sessions: local UI + owner-paired Pen).
@@ -7257,6 +7276,7 @@ mod tests {
             archived_at: None,
             exclude_shared_memory: false,
             approved_fallbacks: Vec::new(),
+            tools: None,
         };
         let idle = BotProfile {
             bot_id: "c".into(),
@@ -7325,6 +7345,7 @@ mod tests {
             .unwrap();
         assert_eq!(read(&mut ws).await["card"]["title"], "next");
         let bot = BotProfile {
+            tools: None,
             bot_id: "b".into(),
             name: "bot".into(),
             purpose: "test".into(),
@@ -11316,6 +11337,7 @@ mod tests {
 
     fn test_bot(bot_id: &str, instructions: Option<String>) -> BotProfile {
         BotProfile {
+            tools: None,
             bot_id: bot_id.into(),
             name: "bot".into(),
             purpose: "test".into(),
