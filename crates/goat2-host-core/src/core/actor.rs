@@ -2609,7 +2609,9 @@ impl Actor {
                 let _ = reply.send(result);
             }
             Msg::LimitContinuation(recovery, due_only, request_id, reply) => {
-                let result = self.admit_limit_continuation(recovery, due_only, request_id).await;
+                let result = self
+                    .admit_limit_continuation(recovery, due_only, request_id)
+                    .await;
                 let _ = reply.send(result);
             }
             Msg::Wake(input, reply) => {
@@ -3431,7 +3433,10 @@ impl Actor {
                 } else if refused_archived.get() {
                     Refusal::new(Reason::NotAllowed, "the thread is archived")
                 } else if refused_recovery.get() {
-                    Refusal::passing(Reason::NotAllowed, "usage-limit recovery is no longer eligible")
+                    Refusal::passing(
+                        Reason::NotAllowed,
+                        "usage-limit recovery is no longer eligible",
+                    )
                 } else if refused_watch.get() {
                     Refusal::new(
                         Reason::NotAllowed,
@@ -3468,7 +3473,8 @@ impl Actor {
         pre: Vec<LogEvent>,
         automatic: bool,
     ) -> Result<InputAck, Refusal> {
-        self.accept_with_ceiling(input, pre, automatic, None, None).await
+        self.accept_with_ceiling(input, pre, automatic, None, None)
+            .await
     }
 
     async fn accept_with_ceiling(
@@ -9100,36 +9106,67 @@ impl Actor {
             self.write_on_card(|card| {
                 let mut events = events.clone();
                 let now = crate::thread_actions::rules::now_ms();
-                let valid = reset_at.as_ref().and_then(|at| crate::thread_actions::rules::parse_ms(&at.0)).filter(|at| *at > now);
+                let valid = reset_at
+                    .as_ref()
+                    .and_then(|at| crate::thread_actions::rules::parse_ms(&at.0))
+                    .filter(|at| *at > now);
                 let owned = card.archived_at.is_some()
                     || card.settled_override == Some(goat2_contracts::SettledOverride::Settled)
                     || card.handoff_pending.is_some()
-                    || card.goal.as_ref().is_some_and(|goal| matches!(goal.status, goat2_contracts::ProviderGoalStatus::Active | goat2_contracts::ProviderGoalStatus::UsageLimited));
-                let snooze = !owned && settings.snooze_limited_threads && valid.is_some_and(|reset| {
-                    card.snoozed_until.as_deref().is_none_or(|until| crate::thread_actions::rules::parse_ms(until).is_some_and(|until| until < reset))
-                });
+                    || card.goal.as_ref().is_some_and(|goal| {
+                        matches!(
+                            goal.status,
+                            goat2_contracts::ProviderGoalStatus::Active
+                                | goat2_contracts::ProviderGoalStatus::UsageLimited
+                        )
+                    });
+                let snooze = !owned
+                    && settings.snooze_limited_threads
+                    && valid.is_some_and(|reset| {
+                        card.snoozed_until.as_deref().is_none_or(|until| {
+                            crate::thread_actions::rules::parse_ms(until)
+                                .is_some_and(|until| until < reset)
+                        })
+                    });
                 let request_id = format!("limit-failure:{run_id}");
                 let recovery = goat2_contracts::LimitRecovery {
-                    run_id: run_id.clone(), generation, reset_at: reset_at.clone(),
+                    run_id: run_id.clone(),
+                    generation,
+                    reset_at: reset_at.clone(),
                     auto_resume: !owned && valid.is_some() && settings.auto_resume_limited_threads,
-                    snooze, request_id: request_id.clone(),
+                    snooze,
+                    request_id: request_id.clone(),
                 };
                 let mut additions = Vec::new();
                 if snooze {
-                    additions.push(LogEvent::ThreadChanged(Box::new(goat2_contracts::ThreadChanged {
-                        snoozed_until: Some(Some(reset_at.as_ref().expect("valid reset").0.clone())),
-                        snoozed_at: Some(Some(crate::util::now_rfc3339())),
-                        ..Default::default()
-                    })));
+                    additions.push(LogEvent::ThreadChanged(Box::new(
+                        goat2_contracts::ThreadChanged {
+                            snoozed_until: Some(Some(
+                                reset_at.as_ref().expect("valid reset").0.clone(),
+                            )),
+                            snoozed_at: Some(Some(crate::util::now_rfc3339())),
+                            ..Default::default()
+                        },
+                    )));
                 }
-                additions.push(LogEvent::LimitRecoveryUpdated(goat2_contracts::LimitRecoveryUpdated {
-                    run_id: run_id.clone(), generation, previous_request_id: None, request_id,
-                    recovery: Some(recovery),
-                }));
-                let position = events.iter().position(|event| matches!(event, LogEvent::RunFinished(_))).expect("terminal event") + 1;
+                additions.push(LogEvent::LimitRecoveryUpdated(
+                    goat2_contracts::LimitRecoveryUpdated {
+                        run_id: run_id.clone(),
+                        generation,
+                        previous_request_id: None,
+                        request_id,
+                        recovery: Some(recovery),
+                    },
+                ));
+                let position = events
+                    .iter()
+                    .position(|event| matches!(event, LogEvent::RunFinished(_)))
+                    .expect("terminal event")
+                    + 1;
                 events.splice(position..position, additions);
                 events
-            }).ok()
+            })
+            .ok()
         } else {
             self.append(events)
         };
@@ -10327,8 +10364,7 @@ impl Actor {
                         op,
                         crate::thread_actions::OrganizeOp::Snooze { .. }
                             | crate::thread_actions::OrganizeOp::Unsnooze
-                    )
-                        && let Some(mut recovery) = card.limit_recovery.clone()
+                    ) && let Some(mut recovery) = card.limit_recovery.clone()
                         && recovery.snooze
                     {
                         let previous_request_id = recovery.request_id.clone();
