@@ -95,6 +95,9 @@ export interface ObserveSources {
   readonly frameTree: FrameTreeNode;
   readonly title: string;
   readonly cookies: ReadonlyArray<{ readonly name: string; readonly value: string }>;
+  /** Explicit completeness evidence required for automatic owner metadata. */
+  readonly cookiesComplete?: boolean;
+  readonly metadataSourcesComplete?: boolean;
 }
 
 /** The Manager surface the port needs (runtime tab ids). */
@@ -411,7 +414,7 @@ export function createAutomationPorts(deps: {
         try {
           const sources = await deps.tabs.observeSources(runtimeTabId);
           const state = deps.tabs.state(runtimeTabId);
-          if (!sources || typeof sources === "string" || destroyed || agentTabs.get(runtimeTabId) !== tab || tab.closed || tab.controller !== "agent" || state?.controller === "human" || !state || tab.metadataRevision !== pending.revision || tab.generation !== pending.event.ref.generation || tab.surfaceGeneration !== pending.event.surfaceGeneration || !metadataSubscribers.has(tab.threadKey) || state.navStatus.kind === "Idle" || state.navStatus.url !== pending.url || state.navStatus.title !== pending.title) continue;
+          if (!sources || typeof sources === "string" || sources.cookiesComplete !== true || sources.metadataSourcesComplete !== true || destroyed || agentTabs.get(runtimeTabId) !== tab || tab.closed || tab.controller !== "agent" || state?.controller === "human" || !state || tab.metadataRevision !== pending.revision || tab.generation !== pending.event.ref.generation || tab.surfaceGeneration !== pending.event.surfaceGeneration || !metadataSubscribers.has(tab.threadKey) || state.navStatus.kind === "Idle" || state.navStatus.url !== pending.url || state.navStatus.title !== pending.title) continue;
           const { sensitiveValues } = buildObservationDraft({ ref: pending.event.ref, surfaceGeneration: tab.surfaceGeneration, title: sources.title, snapshot: sources.snapshot, ax: sources.ax, frameTree: sources.frameTree, isSensitiveField });
           if (!sessions.remember(tab.threadKey, sensitiveValues, sources.cookies) || "kind" in primarySessions.masking(tab.threadKey)) continue;
           const metadata = maskAndAdmitStrings(metadataSessions, tab.threadKey, [pending.url, pending.title], 4096, DEFAULT_OBSERVATION_LIMITS.maxTextChars);

@@ -2,6 +2,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
+import { hasCompleteMetadataSources, readObservationCookies } from "../Manager.ts";
 import { deadlineClock, DispatchExpiredError, type AgentTabRef, type AutomationEvent, type CdpLease } from "./AutomationPort.ts";
 import { createAutomationPorts, MAX_AGENT_TABS_PER_THREAD, runtimeTabIdFor } from "./AutomationPorts.ts";
 
@@ -130,9 +131,8 @@ test("cookie source failure withholds metadata while retaining the agent owner",
   const port = h.ports.portFor(THREAD);
   const events: AutomationEvent[] = [];
   port.subscribe((event) => events.push(event), { includeOwnerMetadata: true });
-  const getCookies = async () => { throw new Error("cookie read failed"); };
-  const cookies = await getCookies().catch(() => []);
-  h.setSources({ ...echoPage("different-field-secret"), cookies, cookiesComplete: false });
+  const cookies = await readObservationCookies(async () => { throw new Error("cookie read failed"); }, "https://example.com/");
+  h.setSources({ ...echoPage("different-field-secret"), ...cookies });
   const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
   await flush();
   const secret = "cookie-secret-79";
@@ -142,6 +142,21 @@ test("cookie source failure withholds metadata while retaining the agent owner",
   const reports = events.filter((event) => event.kind === "state" && event.controller === "agent");
   assert.ok(reports.length > 0, "owner record must still flow");
   assert.ok(reports.every((event) => !("title" in event) && !("url" in event)), "incomplete cookies must withhold metadata");
+  assert.deepEqual(cookies, { cookies: [], cookiesComplete: false });
+  assert.deepEqual(await readObservationCookies(async () => ({ cookies: [{ name: "sid", value: "safe" }] }), "https://example.com/"), { cookies: [{ name: "sid", value: "safe" }], cookiesComplete: true });
+  const page = echoPage("different-field-secret");
+  const metrics = { metrics: [{ name: "Nodes", value: 3 }] };
+  assert.equal(hasCompleteMetadataSources(page.snapshot, { nodes: page.ax }, { frameTree: page.frameTree }, metrics), true);
+  assert.equal(hasCompleteMetadataSources(page.snapshot, {}, { frameTree: page.frameTree }, metrics), false);
+  assert.equal(hasCompleteMetadataSources(page.snapshot, { nodes: page.ax }, { frameTree: page.frameTree }, {}), false);
+  assert.equal(hasCompleteMetadataSources({ strings: [], documents: [] }, { nodes: [] }, { frameTree: page.frameTree }, metrics), false);
+  events.length = 0;
+  h.setSources({ ...echoPage("different-field-secret"), metadataSourcesComplete: false });
+  const runtime = [...h.tabs.keys()][0] as string;
+  h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState), navStatus: { kind: "Loading", url: "https://example.com/changed", title: "changed" } });
+  await flush();
+  assert.ok(events.some((event) => event.kind === "state" && event.controller === "agent"));
+  assert.ok(events.every((event) => !("title" in event) && !("url" in event)), "incomplete page sources must withhold metadata");
 });
 
 test("owner metadata learns page secrets before publication and withholds on collection failure", async () => {
@@ -634,6 +649,8 @@ test("I2 fix-forward: destroy ends every live lease", async () => {
 /** A one-document page: a password field holding a value and a text run that echoes it, plus a heading. */
 const echoPage = (secret: string) => ({
   title: "Login",
+  cookiesComplete: true,
+  metadataSourcesComplete: true,
   cookies: [{ name: "sid", value: "s3ssionCookieValue42" }],
   ax: [{ backendDOMNodeId: 3, role: { value: "heading" }, name: { value: "Sign in" } }],
   frameTree: { frame: { id: "F0", url: "https://login.example/" } },
