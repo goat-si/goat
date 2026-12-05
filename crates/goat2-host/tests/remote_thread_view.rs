@@ -121,6 +121,11 @@ impl WsHost for BoundHost {
     fn preview_frames(&self) -> Option<Arc<goat2_host::cua::live_frames::LiveFramesHub>> {
         WsHost::preview_frames(&self.host)
     }
+    fn browser_preview_frames(
+        &self,
+    ) -> Option<Arc<goat2_host::screen::live_frames::BrowserLiveFramesHub>> {
+        WsHost::browser_preview_frames(&self.host)
+    }
     fn peer_device_id(&self, node: &str) -> Option<String> {
         if node == "node-a" {
             self.binding.lock().unwrap().clone()
@@ -1839,6 +1844,422 @@ async fn remote_browser_preview_fails_closed_on_older_peer_without_browser_previ
     );
     drop(ws);
     mesh.close().await;
+}
+
+/// Mixed-version control fail-closed: a peer advertising `ui_remote_panels.browser_preview/1`
+/// WITHOUT `ui_remote_panels.live_view_control/1` streams frames cleanly, while
+/// `live_view_take_control` fails closed with `remote_outdated` without sending control frames.
+#[tokio::test]
+async fn remote_browser_live_view_control_refuses_remote_outdated_without_control_cap() {
+    use goat2_contracts::{HostFrame, MeshHello};
+    use goat2_host::ws::peer::{
+        MESH_CAP_UI_REMOTE_BROWSER_PREVIEW, MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_REMOTE_PREVIEW,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct ViewOnlyBrowserPeer {
+        control_frames_seen: Arc<AtomicUsize>,
+    }
+    #[async_trait]
+    impl PeerDialer for ViewOnlyBrowserPeer {
+        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+            let (client, server) = tokio::io::duplex(4096);
+            let control_frames_seen = Arc::clone(&self.control_frames_seen);
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+                let hello = HostFrame::MeshHello {
+                    hello: MeshHello {
+                        protocol_version: 1,
+                        min_protocol_version: 1,
+                        capabilities: vec![
+                            MESH_CAP_UI_REMOTE_PANELS.into(),
+                            MESH_CAP_UI_REMOTE_PREVIEW.into(),
+                            MESH_CAP_UI_REMOTE_BROWSER_PREVIEW.into(),
+                        ],
+                        host_version: "view-only".into(),
+                    },
+                    machine: serde_json::from_value(json!({"nodeId":"device-b","name":"B"}))
+                        .unwrap(),
+                };
+                let _ = ws
+                    .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                    .await;
+                while let Some(Ok(Message::Text(txt))) = ws.next().await {
+                    let frame: Value = serde_json::from_str(&txt).unwrap();
+                    if frame["type"] == "subscribe_preview_frames" {
+                        let pic = json!({
+                            "type": "preview_frame",
+                            "subId": frame["subId"],
+                            "threadId": frame["threadId"],
+                            "event": {
+                                "type": "frame",
+                                "seq": 1,
+                                "width": 320,
+                                "height": 200,
+                                "mime": "image/jpeg",
+                                "data": "/9j/4AAQ"
+                            }
+                        });
+                        let _ = ws.send(Message::Text(pic.to_string().into())).await;
+                    } else if frame["type"] == "live_view_take_control" {
+                        control_frames_seen.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+            });
+            Ok(OpenedPeerStream {
+                stream: peer_io(Vec::new(), client),
+                peer_node_id: "node-b".into(),
+                peer_name: "B".into(),
+                expect_device: Some("device-b".into()),
+            })
+        }
+    }
+
+    let seen = Arc::new(AtomicUsize::new(0));
+    let mesh = Mesh::new().await;
+    mesh.a.host.set_peer_dialer(Arc::new(ViewOnlyBrowserPeer {
+        control_frames_seen: Arc::clone(&seen),
+    }));
+    let mut ws = mesh.connect().await;
+    // Open the browser preview stream first (required for remote control).
+    send(
+        &mut ws,
+        json!({
+            "type": "subscribe_preview_frames",
+            "subId": "pf-view-only",
+            "threadId": "t-remote",
+            "machine": remote(),
+            "surface": "browser",
+            "tabId": "tab-1"
+        }),
+    )
+    .await;
+    let first = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let f = receive(&mut ws).await;
+            if f["type"] == "preview_frame" && f["subId"] == "pf-view-only" {
+                return f;
+            }
+        }
+    })
+    .await
+    .expect("expected first frame");
+    assert_eq!(first["event"]["type"], "frame");
+
+    // Attempt live_view_take_control -> refused remote_outdated without transmitting control frame.
+    send(
+        &mut ws,
+        json!({
+            "type": "live_view_take_control",
+            "reqId": "lv-outdated",
+            "clientRequestId": "lv-outdated-c",
+            "threadId": "t-remote",
+            "machine": remote(),
+            "surface": "browser",
+            "tabId": "tab-1"
+        }),
+    )
+    .await;
+    let reply = command_result(&mut ws, "lv-outdated").await;
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"]["reason"], "remote_outdated", "{reply}");
+    assert_eq!(seen.load(Ordering::SeqCst), 0);
+    drop(ws);
+    mesh.close().await;
+}
+
+/// Full end-to-end remote browser takeover + input over `/mesh/panel_stream`:
+/// Host A opens browser preview on Host B, takes control, probes an editable field, and
+/// unsubscribes -> Host B's RAII `PeerLiveControlGuard` immediately clears human takeover and
+/// sends `HumanReleaseControl`.
+#[tokio::test]
+async fn remote_browser_live_view_takeover_and_input_releases_on_unsubscribe() {
+    use base64::Engine as _;
+    use goat2_contracts::screen_relay::{
+        ScreenRelayTabId, ScreenRelayValue, ScreenTabOutcome, ScreenTabRef, ScreenTabRequest,
+    };
+    use goat2_host::screen::live_frames::{BrowserLiveFramePort, BrowserLiveFramesHub};
+    use goat2_host::screen::relay::TabSend;
+
+    struct RemoteBrowserPort {
+        ops: Mutex<Vec<String>>,
+    }
+    #[async_trait]
+    impl BrowserLiveFramePort for RemoteBrowserPort {
+        fn enabled(&self) -> bool {
+            true
+        }
+        fn thread_key(&self, thread_id: &ThreadId) -> Option<String> {
+            Some(format!("env:{}", thread_id.as_str()))
+        }
+        fn resolve_live_tab(
+            &self,
+            thread_id: &ThreadId,
+            tab_id: Option<&str>,
+        ) -> Option<ScreenTabRef> {
+            Some(ScreenTabRef {
+                thread_id: ThreadId::new(format!("env:{}", thread_id.as_str())),
+                tab_id: ScreenRelayTabId::new(tab_id.unwrap_or("tab-1"))?,
+                generation: 1,
+            })
+        }
+        fn forget_live_tab(&self, _thread_id: &ThreadId, _tab_id: &str) {}
+        async fn send_live_frame(
+            &self,
+            _thread_id: &ThreadId,
+            request: ScreenTabRequest,
+            _deadline: tokio::time::Instant,
+        ) -> TabSend {
+            match request {
+                ScreenTabRequest::HumanTakeControl { .. } => {
+                    self.ops.lock().unwrap().push("take".into());
+                    TabSend::Answered(ScreenTabOutcome::Ok {
+                        tab_ref: None,
+                        value: ScreenRelayValue::new(json!({
+                            "viewportWidth": 1280,
+                            "viewportHeight": 800
+                        })),
+                        receipt: None,
+                        truncated: false,
+                    })
+                }
+                ScreenTabRequest::HumanReleaseControl { .. } => {
+                    self.ops.lock().unwrap().push("release".into());
+                    TabSend::Answered(ScreenTabOutcome::Ok {
+                        tab_ref: None,
+                        value: ScreenRelayValue::new(json!({})),
+                        receipt: None,
+                        truncated: false,
+                    })
+                }
+                ScreenTabRequest::HumanInput { .. } => {
+                    self.ops.lock().unwrap().push("input".into());
+                    TabSend::Answered(ScreenTabOutcome::Ok {
+                        tab_ref: None,
+                        value: ScreenRelayValue::new(json!({ "editable": true })),
+                        receipt: None,
+                        truncated: false,
+                    })
+                }
+                _ => {
+                    let jpeg_b64 = base64::engine::general_purpose::STANDARD
+                        .encode([0xFF, 0xD8, 0xFF, 0xE0, 0xFF, 0xD9]);
+                    TabSend::Answered(ScreenTabOutcome::Ok {
+                        tab_ref: None,
+                        value: ScreenRelayValue::new(json!({
+                            "mimeType": "image/jpeg",
+                            "base64": jpeg_b64,
+                            "width": 640,
+                            "height": 400,
+                            "viewportWidth": 1280,
+                            "viewportHeight": 800,
+                            "capturedAt": 1_700_000_000_000u64
+                        })),
+                        receipt: None,
+                        truncated: false,
+                    })
+                }
+            }
+        }
+    }
+
+    let remote_port = Arc::new(RemoteBrowserPort {
+        ops: Mutex::new(Vec::new()),
+    });
+    let remote_hub = BrowserLiveFramesHub::new(remote_port.clone());
+
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let store_a = LaneAStore::open(dir_a.path()).unwrap().0;
+    let store_b = LaneAStore::open(dir_b.path()).unwrap().0;
+    let mut opts_a = HostOptions::new(
+        dir_a.path().to_path_buf(),
+        1,
+        "ui-token".into(),
+        "/tmp".into(),
+    );
+    opts_a.memory_sample = Duration::from_secs(3600);
+    let mut opts_b = HostOptions::new(
+        dir_b.path().to_path_buf(),
+        1,
+        "ui-token".into(),
+        "/tmp".into(),
+    );
+    opts_b.memory_sample = Duration::from_secs(3600);
+    opts_b.browser_preview_frames = Some(remote_hub.clone());
+    let fake_a = FakeEngine::new(FakeScript::default());
+    let fake_b = FakeEngine::new(FakeScript::default());
+    let host_a = Host::open(
+        opts_a,
+        Arc::new(store_a),
+        Arc::new(fake_a),
+        StallRecorder::open(dir_a.path()).unwrap(),
+    )
+    .unwrap();
+    let host_b = Host::open(
+        opts_b,
+        Arc::new(store_b),
+        Arc::new(fake_b),
+        StallRecorder::open(dir_b.path()).unwrap(),
+    )
+    .unwrap();
+    host_a.set_machine(
+        serde_json::from_value(json!({"nodeId":"device-a","name":"device-a"})).unwrap(),
+    );
+    host_b.set_machine(
+        serde_json::from_value(json!({"nodeId":"device-b","name":"device-b"})).unwrap(),
+    );
+    host_a.start(&[]).await.unwrap();
+    host_b.start(&[]).await.unwrap();
+
+    let id = start_thread(&host_b).await;
+    let bound = Arc::new(BoundHost {
+        fleet_machines: Arc::new(Mutex::new(vec![])),
+        cards: goat2_mesh::remote::RemoteCards::new(std::num::NonZeroUsize::new(64).unwrap()),
+        host: host_b.clone(),
+        binding: Mutex::new(Some("device-a".into())),
+        child_machines: Mutex::new(Vec::new()),
+    });
+    let access = PeerAccess::new("node-b");
+    access.set_members(
+        ["node-a".to_string(), "node-b".to_string()]
+            .into_iter()
+            .collect(),
+    );
+    let (streams, rx) = mpsc::channel(32);
+    let peer_server = tokio::spawn(serve_peers(
+        rx,
+        peer_router(bound, access, WsOptions::default()),
+    ));
+    host_a.set_peer_dialer(Arc::new(LoopbackDialer {
+        streams,
+        expected_device: Mutex::new(Some("device-b".into())),
+        online: std::sync::atomic::AtomicBool::new(true),
+        dials: std::sync::atomic::AtomicUsize::new(0),
+        binding: Mutex::new(None),
+        decoy_next: std::sync::atomic::AtomicBool::new(false),
+        decoy_got_frame: Arc::default(),
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+    let ui_server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router(Arc::new(host_a.clone()))).await;
+    });
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("{url}?token=ui-token"))
+        .await
+        .unwrap();
+
+    // Taking control BEFORE opening remote browser live view fails closed (Privacy Rule 5).
+    send(
+        &mut ws,
+        json!({
+            "type": "live_view_take_control",
+            "reqId": "lv-before-open",
+            "clientRequestId": "lv-before-open-c",
+            "threadId": id,
+            "machine": remote(),
+            "surface": "browser",
+            "tabId": "tab-1"
+        }),
+    )
+    .await;
+    let before = command_result(&mut ws, "lv-before-open").await;
+    assert_eq!(before["ok"], false);
+    assert_eq!(before["error"]["reason"], "not_available");
+
+    // Open remote browser live view -> receive frame -> take control -> probe -> unsubscribe auto-releases!
+    send(
+        &mut ws,
+        json!({
+            "type": "subscribe_preview_frames",
+            "subId": "pf-rem-ctrl",
+            "threadId": id,
+            "machine": remote(),
+            "surface": "browser",
+            "tabId": "tab-1",
+            "maxWidth": 640,
+            "frameIntervalMs": 100
+        }),
+    )
+    .await;
+    let pic = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let f = receive(&mut ws).await;
+            if f["type"] == "preview_frame"
+                && f["subId"] == "pf-rem-ctrl"
+                && f["event"]["type"] == "frame"
+            {
+                return f;
+            }
+        }
+    })
+    .await
+    .expect("expected remote browser frame");
+    assert_eq!(pic["event"]["viewportWidth"], 1280);
+
+    send(
+        &mut ws,
+        json!({
+            "type": "live_view_take_control",
+            "reqId": "lv-take",
+            "clientRequestId": "lv-take-c",
+            "threadId": id,
+            "machine": remote(),
+            "surface": "browser",
+            "tabId": "tab-1"
+        }),
+    )
+    .await;
+    let taken = command_result(&mut ws, "lv-take").await;
+    assert_eq!(taken["ok"], true, "{taken}");
+    assert_eq!(taken["value"]["liveViewControl"]["controller"], "you");
+    assert!(remote_hub.is_human_takeover(&id, "tab-1"));
+
+    send(
+        &mut ws,
+        json!({
+            "type": "live_view_input",
+            "reqId": "lv-probe",
+            "threadId": id,
+            "machine": remote(),
+            "surface": "browser",
+            "tabId": "tab-1",
+            "event": { "type": "probe", "x": 100, "y": 120 }
+        }),
+    )
+    .await;
+    let probed = command_result(&mut ws, "lv-probe").await;
+    assert_eq!(probed["ok"], true, "{probed}");
+    assert_eq!(probed["value"]["liveViewInput"]["editable"], true);
+
+    // Unsubscribing remote live view closes /mesh/panel_stream -> Host B auto-releases control!
+    send(
+        &mut ws,
+        json!({"type": "unsubscribe", "subId": "pf-rem-ctrl"}),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let released_takeover = !remote_hub.is_human_takeover(&id, "tab-1");
+            let saw_release_op = remote_port
+                .ops
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|op| op == "release");
+            if released_takeover && saw_release_op {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("closing remote live view stream must auto-release control on remote host");
+
+    drop(ws);
+    ui_server.abort();
+    peer_server.abort();
+    host_b.shutdown().await;
 }
 
 /// The owner decides: a member it does not let control its threads (a worker) gets a refusal and

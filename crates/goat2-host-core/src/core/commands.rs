@@ -4413,6 +4413,9 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SubscribeSettings { .. }
         | Command::SubscribeUsage { .. }
         | Command::SubscribePreviewFrames { .. }
+        | Command::LiveViewTakeControl { .. }
+        | Command::LiveViewReleaseControl { .. }
+        | Command::LiveViewInput { .. }
         | Command::QueryUsage { .. }
         | Command::KeybindingsGet { .. }
         | Command::MeasureStorage { .. }

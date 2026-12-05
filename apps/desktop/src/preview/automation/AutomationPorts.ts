@@ -45,6 +45,7 @@ import {
 } from "./Observation.ts";
 import { buildObservationDraft, type AxNode, type DomSnapshot, type FrameTreeNode } from "./ObservationDraftBuilder.ts";
 import { createAutomationActions } from "./AutomationActions.ts";
+import { createAutomationLiveControl } from "./AutomationLiveControl.ts";
 import {
   admitLeaseCall,
   AUTOMATION_PORT_VERSION,
@@ -267,6 +268,8 @@ interface AgentTab {
   generation: number;
   surfaceGeneration: number;
   controller: AutomationController;
+  /** Whether a paired-person remote live-view takeover lease currently holds this tab. */
+  remoteHumanTakeover?: boolean;
   /** Whether the live desktop input indicator is in a human episode. */
   humanInputActive: boolean;
   webContentsId: number | null;
@@ -383,6 +386,10 @@ export function createAutomationPorts(deps: {
   /** Opens waiting for their guest: runtime tab id -> settle. */
   const pendingOpens = new Map<string, (tab: AgentTab) => void>();
   let destroyed = false;
+  const liveControlCleaners = new Set<(runtimeTabId: string) => void>();
+  const clearLiveControlTab = (runtimeTabId: string) => {
+    for (const clean of liveControlCleaners) clean(runtimeTabId);
+  };
   /** Every live lease of every port, so destroy() can end them (review P3 on 6f21f94). */
   const allLeases = new Set<(reason: AutomationRefusal["reason"]) => void>();
 
@@ -408,6 +415,8 @@ export function createAutomationPorts(deps: {
     // A closed tab is gone from the store; its last event is the closed one.
     if (deps.tabs.state(runtimeTabId) === null) {
       tab.closed = true;
+      tab.remoteHumanTakeover = false;
+      clearLiveControlTab(runtimeTabId);
       fence.onTabClosed(runtimeTabId);
       tab.logs?.stop();
       tab.logs = undefined;
@@ -430,6 +439,8 @@ export function createAutomationPorts(deps: {
     if (state.webContentsId !== null && state.webContentsId !== tab.webContentsId) {
       if (tab.webContentsId !== null) {
         tab.generation += 1;
+        tab.remoteHumanTakeover = false;
+        clearLiveControlTab(runtimeTabId);
         reset = "guest_replaced";
         fence.onGuestReplaced(runtimeTabId);
         // A new guest: a new collector (the old one's entries belong to the old page).
@@ -541,6 +552,19 @@ export function createAutomationPorts(deps: {
       }
     };
     const notYet = (what: string) => refusal("method_not_allowed", `${what} is not available on this desktop build yet.`);
+    const liveControl = createAutomationLiveControl({
+      threadKey,
+      tabs: deps.tabs,
+      agentTabs,
+      getSession: async (runtimeTabId) => {
+        const res = await deps.tabs.cdp(runtimeTabId);
+        return typeof res === "object" && res !== null ? res : null;
+      },
+      isDisposed: () => disposed || destroyed,
+      emitState: (runtimeTabId, tab, state) => emit(runtimeTabId, tab as AgentTab, state),
+    });
+    const cleanLiveControl = (runtimeTabId: string) => liveControl.forgetTab(runtimeTabId);
+    liveControlCleaners.add(cleanLiveControl);
     const actions = createAutomationActions({
       threadKey,
       tabs: deps.tabs,
@@ -853,6 +877,9 @@ export function createAutomationPorts(deps: {
         return { ...logs, delivery };
       },
       ...actions,
+      humanTakeControl: liveControl.humanTakeControl,
+      humanReleaseControl: liveControl.humanReleaseControl,
+      humanInput: liveControl.humanInput,
       async requestHandoff() {
         return notYet("requestHandoff()");
       },
@@ -902,6 +929,7 @@ export function createAutomationPorts(deps: {
         disposed = true;
         for (const lease of [...leases.values()]) lease.end("disconnected");
         offState();
+        liveControlCleaners.delete(cleanLiveControl);
         for (const end of [...ends]) end();
       },
     };

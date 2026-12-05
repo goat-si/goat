@@ -1,3 +1,9 @@
+import {
+  dispatchHumanInput,
+  isHumanTakeoverActive,
+  releaseHumanControl,
+  takeHumanControl,
+} from "./liveControl.ts";
 import { isAllowedNavigationUrl } from "./egressPolicy.ts";
 import {
   buildReadPage,
@@ -64,6 +70,9 @@ export const READ_OPS: ReadonlySet<string> = new Set([
   "receipt",
   "screenshot",
   "live_frame",
+  "human_take_control",
+  "human_release_control",
+  "human_input",
   "verify_state",
   "list_tabs",
   "select_tab",
@@ -250,6 +259,18 @@ export async function executeTabOp(input: {
 
   if (expired()) return refused("expired");
   tab.touch();
+
+  // While paired-person live-view takeover is active on this tab, refuse agent ops fail-closed.
+  if (
+    isHumanTakeoverActive(tab.page) &&
+    op !== "human_take_control" &&
+    op !== "human_release_control" &&
+    op !== "human_input" &&
+    op !== "status" &&
+    !(op === "live_frame" && request["allowHumanOwner"] === true)
+  ) {
+    return refused("user_in_control");
+  }
 
   switch (op) {
     case "navigate": {
@@ -444,11 +465,14 @@ export async function executeTabOp(input: {
         if (captured.jpeg.byteLength > LIVE_FRAME_MAX_BYTES) {
           return refused("image_too_large");
         }
+        const vp = tab.page.viewportSize();
         const value = {
           mimeType: "image/jpeg",
           base64: captured.jpeg.toString("base64"),
           width: captured.width,
           height: captured.height,
+          viewportWidth: vp.width,
+          viewportHeight: vp.height,
           capturedAt,
         };
         if (!fitsValueBudget(value)) return refused("image_too_large");
@@ -460,6 +484,13 @@ export async function executeTabOp(input: {
         return refused("unavailable");
       }
     }
+
+    case "human_take_control":
+      return takeHumanControl(tab.page);
+    case "human_release_control":
+      return releaseHumanControl(tab.page);
+    case "human_input":
+      return dispatchHumanInput(tab.page, request["event"], remainingMs(deadline, monotonicNow));
 
     case "click": {
       const target = parseTarget(request["target"]);

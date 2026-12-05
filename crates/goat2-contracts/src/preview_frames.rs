@@ -1,16 +1,28 @@
-//! Live preview frame wire contracts (desktop computer use and GOAT browser).
+//! Live preview frame and paired-person interactive live-view control wire contracts
+//! (desktop computer use and GOAT browser).
 //!
-//! Ported from GOAT 1 `packages/contracts/src/previewSession.ts:116-186` @ `916b5ccc1b2`:
+//! Ported from GOAT 1 `packages/contracts/src/previewSession.ts:116-186` @ `916b5ccc1b2` and
+//! `packages/v1/client-runtime/src/preview/serverBrowserStream.ts:30-130` @ `98ff572b9c2`:
 //! desktop CUA frames capped at 480 px wide, browser live view capped at 960 px wide,
-//! 500 ms minimum interval (2 fps), and 256 KiB per JPEG frame. Never carries page title or URL.
+//! 100 ms min browser / 500 ms min desktop interval, and 256 KiB per JPEG frame. Never carries
+//! page title or URL.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-/// Which live surface a `subscribe_preview_frames` subscription watches.
+use crate::ThreadId;
+use crate::screen_relay::ScreenRelayTabId;
+
+/// Maximum UTF-8 character count of a single `LiveViewInputEvent::Text` payload (matches GOAT 1
+/// `ServerBrowser.ts:2210` `10_000` limit).
+pub const LIVE_VIEW_INPUT_TEXT_MAX_CHARS: usize = 10_000;
+
+/// Which live surface a `subscribe_preview_frames` or live-view control frame targets.
 /// Absent on the wire defaults to `Desktop` for backward compatibility.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, TS, JsonSchema,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum PreviewFrameSurface {
     #[default]
@@ -56,6 +68,24 @@ pub enum PreviewFrameEvent {
         width: u32,
         #[schemars(range(min = 1, max = 4096))]
         height: u32,
+        /// Optional page viewport width in CSS px for accurate pointer mapping on scaled/Retina frames.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "u32", range(min = 1, max = 16384))]
+        viewport_width: Option<u32>,
+        /// Optional page viewport height in CSS px for accurate pointer mapping on scaled/Retina frames.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "u32", range(min = 1, max = 16384))]
+        viewport_height: Option<u32>,
         mime: PreviewFrameMime,
         /// Base64-encoded JPEG image bytes (decoded <= 256 KiB).
         #[schemars(length(min = 1, max = 349528))]
@@ -81,4 +111,284 @@ pub enum PreviewFrameEvent {
     },
     #[serde(rename_all = "camelCase")]
     Unavailable { reason: PreviewFrameNoPicture },
+}
+
+/// Who currently owns interactive control of a live-view target from this viewer's perspective.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum LiveViewController {
+    None,
+    Agent,
+    You,
+    AnotherViewer,
+}
+
+/// Mouse pointer transition matching GOAT 1 `PreviewStreamInput["mouse"]` (`serverBrowserStream.ts:94-103`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum LiveViewMouseAction {
+    Move,
+    Down,
+    Up,
+}
+
+/// Mouse button matching GOAT 1 `PreviewStreamMouseButton` (`serverBrowserStream.ts:28`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum LiveViewMouseButton {
+    None,
+    Left,
+    Middle,
+    Right,
+}
+
+/// Keyboard transition matching GOAT 1 `PreviewStreamInput["key"]` (`serverBrowserStream.ts:113-122`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum LiveViewKeyAction {
+    Down,
+    Up,
+}
+
+/// Browser history step direction for paired-person live-view control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum LiveViewHistoryDirection {
+    Back,
+    Forward,
+}
+
+/// Redacted text payload for human live-view typing (`1..=10_000` chars; allows `\n`, `\r`, `\t`,
+/// forbids other control chars). Custom `Debug` prints only byte length so user keystrokes never
+/// appear in logs.
+#[derive(Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[ts(type = "string")]
+pub struct LiveViewInputText(#[schemars(length(min = 1, max = 10000))] String);
+
+impl LiveViewInputText {
+    pub fn new(text: impl Into<String>) -> Option<Self> {
+        let value = text.into();
+        let chars = value.chars().count();
+        if chars == 0 || chars > LIVE_VIEW_INPUT_TEXT_MAX_CHARS {
+            return None;
+        }
+        if value
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        {
+            return None;
+        }
+        Some(Self(value))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for LiveViewInputText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "LiveViewInputText(<{} bytes>)", self.0.len())
+    }
+}
+
+impl<'de> Deserialize<'de> for LiveViewInputText {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(d)?;
+        Self::new(value).ok_or_else(|| serde::de::Error::custom("invalid live_view_input text"))
+    }
+}
+
+fn validate_live_key<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let value = String::deserialize(d)?;
+    let chars = value.chars().count();
+    if chars == 0 || chars > 64 || value.chars().any(char::is_control) {
+        return Err(serde::de::Error::custom("invalid live_view_input key"));
+    }
+    Ok(value)
+}
+
+fn validate_live_code<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let value = String::deserialize(d)?;
+    if value.chars().count() > 64 || value.chars().any(char::is_control) {
+        return Err(serde::de::Error::custom("invalid live_view_input code"));
+    }
+    Ok(value)
+}
+
+fn validate_modifiers<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    let value = u8::deserialize(d)?;
+    if value > 15 {
+        return Err(serde::de::Error::custom("modifiers must be in 0..=15"));
+    }
+    Ok(value)
+}
+
+fn validate_coord<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i32, D::Error> {
+    let value = i32::deserialize(d)?;
+    if !(0..=16_384).contains(&value) {
+        return Err(serde::de::Error::custom("coordinate must be in 0..=16384"));
+    }
+    Ok(value)
+}
+
+fn validate_wheel_delta<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i32, D::Error> {
+    let value = i32::deserialize(d)?;
+    if !(-32_768..=32_768).contains(&value) {
+        return Err(serde::de::Error::custom(
+            "wheel delta must be in -32768..=32768",
+        ));
+    }
+    Ok(value)
+}
+
+/// One paired-person interactive input event dispatched while holding an active live-view takeover
+/// lease. Ported from GOAT 1 `PreviewStreamInput` (`serverBrowserStream.ts:88-129`) minus URL
+/// navigation (Rule 6 keeps URL/title off phone browser live view).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum LiveViewInputEvent {
+    #[serde(rename_all = "camelCase")]
+    Mouse {
+        action: LiveViewMouseAction,
+        #[serde(deserialize_with = "validate_coord")]
+        #[schemars(range(min = 0, max = 16384))]
+        x: i32,
+        #[serde(deserialize_with = "validate_coord")]
+        #[schemars(range(min = 0, max = 16384))]
+        y: i32,
+        button: LiveViewMouseButton,
+        #[schemars(range(max = 7))]
+        buttons: u8,
+        #[schemars(range(max = 10))]
+        click_count: u8,
+        #[serde(deserialize_with = "validate_modifiers")]
+        #[schemars(range(max = 15))]
+        modifiers: u8,
+    },
+    #[serde(rename_all = "camelCase")]
+    Wheel {
+        #[serde(deserialize_with = "validate_coord")]
+        #[schemars(range(min = 0, max = 16384))]
+        x: i32,
+        #[serde(deserialize_with = "validate_coord")]
+        #[schemars(range(min = 0, max = 16384))]
+        y: i32,
+        #[serde(deserialize_with = "validate_wheel_delta")]
+        #[schemars(range(min = -32768, max = 32768))]
+        delta_x: i32,
+        #[serde(deserialize_with = "validate_wheel_delta")]
+        #[schemars(range(min = -32768, max = 32768))]
+        delta_y: i32,
+        #[serde(deserialize_with = "validate_modifiers")]
+        #[schemars(range(max = 15))]
+        modifiers: u8,
+    },
+    #[serde(rename_all = "camelCase")]
+    Key {
+        action: LiveViewKeyAction,
+        #[serde(deserialize_with = "validate_live_key")]
+        #[schemars(length(min = 1, max = 64))]
+        key: String,
+        #[serde(deserialize_with = "validate_live_code")]
+        #[schemars(length(max = 64))]
+        code: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "u32", range(max = 65535))]
+        key_code: Option<u32>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "LiveViewInputText")]
+        text: Option<LiveViewInputText>,
+        #[serde(deserialize_with = "validate_modifiers")]
+        #[schemars(range(max = 15))]
+        modifiers: u8,
+    },
+    #[serde(rename_all = "camelCase")]
+    Text { text: LiveViewInputText },
+    /// Editable-element hit-test at CSS coordinates `(x, y)` so iOS/Android raise the soft keyboard
+    /// only when tapping an editable field (GOAT 1 `ServerBrowserViewerInput.ts:10-25`).
+    #[serde(rename_all = "camelCase")]
+    Probe {
+        #[serde(deserialize_with = "validate_coord")]
+        #[schemars(range(min = 0, max = 16384))]
+        x: i32,
+        #[serde(deserialize_with = "validate_coord")]
+        #[schemars(range(min = 0, max = 16384))]
+        y: i32,
+    },
+    #[serde(rename_all = "camelCase")]
+    History { direction: LiveViewHistoryDirection },
+    #[serde(rename_all = "camelCase")]
+    Reload {
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        ignore_cache: Option<bool>,
+    },
+}
+
+/// Authoritative live-view control state returned on take/release and pushed on external revocation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LiveViewControlState {
+    pub thread_id: ThreadId,
+    pub surface: PreviewFrameSurface,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ScreenRelayTabId")]
+    pub tab_id: Option<ScreenRelayTabId>,
+    pub controller: LiveViewController,
+    pub can_operate: bool,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64", range(max = 9007199254740991u64))]
+    pub generation: u64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "u32", range(min = 1, max = 16384))]
+    pub viewport_width: Option<u32>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "u32", range(min = 1, max = 16384))]
+    pub viewport_height: Option<u32>,
+}
+
+/// Result of `live_view_input` (carries `editable` for `Probe` events).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LiveViewInputAck {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub editable: Option<bool>,
 }

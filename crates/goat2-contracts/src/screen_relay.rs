@@ -1274,6 +1274,19 @@ pub enum ScreenTabRequest {
         #[schemars(with = "bool")]
         allow_human_owner: Option<bool>,
     },
+    /// Host-only paired-person live-view takeover: transitions tab controller to `"human"`, ends
+    /// active agent leases (`user_in_control`), and returns CSS viewport dimensions. Never exposed
+    /// to MCP or `screen_run`.
+    HumanTakeControl { tab_ref: ScreenTabRef },
+    /// Host-only paired-person live-view release: releases all held keys/mouse buttons and clears
+    /// the remote human takeover lease so the agent can resume. Never exposed to MCP or `screen_run`.
+    HumanReleaseControl { tab_ref: ScreenTabRef },
+    /// Host-only paired-person interactive browser input dispatched while a live-view takeover
+    /// lease is held. Never exposed to MCP or `screen_run`.
+    HumanInput {
+        tab_ref: ScreenTabRef,
+        event: crate::LiveViewInputEvent,
+    },
     /// An op from a newer host, preserved unchanged. The desktop answers refused
     /// unsupported_op without doing anything.
     #[serde(untagged)]
@@ -1315,6 +1328,9 @@ const KNOWN_OPS: &[&str] = &[
     "fill_login",
     "fill_card",
     "live_frame",
+    "human_take_control",
+    "human_release_control",
+    "human_input",
 ];
 
 /// An unrecognised op and its uninterpreted fields.
@@ -1668,6 +1684,9 @@ mod tests {
             json!({"op":"fill_login","tabRef":tab(),"origin":"https://example.com","username":"alice","password":"secret-password"}),
             json!({"op":"fill_card","tabRef":tab(),"origin":"https://example.com","number":"4111111111111111","expiryMonth":"12","expiryYear":"2030","cvc":"123","name":"Alice"}),
             json!({"op":"live_frame","tabRef":tab(),"maxWidth":960,"quality":72,"allowHumanOwner":false}),
+            json!({"op":"human_take_control","tabRef":tab()}),
+            json!({"op":"human_release_control","tabRef":tab()}),
+            json!({"op":"human_input","tabRef":tab(),"event":{"type":"probe","x":120,"y":240}}),
         ];
         assert_eq!(ops.len(), KNOWN_OPS.len());
         for op in ops {

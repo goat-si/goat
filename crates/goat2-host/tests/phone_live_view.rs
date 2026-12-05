@@ -1,8 +1,8 @@
 //! Integration tests for paired-phone browser live view (`subscribe_preview_frames` with
 //! `surface: "browser"`) gated behind `PhoneServices.mobile_live_view`.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -26,6 +26,16 @@ use tokio::sync::mpsc;
 
 struct FakeBrowserLivePort {
     private_mode: AtomicBool,
+    ops: Mutex<Vec<String>>,
+}
+
+impl FakeBrowserLivePort {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            private_mode: AtomicBool::new(false),
+            ops: Mutex::new(Vec::new()),
+        })
+    }
 }
 
 #[async_trait::async_trait]
@@ -52,29 +62,71 @@ impl BrowserLiveFramePort for FakeBrowserLivePort {
     async fn send_live_frame(
         &self,
         _thread_id: &ThreadId,
-        _request: ScreenTabRequest,
+        request: ScreenTabRequest,
         _deadline: tokio::time::Instant,
     ) -> TabSend {
-        if self.private_mode.load(Ordering::Acquire) {
-            return TabSend::Answered(ScreenTabOutcome::Refused {
-                reason: ScreenTabRefusalReason::RedactionRefused,
-                receipt: None,
-            });
+        match request {
+            ScreenTabRequest::HumanTakeControl { .. } => {
+                self.ops.lock().unwrap().push("take".into());
+                TabSend::Answered(ScreenTabOutcome::Ok {
+                    tab_ref: None,
+                    value: ScreenRelayValue::new(json!({
+                        "viewportWidth": 1280,
+                        "viewportHeight": 800
+                    })),
+                    receipt: None,
+                    truncated: false,
+                })
+            }
+            ScreenTabRequest::HumanReleaseControl { .. } => {
+                self.ops.lock().unwrap().push("release".into());
+                TabSend::Answered(ScreenTabOutcome::Ok {
+                    tab_ref: None,
+                    value: ScreenRelayValue::new(json!({})),
+                    receipt: None,
+                    truncated: false,
+                })
+            }
+            ScreenTabRequest::HumanInput { event, .. } => {
+                self.ops.lock().unwrap().push("input".into());
+                let val = match event {
+                    goat2_contracts::LiveViewInputEvent::Probe { .. } => {
+                        json!({ "editable": true })
+                    }
+                    _ => json!({}),
+                };
+                TabSend::Answered(ScreenTabOutcome::Ok {
+                    tab_ref: None,
+                    value: ScreenRelayValue::new(val),
+                    receipt: None,
+                    truncated: false,
+                })
+            }
+            _ => {
+                if self.private_mode.load(Ordering::Acquire) {
+                    return TabSend::Answered(ScreenTabOutcome::Refused {
+                        reason: ScreenTabRefusalReason::RedactionRefused,
+                        receipt: None,
+                    });
+                }
+                let jpeg_b64 = base64::engine::general_purpose::STANDARD
+                    .encode([0xFF, 0xD8, 0xFF, 0xE0, 0xFF, 0xD9]);
+                TabSend::Answered(ScreenTabOutcome::Ok {
+                    tab_ref: None,
+                    value: ScreenRelayValue::new(json!({
+                        "mimeType": "image/jpeg",
+                        "base64": jpeg_b64,
+                        "width": 720,
+                        "height": 450,
+                        "viewportWidth": 1280,
+                        "viewportHeight": 800,
+                        "capturedAt": 1_700_000_000_000u64
+                    })),
+                    receipt: None,
+                    truncated: false,
+                })
+            }
         }
-        let jpeg_b64 =
-            base64::engine::general_purpose::STANDARD.encode([0xFF, 0xD8, 0xFF, 0xE0, 0xFF, 0xD9]);
-        TabSend::Answered(ScreenTabOutcome::Ok {
-            tab_ref: None,
-            value: ScreenRelayValue::new(json!({
-                "mimeType": "image/jpeg",
-                "base64": jpeg_b64,
-                "width": 720,
-                "height": 450,
-                "capturedAt": 4242
-            })),
-            receipt: None,
-            truncated: false,
-        })
     }
 }
 
@@ -120,9 +172,7 @@ async fn phone_subscribe_preview_frames_browser_enforces_switch_redaction_and_re
     let dir = tempfile::tempdir().unwrap();
     let store: Arc<dyn goat2_host::store::ThreadStore> =
         Arc::new(goat2_host::store::LaneAStore::open(dir.path()).unwrap().0);
-    let port = Arc::new(FakeBrowserLivePort {
-        private_mode: AtomicBool::new(false),
-    });
+    let port = FakeBrowserLivePort::new();
     let browser_hub = BrowserLiveFramesHub::new(port.clone());
     let mut opts = goat2_host::core::HostOptions::new(
         dir.path().to_path_buf(),
@@ -346,6 +396,254 @@ async fn phone_subscribe_preview_frames_browser_enforces_switch_redaction_and_re
         "expected stream close after PhoneGate close, got {closed:?}"
     );
 
+    task_on.abort();
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn phone_live_view_takeover_and_input_enforces_switch_operate_scope_and_revocation_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let store: Arc<dyn goat2_host::store::ThreadStore> =
+        Arc::new(goat2_host::store::LaneAStore::open(dir.path()).unwrap().0);
+    let port = FakeBrowserLivePort::new();
+    let browser_hub = BrowserLiveFramesHub::new(port.clone());
+    let mut opts = goat2_host::core::HostOptions::new(
+        dir.path().to_path_buf(),
+        1,
+        "secret".into(),
+        dir.path().display().to_string(),
+    );
+    opts.browser_preview_frames = Some(browser_hub.clone());
+    let host = Arc::new(
+        goat2_host::core::Host::open_with_factories(
+            opts,
+            store,
+            std::collections::BTreeMap::new(),
+            goat2_host::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap(),
+    );
+    host.set_machine(
+        serde_json::from_value(json!({"nodeId": "host-env-2", "name": "Host 2"})).unwrap(),
+    );
+
+    let phones = Arc::new(Phones::in_memory());
+    let phone1 = ServiceClient {
+        id: "aaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+        noise_pub: "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE".into(),
+    };
+    let phone2 = ServiceClient {
+        id: "bbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+        noise_pub: "YmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmI".into(),
+    };
+    let readonly_phone = ServiceClient {
+        id: "ffffffffffffffffffffffffff".into(),
+        noise_pub: "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY".into(),
+    };
+    phones.add_phone_for_test(&phone1.id, &phone1.noise_pub);
+    phones.add_phone_for_test(&phone2.id, &phone2.noise_pub);
+    phones.add_phone_with_grant_for_test(
+        &readonly_phone.id,
+        &readonly_phone.noise_pub,
+        goat2_contracts::PhoneTrustLevel::Owner,
+        vec!["orchestration:read".into()],
+    );
+    let gate = PhoneGate::new();
+
+    // 1. Switch OFF refuses live_view_take_control and omits live_view_control capability.
+    let router_off = phone_router_with_services_and_live_view(
+        host.clone(),
+        phones.clone(),
+        gate.clone(),
+        WsOptions::default(),
+        PhoneServices::default(),
+        false,
+    );
+    let (tx_off, rx_off) = mpsc::channel(8);
+    let task_off = tokio::spawn(serve_phones(rx_off, router_off));
+    let mut ws_off = open_phone_ws(&tx_off, &phone1).await;
+    let hello_off = read_phone_json(&mut ws_off).await;
+    assert!(
+        !hello_off["hello"]["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c == "live_view_control")
+    );
+    let _ = read_phone_json(&mut ws_off).await;
+    send_phone_json(
+        &mut ws_off,
+        json!({
+            "type": "live_view_take_control",
+            "reqId": "r-off",
+            "clientRequestId": "c-off",
+            "threadId": "t-1",
+            "surface": "browser",
+            "tabId": "tab-1"
+        }),
+    )
+    .await;
+    let err_off = read_phone_json(&mut ws_off).await;
+    assert_eq!(err_off["type"], "error");
+    assert_eq!(err_off["code"], "not_authorized");
+    drop(ws_off);
+    task_off.abort();
+
+    // 2. Switch ON: read-only phone refused operate frames; phone1 takes exclusive control,
+    //    phone2 sees anotherViewer and cannot inject input, live revocation releases lease.
+    let router_on = phone_router_with_services_and_live_view(
+        host.clone(),
+        phones.clone(),
+        gate.clone(),
+        WsOptions::default(),
+        PhoneServices::default(),
+        true,
+    );
+    let (tx_on, rx_on) = mpsc::channel(8);
+    let task_on = tokio::spawn(serve_phones(rx_on, router_on));
+
+    let mut ws_ro = open_phone_ws(&tx_on, &readonly_phone).await;
+    let _ = read_phone_json(&mut ws_ro).await;
+    let _ = read_phone_json(&mut ws_ro).await;
+    send_phone_json(
+        &mut ws_ro,
+        json!({
+            "type": "live_view_take_control",
+            "reqId": "r-ro",
+            "clientRequestId": "c-ro",
+            "threadId": "t-1",
+            "surface": "browser",
+            "tabId": "tab-1"
+        }),
+    )
+    .await;
+    let err_ro = read_phone_json(&mut ws_ro).await;
+    assert_eq!(err_ro["code"], "not_authorized");
+    drop(ws_ro);
+
+    let mut ws1 = open_phone_ws(&tx_on, &phone1).await;
+    let hello1 = read_phone_json(&mut ws1).await;
+    assert!(
+        hello1["hello"]["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c == "live_view_control")
+    );
+    let _ = read_phone_json(&mut ws1).await;
+
+    // Input before taking control -> not_in_control.
+    send_phone_json(
+        &mut ws1,
+        json!({
+            "type": "live_view_input",
+            "reqId": "r-pre",
+            "threadId": "t-1",
+            "surface": "browser",
+            "tabId": "tab-1",
+            "event": { "type": "probe", "x": 10, "y": 20 }
+        }),
+    )
+    .await;
+    let pre = read_phone_json(&mut ws1).await;
+    assert_eq!(pre["ok"], false);
+    assert_eq!(pre["error"]["reason"], "not_in_control");
+
+    // Phone 1 takes control -> controller=you + viewport dims.
+    send_phone_json(
+        &mut ws1,
+        json!({
+            "type": "live_view_take_control",
+            "reqId": "r-take1",
+            "clientRequestId": "c-take1",
+            "threadId": "t-1",
+            "surface": "browser",
+            "tabId": "tab-1"
+        }),
+    )
+    .await;
+    let take1 = read_phone_json(&mut ws1).await;
+    assert_eq!(take1["ok"], true, "{take1}");
+    assert_eq!(take1["value"]["liveViewControl"]["controller"], "you");
+    assert_eq!(take1["value"]["liveViewControl"]["viewportWidth"], 1280);
+    assert!(browser_hub.is_human_takeover(&ThreadId::new("t-1"), "tab-1"));
+
+    // Phone 1 probe input succeeds; dangerous Meta+Q is blocked fail-closed.
+    send_phone_json(
+        &mut ws1,
+        json!({
+            "type": "live_view_input",
+            "reqId": "r-probe1",
+            "threadId": "t-1",
+            "surface": "browser",
+            "tabId": "tab-1",
+            "event": { "type": "probe", "x": 40, "y": 50 }
+        }),
+    )
+    .await;
+    let probe1 = read_phone_json(&mut ws1).await;
+    assert_eq!(probe1["ok"], true);
+    assert_eq!(probe1["value"]["liveViewInput"]["editable"], true);
+
+    send_phone_json(
+        &mut ws1,
+        json!({
+            "type": "live_view_input",
+            "reqId": "r-badkey",
+            "threadId": "t-1",
+            "surface": "browser",
+            "tabId": "tab-1",
+            "event": { "type": "key", "action": "down", "key": "q", "code": "KeyQ", "modifiers": 4 }
+        }),
+    )
+    .await;
+    let badkey = read_phone_json(&mut ws1).await;
+    assert_eq!(badkey["ok"], false);
+    assert_eq!(badkey["error"]["reason"], "invalid_request");
+
+    // Phone 2 sees anotherViewer and cannot inject input.
+    let mut ws2 = open_phone_ws(&tx_on, &phone2).await;
+    let _ = read_phone_json(&mut ws2).await;
+    let _ = read_phone_json(&mut ws2).await;
+    send_phone_json(
+        &mut ws2,
+        json!({
+            "type": "live_view_take_control",
+            "reqId": "r-take2",
+            "clientRequestId": "c-take2",
+            "threadId": "t-1",
+            "surface": "browser",
+            "tabId": "tab-1"
+        }),
+    )
+    .await;
+    let take2 = read_phone_json(&mut ws2).await;
+    assert_eq!(take2["ok"], true);
+    assert_eq!(
+        take2["value"]["liveViewControl"]["controller"],
+        "anotherViewer"
+    );
+
+    // Revoking phone 1 mid-control closes its WS AND auto-releases human takeover + calls HumanReleaseControl.
+    phones
+        .remove(std::slice::from_ref(&phone1.id))
+        .await
+        .expect("revoke phone1");
+    let _ = tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(Ok(_)) = ws1.next().await {}
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        !browser_hub.is_human_takeover(&ThreadId::new("t-1"), "tab-1"),
+        "revoking controlling phone must immediately clear human takeover lease"
+    );
+    assert!(
+        port.ops.lock().unwrap().iter().any(|op| op == "release"),
+        "revoking controlling phone must send HumanReleaseControl cleanup"
+    );
+
+    drop(ws2);
     task_on.abort();
     host.shutdown().await;
 }

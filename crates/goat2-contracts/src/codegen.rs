@@ -619,6 +619,14 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<PreviewFrameEvent>(&cfg)?;
         export::<PreviewFrameNoPicture>(&cfg)?;
         export::<PreviewFrameSurface>(&cfg)?;
+        export::<LiveViewController>(&cfg)?;
+        export::<LiveViewMouseAction>(&cfg)?;
+        export::<LiveViewMouseButton>(&cfg)?;
+        export::<LiveViewKeyAction>(&cfg)?;
+        export::<LiveViewHistoryDirection>(&cfg)?;
+        export::<LiveViewInputEvent>(&cfg)?;
+        export::<LiveViewControlState>(&cfg)?;
+        export::<LiveViewInputAck>(&cfg)?;
         export::<DevImportStatus>(&cfg)?;
         export::<DevImportSectionStatus>(&cfg)?;
         export::<DevImportReport>(&cfg)?;

@@ -97,6 +97,9 @@ export const REMOTE_THREAD_OPS = {
   mcp_app_request: no("Using app views of"),
   revert_checkpoint: cmd("Reverting a checkpoint of"), memory_turn_receipt: no("Reading memory receipts of"),
   subscribe_preview_frames: { remote: "owner", since: "remotePreview", what: "Watching the live preview of" },
+  live_view_take_control: { remote: "owner", since: "remotePreview", what: "Taking control of the live view of" },
+  live_view_release_control: { remote: "owner", since: "remotePreview", what: "Releasing control of the live view of" },
+  live_view_input: { remote: "owner", since: "remotePreview", what: "Controlling the live view of" },
   // workspace and worktree
   get_thread_workspace_status: no("Reading the workspace status of"), restore_thread_workspace: no("Restoring the workspace of"),
   change_thread_workspace: OWNER, handoff_worktree: no("Handing off the worktree of"),

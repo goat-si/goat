@@ -31,6 +31,7 @@ import type { InputModeKnown } from "./InputModeKnown.ts";
 import type { ItemId } from "./ItemId.ts";
 import type { KeybindingEntry } from "./KeybindingEntry.ts";
 import type { KnownProjectIcon } from "./KnownProjectIcon.ts";
+import type { LiveViewInputEvent } from "./LiveViewInputEvent.ts";
 import type { MachineInterest } from "./MachineInterest.ts";
 import type { MachineRef } from "./MachineRef.ts";
 import type { McpAppRequestBody } from "./McpAppRequestBody.ts";
@@ -168,7 +169,7 @@ surface?: PreviewFrameSurface,
 /**
  * Optional browser tab id when `surface == browser`; absent watches the thread's active tab.
  */
-tabId?: ScreenRelayTabId, bundleId?: string, target?: string, maxWidth?: number, frameIntervalMs?: number, } | { "type": "query_usage", reqId: string, refresh?: boolean, } | { "type": "keybindings_get", reqId: string, clientRequestId: string, } | { "type": "measure_storage", reqId: string, clientRequestId: string, } | { "type": "keybindings_save", reqId: string, clientRequestId: string, rules: Array<KeybindingEntry>, ifAbsent?: boolean, } | { "type": "subscribe_projects", subId: string, } | { "type": "subscribe_project_clones", subId: string, } | { "type": "clone_project", reqId: string, clientRequestId: string, remoteUrl: string, destinationPath: string, title?: string, protocol?: SourceControlCloneProtocol, } | { "type": "cancel_project_clone", reqId: string, clientRequestId: string, cloneId: string, } | { "type": "create_project", reqId: string, clientRequestId: string, title: string, workspaceRoot?: string, createWorkspaceRootIfMissing?: boolean,
+tabId?: ScreenRelayTabId, bundleId?: string, target?: string, maxWidth?: number, frameIntervalMs?: number, } | { "type": "live_view_take_control", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, surface: PreviewFrameSurface, tabId?: ScreenRelayTabId, } | { "type": "live_view_release_control", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, surface: PreviewFrameSurface, tabId?: ScreenRelayTabId, } | { "type": "live_view_input", reqId: string, threadId: ThreadId, machine?: MachineRef, surface: PreviewFrameSurface, tabId?: ScreenRelayTabId, event: LiveViewInputEvent, } | { "type": "query_usage", reqId: string, refresh?: boolean, } | { "type": "keybindings_get", reqId: string, clientRequestId: string, } | { "type": "measure_storage", reqId: string, clientRequestId: string, } | { "type": "keybindings_save", reqId: string, clientRequestId: string, rules: Array<KeybindingEntry>, ifAbsent?: boolean, } | { "type": "subscribe_projects", subId: string, } | { "type": "subscribe_project_clones", subId: string, } | { "type": "clone_project", reqId: string, clientRequestId: string, remoteUrl: string, destinationPath: string, title?: string, protocol?: SourceControlCloneProtocol, } | { "type": "cancel_project_clone", reqId: string, clientRequestId: string, cloneId: string, } | { "type": "create_project", reqId: string, clientRequestId: string, title: string, workspaceRoot?: string, createWorkspaceRootIfMissing?: boolean,
 /**
  * Absent or null: no default model.
  */

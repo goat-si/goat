@@ -2105,6 +2105,9 @@ export class FakeHost implements Transport {
           return this.ok({ computerUsePermissions: this.computerUsePermissionsFixture });
         }
         return this.fail("not_available", "Computer use permissions are not available in this demo.");
+      case "live_view_take_control":
+      case "live_view_release_control":
+        return this.fail("not_available", "Live view control is not available in this demo.");
       case "cancel_phone_invite":
         if (!this.phonesServed) return this.fail("not_available", "Phones are not available in this demo.");
         if (this.phoneInvite?.inviteId === frame.inviteId) {

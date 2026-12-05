@@ -122,6 +122,7 @@ pub fn phone_mesh_hello_for_live_view(
     if mobile_live_view {
         capabilities.push("preview_frames".to_owned());
         capabilities.push("browser_preview_frames".to_owned());
+        capabilities.push("live_view_control".to_owned());
     }
     MeshHello {
         protocol_version: PHONE_PROTOCOL,
@@ -417,7 +418,14 @@ impl PhoneSession {
         else {
             return false;
         };
-        if matches!(frame, ClientFrame::SubscribePreviewFrames { .. }) && !self.mobile_live_view {
+        if matches!(
+            frame,
+            ClientFrame::SubscribePreviewFrames { .. }
+                | ClientFrame::LiveViewTakeControl { .. }
+                | ClientFrame::LiveViewReleaseControl { .. }
+                | ClientFrame::LiveViewInput { .. }
+        ) && !self.mobile_live_view
+        {
             return false;
         }
         phone_frame_allowed_for_scopes(frame, &scopes)
@@ -1010,7 +1018,11 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::WatchThreadPullRequest { .. }
         | ClientFrame::RunScheduledTask { .. }
         // Allowed: emergency computer-use stop from a paired phone (resume stays desktop-only)
-        | ClientFrame::StopComputerUse { .. } => PhoneFramePolicy::Scope("orchestration:operate"),
+        | ClientFrame::StopComputerUse { .. }
+        // Allowed when GOAT2_MOBILE_LIVE_VIEW is enabled: paired-person live-view takeover & input
+        | ClientFrame::LiveViewTakeControl { .. }
+        | ClientFrame::LiveViewReleaseControl { .. }
+        | ClientFrame::LiveViewInput { .. } => PhoneFramePolicy::Scope("orchestration:operate"),
 
         // Verdict 49: allowed on phone socket ONLY when toggling `enabled` and leaving every other
         // mutable field omitted. Destructure every field explicitly (no `..`) so any newly added
@@ -2144,6 +2156,7 @@ mod tests {
             !off.capabilities
                 .contains(&"browser_preview_frames".to_owned())
         );
+        assert!(!off.capabilities.contains(&"live_view_control".to_owned()));
 
         let on = phone_mesh_hello_for_live_view(&services, true);
         assert!(on.capabilities.contains(&"preview_frames".to_owned()));
@@ -2151,6 +2164,7 @@ mod tests {
             on.capabilities
                 .contains(&"browser_preview_frames".to_owned())
         );
+        assert!(on.capabilities.contains(&"live_view_control".to_owned()));
 
         let browser_sub: ClientFrame = serde_json::from_value(json!({
             "type": "subscribe_preview_frames",
@@ -2170,5 +2184,43 @@ mod tests {
             &browser_sub,
             &["source-control:write"]
         ));
+
+        for op_frame_json in [
+            json!({
+                "type": "live_view_take_control",
+                "reqId": "r-1",
+                "clientRequestId": "c-1",
+                "threadId": "t-1",
+                "surface": "browser",
+                "tabId": "tab-1"
+            }),
+            json!({
+                "type": "live_view_release_control",
+                "reqId": "r-2",
+                "clientRequestId": "c-2",
+                "threadId": "t-1",
+                "surface": "browser",
+                "tabId": "tab-1"
+            }),
+            json!({
+                "type": "live_view_input",
+                "reqId": "r-3",
+                "threadId": "t-1",
+                "surface": "browser",
+                "tabId": "tab-1",
+                "event": { "type": "probe", "x": 10, "y": 20 }
+            }),
+        ] {
+            let op_frame: ClientFrame =
+                serde_json::from_value(op_frame_json).expect("decode live_view op");
+            assert!(phone_frame_allowed_for_scopes(
+                &op_frame,
+                &["orchestration:operate"]
+            ));
+            assert!(!phone_frame_allowed_for_scopes(
+                &op_frame,
+                &["orchestration:read"]
+            ));
+        }
     }
 }

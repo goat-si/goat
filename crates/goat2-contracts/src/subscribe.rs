@@ -966,6 +966,88 @@ pub enum ClientFrame {
         #[schemars(with = "u32", range(min = 100, max = 60000))]
         frame_interval_ms: Option<u32>,
     },
+    /// Explicitly take interactive control of a live-view surface (paired human UI/phone only;
+    /// never reachable from MCP/agents). Auto-released on disconnect, revocation, or release.
+    LiveViewTakeControl {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
+        surface: crate::PreviewFrameSurface,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::screen_relay::ScreenRelayTabId")]
+        tab_id: Option<crate::screen_relay::ScreenRelayTabId>,
+    },
+    /// Release interactive control of a live-view surface ("Give back"), releasing held keys and
+    /// mouse buttons and restoring agent access.
+    LiveViewReleaseControl {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
+        surface: crate::PreviewFrameSurface,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::screen_relay::ScreenRelayTabId")]
+        tab_id: Option<crate::screen_relay::ScreenRelayTabId>,
+    },
+    /// Dispatch one paired-person interactive input event while holding an active live-view
+    /// takeover lease (`live_view_take_control`). Refused `not_in_control` otherwise.
+    LiveViewInput {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        thread_id: ThreadId,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
+        surface: crate::PreviewFrameSurface,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::screen_relay::ScreenRelayTabId")]
+        tab_id: Option<crate::screen_relay::ScreenRelayTabId>,
+        event: crate::LiveViewInputEvent,
+    },
     /// One-shot read of the multi-window usage ledger snapshot. Answered by `command_result` with
     /// `value.usageLedger` (never deduped or stored).
     QueryUsage {
@@ -8118,6 +8200,24 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::PullRequestLinkedThreads")]
     pub pull_request_linked_threads: Option<Box<crate::PullRequestLinkedThreads>>,
+    /// Result of `live_view_take_control` and `live_view_release_control`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::LiveViewControlState")]
+    pub live_view_control: Option<Box<crate::LiveViewControlState>>,
+    /// Result of `live_view_input` (carries `editable` for `probe` events).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::LiveViewInputAck")]
+    pub live_view_input: Option<Box<crate::LiveViewInputAck>>,
 }
 
 /// Wire summary of a 7-day soft-delete recovery receipt for a deleted thread.
@@ -9693,12 +9793,17 @@ pub enum HostFrame {
     /// window), so every open window recompiles its shortcuts. Not sent at connect: read with
     /// `keybindings_get`.
     KeybindingsUpdated { rules: Vec<crate::KeybindingEntry> },
-    /// Live desktop computer-use preview frame or unavailability reason for a
+    /// Live desktop computer-use or browser preview frame or unavailability reason for a
     /// `subscribe_preview_frames` subscription (port of v1 `PreviewSessionFrameEvent` @ `916b5ccc1b2`).
     PreviewFrame {
         sub_id: String,
         thread_id: ThreadId,
         event: crate::PreviewFrameEvent,
+    },
+    /// Unsolicited notification when a viewer's active live-view control lease changes or is
+    /// revoked externally (e.g. tab closed, desktop takeover, or disconnect cleanup).
+    LiveViewControlChanged {
+        control: crate::LiveViewControlState,
     },
 }
 

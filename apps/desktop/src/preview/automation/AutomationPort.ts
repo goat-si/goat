@@ -288,6 +288,19 @@ export interface AutomationPort {
       readonly allowHumanOwner?: boolean;
     },
   ): Promise<CapturePngResult | AutomationRefusal>;
+  /** Host-only paired-person live-view takeover (`human_take_control` op). */
+  humanTakeControl?(
+    ref: AgentTabRef,
+  ): Promise<{ readonly viewportWidth?: number; readonly viewportHeight?: number } | AutomationRefusal>;
+  /** Host-only paired-person live-view release (`human_release_control` op). */
+  humanReleaseControl?(
+    ref: AgentTabRef,
+  ): Promise<{ readonly viewportWidth?: number; readonly viewportHeight?: number } | AutomationRefusal>;
+  /** Host-only paired-person interactive input (`human_input` op). */
+  humanInput?(
+    ref: AgentTabRef,
+    event: import("./AutomationLiveControl.ts").LiveViewInputEventPayload,
+  ): Promise<{ readonly editable?: boolean } | AutomationRefusal>;
   /** Lists this thread's open agent tabs with masked URLs and titles. */
   listTabs(): Promise<{ readonly tabs: ReadonlyArray<AgentTabSummary> } | AutomationRefusal>;
   /** Finds an open agent tab for this thread by tabId, url, mentionId, or identity (masked URL/title). */
