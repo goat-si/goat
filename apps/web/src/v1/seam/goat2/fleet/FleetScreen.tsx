@@ -240,9 +240,10 @@ export function useGoat2FleetView(
   refused = false,
 ): Goat2FleetView | null {
   const [adapt] = useState(() => createGoat2FleetAdapter());
+  const tr = useWebT();
   // The host's provider list names each agent row's instance (logo and display name), as v1's fleet provider lookup.
   const providers = useProviderEntries();
-  return snapshot === null ? null : adapt(snapshot, live, refused, providers);
+  return snapshot === null ? null : adapt(snapshot, live, refused, providers, tr("fleet.graph.viaRelay"));
 }
 
 function Message({ children }: { readonly children: ReactNode }) {

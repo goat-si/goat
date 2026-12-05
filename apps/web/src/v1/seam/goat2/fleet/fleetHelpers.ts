@@ -1,4 +1,5 @@
 import type { HostDrainState } from "../../../../fleet/fleetControlMeta.ts";
+import type { FleetMachine } from "@goat/client-runtime/state/fleet";
 import type { Goat2FleetView } from "./fleetAdapter";
 
 export { formatRelayBytes } from "../../../../fleet/fleetControlMeta.ts";
@@ -85,6 +86,29 @@ export function countHostControlModes(controls: FleetHostControlState): {
 }
 
 export const FLEET_VIRTUALIZE_THRESHOLD = 12;
+
+/**
+ * The Machines table's order. GOAT 1 lists the machines with work first and the idle ones after them (FleetPage.tsx:87-95,
+ * fleetLayout.ts:120-124 fold @ 916b5ccc1b2), each group in the order the machines were added. GOAT 2 has no added
+ * order (the host sends this machine, then the remotes by node id), so inside each group this machine leads and the rest
+ * go by name.
+ */
+export function fleetTableOrder(
+  machines: ReadonlyArray<FleetMachine>,
+  currentMachineId: string | null,
+): ReadonlyArray<FleetMachine> {
+  const busy = (machine: FleetMachine) => machine.running + machine.attention + machine.reported > 0;
+  const rank = (machine: FleetMachine) => (busy(machine) ? 0 : 2) + (machine.id === currentMachineId ? 0 : 1);
+  return machines
+    .map((machine, index) => ({ machine, index, rank: rank(machine) }))
+    .sort(
+      (a, b) =>
+        a.rank - b.rank ||
+        a.machine.label.localeCompare(b.machine.label, undefined, { sensitivity: "base", numeric: true }) ||
+        a.index - b.index,
+    )
+    .map((entry) => entry.machine);
+}
 
 export function machineMatchesQuery(label: string, id: string, query: string): boolean {
   const normalized = query.trim().toLowerCase();
