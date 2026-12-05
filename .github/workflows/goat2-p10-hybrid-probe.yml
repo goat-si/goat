@@ -1,0 +1,134 @@
+name: GOAT 2 hybrid signature probe (goat2_p10_update_hybrid; never merged)
+
+# Probe for lane goat2_p10_update_hybrid: the release build of goat2-host (with ml-dsa) for every target the
+# release workflow ships, its ABI floor checks, and the update tests natively on each runner. No secrets.
+on:
+  push:
+    branches:
+      - goat2_p10_update_hybrid_probe
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.key }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - key: mac-arm64
+            platform: darwin
+            rust_target: aarch64-apple-darwin
+            runner: macos-15
+          - key: linux-x64
+            platform: linux
+            rust_target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+            elf_arch: x64
+            docker_platform: linux/amd64
+          - key: linux-arm64
+            platform: linux
+            rust_target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+            elf_arch: arm64
+            docker_platform: linux/arm64
+          - key: win-x64
+            platform: windows
+            rust_target: x86_64-pc-windows-msvc
+            runner: windows-2025
+            pe_machine: x64
+          - key: win-arm64
+            platform: windows
+            rust_target: aarch64-pc-windows-msvc
+            runner: windows-11-arm
+            pe_machine: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUST_TARGET: ${{ matrix.rust_target }}
+      PLATFORM: ${{ matrix.platform }}
+      GOAT2_BUILD_VERSION: goat2-v0.0.1-nightly.20261205.1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95"
+          targets: ${{ matrix.rust_target }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26.12.1"
+      - name: Keep build paths out of Rust binaries (as the release)
+        run: bash scripts/release/rust-path-remap.sh
+      - name: Setup pinned Zig + cargo-zigbuild (Linux glibc 2.28 floor)
+        if: matrix.platform == 'linux'
+        run: bash scripts/release/setup-zigbuild.sh
+      - name: Build Rust host binaries (the release command)
+        run: |
+          set -euo pipefail
+          if [ "$PLATFORM" = "linux" ]; then
+            cargo zigbuild --release --locked --target "${RUST_TARGET}.2.28" \
+              -p goat2-host --features goat2-host/semantic-onnx-dynamic -p goat2-acp-mcp-bridge -p goat2-screen-cell
+          else
+            cargo build --release --locked --target "$RUST_TARGET" \
+              -p goat2-host --features goat2-host/semantic-onnx-dynamic -p goat2-acp-mcp-bridge -p goat2-screen-cell
+          fi
+          mkdir -p probe-bin
+          ext=""; [ "$PLATFORM" != "windows" ] || ext=".exe"
+          for b in goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell; do
+            cp "target/${RUST_TARGET}/release/${b}${ext}" probe-bin/
+          done
+          ls -la probe-bin
+      - name: ABI floor (release checks)
+        env:
+          ELF_ARCH: ${{ matrix.elf_arch }}
+          PE_MACHINE: ${{ matrix.pe_machine }}
+        run: |
+          set -euo pipefail
+          cat > probe-abi.mjs <<'EOF'
+          import * as abi from "./scripts/release/verify-abi-floor.ts";
+          import { readdirSync } from "node:fs";
+          const problems = [], checks = [];
+          const platform = process.env.PLATFORM;
+          if (platform === "linux") {
+            const entries = await abi.auditLinuxTreeElfFloors({ rootDir: "probe-bin", label: "probe-bin", arch: process.env.ELF_ARCH, problems, checks });
+            for (const e of entries) console.log(e.relPath + ": GLIBC " + e.maxGlibc + ", GLIBCXX " + e.maxGlibcxx + ", ok " + e.ok);
+          } else if (platform === "darwin") {
+            const entries = await abi.auditMacTreeMachOFloors({ rootDir: "probe-bin", label: "probe-bin", problems, checks });
+            for (const e of entries) console.log(JSON.stringify(e));
+          } else {
+            for (const f of readdirSync("probe-bin")) {
+              await abi.auditWindowsPeForbiddenImports({ filePath: "probe-bin/" + f, relLabel: f, expectedMachine: process.env.PE_MACHINE, forbiddenDlls: abi.WINDOWS_RUST_FORBIDDEN_HARD_IMPORTS, problems, checks });
+            }
+          }
+          for (const c of checks) console.log("check: " + c);
+          if (problems.length > 0) { console.error(problems.join("\n")); process.exit(1); }
+          console.log("ABI floor ok");
+          EOF
+          node probe-abi.mjs
+      - name: Binaries run on Ubuntu 22.04 (as verify_linux_old_distro)
+        if: matrix.platform == 'linux'
+        env:
+          DOCKER_PLATFORM: ${{ matrix.docker_platform }}
+        run: |
+          set -euo pipefail
+          docker run --rm --platform "$DOCKER_PLATFORM" -v "$PWD/probe-bin:/b:ro" ubuntu:22.04 bash -euo pipefail -c '
+            ldd --version | sed -n 1p
+            /b/goat2-host version
+            /b/goat2 --version
+          '
+      - name: Binaries run natively
+        if: matrix.platform != 'linux'
+        run: |
+          set -euo pipefail
+          ext=""; [ "$PLATFORM" != "windows" ] || ext=".exe"
+          ./probe-bin/goat2-host${ext} version
+          ./probe-bin/goat2${ext} --version
+      - name: Update tests (hybrid verification) natively
+        run: cargo test --locked -p goat2-host-service --lib update
+
