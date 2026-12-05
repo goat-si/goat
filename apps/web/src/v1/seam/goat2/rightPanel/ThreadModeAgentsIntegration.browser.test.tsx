@@ -13,6 +13,28 @@ import type { Transport } from '../../../../host/transport'
 import { useRightPanelStore } from '../../../rightPanelStore'
 import { rightPanelThreadRef } from './V1ThreadRightPanel'
 
+it('shows only the right panel toggle when the panel is closed', async () => {
+  await page.viewport(1440, 900)
+  const world = demoWorld()
+  const parent = world.threads['t-reviewer']!
+  const ref = rightPanelThreadRef(parent.card.id)
+  useRightPanelStore.getState().removeThread(ref)
+  const client = new HostClient(new FakeHost(world), { outbox: memoryStorage(), cache: null, demo: 'integration' })
+  const host = document.createElement('div'); host.style.cssText = 'width:1200px;height:800px'; document.body.append(host)
+  const root = createRoot(host)
+  function App() {
+    const [ui, setUi] = useState<UiState>({ ...DEFAULT_UI, mode: 'threads', threadId: parent.card.id })
+    return <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={ui} setUi={patch => setUi(previous => ({ ...previous, ...(typeof patch === 'function' ? patch(previous) : patch) }))} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>
+  }
+  try {
+    root.render(<App />)
+    await vi.waitFor(() => expect(host.querySelector('[data-right-panel-toggle]')).not.toBeNull())
+    expect(host.querySelectorAll('[aria-label="Toggle right panel"]')).toHaveLength(1)
+    expect(host.querySelector('[aria-label="Maximize panel"]')).toBeNull()
+    expect(host.querySelector('[aria-label="Restore panel size"]')).toBeNull()
+  } finally { root.unmount(); useRightPanelStore.getState().removeThread(ref); client.close(); host.remove() }
+})
+
 // The details card opens inline beside a wide thread (37d850fe). With only running agents the Lineage section has no
 // Previous agents row (30de067e, as GOAT 1 ThreadRelationshipsControl.tsx:221); its header Agents action opens the panel.
 async function openAgentsFromDetails(host: HTMLElement) {
