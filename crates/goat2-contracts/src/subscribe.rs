@@ -506,6 +506,17 @@ fn default_include_uncommitted() -> bool {
     true
 }
 
+/// A person's action on a usage-limit recovery record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LimitRecoveryAction {
+    ResumeAtReset,
+    CancelAutoResume,
+    ResumeNow,
+    SnoozeUntilReset,
+    WakeNow,
+}
+
 /// Frames a client sends: subscriptions, then commands. Every command carries `reqId` (matched by
 /// `command_result`) and `clientRequestId` (idempotency: the host applies one id once and replays
 /// its result, refusals included). One exception: a refusal that the host marks as a passing
@@ -4252,6 +4263,28 @@ pub enum ClientFrame {
         #[ts(optional)]
         option_id: Option<String>,
     },
+    /// Change recovery for the observed usage-limited run and reset.
+    #[serde(deserialize_with = "closed_update_limit_recovery")]
+    #[schemars(extend("additionalProperties" = false))]
+    UpdateLimitRecovery {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        thread_id: ThreadId,
+        expected_run_id: RunId,
+        #[serde(deserialize_with = "Option::deserialize")]
+        reset_at: Option<crate::IsoDateTime>,
+        action: LimitRecoveryAction,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
     /// Retry without typing a new message: a workspace_preparation failure, or a run the host
     /// stopped because its provider did not recover (the card's providerWait is exhausted): that
     /// run's messages are sent again as follow-ups (once per run and message, so a repeated Retry
@@ -6522,6 +6555,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::MergeBack {
+                client_request_id, ..
+            }
+            | Self::UpdateLimitRecovery {
                 client_request_id, ..
             }
             | Self::RetryThread {
@@ -10124,6 +10160,13 @@ fn closed_delete_project<'de, D: serde::Deserializer<'de>>(
     Ok((req_id, client_request_id, input.project_id, input.force))
 }
 
+closed_frame!(closed_update_limit_recovery, (String, String, ThreadId, RunId, Option<crate::IsoDateTime>, LimitRecoveryAction, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    thread_id: ThreadId, expected_run_id: RunId, #[serde(deserialize_with = "Option::deserialize")] reset_at: Option<crate::IsoDateTime>,
+    action: LimitRecoveryAction,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.expected_run_id, r.reset_at, r.action, r.machine));
 closed_frame!(closed_retry_thread, (String, String, ThreadId, Option<crate::MachineRef>, Option<bool>, Option<RunId>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] skip_setup: Option<bool>,
