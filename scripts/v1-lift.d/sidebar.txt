@@ -3,7 +3,7 @@ apps/web/src/components/sidebar/HistoryNavigationButtons.tsx
 apps/web/src/navigationHistory.ts
 apps/web/src/components/threadSidebarWidth.ts
 # docs/structure/72 thread sidebar (owner 2026-11-29: v1 two-line rows, launch fold, priority ranks, settled shelf, motion)
-adapted:apps/web/src/components/sidebar/SidebarThreadRow.tsx a5d22f26a9f3285a844d1429a6b3ddc14fe90b18149b975d15ba59d697110a29  # GOAT 2: two-line row shows the snooze wake label (owner decision:04058a1b); lane SB (2026-12-03) removed L1 S4/S4b's launchToggle/relationshipStatus/relationshipAction slots (restoring GOAT 1 SidebarLaunchGroup + SidebarOpenSubagent) and added active-status icon/label rendering inside the slim variant so forced one-line layout keeps working/Approval/Input/Failed status visible without changing settled/snoozed slim rows
+adapted:apps/web/src/components/sidebar/SidebarThreadRow.tsx 0ad31f6f7a8a2be85946a9dfefd739e1fd7bf557b79c42caa27da259643a2164  # GOAT 2: row-local popup subtrees mount on first open and stay mounted for transitions; two-line row shows the snooze wake label (owner decision:04058a1b); lane SB (2026-12-03) removed L1 S4/S4b's launchToggle/relationshipStatus/relationshipAction slots (restoring GOAT 1 SidebarLaunchGroup + SidebarOpenSubagent) and added active-status icon/label rendering inside the slim variant so forced one-line layout keeps working/Approval/Input/Failed status visible without changing settled/snoozed slim rows
 apps/web/src/components/sidebar/SidebarLaunchGroup.tsx
 apps/web/src/components/sidebar/settledLaunchShelf.ts
 apps/web/src/components/Sidebar.motion.ts
