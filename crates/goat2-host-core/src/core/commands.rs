@@ -4380,6 +4380,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SubscribeUsage { .. }
         | Command::SubscribePreviewFrames { .. }
         | Command::QueryUsage { .. }
+        | Command::ClientSettingsGet { .. }
+        | Command::ClientSettingsUpdate { .. }
         | Command::KeybindingsGet { .. }
         | Command::KeybindingsSave { .. }
         | Command::SubscribeProjectClones { .. }
@@ -10126,6 +10128,44 @@ impl WsHost for Host {
         &self,
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::ComputerUseControlState>> {
         Some(self.inner.computer_use_state.subscribe())
+    }
+
+    fn read_client_preferences(
+        &self,
+    ) -> Result<goat2_contracts::ClientPreferences, Box<crate::api::CommandError>> {
+        self.inner.appearance.read_preferences().map_err(|e| {
+            Box::new(crate::api::command_error(
+                crate::api::Reason::NotAvailable,
+                e,
+            ))
+        })
+    }
+    fn update_client_preferences(
+        &self,
+        patch: goat2_contracts::ClientPreferencesPatch,
+    ) -> Result<goat2_contracts::ClientPreferences, Box<crate::api::CommandError>> {
+        self.inner
+            .appearance
+            .update_preferences(patch)
+            .map_err(|e| {
+                Box::new(crate::api::command_error(
+                    crate::api::Reason::NotAvailable,
+                    e,
+                ))
+            })
+    }
+    fn main_bot_model_chosen_by_person(&self) -> Option<bool> {
+        let bot = self
+            .inner
+            .bots
+            .lock()
+            .ok()?
+            .iter()
+            .find(|bot| bot.role == goat2_contracts::BotRole::Main)?
+            .clone();
+        Some(!crate::bot::registry::default_model_chosen_by_host(
+            self, &bot,
+        ))
     }
 
     fn watch_keybindings(

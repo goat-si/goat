@@ -70,6 +70,78 @@ impl AppearanceStore {
         self.client.current.borrow().clone()
     }
 
+    pub fn read_preferences(&self) -> Result<goat2_contracts::ClientPreferences, String> {
+        if let Some(why) = &self.client.frozen {
+            return Err(why.clone());
+        }
+        let extra = &self.read_client().extra;
+        let mut value = serde_json::Map::new();
+        for key in ["onboardingCompletedAt", "defaultModelSelection"] {
+            if let Some(v) = extra.get(key) {
+                value.insert(key.to_owned(), v.clone());
+            }
+        }
+        if let Some(model) = value.get("defaultModelSelection")
+            && !goat2_contracts::project_ops::valid_client_model_selection_value(model.clone())
+        {
+            return Err("invalid client preferences".into());
+        }
+        let preferences: goat2_contracts::ClientPreferences =
+            serde_json::from_value(serde_json::Value::Object(value))
+                .map_err(|_| "invalid client preferences".to_owned())?;
+        if preferences
+            .default_model_selection
+            .as_ref()
+            .is_some_and(|v| !goat2_contracts::project_ops::valid_client_model_selection(v))
+        {
+            return Err("invalid client preferences".into());
+        }
+        Ok(preferences)
+    }
+
+    pub fn update_preferences(
+        &self,
+        patch: goat2_contracts::ClientPreferencesPatch,
+    ) -> Result<goat2_contracts::ClientPreferences, String> {
+        self.read_preferences()?;
+        if patch
+            .default_model_selection
+            .as_ref()
+            .and_then(|v| v.as_ref())
+            .is_some_and(|v| !goat2_contracts::project_ops::valid_client_model_selection(v))
+        {
+            return Err("invalid model selection".into());
+        }
+        let next = self.update_client(|settings| {
+            if let Some(value) = patch.onboarding_completed_at {
+                settings
+                    .extra
+                    .insert("onboardingCompletedAt".into(), value.into());
+            }
+            if let Some(value) = patch.default_model_selection {
+                match value {
+                    Some(selection) => {
+                        settings.extra.insert(
+                            "defaultModelSelection".into(),
+                            serde_json::to_value(selection).expect("selection serializes"),
+                        );
+                    }
+                    None => {
+                        settings.extra.remove("defaultModelSelection");
+                    }
+                }
+            }
+        })?;
+        let mut value = serde_json::Map::new();
+        for key in ["onboardingCompletedAt", "defaultModelSelection"] {
+            if let Some(v) = next.extra.get(key) {
+                value.insert(key.to_owned(), v.clone());
+            }
+        }
+        serde_json::from_value(serde_json::Value::Object(value))
+            .map_err(|_| "invalid client preferences".to_owned())
+    }
+
     pub fn watch_client(&self) -> watch::Receiver<ClientAppearanceSettings> {
         self.client.current.subscribe()
     }
@@ -96,7 +168,29 @@ impl AppearanceStore {
             version: APPEARANCE_CLIENT_SETTINGS_VERSION,
             settings: next.clone(),
         };
-        let bytes = serde_json::to_vec_pretty(&envelope).map_err(|e| e.to_string())?;
+        let mut value = match std::fs::read(&self.client.path) {
+            Ok(bytes) => {
+                let value: serde_json::Value =
+                    serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                let disk: ClientAppearanceSettingsFile = serde_json::from_value(value.clone())
+                    .map_err(|_| "the appearance settings file cannot be read".to_owned())?;
+                if disk.settings != current {
+                    return Err("the appearance settings file changed on disk".to_owned());
+                }
+                value
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+            Err(e) => return Err(e.to_string()),
+        };
+        let object = value
+            .as_object_mut()
+            .ok_or("invalid client settings envelope")?;
+        object.insert("version".into(), serde_json::json!(envelope.version));
+        object.insert(
+            "settings".into(),
+            serde_json::to_value(envelope.settings).map_err(|e| e.to_string())?,
+        );
+        let bytes = serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?;
         atomic_write(&self.client.path, &bytes)
             .map_err(|e| format!("appearance settings not saved: {e}"))?;
         self.client.current.send_replace(next.clone());
@@ -561,5 +655,77 @@ mod tests {
             .update_client(|c| c.theme_mode = "dark".into())
             .unwrap();
         assert!(rx.has_changed().unwrap());
+    }
+}
+
+#[cfg(test)]
+mod client_preferences_tests {
+    use super::*;
+    use goat2_contracts::ClientPreferencesPatch;
+    use serde_json::json;
+
+    #[test]
+    fn fresh_legacy_and_roundtrip_keep_unrelated_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AppearanceStore::open(dir.path());
+        assert_eq!(
+            serde_json::to_value(store.read_preferences().unwrap()).unwrap(),
+            json!({})
+        );
+        let path = dir.path().join("settings/client.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"version":1,"futureEnvelope":true,"settings":{"themeMode":"dark","futureSetting":42}}"#).unwrap();
+        let store = AppearanceStore::open(dir.path());
+        assert_eq!(
+            serde_json::to_value(store.read_preferences().unwrap()).unwrap(),
+            json!({})
+        );
+        let patch: ClientPreferencesPatch = serde_json::from_value(json!({"onboardingCompletedAt":"now","defaultModelSelection":{"instanceId":"codex","model":"gpt-5"}})).unwrap();
+        let saved = store.update_preferences(patch).unwrap();
+        assert_eq!(saved.onboarding_completed_at.as_deref(), Some("now"));
+        let reopened = AppearanceStore::open(dir.path());
+        assert_eq!(reopened.read_preferences().unwrap(), saved);
+        let disk: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(disk["futureEnvelope"], true);
+        assert_eq!(disk["settings"]["futureSetting"], 42);
+        assert_eq!(disk["settings"]["themeMode"], "dark");
+        let patch = serde_json::from_value(json!({"defaultModelSelection":null})).unwrap();
+        assert!(
+            reopened
+                .update_preferences(patch)
+                .unwrap()
+                .default_model_selection
+                .is_none()
+        );
+        assert!(
+            AppearanceStore::open(dir.path())
+                .read_preferences()
+                .unwrap()
+                .default_model_selection
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn corrupt_or_invalid_preferences_refuse_reads_and_writes() {
+        for body in [
+            "broken",
+            r#"{"version":1,"settings":{"onboardingCompletedAt":7}}"#,
+            r#"{"version":1,"settings":{"defaultModelSelection":{"instanceId":"codex","model":""}}}"#,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("settings/client.json");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, body).unwrap();
+            let store = AppearanceStore::open(dir.path());
+            assert!(store.read_preferences().is_err());
+            assert!(
+                store
+                    .update_preferences(ClientPreferencesPatch::default())
+                    .is_err()
+            );
+            assert_eq!(std::fs::read_to_string(path).unwrap(), body);
+        }
     }
 }

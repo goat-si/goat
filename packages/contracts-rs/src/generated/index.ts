@@ -77,6 +77,7 @@ export type * from "./CleanupText.ts";
 export type * from "./ClientAppearanceSettings.ts";
 export type * from "./ClientAppearanceSettingsFile.ts";
 export type * from "./ClientFrame.ts";
+export type * from "./ClientPreferencesPatch.ts";
 export type * from "./ClosedModelSelection.ts";
 export type * from "./ClosedOptionValue.ts";
 export type * from "./ClosedProviderOptionSelection.ts";

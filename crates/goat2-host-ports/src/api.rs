@@ -197,6 +197,26 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::ClientAppearanceSettings>> {
         None
     }
+    fn read_client_preferences(
+        &self,
+    ) -> Result<goat2_contracts::ClientPreferences, Box<CommandError>> {
+        Err(Box::new(command_error(
+            Reason::NotAvailable,
+            "client settings unavailable",
+        )))
+    }
+    fn update_client_preferences(
+        &self,
+        _patch: goat2_contracts::ClientPreferencesPatch,
+    ) -> Result<goat2_contracts::ClientPreferences, Box<CommandError>> {
+        Err(Box::new(command_error(
+            Reason::NotAvailable,
+            "client settings unavailable",
+        )))
+    }
+    fn main_bot_model_chosen_by_person(&self) -> Option<bool> {
+        None
+    }
     /// This machine's custom keyboard shortcuts (`<dataDir>/keybindings.json`), current rules and every
     /// saved change; None = this host keeps no keybindings (`host_status.keybindings` false).
     fn watch_keybindings(

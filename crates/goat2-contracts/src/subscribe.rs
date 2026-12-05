@@ -934,6 +934,27 @@ pub enum ClientFrame {
         #[schemars(with = "bool")]
         refresh: Option<bool>,
     },
+    #[serde(deserialize_with = "closed_keybindings_get")]
+    #[schemars(extend("additionalProperties" = false))]
+    ClientSettingsGet {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+    },
+    #[serde(deserialize_with = "closed_client_settings_update")]
+    #[schemars(extend("additionalProperties" = false))]
+    ClientSettingsUpdate {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        patch: crate::ClientPreferencesPatch,
+    },
     /// Read this machine's custom keyboard shortcuts (Settings > Shortcuts; `<dataDir>/keybindings.json`).
     /// Answered by `command_result` with `value.keybindings` (the custom rules in file order; `[]` when
     /// there are none) and `value.keybindingsConfigPath`. Local UI connections only; clients send it only
@@ -7558,6 +7579,26 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::UsageLedgerSnapshot")]
     pub usage_ledger: Option<Box<crate::UsageLedgerSnapshot>>,
+    /// Local client preferences, returned flat for client_settings_get/update.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub onboarding_completed_at: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::ModelSelection")]
+    pub default_model_selection: Option<crate::ModelSelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub main_bot_model_chosen_by_person: Option<bool>,
     /// Result of `keybindings_get` and `keybindings_save`: this machine's custom keyboard shortcuts,
     /// in file order. Absent-only; null is invalid.
     #[serde(
@@ -9963,6 +10004,11 @@ closed_frame!(closed_keybindings_get, (String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String
 }, |r: Raw| (r.req_id, r.client_request_id));
+closed_frame!(closed_client_settings_update, (String, String, crate::ClientPreferencesPatch), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    patch: crate::ClientPreferencesPatch
+}, |r: Raw| (r.req_id, r.client_request_id, r.patch));
 closed_frame!(closed_keybindings_save, (String, String, Vec<crate::KeybindingEntry>, Option<bool>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
