@@ -1121,6 +1121,7 @@ async fn child_report(
         attachments: Vec::new(),
         mode: None,
         client_request_id: key,
+        model_override: None,
     };
     crate::core::commands::ask(host, launcher, |tx| {
         crate::core::actor::Msg::Wake(input, tx)
@@ -1302,6 +1303,7 @@ fn finished(
         stopped_by: by_person.then_some(goat2_contracts::StoppedBy::Person),
         reason: None,
         token_usage: None,
+        model_unavailable: None,
     }
 }
 

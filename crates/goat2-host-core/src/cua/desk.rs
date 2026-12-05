@@ -1387,6 +1387,7 @@ mod tests {
             stopped_by: None,
             reason: None,
             token_usage: None,
+            model_unavailable: None,
         })
     }
 

@@ -7500,6 +7500,7 @@ impl Actor {
                     run_id,
                     outcome: RunOutcome::Interrupted,
                     reason: Some("stopped".to_owned()),
+                    model_unavailable: None,
                 }));
                 self.end_unstarted_run(&run_id_for_report, |_| events).await;
                 self.set_held(true);
