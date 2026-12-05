@@ -10175,7 +10175,8 @@
           "enum": [
             "session",
             "fallback",
-            "fixed"
+            "fixed",
+            "watchdog"
           ],
           "type": "string"
         },
@@ -10189,7 +10190,8 @@
         {
           "enum": [
             "ack",
-            "result"
+            "result",
+            "notice"
           ],
           "type": "string"
         },
@@ -22733,6 +22735,17 @@
             }
           ]
         },
+        "stall": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkStall"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A stalled worker this notice is about (`source: \"watchdog\"`): the UI offers Stop\n(`stop_thread`) and Wait (`work_stall_wait`) on it."
+        },
         "text": {
           "type": "string"
         }
@@ -22869,6 +22882,27 @@
         "wide"
       ],
       "type": "string"
+    },
+    "WorkStall": {
+      "description": "[UserNotified::stall]: a bot's worker run with no progress for 20 minutes (GOAT 1\n`channelWorkerStall.ts:6-43` @ 916b5ccc1b2). One notice per quiet stretch: its key is\n`stall:<threadId>:<runId>:<lastActivityAt>`.",
+      "properties": {
+        "lastActivityAt": {
+          "description": "The worker's last progress (RFC 3339): where the quiet stretch began.",
+          "type": "string"
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "runId",
+        "lastActivityAt"
+      ],
+      "type": "object"
     },
     "WorkspaceEntry": {
       "description": "v1 `ProjectEntry`: a child of the listed folder. A symbolic link is listed with the kind of\nits target, and only when that target is inside the workspace and outside `.git`.",
@@ -24282,6 +24316,10 @@
       "properties": {
         "admission": {
           "$ref": "#/$defs/HostAdmission"
+        },
+        "botStallAlerts": {
+          "description": "True when this host's bot work watchdog runs (`GOAT2_BOT_WATCHDOG`): a bot's worker quiet\nfor 20 minutes is told on the bot's thread (`user.notified` `stall`) and `work_stall_wait`\nis answered. The Stop/Wait line shows only then. Omitted when false.",
+          "type": "boolean"
         },
         "checkpointRevertMarkers": {
           "description": "This host marks the turns a checkpoint file restore undid (`TurnCheckpoint.reverted` in\n`vcs_diff` turns), so the UI reads them from the host instead of browser storage. Omitted\nwhen false, as a host before this field sends.",
