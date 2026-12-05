@@ -173,6 +173,7 @@ fn options(dir: &Path, base_url: String, public_key: Option<PathBuf>) -> Options
         data_dir,
         yes: false,
         stage_only: true,
+        restart_unmanaged: false,
     }
 }
 

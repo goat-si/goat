@@ -431,6 +431,7 @@ async fn execute_apply(
         data_dir: abs_data_dir,
         yes,
         stage_only,
+        restart_unmanaged: false,
     };
 
     // Run `crate::update` on a clean OS thread outside the Tokio runtime context because

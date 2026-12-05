@@ -89,6 +89,10 @@ struct Record {
     /// This Child's OpenCodex Home, as the last whole-fleet check found it.
     #[serde(default)]
     home: Option<HomeRef>,
+    /// The GOAT 2 server release the last full check saw in this machine's release feed. A quiet
+    /// round reads only the feed and ends the quiet when it names another release.
+    #[serde(default)]
+    server_feed: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,7 +233,7 @@ impl AutoUpdateRunner {
     pub async fn run_round(&self) -> FleetAutoUpdateState {
         let now = self.host.now_ms();
         let own = self.host.switches();
-        if let Some(quiet) = self.quiet_until_next_check(own, now) {
+        if let Some(quiet) = self.quiet_until_next_check(own, now).await {
             return quiet;
         }
         let mut check = match self.local_check().await {
@@ -246,7 +250,11 @@ impl AutoUpdateRunner {
                 ));
             }
         };
-        self.lock().last_check_ms = now;
+        {
+            let mut record = self.lock();
+            record.last_check_ms = now;
+            record.server_feed = local_server_feed(&check);
+        }
         let role = local_role(&check);
         let mut follows_home = None;
         let mut home_view = None;
@@ -258,7 +266,8 @@ impl AutoUpdateRunner {
         // it before it restarts OpenCodex, to see that every Child is idle.
         let local = self.local_candidates(&check);
         if role == Some(Role::Child) {
-            let gated = local.iter().any(|c| c.kind != ItemKind::ProviderCli);
+            // Only OpenCodex is ordered after the Home; the server follows this machine's switch.
+            let gated = local.iter().any(|c| c.kind == ItemKind::OpenCodex);
             let cached = self
                 .lock()
                 .home
@@ -310,19 +319,12 @@ impl AutoUpdateRunner {
             }
         }
         let switches = policy::effective_switches(own, role, home_switches);
-        if role == Some(Role::Child) && home_switches.is_none() {
+        // A Child that cannot read its Home's switches updates no runtime; its server still follows
+        // this machine's own switch (GOAT 1 never ties the server to OpenCodex).
+        let home_unread = (role == Some(Role::Child) && home_switches.is_none()).then(|| {
             let home = home_label.unwrap_or_else(|| "its OpenCodex Home".to_owned());
-            return self.finish(state(
-                switches,
-                None,
-                FleetAutoUpdateOutcome::Waiting,
-                Some(format!(
-                    "Waiting to read {home}'s automatic-update settings"
-                )),
-                now,
-                Some(now + policy::ACTIVATION_INTERVAL_MS),
-            ));
-        }
+            format!("Waiting to read {home}'s automatic-update settings")
+        });
 
         if let Some(done) = self.settle_pending_server(&check, switches, &follows_home, now) {
             return done;
@@ -341,10 +343,6 @@ impl AutoUpdateRunner {
             role,
             home: home_view.as_ref(),
             children_busy,
-            opencodex_installed: check
-                .runtimes
-                .iter()
-                .any(|e| e.host == "local" && e.kind == FleetRuntimeKind::Opencodex),
         };
         let plan = policy::plan_round(switches, &context, &candidates, &memory, now);
         if let Some(wait) = plan.wait {
@@ -375,6 +373,16 @@ impl AutoUpdateRunner {
             return self.finish(state(switches, follows_home, outcome, detail, now, next));
         }
         if plan.apply.is_empty() {
+            if let Some(detail) = home_unread {
+                return self.finish(state(
+                    switches,
+                    None,
+                    FleetAutoUpdateOutcome::Waiting,
+                    Some(detail),
+                    now,
+                    Some(now + policy::ACTIVATION_INTERVAL_MS),
+                ));
+            }
             return self.finish(held_state(switches, follows_home, &plan.held, now));
         }
 
@@ -468,10 +476,10 @@ impl AutoUpdateRunner {
         }
 
         // The server goes last: its replacement restarts this host. Admission stays closed until
-        // the restart (or [SERVER_HOLD], if the replacement fails before restarting).
-        if let Some(server) = servers.into_iter().next()
-            && failed.is_empty()
-        {
+        // the restart (or [SERVER_HOLD], if the replacement fails before restarting). A runtime
+        // that failed this round never holds it back (GOAT 1 updates its server on its own loop,
+        // autoUpdate.ts:104-216); that failure stays in the record and the state's detail.
+        if let Some(server) = servers.into_iter().next() {
             let pending = PendingServer {
                 id: server.id.clone(),
                 from: server.from_version.clone(),
@@ -484,11 +492,17 @@ impl AutoUpdateRunner {
                 record.pending_server = Some(pending);
                 let mut summary = done.clone();
                 summary.push(delta(&server));
+                let mut summary = summary.join(", ");
+                if !failed.is_empty() {
+                    let failure = failed.join("; ");
+                    record.last_failure = Some(failure.clone());
+                    summary = format!("{summary}; {failure}");
+                }
                 record.last = Some(state(
                     switches,
                     follows_home.clone(),
                     FleetAutoUpdateOutcome::Updating,
-                    Some(summary.join(", ")),
+                    Some(summary),
                     now,
                     None,
                 ));
@@ -547,20 +561,39 @@ impl AutoUpdateRunner {
     }
 
     /// GOAT 1 reads the release feed every 6 h (autoUpdate.ts:29): when the last round found
-    /// nothing to do (or its switches were off) and they have not changed, the next feed read
+    /// nothing to do (or its switches were off) and they have not changed, the next runtime probe
     /// waits for [policy::CHECK_INTERVAL_MS]. Busy, failed and updating rounds keep the 10 min pace.
-    fn quiet_until_next_check(&self, own: Switches, now: u64) -> Option<FleetAutoUpdateState> {
-        let record = self.lock();
-        let last = record.last.clone()?;
-        let quiet = matches!(
-            last.outcome,
-            FleetAutoUpdateOutcome::UpToDate | FleetAutoUpdateOutcome::Off
-        ) && record.pending_server.is_none()
-            && last.follows_home.is_none()
-            && last.runtimes == own.runtimes
-            && last.servers == own.servers
-            && now.saturating_sub(record.last_check_ms) < policy::CHECK_INTERVAL_MS;
-        quiet.then_some(last)
+    /// A host that replaces its own server still reads the server feed alone every round (one small
+    /// cached HTTP read): a new release ends the quiet at once, so an idle machine takes it within
+    /// [policy::ACTIVATION_INTERVAL_MS] (owner 2026-12-05: idle machines update first).
+    async fn quiet_until_next_check(
+        &self,
+        own: Switches,
+        now: u64,
+    ) -> Option<FleetAutoUpdateState> {
+        let (last, seen) = {
+            let record = self.lock();
+            let last = record.last.clone()?;
+            let quiet = matches!(
+                last.outcome,
+                FleetAutoUpdateOutcome::UpToDate | FleetAutoUpdateOutcome::Off
+            ) && record.pending_server.is_none()
+                && last.follows_home.is_none()
+                && last.runtimes == own.runtimes
+                && last.servers == own.servers
+                && now.saturating_sub(record.last_check_ms) < policy::CHECK_INTERVAL_MS;
+            if !quiet {
+                return None;
+            }
+            (last, record.server_feed.clone())
+        };
+        if own.servers && self.host.replaces_own_server() {
+            let feed = self.updater.latest_server_release().await;
+            if feed.is_some_and(|feed| seen.as_deref().map(str::trim) != Some(feed.trim())) {
+                return None;
+            }
+        }
+        Some(last)
     }
 
     /// This machine's rows, fresh (forced past the 60 s probe cache) and complete: a check that is
@@ -722,6 +755,15 @@ fn target_id_of<'a>(id: &'a str, runtime: &str) -> &'a str {
         .unwrap_or(id)
 }
 
+/// The server release this machine's own row saw in the release feed.
+fn local_server_feed(check: &FleetUpdateCheckResult) -> Option<String> {
+    check
+        .app_and_servers
+        .iter()
+        .find(|e| e.host == "local" && e.kind == FleetServerKind::HostServer)
+        .and_then(|e| e.available_version.clone())
+}
+
 fn local_role(check: &FleetUpdateCheckResult) -> Option<Role> {
     check
         .runtimes
@@ -865,6 +907,8 @@ fn held_state(
 
 /// The command that replaces this machine's server: the running `goat2-host` binary's own
 /// `update --yes` (the path `goat2-host update` documents), on this build's release source.
+/// `--restart-unmanaged` lets it restart a server no service manager runs (a cloud VM's keepalive
+/// loop or a plain `serve`), which would otherwise only get its launcher switched.
 #[must_use]
 pub fn server_update_argv(
     exe: &std::path::Path,
@@ -875,6 +919,7 @@ pub fn server_update_argv(
         exe.to_string_lossy().into_owned(),
         "update".to_owned(),
         "--yes".to_owned(),
+        "--restart-unmanaged".to_owned(),
         "--version".to_owned(),
         version.to_owned(),
         "--data-dir".to_owned(),
