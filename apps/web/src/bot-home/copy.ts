@@ -188,10 +188,11 @@ const ko: BotHomeCopy = {
   routineToggleFailed: "{title}을(를) 바꾸지 못했어요: {reason}",
 };
 
-const COPY: Readonly<Record<WebLocale, BotHomeCopy>> = { en, ko };
+// The other 7 languages still show English here; goat2_p6_i18n_web cycle 2 moves this copy into the web catalogs.
+const COPY: Readonly<Partial<Record<WebLocale, BotHomeCopy>>> = { en, ko };
 
 export function botHomeCopy(locale: WebLocale): BotHomeCopy {
-  return COPY[locale];
+  return COPY[locale] ?? en;
 }
 
 export function useBotHomeCopy(): BotHomeCopy {
