@@ -1257,6 +1257,7 @@ impl Host {
         let pen_links: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>> =
             Arc::default();
         let fleet_pen_links = pen_links.clone();
+        let presence_pen_links = pen_links.clone();
         let fleet_pen_proto = crate::pen_service::pen_channel(&opts.data_dir).proto();
         let fleet_peers: crate::service::fleet_updater::RemotePeersFn = Arc::new(move || {
             let links = fleet_pen_links
@@ -1289,7 +1290,17 @@ impl Host {
             fleet_peers,
         )
         .with_desktop_app_path(goat2_fleet::desktop_app::installed_path(&opts.data_dir));
-        let fleet_backend = fleet_backend.with_data_dir(Some(opts.data_dir.clone()));
+        // A member Pen sees offline is reported offline, never dialed over SSH (owner report
+        // 2026-12-05: "Connection closed by UNKNOWN port 65535" for two machines that were off).
+        let fleet_backend = fleet_backend
+            .with_data_dir(Some(opts.data_dir.clone()))
+            .with_pen_presence(Arc::new(move |device_id: &str| {
+                let links = presence_pen_links
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone()?;
+                links.device_online(device_id)
+            }));
         let default_fleet_updater = Arc::new(crate::service::fleet_updater::FleetUpdater::new(
             Arc::new(fleet_backend),
         ));

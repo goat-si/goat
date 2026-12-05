@@ -2460,7 +2460,7 @@ impl LiveFleetBackend {
         host: &str,
         remote_cmd: &str,
         timeout: Duration,
-    ) -> Result<(bool, String, String), String> {
+    ) -> Result<(Option<i32>, String, String), String> {
         if !is_valid_ssh_host_alias(host) {
             return Err(format!("invalid SSH host alias: {host}"));
         }
@@ -2493,7 +2493,17 @@ impl LiveFleetBackend {
             .map_err(|e| format!("failed to invoke ssh for `{host}`: {e}"))?;
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        Ok((output.status.success(), stdout, stderr))
+        Ok((output.status.code(), stdout, stderr))
+    }
+
+    /// The sentence for a Pen member Pen reports offline; None when it is online, unknown, or not a
+    /// Pen member.
+    fn pen_offline(&self, target: &FleetTarget) -> Option<String> {
+        if target.is_local {
+            return None;
+        }
+        let online = self.pen_presence.as_ref().and_then(|p| p(&target.id))?;
+        (!online).then(|| super::fleet_reach::offline_on_pen(target))
     }
 
     /// The command running `script` with `sh -c` on this machine (HOME as configured) or over SSH
@@ -2665,10 +2675,19 @@ impl LiveFleetBackend {
             target.is_local,
             self.runtime_app_dirs.as_deref(),
         );
+        if let Some(offline) = self.pen_offline(target) {
+            return Err(offline);
+        }
         let out = self
             .run_runtime_script(target, &script, self.command_timeout)
             .await?;
         if out.code != Some(0) {
+            if !target.is_local
+                && let Some(why) =
+                    super::fleet_reach::ssh_unreachable(target, out.code, &out.stderr)
+            {
+                return Err(why);
+            }
             return Err(format!(
                 "the runtime probe on {} {}",
                 where_label(target),
@@ -3046,9 +3065,16 @@ impl FleetBackend for LiveFleetBackend {
 
         let probe_cmd = "printf '%s\\n%s\\n' \"$(uname -s 2>/dev/null || true)\" \"$(uname -m 2>/dev/null || true)\"; \
                          if command -v goat2-host >/dev/null 2>&1; then goat2-host status 2>/dev/null; else ~/.local/bin/goat2-host status 2>/dev/null; fi";
-        let (ok, stdout, stderr) = self
+        if let Some(offline) = self.pen_offline(target) {
+            return Err(offline);
+        }
+        let (code, stdout, stderr) = self
             .run_ssh_command(&target.host, probe_cmd, self.command_timeout)
             .await?;
+        if let Some(why) = super::fleet_reach::ssh_unreachable(target, code, &stderr) {
+            return Err(why);
+        }
+        let ok = code == Some(0);
         let mut lines = stdout.lines();
         let uname_s = lines.next().unwrap_or("");
         let uname_m = lines.next().unwrap_or("");
