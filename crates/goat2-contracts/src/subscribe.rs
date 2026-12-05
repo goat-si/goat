@@ -948,6 +948,60 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
     },
+    /// List cleanup candidates; this does not authorize deletion.
+    #[serde(deserialize_with = "closed_measure_storage")]
+    #[schemars(extend("additionalProperties" = false))]
+    StorageCleanupCandidates {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+    },
+    /// Ask a person to approve the selected opaque candidate IDs.
+    #[serde(deserialize_with = "closed_storage_cleanup_request")]
+    #[schemars(extend("additionalProperties" = false))]
+    StorageCleanupRequest {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[schemars(length(min = 1, max = 100), extend("uniqueItems" = true), with = "Vec<CleanupItemId>")]
+        item_ids: Vec<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+    },
+    /// Execute a previously approved plan after revalidation.
+    #[serde(deserialize_with = "closed_storage_cleanup_execute")]
+    #[schemars(extend("additionalProperties" = false))]
+    StorageCleanupExecute {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        approval_token: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+    },
     /// Measure logical storage usage on this host when `storageMeasure` is advertised.
     #[serde(deserialize_with = "closed_measure_storage")]
     #[schemars(extend("additionalProperties" = false))]
@@ -6439,7 +6493,16 @@ impl ClientFrame {
     /// The command's `clientRequestId`, the idempotency key. `None` for subscription frames.
     pub fn client_request_id(&self) -> Option<&str> {
         match self {
-            Self::GetMachineNewThreadOptions {
+            Self::StorageCleanupCandidates {
+                client_request_id, ..
+            }
+            | Self::StorageCleanupRequest {
+                client_request_id, ..
+            }
+            | Self::StorageCleanupExecute {
+                client_request_id, ..
+            }
+            | Self::GetMachineNewThreadOptions {
                 client_request_id, ..
             }
             | Self::LocateThread {
@@ -7045,9 +7108,155 @@ pub struct StorageMeasurement {
     pub recoverable_bytes: Option<u64>,
 }
 
+mod cleanup_bounded_vec {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
+    pub fn serialize<T: Serialize, S: Serializer>(items: &[T], s: S) -> Result<S::Ok, S::Error> {
+        if items.len() > 100 {
+            return Err(ser::Error::custom("too many cleanup entries"));
+        }
+        items.serialize(s)
+    }
+    pub fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Vec<T>, D::Error> {
+        let items = Vec::<T>::deserialize(d)?;
+        if items.len() > 100 {
+            return Err(de::Error::custom("too many cleanup entries"));
+        }
+        Ok(items)
+    }
+}
+
+/// A candidate's bytes are logical measurement, not a promise of recoverable space.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StorageCleanupCandidate {
+    pub item_id: String,
+    pub kind: String,
+    pub path: String,
+    #[serde(with = "crate::serde_util::safe_u64_opt")]
+    #[ts(as = "Option<u64>")]
+    #[schemars(with = "crate::serde_util::Nullable<u64>")]
+    pub bytes: Option<u64>,
+    pub eligible: bool,
+    pub reason: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ThreadId")]
+    pub thread_id: Option<ThreadId>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub snapshot_ref: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StorageCleanupCandidates {
+    #[serde(
+        deserialize_with = "cleanup_bounded_vec::deserialize",
+        serialize_with = "cleanup_bounded_vec::serialize"
+    )]
+    #[schemars(length(max = 100))]
+    pub items: Vec<StorageCleanupCandidate>,
+    pub partial: bool,
+    #[serde(
+        deserialize_with = "cleanup_bounded_vec::deserialize",
+        serialize_with = "cleanup_bounded_vec::serialize"
+    )]
+    #[schemars(length(max = 100))]
+    pub omissions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageCleanupApprovalStatus {
+    NeedsHuman,
+}
+
+/// Ticket identifies a request for a person; it is not itself approval.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StorageCleanupApproval {
+    pub status: StorageCleanupApprovalStatus,
+    pub approval_token: String,
+    pub plan_hash: String,
+    pub request_id: String,
+    pub thread_id: ThreadId,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageCleanupItemStatus {
+    Stale,
+    Refused,
+    Retained,
+    Deleted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StorageCleanupItemOutcome {
+    pub item_id: String,
+    pub outcome: StorageCleanupItemStatus,
+    pub reason: String,
+    #[serde(with = "crate::serde_util::safe_u64_opt")]
+    #[ts(as = "Option<u64>")]
+    #[schemars(with = "crate::serde_util::Nullable<u64>")]
+    pub measured_bytes: Option<u64>,
+    #[serde(with = "crate::serde_util::safe_u64_opt")]
+    #[ts(as = "Option<u64>")]
+    #[schemars(with = "crate::serde_util::Nullable<u64>")]
+    pub recoverable_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StorageCleanupExecution {
+    #[serde(
+        deserialize_with = "cleanup_bounded_vec::deserialize",
+        serialize_with = "cleanup_bounded_vec::serialize"
+    )]
+    #[schemars(length(max = 100))]
+    pub items: Vec<StorageCleanupItemOutcome>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandValue {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "StorageCleanupCandidates")]
+    pub storage_cleanup_candidates: Option<StorageCleanupCandidates>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "StorageCleanupApproval")]
+    pub storage_cleanup_approval: Option<StorageCleanupApproval>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "StorageCleanupExecution")]
+    pub storage_cleanup_execution: Option<StorageCleanupExecution>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -8163,6 +8372,10 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         keybindings: bool,
+        /// This host supports person-approved storage cleanup. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        storage_cleanup_approval: bool,
         /// This host accepts `measure_storage`. Omitted on older hosts.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
@@ -10008,6 +10221,35 @@ closed_frame!(closed_keybindings_get, (String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String
 }, |r: Raw| (r.req_id, r.client_request_id));
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+struct CleanupItemId(#[schemars(length(min = 1, max = 256))] String);
+
+fn cleanup_item_ids<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let ids = Vec::<String>::deserialize(d)?;
+    let mut seen = std::collections::HashSet::new();
+    if ids.is_empty()
+        || ids.len() > 100
+        || ids
+            .iter()
+            .any(|id| id.is_empty() || id.encode_utf16().count() > 256 || !seen.insert(id))
+    {
+        return Err(serde::de::Error::custom("invalid cleanup item IDs"));
+    }
+    Ok(ids)
+}
+closed_frame!(closed_storage_cleanup_request, (String, String, Vec<String>, Option<ThreadId>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(deserialize_with = "cleanup_item_ids")] item_ids: Vec<String>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] thread_id: Option<ThreadId>
+}, |r: Raw| (r.req_id, r.client_request_id, r.item_ids, r.thread_id));
+closed_frame!(closed_storage_cleanup_execute, (String, String, String, Option<ThreadId>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(deserialize_with = "client_frame_id")] approval_token: String,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] thread_id: Option<ThreadId>
+}, |r: Raw| (r.req_id, r.client_request_id, r.approval_token, r.thread_id));
 closed_frame!(closed_measure_storage, (String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String

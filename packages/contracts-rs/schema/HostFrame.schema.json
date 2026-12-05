@@ -2205,6 +2205,15 @@
           "$ref": "#/$defs/StopHeldTurnOutcome",
           "description": "Result of `stop_held_turn` (GOAT 1 `OrchestrationV2StopHeldTurnResult.outcome`)."
         },
+        "storageCleanupApproval": {
+          "$ref": "#/$defs/StorageCleanupApproval"
+        },
+        "storageCleanupCandidates": {
+          "$ref": "#/$defs/StorageCleanupCandidates"
+        },
+        "storageCleanupExecution": {
+          "$ref": "#/$defs/StorageCleanupExecution"
+        },
         "storageCleanupReport": {
           "$ref": "#/$defs/StorageCleanupReport"
         },
@@ -18768,6 +18777,118 @@
         }
       ]
     },
+    "StorageCleanupApproval": {
+      "additionalProperties": false,
+      "description": "Ticket identifies a request for a person; it is not itself approval.",
+      "properties": {
+        "approvalToken": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "type": "string"
+        },
+        "planHash": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/StorageCleanupApprovalStatus"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "status",
+        "approvalToken",
+        "planHash",
+        "requestId",
+        "threadId",
+        "expiresAt"
+      ],
+      "type": "object"
+    },
+    "StorageCleanupApprovalStatus": {
+      "enum": [
+        "needs_human"
+      ],
+      "type": "string"
+    },
+    "StorageCleanupCandidate": {
+      "additionalProperties": false,
+      "description": "A candidate's bytes are logical measurement, not a promise of recoverable space.",
+      "properties": {
+        "bytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "eligible": {
+          "type": "boolean"
+        },
+        "itemId": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "snapshotRef": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "itemId",
+        "kind",
+        "path",
+        "bytes",
+        "eligible",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "StorageCleanupCandidates": {
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/StorageCleanupCandidate"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "omissions": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "partial": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "items",
+        "partial",
+        "omissions"
+      ],
+      "type": "object"
+    },
     "StorageCleanupCounts": {
       "properties": {
         "failed": {
@@ -18795,6 +18916,71 @@
         "failed"
       ],
       "type": "object"
+    },
+    "StorageCleanupExecution": {
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/StorageCleanupItemOutcome"
+          },
+          "maxItems": 100,
+          "type": "array"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "type": "object"
+    },
+    "StorageCleanupItemOutcome": {
+      "additionalProperties": false,
+      "properties": {
+        "itemId": {
+          "type": "string"
+        },
+        "measuredBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "outcome": {
+          "$ref": "#/$defs/StorageCleanupItemStatus"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "recoverableBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "itemId",
+        "outcome",
+        "reason",
+        "measuredBytes",
+        "recoverableBytes"
+      ],
+      "type": "object"
+    },
+    "StorageCleanupItemStatus": {
+      "enum": [
+        "stale",
+        "refused",
+        "retained",
+        "deleted"
+      ],
+      "type": "string"
     },
     "StorageCleanupKind": {
       "anyOf": [
@@ -24510,6 +24696,10 @@
         },
         "sshConnect": {
           "description": "True when this host answers `ssh_hosts_list`, `ssh_connect` and `ssh_forget` (Add a machine over SSH).\nThe UI draws Add a machine only then. Omitted when false, as a host before this field sends.",
+          "type": "boolean"
+        },
+        "storageCleanupApproval": {
+          "description": "This host supports person-approved storage cleanup. Omitted when false.",
           "type": "boolean"
         },
         "storageMeasure": {

@@ -1,0 +1,22 @@
+{
+  "type": "command_result",
+  "reqId": "r",
+  "ok": true,
+  "value": {
+    "storageCleanupCandidates": {
+      "items": [
+        {
+          "itemId": "opaque-1",
+          "kind": "worktree",
+          "path": "/example/worktree",
+          "bytes": 100,
+          "eligible": true,
+          "reason": "eligible",
+          "threadId": "thread-1"
+        }
+      ],
+      "partial": false,
+      "omissions": []
+    }
+  }
+}

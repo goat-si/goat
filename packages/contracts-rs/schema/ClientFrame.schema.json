@@ -258,6 +258,11 @@
       ],
       "type": "string"
     },
+    "CleanupItemId": {
+      "maxLength": 256,
+      "minLength": 1,
+      "type": "string"
+    },
     "CleanupPreviewId": {
       "maxLength": 256,
       "minLength": 1,
@@ -4651,6 +4656,106 @@
         "type",
         "reqId",
         "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "List cleanup candidates; this does not authorize deletion.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "storage_cleanup_candidates",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Ask a person to approve the selected opaque candidate IDs.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "itemIds": {
+          "items": {
+            "$ref": "#/$defs/CleanupItemId"
+          },
+          "maxItems": 100,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "storage_cleanup_request",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "itemIds"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Execute a previously approved plan after revalidation.",
+      "properties": {
+        "approvalToken": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "storage_cleanup_execute",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "approvalToken"
       ],
       "type": "object"
     },

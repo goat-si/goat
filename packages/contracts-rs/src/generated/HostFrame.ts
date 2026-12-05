@@ -148,6 +148,10 @@ remoteSettings?: boolean,
  */
 keybindings?: boolean,
 /**
+ * This host supports person-approved storage cleanup. Omitted when false.
+ */
+storageCleanupApproval?: boolean,
+/**
  * This host accepts `measure_storage`. Omitted on older hosts.
  */
 storageMeasure?: boolean,

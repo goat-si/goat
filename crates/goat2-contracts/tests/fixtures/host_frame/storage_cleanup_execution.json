@@ -1,0 +1,18 @@
+{
+  "type": "command_result",
+  "reqId": "r",
+  "ok": true,
+  "value": {
+    "storageCleanupExecution": {
+      "items": [
+        {
+          "itemId": "opaque-1",
+          "outcome": "deleted",
+          "reason": "deleted",
+          "measuredBytes": 100,
+          "recoverableBytes": null
+        }
+      ]
+    }
+  }
+}

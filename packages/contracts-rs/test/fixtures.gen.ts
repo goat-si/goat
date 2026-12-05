@@ -2593,6 +2593,30 @@ export const client_frame__stop_thread = {
   "type": "stop_thread"
 } satisfies ClientFrame;
 
+export const client_frame__storage_cleanup_candidates = {
+  "clientRequestId": "c",
+  "reqId": "r",
+  "type": "storage_cleanup_candidates"
+} satisfies ClientFrame;
+
+export const client_frame__storage_cleanup_execute = {
+  "approvalToken": "ticket-1",
+  "clientRequestId": "c",
+  "reqId": "r",
+  "threadId": "thread-1",
+  "type": "storage_cleanup_execute"
+} satisfies ClientFrame;
+
+export const client_frame__storage_cleanup_request = {
+  "clientRequestId": "c",
+  "itemIds": [
+    "opaque-1"
+  ],
+  "reqId": "r",
+  "threadId": "thread-1",
+  "type": "storage_cleanup_request"
+} satisfies ClientFrame;
+
 export const client_frame__subscribe_attention = {
   "afterSequence": 12,
   "subId": "s",
@@ -5995,6 +6019,39 @@ export const host_frame__host_status_screen_relay = {
   "type": "host_status"
 } satisfies HostFrame;
 
+export const host_frame__host_status_storage_cleanup_approval = {
+  "admission": {
+    "maxRuns": null,
+    "running": 2,
+    "waiting": 3,
+    "waitingThreadIds": [
+      "thread-1"
+    ]
+  },
+  "disk": {
+    "availableBytes": 100,
+    "level": "ok",
+    "since": "2026-11-29T00:00:00Z",
+    "totalBytes": 200
+  },
+  "pressure": {
+    "eventLoopDelayMs": null,
+    "level": "elevated",
+    "loadPerCore": 1.5,
+    "reasons": [
+      {
+        "level": "elevated",
+        "message": "CPU busy",
+        "signal": "cpu"
+      }
+    ],
+    "since": "2026-11-29T00:00:00Z"
+  },
+  "storageCleanupApproval": true,
+  "subId": "status",
+  "type": "host_status"
+} satisfies HostFrame;
+
 export const host_frame__host_status_with_phones = {
   "admission": {
     "maxRuns": null,
@@ -6985,6 +7042,64 @@ export const host_frame__show_permission_guide = {
     "name": "Computer Use"
   },
   "type": "show_permission_guide"
+} satisfies HostFrame;
+
+export const host_frame__storage_cleanup_approval = {
+  "ok": true,
+  "reqId": "r",
+  "type": "command_result",
+  "value": {
+    "storageCleanupApproval": {
+      "approvalToken": "ticket-1",
+      "expiresAt": "2026-12-05T12:00:00Z",
+      "planHash": "hash-1",
+      "requestId": "request-1",
+      "status": "needs_human",
+      "threadId": "thread-1"
+    }
+  }
+} satisfies HostFrame;
+
+export const host_frame__storage_cleanup_candidates = {
+  "ok": true,
+  "reqId": "r",
+  "type": "command_result",
+  "value": {
+    "storageCleanupCandidates": {
+      "items": [
+        {
+          "bytes": 100,
+          "eligible": true,
+          "itemId": "opaque-1",
+          "kind": "worktree",
+          "path": "/example/worktree",
+          "reason": "eligible",
+          "threadId": "thread-1"
+        }
+      ],
+      "omissions": [],
+      "partial": false
+    }
+  }
+} satisfies HostFrame;
+
+export const host_frame__storage_cleanup_execution = {
+  "ok": true,
+  "reqId": "r",
+  "type": "command_result",
+  "value": {
+    "storageCleanupExecution": {
+      "items": [
+        {
+          "itemId": "opaque-1",
+          "measuredBytes": 100,
+          "outcome": "deleted",
+          "reason": "deleted",
+          "recoverableBytes": null
+        }
+      ]
+    }
+  }
 } satisfies HostFrame;
 
 export const host_frame__terminal_exited = {
