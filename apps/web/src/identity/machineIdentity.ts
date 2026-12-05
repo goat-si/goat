@@ -21,7 +21,14 @@ export interface MachineIdentitySaveInput {
 export type MachineIdentitySaveResult = { readonly ok: true; readonly identity: MachineIdentity } | { readonly ok: false; readonly message: string };
 
 /** What a HostClient needs to offer for the identity store (the real client, or a test double). */
-export type MachineIdentitySource = Pick<HostClient, "watchMachineIdentityCapability" | "identityRead" | "identitySet">;
+export type MachineIdentitySource = {
+  readonly watchMachineIdentityCapability: HostClient["watchMachineIdentityCapability"];
+  /** A failed read with "retryable" (timeout, lost connection) is read again; a refusal is not. */
+  readonly identityRead: () => Promise<
+    { readonly ok: true; readonly value: MachineIdentity } | { readonly ok: false; readonly message: string; readonly retryable?: boolean }
+  >;
+  readonly identitySet: HostClient["identitySet"];
+};
 
 const UNSUPPORTED: MachineIdentityState = { status: "unsupported" };
 const LOADING: MachineIdentityState = { status: "loading" };
@@ -61,7 +68,8 @@ function storeFor(source: MachineIdentitySource): Store {
     const answer = await source.identityRead();
     if (seq !== store.readSeq) return;
     set(answer.ok ? { status: "ready", identity: answer.value } : { status: "error", message: answer.message });
-    if (answer.ok && answer.value.machineName == null && store.listeners.size > 0) {
+    const readAgain = answer.ok ? answer.value.machineName == null : answer.retryable === true;
+    if (readAgain && store.listeners.size > 0) {
       const delay = store.retryDelay;
       store.retryDelay = Math.min(delay * 2, RETRY_MAX_MS);
       store.retryTimer = setTimeout(() => {
@@ -108,7 +116,11 @@ function storeFor(source: MachineIdentitySource): Store {
     refresh,
     save: async (input) => {
       const answer = await source.identitySet(input);
-      if (!answer.ok) return answer;
+      if (!answer.ok) {
+        // A save that failed or timed out may still have changed something on the host: show what is true now.
+        void refresh();
+        return answer;
+      }
       store.readSeq += 1;
       set({ status: "ready", identity: answer.value });
       return { ok: true, identity: answer.value };

@@ -64,3 +64,32 @@ it("stops retrying when the last listener leaves", async () => {
   await act(async () => { await vi.advanceTimersByTimeAsync(300_000); });
   expect(reads).toBe(after);
 });
+
+it("retries a read that timed out but not one the host refused for good", async () => {
+  const run = async (answers: Array<{ ok: true; value: MachineIdentity } | { ok: false; message: string; retryable: boolean }>) => {
+    let reads = 0;
+    let capability: ((enabled: boolean | null) => void) | null = null;
+    const source: MachineIdentitySource = {
+      watchMachineIdentityCapability: (cb) => { capability = cb; return () => { capability = null; }; },
+      identityRead: async () => answers[Math.min(reads++, answers.length - 1)]!,
+      identitySet: async () => ({ ok: false, message: "unused" }),
+    };
+    let seen: UseMachineIdentity | null = null;
+    function Probe() { seen = useMachineIdentityFrom(source); return null; }
+    const el = document.createElement("div");
+    document.body.appendChild(el);
+    const root = createRoot(el);
+    act(() => root.render(createElement(Probe)));
+    await act(async () => { capability!(true); await Promise.resolve(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    const result = { reads, state: seen!.state };
+    act(() => root.unmount());
+    return result;
+  };
+  const slow = await run([{ ok: false, message: "Timed out waiting for the host to respond.", retryable: true }, { ok: true, value: penUp }]);
+  expect(slow.reads).toBe(2);
+  expect(slow.state).toMatchObject({ status: "ready", identity: { machineName: "cursor" } });
+  const phone = await run([{ ok: false, message: "Not allowed from a phone.", retryable: false }]);
+  expect(phone.reads).toBe(1);
+  expect(phone.state.status).toBe("error");
+});
