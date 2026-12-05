@@ -209,20 +209,6 @@
     "Loading terminals…",
     "Waiting for the host…"
   ],
-  "apps/web/src/v1/seam/components/RightPanelTabs.tsx": [
-    "Open a surface",
-    "Open a surface",
-    "Open browser in a profile",
-    "Panel tabs",
-    "Add panel surface",
-    "Open a surface",
-    "New side chat",
-    "Scroll panel tabs",
-    "Scroll tabs left",
-    "Scroll tabs left",
-    "Scroll tabs right",
-    "Scroll tabs right"
-  ],
   "apps/web/src/v1/seam/components/chat/AssistantCitationChip.tsx": [
     "Copied quoted text",
     "Copy quoted text",
