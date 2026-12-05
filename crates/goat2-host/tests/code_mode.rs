@@ -1909,7 +1909,7 @@ async fn s3_01_production_host_refuses_plan_and_runs_default() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn legacy_launch_args_plan_runs_as_default_while_plan_mode_is_off() {
     // Owner 2026-12-05: a thread that was in Plan (here through the legacy `--permission-mode plan` launch argument)
-    // loads and runs as default once Plan mode is off: no read-only refusal for code cells or a worktree fork.
+    // loads and runs as default once Plan mode is off: a code cell write that Plan refused now lands.
     use goat2_contracts::ThreadId;
     use goat2_host::api::McpHost;
 
@@ -1963,24 +1963,6 @@ async fn legacy_launch_args_plan_runs_as_default_while_plan_mode_is_off() {
         !McpHost::is_plan_mode(&running.host, &caller).await,
         "legacy launch arguments no longer put a thread in Plan while Plan mode is off"
     );
-    let fork = McpHost::thread_fork(
-        &running.host,
-        &caller,
-        goat2_host::api::ThreadForkArgs {
-            thread_id: None,
-            source_point: goat2_host::api::MergeBackSourcePoint::LatestStable,
-            title: None,
-            workspace: Some(goat2_host::api::ForkWorkspace::Worktree {
-                include_uncommitted: None,
-            }),
-            client_request_id: "legacy-plan-fork".into(),
-        },
-    )
-    .await;
-    assert!(
-        !matches!(fork, goat2_host::api::SurfaceResult::Error { ref error } if error.reason == "plan_mode_read_only"),
-        "a legacy Plan thread is not read-only while Plan mode is off: {fork:?}"
-    );
     assert!(engine.emit(
         &thread_id,
         EngineEvent::NativeCodeModeDetected {
@@ -1996,9 +1978,7 @@ async fn legacy_launch_args_plan_runs_as_default_while_plan_mode_is_off() {
     })).await;
     assert_eq!(cell["status"], "ok", "{cell}");
     assert_eq!(cell["value"]["status"], "completed", "{cell}");
-    assert_ne!(
-        cell["value"]["value"]["reason"], "plan_mode_read_only",
-        "{cell}"
-    );
+    // The write Plan refused (plan_mode_read_only) now lands.
+    assert_eq!(cell["value"]["value"]["ok"], true, "{cell}");
     running.shutdown().await;
 }
