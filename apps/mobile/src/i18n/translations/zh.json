@@ -687,5 +687,6 @@
   "8bd4debf3479adec": "{provider}，{status}",
   "bdc0b4461091d084": "要通过 Tailscale 配对，请在这部手机和电脑上都开启 Tailscale，并登录同一个 tailnet。",
   "60211092e5e19da2": "没有账户时，只有在这部手机上打开 GOAT 时才会收到提醒。",
-  "217df8805d3b4f9e": "在 {machine} 上更新 GOAT 2"
+  "217df8805d3b4f9e": "在 {machine} 上更新 GOAT 2",
+  "d28251613c0bd8ae": "打开实时视图"
 }

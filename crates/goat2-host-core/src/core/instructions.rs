@@ -2288,12 +2288,13 @@ mod tests {
             native.len()
         );
         // Pin Bot SESSION_RULES SHA-256 fingerprint: a change rotates every live bot session once
-        // (rotation reason "rules"), so it must be deliberate. Last moved by the bot fast-reply
-        // lane (PRD bot 4.1: first-tool-call decision, 1-3 result bubbles, keep the earlier
-        // request on a new message).
+        // (rotation reason "rules"), so it must be deliberate. Last moved by the bot direct-reply
+        // fix (2026-12-06: a one-bubble reply is the final message, goat_send_to_user only for
+        // an ack, a split reply or a mid-turn result, no filler after a sent result, inline
+        // visuals named).
         assert_eq!(
             crate::bot::brief::rules_fingerprint(),
-            "f010045da84d30a1936f7a6dff76ddea04fb83ef6e72919826133983fd01862e",
+            "7cc159205158f6259f6f9f392204b680d1287a7d24681befe6aa8db876a10431",
             "bot/brief.rs SESSION_RULES fingerprint changed — would rotate all live bot sessions!"
         );
         // Worktree guidance must appear once inside orchestration (- Workspaces:), not duplicated

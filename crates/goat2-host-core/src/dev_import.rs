@@ -789,6 +789,7 @@ fn stage_projects(
             default_model_selection: src.default_model_selection,
             default_thread_env_mode: src.default_thread_env_mode,
             auto_pull: src.auto_pull,
+            repository_actions_enabled: src.repository_actions_enabled,
             scripts: src.scripts,
             pinned_at: src.pinned_at,
             archived_at: src.archived_at,

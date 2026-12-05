@@ -133,6 +133,7 @@ pub fn initial(
         last_activity_at: None,
         latest_run_completed_at: None,
         latest_run_outcome: None,
+        latest_run_reason: None,
         last_snooze_wake_at: None,
         updated_at: at.to_owned(),
         epoch: epoch.clone(),
@@ -755,6 +756,9 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                 (RunOutcome::Interrupted, Some(StoppedBy::Person)) => {
                     LatestRunOutcome::StoppedByPerson
                 }
+                (RunOutcome::Interrupted, Some(StoppedBy::ToolsChanged)) => {
+                    LatestRunOutcome::ToolsChanged
+                }
                 (RunOutcome::Completed, _) => LatestRunOutcome::Completed,
                 (RunOutcome::Failed, _) => LatestRunOutcome::Failed,
                 (RunOutcome::Interrupted, _) => LatestRunOutcome::Interrupted,
@@ -762,6 +766,10 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                     LatestRunOutcome::KnownUnknown
                 }
             });
+            card.latest_run_reason = e
+                .reason
+                .as_deref()
+                .map(|r| clamp_chars(r, goat2_contracts::limits::LATEST_RUN_REASON_MAX_CHARS));
             if is_active(fold, &e.run_id) {
                 if let Some(usage) = &e.token_usage {
                     card.context_usage = Some(usage.clone());

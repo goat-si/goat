@@ -1224,3 +1224,145 @@ async fn review_p1_regressions_oid_validation_pending_cleanup_stale_trash_and_wa
         Some(fresh.worktree_path.0.as_str())
     );
 }
+
+#[tokio::test]
+async fn restore_respects_disabled_repository_action_and_runs_stored_setup() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open_host(dir.path()).await;
+    let (repo, _) = make_repo_with_origin(dir.path());
+    let file_marker = dir.path().join("file-action-ran");
+    let stored_marker = dir.path().join("stored-action-ran");
+    let command = format!("touch '{}'", file_marker.display());
+    std::fs::write(repo.join("goat.json"), serde_json::json!({
+        "scripts": [{"name":"Prepare", "command":command, "runOnWorktreeCreate":true, "async":false}]
+    }).to_string()).unwrap();
+    git(&repo, &["add", "goat.json"]);
+    git(&repo, &["commit", "-q", "-m", "add setup"]);
+    let spec = goat2_host::worktree::setup_script::ProjectScriptSpec {
+        id: "Prepare".into(),
+        name: "Prepare".into(),
+        command,
+        run_on_worktree_create: true,
+        run_async: Some(false),
+    };
+    goat2_host::worktree::setup_script::approve_project_setup_script(&t.data, &repo, &repo, &spec)
+        .unwrap();
+    let project_id = register_project(&t.host, &repo).await;
+    let (thread_id, wt) = start_worktree_thread(&t.host, &project_id, &repo, "feat/policy").await;
+    assert!(file_marker.exists());
+    std::fs::remove_file(&file_marker).unwrap();
+    t.host
+        .command(ClientFrame::UpdateProject {
+            req_id: "disable".into(),
+            client_request_id: "disable".into(),
+            project_id: project_id.clone(),
+            title: None,
+            workspace_root: None,
+            default_model_selection: None,
+            auto_pull: None,
+            repository_actions_enabled: Some(false),
+            project_icon: None,
+            favicon_path: None,
+            default_thread_env_mode: None,
+            scripts: None,
+            pinned: None,
+            archived: None,
+        })
+        .await
+        .unwrap();
+    std::fs::remove_dir_all(&wt).unwrap();
+    git(&repo, &["worktree", "prune"]);
+    let restored = restore_cmd(
+        &t.host,
+        "disabled-restore",
+        &thread_id,
+        WorkspaceRestoreMode::Restore,
+    )
+    .await
+    .unwrap()
+    .thread_workspace_restore
+    .unwrap();
+    assert_eq!(restored.setup_script, WorkspaceSetupScript::None);
+    assert!(!file_marker.exists());
+    let scripts = serde_json::from_value(serde_json::json!([{
+        "id":"stored", "name":"Stored", "command":format!("touch '{}'", stored_marker.display()),
+        "icon":"configure", "runOnWorktreeCreate":true, "async":false
+    }]))
+    .unwrap();
+    t.host
+        .command(ClientFrame::UpdateProject {
+            req_id: "stored".into(),
+            client_request_id: "stored".into(),
+            project_id,
+            title: None,
+            workspace_root: None,
+            default_model_selection: None,
+            auto_pull: None,
+            repository_actions_enabled: None,
+            project_icon: None,
+            favicon_path: None,
+            default_thread_env_mode: None,
+            scripts: Some(scripts),
+            pinned: None,
+            archived: None,
+        })
+        .await
+        .unwrap();
+    std::fs::remove_dir_all(&wt).unwrap();
+    git(&repo, &["worktree", "prune"]);
+    let restored = restore_cmd(
+        &t.host,
+        "stored-restore",
+        &thread_id,
+        WorkspaceRestoreMode::Restore,
+    )
+    .await
+    .unwrap()
+    .thread_workspace_restore
+    .unwrap();
+    assert_eq!(restored.setup_script, WorkspaceSetupScript::Started);
+    assert!(stored_marker.exists());
+    assert!(!file_marker.exists());
+}
+
+#[tokio::test]
+async fn corrupt_policy_after_restore_apply_archives_and_retry_recovers() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open_host(dir.path()).await;
+    let (repo, _) = make_repo_with_origin(dir.path());
+    let project_id = register_project(&t.host, &repo).await;
+    let (thread_id, wt) =
+        start_worktree_thread(&t.host, &project_id, &repo, "feat/policy-error").await;
+    std::fs::remove_dir_all(&wt).unwrap();
+    git(&repo, &["worktree", "prune"]);
+    let policy_path = t.data.join("projects.json");
+    let policy = std::fs::read(&policy_path).unwrap();
+    std::fs::write(&policy_path, b"{").unwrap();
+    let error = restore_cmd(
+        &t.host,
+        "corrupt-policy",
+        &thread_id,
+        WorkspaceRestoreMode::Restore,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.reason, "setup_failed");
+    assert!(error.message.contains("Could not resolve setup script"));
+    assert!(
+        !wt.exists(),
+        "failed strict restore must archive the incomplete checkout"
+    );
+    std::fs::write(&policy_path, policy).unwrap();
+    let restored = restore_cmd(
+        &t.host,
+        "policy-retry",
+        &thread_id,
+        WorkspaceRestoreMode::Restore,
+    )
+    .await
+    .unwrap()
+    .thread_workspace_restore
+    .unwrap();
+    assert_eq!(restored.setup_script, WorkspaceSetupScript::None);
+    assert!(wt.join("README.md").exists());
+}

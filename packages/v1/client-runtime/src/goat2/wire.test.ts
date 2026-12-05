@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "@effect/vitest";
 import { Effect, Fiber, Stream } from "effect";
 import { makeHostDouble } from "./testing/hostDouble.ts";
-import { HOST_TYPES, makeGoat2Wire, Goat2WireError, Goat2ResultUnknownError, Goat2CommandError, Goat2ReadError, Goat2SubscriptionError, HOST_SILENCE_TIMEOUT_MS } from "./wire.ts";
+import { HOST_TYPES, makeGoat2Wire, scopeRemoteThreadCommand, Goat2WireError, Goat2ResultUnknownError, Goat2CommandError, Goat2ReadError, Goat2SubscriptionError, HOST_SILENCE_TIMEOUT_MS } from "./wire.ts";
 
 const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
 const scoped = <A, E>(f: (host: ReturnType<typeof makeHostDouble>, wire: Effect.Success<ReturnType<typeof makeGoat2Wire>>) => Effect.Effect<A, E>, host = makeHostDouble()) => Effect.scoped(Effect.gen(function*() { const wire = yield* makeGoat2Wire(host.socket); return yield* f(host, wire); }));
@@ -67,6 +67,22 @@ describe("phone wire", () => {
     expect(page.type).toBe("page");
     const host = makeHostDouble({ read: () => ({ type: "error", code: "no", message: "bad" }) });
     expect(await run(scoped((_h, w) => Effect.flip(w.read({ type: "read_page", threadId: "t", before: 3, limit: 2 })), host))).toBeInstanceOf(Goat2ReadError);
+  });
+  it("correlates commit reads and reports host errors", async () => {
+    const list = { commits: [], truncated: false };
+    const host = makeHostDouble({ read: (frame) => frame.type === "vcs_commits"
+      ? { type: "vcs_commits", reqId: frame.reqId, threadId: frame.threadId, list }
+      : undefined });
+    const answer = await run(scoped((_h, w) => w.read({ type: "vcs_commits", threadId: "t", runId: "r" }), host));
+    expect(answer).toMatchObject({ type: "vcs_commits", threadId: "t", list });
+    expect(host.sent).toContainEqual(expect.objectContaining({ type: "vcs_commits", threadId: "t", runId: "r" }));
+    const rejected = makeHostDouble({ read: () => ({ type: "error", code: "unknown_frame", message: "unsupported" }) });
+    expect(await run(scoped((_h, w) => Effect.flip(w.read({ type: "vcs_commits", threadId: "t" })), rejected))).toMatchObject({ code: "unknown_frame" });
+  });
+  it("requires remote panel support and routes commit reads to the owning machine", () => {
+    const body = { type: "vcs_commits", threadId: "goat2-remote:node:thread", runId: "run" } as const;
+    expect(scopeRemoteThreadCommand(body)).toBeInstanceOf(Goat2CommandError);
+    expect(scopeRemoteThreadCommand(body, { remotePanels: () => true })).toMatchObject({ threadId: "thread", runId: "run", machine: { nodeId: "node" } });
   });
   it("demultiplexes subscriptions, unsubscribes, and isolates errors", async () => {
     const result = await run(scoped((h, w) => Effect.gen(function*() {

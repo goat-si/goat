@@ -687,5 +687,6 @@
   "8bd4debf3479adec": "{provider}, {status}",
   "bdc0b4461091d084": "Para vincular por Tailscale, activa Tailscale en este teléfono y en la máquina, con sesión iniciada en la misma tailnet.",
   "60211092e5e19da2": "Sin una cuenta, este teléfono recibe avisos solo mientras GOAT está abierto en él.",
-  "217df8805d3b4f9e": "Actualiza GOAT 2 en {machine}"
+  "217df8805d3b4f9e": "Actualiza GOAT 2 en {machine}",
+  "d28251613c0bd8ae": "Abrir vista en vivo"
 }

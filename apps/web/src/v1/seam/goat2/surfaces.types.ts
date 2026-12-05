@@ -1382,7 +1382,13 @@ export declare function useV1ThreadComposerState(input: {
 
 /** The needs-you inbox from v1 (lane F, gap G6; structure/71): v1's DecisionInbox page, its sidebar row, the summary count. */
 /** A bot's answer drawn by v1's ChatMarkdown, as the thread timeline draws an assistant message (gap G8); brings its own [data-v1] boundary. */
-export declare const V1BotMarkdown: ComponentType<{ readonly text: string; readonly streaming?: boolean; readonly streamingId?: string }>;
+export declare const V1BotMarkdown: ComponentType<{
+  readonly text: string;
+  readonly streaming?: boolean;
+  readonly streamingId?: string;
+  readonly threadId?: string | null | undefined;
+  readonly cwd?: string | null | undefined;
+}>;
 /** The inbox list; an item opens its thread (where the dock answers it, structure/70). */
 export declare const V1InboxScreen: ComponentType<{ readonly onOpenThread: (threadId: string) => void }>;
 export declare function useV1InboxSummary(): { readonly count: number; readonly total: number };

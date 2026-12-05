@@ -20,6 +20,7 @@ pub mod pool;
 pub mod pool_brain;
 pub mod registry;
 pub mod routing;
+pub mod tools;
 pub mod watchdog;
 pub mod work_ledger;
 #[cfg(test)]
@@ -68,6 +69,9 @@ pub struct BotState {
         Mutex<std::collections::HashMap<ThreadId, Option<pool_brain::BrainPermit>>>,
     /// What bots delegated ([work_ledger], [watchdog]).
     pub(crate) work: Mutex<work_ledger::Book>,
+    /// The work rows last sent per bot ([watchdog::publish_rows]).
+    pub(crate) work_rows_sent:
+        Mutex<std::collections::HashMap<goat2_contracts::BotId, Vec<goat2_contracts::BotWorkRow>>>,
 }
 
 impl Default for BotState {
@@ -90,6 +94,7 @@ impl Default for BotState {
             brain_takeover: Mutex::default(),
             brain_permits: Mutex::default(),
             work: Mutex::default(),
+            work_rows_sent: Mutex::default(),
         }
     }
 }
