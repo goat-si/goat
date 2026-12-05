@@ -4596,6 +4596,8 @@
   "usage.tokens.modelPricesOne": "Modellpreise ({count})",
   "usage.tokens.modelPricesOther": "Modellpreise ({count})",
   "usage.tokens.emptyCli": "In diesem Zeitraum wurde keine CLI-Nutzung erfasst.",
+  "usage.tokens.reading": "Nutzungsverlauf wird gelesen…",
+  "usage.tokens.unavailable": "Dieser Rechner konnte keine Nutzung melden.",
   "usage.tokens.emptyThreads": "Noch hat kein Thread Token-Nutzung gemeldet. Starten Sie einen Turn, um die aktuelle Aufschlüsselung zu sehen.",
   "usage.tokens.overview": "Nutzungsübersicht",
   "usage.tokens.byProvider": "Nutzung nach Anbieter",

@@ -4596,6 +4596,8 @@
   "usage.tokens.modelPricesOne": "모델 가격 ({count})",
   "usage.tokens.modelPricesOther": "모델 가격 ({count})",
   "usage.tokens.emptyCli": "이 기간에 기록된 CLI 사용량이 없어요.",
+  "usage.tokens.reading": "사용 기록을 읽는 중…",
+  "usage.tokens.unavailable": "이 기기에서 사용량을 알려 주지 못했어요.",
   "usage.tokens.emptyThreads": "아직 토큰 사용량을 보고한 스레드가 없어요. 스레드에서 턴을 실행하면 실시간 내역이 표시돼요.",
   "usage.tokens.overview": "사용량 개요",
   "usage.tokens.byProvider": "제공업체별 사용량",

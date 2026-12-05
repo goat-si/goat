@@ -22,6 +22,9 @@ import {
   readLocalPriceOverrides,
   splitWindowLabel,
   writeLocalPriceOverrides,
+  type UsageLedgerAggregate,
+  type UsageLedgerBucket,
+  type UsageLedgerSnapshot,
 } from "./usageData.ts";
 import { V1UsageScreen } from "./V1UsageScreen.tsx";
 
@@ -97,6 +100,96 @@ function setInputValue(el: HTMLInputElement, value: string): void {
 
 let unmount: (() => void) | null = null;
 let disposeSettings: Disposable | null = null;
+interface LedgerSessionSpec {
+  readonly provider: string;
+  readonly sessionId: string;
+  readonly model: string;
+  readonly input?: number;
+  readonly cacheRead?: number;
+  readonly output?: number;
+  readonly reportedCostUsd?: number;
+}
+
+function sumAggregates(aggregates: ReadonlyArray<UsageLedgerAggregate>): UsageLedgerAggregate {
+  const sum = (pick: (a: UsageLedgerAggregate) => number) => aggregates.reduce((total, a) => total + pick(a), 0);
+  const inputTokens = sum((a) => a.inputTokens);
+  const cacheReadTokens = sum((a) => a.cacheReadTokens);
+  const reported = aggregates.filter((a) => a.reportedCostUsd !== undefined);
+  return {
+    eventCount: sum((a) => a.eventCount),
+    inputTokens,
+    cacheReadTokens,
+    cacheWriteTokens: sum((a) => a.cacheWriteTokens),
+    outputTokens: sum((a) => a.outputTokens),
+    reasoningTokens: sum((a) => a.reasoningTokens),
+    totalTokens: sum((a) => a.totalTokens),
+    cacheHitRate: inputTokens + cacheReadTokens > 0 ? cacheReadTokens / (inputTokens + cacheReadTokens) : 0,
+    estimatedCostUsd: sum((a) => a.estimatedCostUsd),
+    ...(reported.length > 0 ? { reportedCostUsd: reported.reduce((t, a) => t + (a.reportedCostUsd ?? 0), 0) } : {}),
+    effectiveCostUsd: sum((a) => a.effectiveCostUsd),
+    pricedEventCount: sum((a) => a.pricedEventCount),
+    unpricedEventCount: sum((a) => a.unpricedEventCount),
+  };
+}
+
+/** A CLI history snapshot (the only source of Usage totals) with one session per spec, same rows in every window. */
+function ledgerFromSessions(specs: ReadonlyArray<LedgerSessionSpec>): UsageLedgerSnapshot {
+  const sessions = specs.map((spec) => {
+    const inputTokens = spec.input ?? 0;
+    const cacheReadTokens = spec.cacheRead ?? 0;
+    const outputTokens = spec.output ?? 0;
+    const priced = spec.reportedCostUsd !== undefined;
+    const aggregate: UsageLedgerAggregate = {
+      eventCount: 1,
+      inputTokens,
+      cacheReadTokens,
+      cacheWriteTokens: 0,
+      outputTokens,
+      reasoningTokens: 0,
+      totalTokens: inputTokens + cacheReadTokens + outputTokens,
+      cacheHitRate: inputTokens + cacheReadTokens > 0 ? cacheReadTokens / (inputTokens + cacheReadTokens) : 0,
+      estimatedCostUsd: 0,
+      ...(priced ? { reportedCostUsd: spec.reportedCostUsd } : {}),
+      effectiveCostUsd: spec.reportedCostUsd ?? 0,
+      pricedEventCount: priced ? 1 : 0,
+      unpricedEventCount: priced ? 0 : 1,
+    };
+    return { spec, aggregate };
+  });
+  const groupBy = (key: (spec: LedgerSessionSpec) => string) => {
+    const groups = new Map<string, { spec: LedgerSessionSpec; aggregates: UsageLedgerAggregate[] }>();
+    for (const { spec, aggregate } of sessions) {
+      const group = groups.get(key(spec)) ?? { spec, aggregates: [] };
+      group.aggregates.push(aggregate);
+      groups.set(key(spec), group);
+    }
+    return [...groups.values()];
+  };
+  const bucket = (window: UsageLedgerBucket["window"]): UsageLedgerBucket => ({
+    window,
+    totals: sumAggregates(sessions.map((s) => s.aggregate)),
+    byProvider: groupBy((s) => s.provider).map((g) => ({ provider: g.spec.provider, aggregate: sumAggregates(g.aggregates) })),
+    byModel: groupBy((s) => `${s.provider}\u0000${s.model}`).map((g) => ({
+      provider: g.spec.provider,
+      model: g.spec.model,
+      aggregate: sumAggregates(g.aggregates),
+    })),
+    byDay: groupBy((s) => s.provider).map((g) => ({
+      day: "2026-11-30",
+      provider: g.spec.provider,
+      aggregate: sumAggregates(g.aggregates),
+    })),
+    bySession: sessions.map(({ spec, aggregate }) => ({
+      provider: spec.provider,
+      sessionId: spec.sessionId,
+      models: [spec.model],
+      lastSeen: CHECKED_AT,
+      aggregate,
+    })),
+  });
+  return { generatedAt: CHECKED_AT, today: bucket("today"), week7d: bucket("week7d"), month30d: bucket("month30d"), all: bucket("all") };
+}
+
 
 function mountScreen(props: Parameters<typeof V1UsageScreen>[0]) {
   const host = document.createElement("div");
@@ -587,6 +680,14 @@ describe("V1UsageScreen redesigned Tokens & cost view and ModelPricesDialog", ()
       entries,
       providersRefused: null,
       cards,
+      usageLedger: ledgerFromSessions([
+        { provider: "codex", sessionId: "t-1", model: "gpt-6.1-sol", input: 400_000, cacheRead: 400_000, output: 200_000 },
+        { provider: "claude", sessionId: "t-2", model: "claude-opus-5-5", input: 100_000, cacheRead: 300_000, output: 100_000, reportedCostUsd: 2.5 },
+        { provider: "codex", sessionId: "t-3", model: "gpt-6.1-sol", input: 90_000 },
+        { provider: "codex", sessionId: "t-4", model: "gpt-6.1-sol", input: 80_000 },
+        { provider: "codex", sessionId: "t-5", model: "gpt-6.1-sol", input: 70_000 },
+        { provider: "codex", sessionId: "t-6", model: "gpt-6.1-sol", input: 60_000 },
+      ]),
       onRefreshProviders: async () => {},
       onOpenThread,
       now: NOW,
@@ -611,7 +712,6 @@ describe("V1UsageScreen redesigned Tokens & cost view and ModelPricesDialog", ()
     expect(host.textContent).toContain("Uncached input");
     expect(host.textContent).toContain("Output");
     expect(host.textContent).toContain("By model");
-    expect(host.querySelector("[data-usage-history-notice]")?.textContent).toContain("UsageService");
 
     // Top threads shows 5 rows by default + "Show all 6" toggle
     expect(host.querySelectorAll("[data-usage-thread-row]")).toHaveLength(5);
@@ -743,6 +843,10 @@ describe("R1 safety regressions (prototype keys, non-slug drivers, numeric overf
       entries,
       providersRefused: null,
       cards,
+      usageLedger: ledgerFromSessions([
+        { provider: "toString", sessionId: "t-tostring", model: "toString", input: 80_000, output: 20_000 },
+        { provider: "constructor", sessionId: "t-ctor", model: "constructor", input: 40_000, output: 10_000 },
+      ]),
       onRefreshProviders: async () => {},
       onOpenThread: () => {},
       now: NOW,

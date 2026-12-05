@@ -4596,6 +4596,8 @@
   "usage.tokens.modelPricesOne": "Цены моделей ({count})",
   "usage.tokens.modelPricesOther": "Цены моделей ({count})",
   "usage.tokens.emptyCli": "За этот период использование CLI не записано.",
+  "usage.tokens.reading": "Чтение истории использования…",
+  "usage.tokens.unavailable": "Этот компьютер не смог сообщить об использовании.",
   "usage.tokens.emptyThreads": "Треды ещё не сообщили об использовании токенов. Запустите ход в любом треде, чтобы увидеть разбивку.",
   "usage.tokens.overview": "Обзор использования",
   "usage.tokens.byProvider": "Использование по провайдерам",

@@ -4596,6 +4596,8 @@
   "usage.tokens.modelPricesOne": "Prix des modèles ({count})",
   "usage.tokens.modelPricesOther": "Prix des modèles ({count})",
   "usage.tokens.emptyCli": "Aucune utilisation CLI enregistrée sur cette période.",
+  "usage.tokens.reading": "Lecture de l’historique d’utilisation…",
+  "usage.tokens.unavailable": "Cette machine n’a pas pu indiquer son utilisation.",
   "usage.tokens.emptyThreads": "Aucun fil n’a encore signalé d’utilisation de jetons. Lancez un tour dans un fil pour afficher le détail en direct.",
   "usage.tokens.overview": "Aperçu de l’utilisation",
   "usage.tokens.byProvider": "Utilisation par fournisseur",

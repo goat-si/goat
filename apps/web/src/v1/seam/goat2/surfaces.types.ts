@@ -1602,7 +1602,7 @@ export declare const V1FleetSidebar: ComponentType<{
   readonly onOpenSettings: () => void;
 }>;
 
-/** P6-U (#6E) + Wave A-3: Live Usage Dashboard over GOAT 2 W4-1 ProviderUsage + local CLI usage ledger + active thread token snapshots. */
+/** P6-U (#6E) + Wave A-3: Live Usage Dashboard over GOAT 2 W4-1 ProviderUsage + the local CLI usage ledger (the only source of token/cost totals; cards only name the GOAT threads behind CLI sessions). */
 export declare const V1UsageScreen: ComponentType<{
   readonly entries: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null;
   readonly providersRefused: string | null;
@@ -1611,6 +1611,7 @@ export declare const V1UsageScreen: ComponentType<{
   readonly onOpenThread: (threadId: string) => void;
   readonly onOpenProviderSettings?: (instanceId?: string) => void;
   readonly usageLedger?: import("@goat2/usage-model").UsageLedgerSnapshot | null;
+  readonly usageLedgerUnavailable?: boolean;
   readonly onRefreshUsage?: () => Promise<void>;
   readonly now?: number;
 }>;

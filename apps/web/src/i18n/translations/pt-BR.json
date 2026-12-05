@@ -4596,6 +4596,8 @@
   "usage.tokens.modelPricesOne": "Preços dos modelos ({count})",
   "usage.tokens.modelPricesOther": "Preços dos modelos ({count})",
   "usage.tokens.emptyCli": "Nenhum uso da CLI registrado neste período.",
+  "usage.tokens.reading": "Lendo o histórico de uso…",
+  "usage.tokens.unavailable": "Esta máquina não conseguiu informar o uso.",
   "usage.tokens.emptyThreads": "Nenhum thread informou uso de tokens. Execute um turno em um thread para ver o detalhamento ao vivo.",
   "usage.tokens.overview": "Visão geral do uso",
   "usage.tokens.byProvider": "Uso por provedor",

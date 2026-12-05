@@ -94,11 +94,21 @@ describe("usage ledger feed (subscribe_usage / query_usage)", () => {
 
     expect(client.getSnapshot().connection).toBe("open");
     expect(client.getSnapshot().usageLedger).toBeNull();
+    // Usage then says this machine could not report usage instead of reading forever (goat2_ts_p6_usage_reconcile U1).
+    expect(client.getSnapshot().usageLedgerUnavailable).toBe(true);
 
     const refreshed = await client.refreshUsageLedger();
     expect(refreshed).toBeNull();
     expect(client.getSnapshot().connection).toBe("open");
 
     unwatch();
+
+    // A host that serves the ledger again clears it.
+    fake.setUsageLedger(null);
+    const rewatch = client.watchUsageLedger();
+    await tick(5);
+    expect(client.getSnapshot().usageLedger).not.toBeNull();
+    expect(client.getSnapshot().usageLedgerUnavailable).toBe(false);
+    rewatch();
   });
 });

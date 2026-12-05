@@ -4596,6 +4596,8 @@
   "usage.tokens.modelPricesOne": "模型价格（{count}）",
   "usage.tokens.modelPricesOther": "模型价格（{count}）",
   "usage.tokens.emptyCli": "此时间范围内没有 CLI 使用记录。",
+  "usage.tokens.reading": "正在读取使用记录…",
+  "usage.tokens.unavailable": "这台机器无法报告使用量。",
   "usage.tokens.emptyThreads": "尚无线程报告令牌使用量。在任意线程中运行一轮即可显示实时明细。",
   "usage.tokens.overview": "使用概览",
   "usage.tokens.byProvider": "按提供商划分的使用量",

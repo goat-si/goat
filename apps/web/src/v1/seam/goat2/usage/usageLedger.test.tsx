@@ -493,7 +493,7 @@ describe("V1UsageScreen live CLI usage ledger integration", () => {
     expect(host.textContent).toContain("Saved $4.00 cached");
   });
 
-  it("falls back cleanly to live thread snapshots when usageLedger is null", async () => {
+  it("never stands in the threads' live snapshots for the CLI history while usageLedger is null", async () => {
     const screen = mountScreen({
       entries: [makeProvider("codex", "codex")],
       providersRefused: null,
@@ -528,7 +528,9 @@ describe("V1UsageScreen live CLI usage ledger integration", () => {
 
     expect(host.querySelector("[data-usage-range-selector]")).toBeNull();
     expect(host.querySelector("[data-usage-daily-chart]")).toBeNull();
-    expect(host.textContent).toContain("250K");
-    expect(host.textContent).toContain("Snapshot-only thread");
+    // GOAT 1 counts history only and shows loading until it arrives (v1 apps/web/src/state/usage.ts:216 @ 916b5ccc1b2).
+    expect(host.textContent).toContain("Reading usage history…");
+    expect(host.textContent).not.toContain("250K");
+    expect(host.textContent).not.toContain("Snapshot-only thread");
   });
 });

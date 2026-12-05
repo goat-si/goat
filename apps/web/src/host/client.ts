@@ -299,6 +299,8 @@ export interface HostSnapshot {
   demo: string | null;
   /** Local CLI usage ledger snapshot (subscribe_usage / query_usage); null until received or when unsupported. */
   usageLedger?: UsageLedgerSnapshot | null;
+  /** The host refused or failed subscribe_usage (or sent a snapshot this client cannot read): Usage says so. */
+  usageLedgerUnavailable?: boolean;
   /** Host-wide computer-use emergency stop state (updated by computer_use_state frames). */
   computerUseState?: ComputerUseStateSnapshot;
 }
@@ -1062,6 +1064,7 @@ export class HostClient {
       const msg = typeof frame.message === "string" ? frame.message : "";
       if (this.usageSubId !== null && msg.includes("subscribe_usage")) {
         this.usageSubId = null;
+        this.set({ usageLedgerUnavailable: true });
         return;
       }
       if (this.usagePending.size > 0 && (msg.includes("query_usage") || (this.forwardReadReqIds.size === 0 && this.appearanceReqIds.size === 0 && this.fleetUpdateReqIds.size === 0))) {
@@ -1346,12 +1349,13 @@ export class HostClient {
     if (frame.type === "usage") {
       if (frame.subId === this.usageSubId) {
         const parsed = extractUsageLedgerSnapshot(frame.snapshot);
-        if (parsed) this.set({ usageLedger: parsed });
+        this.set(parsed ? { usageLedger: parsed, usageLedgerUnavailable: false } : { usageLedgerUnavailable: true });
       }
       return;
     }
     if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.usageSubId) {
       this.usageSubId = null;
+      this.set({ usageLedgerUnavailable: true });
       return;
     }
     if (frame.type === "error" && frame.reqId !== undefined) {
@@ -1519,7 +1523,7 @@ export class HostClient {
         this.usagePending.delete(frame.reqId);
         clearTimeout(usageWaiter.timer);
         const parsed = frame.ok ? extractUsageLedgerFromCommandValue(frame.value) : null;
-        if (parsed) this.set({ usageLedger: parsed });
+        if (parsed) this.set({ usageLedger: parsed, usageLedgerUnavailable: false });
         usageWaiter.resolve(parsed);
         return;
       }

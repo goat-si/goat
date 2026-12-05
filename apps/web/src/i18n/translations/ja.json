@@ -4596,6 +4596,8 @@
   "usage.tokens.modelPricesOne": "モデル料金 ({count})",
   "usage.tokens.modelPricesOther": "モデル料金 ({count})",
   "usage.tokens.emptyCli": "この期間の CLI 使用記録はありません。",
+  "usage.tokens.reading": "使用履歴を読み込んでいます…",
+  "usage.tokens.unavailable": "このマシンは使用量を報告できませんでした。",
   "usage.tokens.emptyThreads": "トークン使用量を報告したスレッドはまだありません。スレッドでターンを実行すると内訳が表示されます。",
   "usage.tokens.overview": "使用状況の概要",
   "usage.tokens.byProvider": "プロバイダー別の使用量",

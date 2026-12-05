@@ -4596,6 +4596,8 @@
   "usage.tokens.modelPricesOne": "Model prices ({count})",
   "usage.tokens.modelPricesOther": "Model prices ({count})",
   "usage.tokens.emptyCli": "No CLI usage recorded in this time range.",
+  "usage.tokens.reading": "Reading usage history…",
+  "usage.tokens.unavailable": "This machine could not report usage.",
   "usage.tokens.emptyThreads": "No threads have reported token usage yet. Run a turn in any thread to populate live token breakdowns.",
   "usage.tokens.overview": "Usage overview",
   "usage.tokens.byProvider": "Usage by provider",

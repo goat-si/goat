@@ -394,11 +394,37 @@ export interface AggregateLedgerBucketInput {
   readonly hiddenProviders?: ReadonlySet<UsageProviderKind>;
 }
 
+function engineSessionKey(driver: string, sessionId: string): string {
+  return `${driver}\u0000${sessionId}`;
+}
+
+/**
+ * This machine's GOAT threads by the engine session they last ran in (card `engineRef`: Codex thread id, Claude
+ * session id), so a CLI history session that a GOAT thread ran is shown and opened as that thread. An id that two
+ * threads claim stays unjoined, as GOAT 1 keeps a native turn two GOAT turns claim ambiguous
+ * (v1 apps/server/src/usage/CodexUsageHistory.ts:91-95 @ 916b5ccc1b2). Cards relayed from another machine never
+ * join: the ledger reads this machine's history.
+ */
+function indexCardsByEngineSession(
+  cards: Readonly<Record<string, ThreadCard>>,
+): ReadonlyMap<string, ThreadCard | null> {
+  const index = new Map<string, ThreadCard | null>();
+  for (const card of Object.values(cards)) {
+    const ref = card.engineRef;
+    if (card.machine !== undefined || ref === null || ref === undefined) continue;
+    if (typeof ref.driver !== "string" || typeof ref.id !== "string" || ref.id.length === 0) continue;
+    const key = engineSessionKey(ref.driver, ref.id);
+    index.set(key, index.has(key) ? null : card);
+  }
+  return index;
+}
+
 export function aggregateLedgerBucket(input: AggregateLedgerBucketInput): LedgerTokenBreakdown {
   const { bucket } = input;
   const cards = input.cards ?? {};
   const priceOverrides = input.priceOverrides ?? {};
   const hiddenProviders = input.hiddenProviders ?? new Set<UsageProviderKind>();
+  const cardsByEngineSession = indexCardsByEngineSession(cards);
 
   const isVisibleProvider = (provider: string): boolean => {
     const kind = ledgerProviderToUsageProviderKind(provider);
@@ -442,7 +468,10 @@ export function aggregateLedgerBucket(input: AggregateLedgerBucketInput): Ledger
         : undefined;
     const priced = priceLedgerAggregate(session.aggregate, sessionOverride);
 
-    const card = Object.hasOwn(cards, session.sessionId) ? cards[session.sessionId] : undefined;
+    const card =
+      (Object.hasOwn(cards, session.sessionId) ? cards[session.sessionId] : undefined) ??
+      cardsByEngineSession.get(engineSessionKey(driver, session.sessionId)) ??
+      undefined;
     const usedTokens =
       card?.contextUsage && isFiniteNonNegative(card.contextUsage.usedTokens)
         ? card.contextUsage.usedTokens
@@ -458,7 +487,7 @@ export function aggregateLedgerBucket(input: AggregateLedgerBucketInput): Ledger
       maxTokens !== null ? Math.min(100, Math.max(0, (usedTokens / maxTokens) * 100)) : null;
 
     topThreads.push({
-      threadId: session.sessionId,
+      threadId: card?.id ?? session.sessionId,
       title: card ? card.title.trim() || "Untitled thread" : session.sessionId,
       kind: card?.kind ?? "thread",
       botId: card?.botId ?? null,

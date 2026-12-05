@@ -24,6 +24,8 @@ export interface UsageHeaderProps {
   readonly totalTokens: number;
   readonly threadCount: number;
   readonly countUnit?: "thread" | "session";
+  /** Whether the CLI history totals have arrived ("loading") or the host could not report them. */
+  readonly tokenStatus?: "ready" | "loading" | "unavailable";
   readonly tab: UsageTab;
   readonly onTabChange: (tab: UsageTab) => void;
   readonly presentProviders: ReadonlyArray<UsageProviderKind>;
@@ -41,6 +43,7 @@ export function UsageHeader({
   totalTokens,
   threadCount,
   countUnit = "thread",
+  tokenStatus = "ready",
   tab,
   onTabChange,
   presentProviders,
@@ -58,7 +61,11 @@ export function UsageHeader({
       : reportingCount > 0
         ? t(reportingCount === 1 ? "usage.header.reportingOne" : "usage.header.reportingOther", { count: formatCount(reportingCount) })
         : t("usage.header.noProviders");
-  const tokenSummary = totalTokens > 0
+  const tokenSummary = tokenStatus === "loading"
+    ? t("usage.tokens.reading")
+    : tokenStatus === "unavailable"
+      ? t("usage.tokens.unavailable")
+      : totalTokens > 0
     ? t(countUnit === "session"
         ? (threadCount === 1 ? "usage.header.sessionOne" : "usage.header.sessionOther")
         : (threadCount === 1 ? "usage.header.threadOne" : "usage.header.threadOther"),
