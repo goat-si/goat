@@ -1,4 +1,10 @@
 {
+  "relay.summary": "릴레이: {used}",
+  "relay.warningShort": "경고",
+  "relay.scope": "이 호스트에 연결된 기기의 24시간",
+  "relay.fleetWarning": "플릿 경고: 24시간 릴레이 전송량이 {threshold}에 도달했어요. 전송은 중단되지 않아요.",
+  "relay.deviceWarning": "기기 경고: 24시간 릴레이 전송량이 {threshold}에 도달했어요. 전송은 중단되지 않아요.",
+  "relay.warningLabel": "플릿 경고 기준",
   "workspace.conversation": "대화",
   "split.resize": "스레드 창 크기 조절",
   "split.paneWidth": "창 너비",

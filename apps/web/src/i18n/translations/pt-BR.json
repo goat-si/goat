@@ -1,4 +1,10 @@
 {
+  "relay.summary": "Relay: {used}",
+  "relay.warningShort": "Aviso",
+  "relay.scope": "Dispositivos vinculados a este host, em 24 horas",
+  "relay.fleetWarning": "Aviso da frota: {threshold} pelo relay em 24 horas. Nada será interrompido.",
+  "relay.deviceWarning": "Aviso do dispositivo: {threshold} pelo relay em 24 horas. Nada será interrompido.",
+  "relay.warningLabel": "Limite de aviso da frota",
   "workspace.conversation": "Conversa",
   "split.resize": "Redimensionar painel da conversa",
   "split.paneWidth": "Largura do painel",

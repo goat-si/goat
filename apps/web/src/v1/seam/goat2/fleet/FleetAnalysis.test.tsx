@@ -151,8 +151,8 @@ describe("FleetAnalysis responsive grid, summary strip, overflow actions, and vi
 
     // Top summary strip shows Relay today + Home name.
     const strip = container.querySelector<HTMLElement>("[data-fleet-summary-strip]");
-    expect(strip?.textContent).toContain("Relay today");
-    expect(strip?.textContent).toContain("3.3 MB");
+    expect(strip?.textContent).toContain("Relay");
+    expect(strip?.textContent).toContain("3.4 MB");
     expect(strip?.textContent).toContain("Home:");
     expect(strip?.textContent).toContain("Primary Studio");
 
@@ -164,7 +164,7 @@ describe("FleetAnalysis responsive grid, summary strip, overflow actions, and vi
 
     // Right-aligned per-host relay bytes column (dash when a host did not report bytes).
     const relayCell = container.querySelector<HTMLElement>('[data-fleet-host-relay="dev-1"]');
-    expect(relayCell?.textContent).toBe("3 MB");
+    expect(relayCell?.textContent).toBe("3.1 MB");
     expect(relayCell?.style.textAlign).toBe("right");
     expect(relayCell?.style.fontVariantNumeric).toBe("tabular-nums");
     expect(container.querySelector<HTMLElement>('[data-fleet-host-relay="dev-3"]')?.textContent).toBe("—");

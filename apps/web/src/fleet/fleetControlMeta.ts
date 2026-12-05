@@ -36,6 +36,7 @@ export interface HostHomeMetadata {
 export interface HostRelayMetadata {
   readonly bytesToday: number;
   readonly capBytes: number | null;
+  readonly deviceWarningBytes: number | null;
   readonly perMachineBytes: ReadonlyMap<string, number>;
 }
 
@@ -50,6 +51,7 @@ interface AdditiveFleetSnapshot {
   readonly relay?: {
     readonly bytesToday?: unknown;
     readonly capBytes?: unknown;
+    readonly deviceWarningBytes?: unknown;
     readonly perMachineBytes?: unknown;
   };
   readonly drainStates?: unknown;
@@ -208,6 +210,8 @@ export function readHostRelayMetadata(snapshot: FleetSnapshot | null): HostRelay
   const rawCap = raw !== undefined && raw !== null && typeof raw === "object"
     ? asNonNegativeFinite(raw.capBytes)
     : null;
+  const deviceWarning = raw !== undefined && raw !== null && typeof raw === "object"
+    ? asNonNegativeFinite(raw.deviceWarningBytes) : null;
 
   if (rawTotal === null && !anyMachineReported) return null;
 
@@ -216,7 +220,8 @@ export function readHostRelayMetadata(snapshot: FleetSnapshot | null): HostRelay
 
   return {
     bytesToday: rawTotal ?? summed,
-    capBytes: rawCap !== null && rawCap > 0 ? rawCap : null,
+    capBytes: rawTotal !== null && rawCap !== null && rawCap > 0 ? rawCap : null,
+    deviceWarningBytes: deviceWarning !== null && deviceWarning > 0 ? deviceWarning : null,
     perMachineBytes,
   };
 }
@@ -227,15 +232,20 @@ export function relayCapRatio(relay: HostRelayMetadata | null): number | null {
   return relay.bytesToday / relay.capBytes;
 }
 
-/** Relay cap detail stays hidden until usage reaches 80% of the host-reported cap. */
+/** Warn only when the reported fleet threshold is reached. */
 export function shouldShowRelayCap(relay: HostRelayMetadata | null): boolean {
   const ratio = relayCapRatio(relay);
-  return ratio !== null && ratio >= 0.8;
+  return ratio !== null && ratio >= 1;
 }
 
-const KIB = 1024;
-const MIB = 1024 ** 2;
-const GIB = 1024 ** 3;
+export function shouldShowDeviceRelayWarning(relay: HostRelayMetadata | null, id: string): boolean {
+  const bytes = relay?.perMachineBytes.get(id);
+  return bytes !== undefined && relay?.deviceWarningBytes != null && bytes >= relay.deviceWarningBytes;
+}
+
+const KIB = 1000;
+const MIB = 1000 ** 2;
+const GIB = 1000 ** 3;
 
 export function formatRelayBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";

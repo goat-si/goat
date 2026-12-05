@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import type { FleetAlert, FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
 import { ProviderUpdatesAction, V1Boundary } from "@v1/surfaces";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
+import { readHostRelayMetadata, shouldShowDeviceRelayWarning, formatRelayBytes } from "../fleet/fleetControlMeta.ts";
 import {
   commandMessage,
   forgetKey,
@@ -220,6 +221,7 @@ function Detail({
 }) {
   const webT = useWebT();
   const sample = machine.sample ?? null;
+  const relay = readHostRelayMetadata(snapshot);
   const held = heldAlerts(alerts, machine.status.machine.nodeId);
   const dot = held.length > 0 ? SECURITY_RED : dotOf(machine, live);
   const loadPercent = sample?.loadPerCore == null ? null : Math.round(sample.loadPerCore * 100);
@@ -237,6 +239,7 @@ function Detail({
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 22, marginInline: "auto", maxWidth: 1180, width: "100%" }}>
       <FleetTopologySummaryCard snapshot={snapshot} live={live} onOpenSubpage={onOpenSubpage} />
+      {relay?.deviceWarningBytes != null && shouldShowDeviceRelayWarning(relay, machine.status.machine.nodeId) ? <div data-machine-relay-warning="">{webT("relay.deviceWarning", { threshold: formatRelayBytes(relay.deviceWarningBytes) })}</div> : null}
 
       <div style={{ alignItems: "center", display: "flex", gap: 14 }}>
         <div
@@ -411,6 +414,7 @@ function MachineList(props: {
   const matches = (m: FleetMachine) => q === "" || m.status.machine.name.toLowerCase().includes(q);
   const current = all[0] !== undefined && matches(all[0]) ? all[0] : null;
   const others = all.slice(1).filter(matches);
+  const relay = readHostRelayMetadata(props.snapshot);
 
   const row = (machine: FleetMachine, line: string) => {
     const id = machine.status.machine.nodeId;
@@ -481,7 +485,7 @@ function MachineList(props: {
               whiteSpace: "pre",
             }}
           >
-            {shown}
+            {shown}{relay?.deviceWarningBytes != null && shouldShowDeviceRelayWarning(relay, id) ? ` · ${webT("relay.deviceWarning", { threshold: formatRelayBytes(relay.deviceWarningBytes) })}` : ""}
           </div>
         </div>
       </button>

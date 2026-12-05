@@ -1,6 +1,7 @@
 import type { CSSProperties } from "react";
 import { useWebT } from "../../../../i18n/index.ts";
 import type { Goat2FleetView } from "./fleetAdapter";
+import { shouldShowRelayCap } from "../../../../fleet/fleetControlMeta.ts";
 import { formatRelayBytes, type FleetHostControlMode } from "./fleetHelpers";
 
 const FONT = '"SF Pro", system-ui, sans-serif';
@@ -64,9 +65,10 @@ export function FleetSummaryStrip(props: {
           {showRelay ? (
             <div
               data-fleet-relay-today=""
-              style={{ alignItems: "baseline", display: "inline-flex", gap: 6, whiteSpace: "nowrap" }}
+              style={{ alignItems: "baseline", display: "inline-flex", flexWrap: "wrap", gap: 6 }}
             >
-              <span style={textStyle(12, 16, FAINT, 500)}>{webT("fleet.strip.relayToday")}</span>
+              <span style={textStyle(12, 16, FAINT, 500)}>{webT("fleet.table.pathRelay")}</span>
+              <span style={textStyle(12, 16, MUTED)}>{webT("relay.scope")}</span>
               <span
                 style={{
                   ...textStyle(13, 18, view.relayTotalBytesToday === null ? MUTED : INK, 600),
@@ -75,6 +77,7 @@ export function FleetSummaryStrip(props: {
               >
                 {relayLabel}
               </span>
+              {view.relay?.capBytes != null && shouldShowRelayCap(view.relay) ? <span data-fleet-relay-warning="">{webT("relay.fleetWarning", { threshold: formatRelayBytes(view.relay.capBytes) })}</span> : null}
             </div>
           ) : null}
           {showRelay && showHome ? (

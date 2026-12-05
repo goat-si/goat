@@ -1,4 +1,10 @@
 {
+  "relay.summary": "中继：{used}",
+  "relay.warningShort": "警告",
+  "relay.scope": "此主机绑定的设备，过去 24 小时",
+  "relay.fleetWarning": "设备群警告：24 小时内中继流量达到 {threshold}。传输不会停止。",
+  "relay.deviceWarning": "设备警告：24 小时内中继流量达到 {threshold}。传输不会停止。",
+  "relay.warningLabel": "设备群警告阈值",
   "workspace.conversation": "对话",
   "split.resize": "调整线程窗格大小",
   "split.paneWidth": "窗格宽度",
