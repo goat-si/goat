@@ -486,10 +486,10 @@ export function createAutomationActions(ctx: ActionContext): Pick<
         },
         options?.deadlineAt,
       );
-      // Replayed successful claims also refresh the host after a relay reattach. Re-read the
-      // live state: a person may have taken control while the effect was settling.
+      // Replayed successful claims refresh the host after reattach. If a person took control
+      // during settlement, that episode already reported human; do not report it twice.
       const currentState = ctx.tabs.state(ref.tabId);
-      if (receipt.kind === "dispatched" && currentState && ctx.agentTabs.get(ref.tabId) === tab && !tab.closed && tab.generation === ref.generation) ctx.emitState(ref.tabId, tab, currentState);
+      if (receipt.kind === "dispatched" && currentState && currentState.controller !== "human" && ctx.agentTabs.get(ref.tabId) === tab && !tab.closed && tab.generation === ref.generation && tab.controller === "agent") ctx.emitState(ref.tabId, tab, currentState);
       return receipt.kind === "dispatched" ? { receipt, claimed: true, controller: "agent" } : { receipt };
     },
 
