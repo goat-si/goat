@@ -1482,7 +1482,7 @@ impl ForgeHost {
             .map_err(Into::into)
     }
 
-    /// Raw OS watcher callbacks received by the live VCS watchers for `cwd` (observability for
+    /// OS events delivered to the live VCS watchers for `cwd` (observability for
     /// live tests; see `VcsStatusBroadcaster::watcher_event_counts`).
     #[doc(hidden)]
     pub fn vcs_watcher_event_counts(&self, cwd: &Path) -> VcsWatcherEventCounts {

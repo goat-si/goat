@@ -30,9 +30,11 @@ pub(super) const LIVE_EVENT_TIMEOUT: Duration = Duration::from_secs(30);
 ///
 /// The subscription's readiness barrier means the OS watch was installed. On macOS that is not
 /// the same as "delivering": `FSEventStreamStart` returns before fseventsd delivers to the new
-/// stream, and on a loaded Mac edits made in that gap arrive late or never. Probe files under
-/// `.git/` reach the raw watcher callback but never change Git status, so this wait cannot mint a
-/// status update; each probe gets a new name so the kernel cannot fold it into the previous one.
+/// stream, and on a loaded Mac edits made in that gap arrive late or never. The wait ends once any
+/// OS event reaches the watcher callback after probing starts; the probes (new files under
+/// `.git/`, a new name each so the kernel cannot fold one into the previous) make sure one does.
+/// Probe paths classify as ignored and Git status does not change, so the asserted updates below
+/// still have to come from the test's own edits within their own deadlines.
 pub(super) async fn wait_status_watcher_live(broadcaster: &VcsStatusBroadcaster, dir: &Path) {
     let count = || {
         broadcaster

@@ -69,8 +69,8 @@ pub struct VcsBranchUpdate {
     pub is_repo: bool,
 }
 
-/// Raw OS watcher callbacks received so far by the live watchers of one repository; `None` when
-/// no subscription of that kind is active for it.
+/// OS events (watcher errors excluded) delivered so far to the live watchers of one repository;
+/// `None` when no subscription of that kind is active for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct VcsWatcherEventCounts {
     pub status: Option<u64>,
@@ -124,7 +124,8 @@ pub(super) struct StatusEntry {
     pub(super) wake: Arc<Notify>,
     pub(super) updates: broadcast::Sender<VcsStatusUpdate>,
     pub(super) snapshot: Mutex<StatusSnapshotState>,
-    /// Raw OS watcher callbacks received (before classification); see `watcher_event_counts`.
+    /// OS events delivered to the watcher callback (before classification, errors excluded); see
+    /// `watcher_event_counts`.
     pub(super) watcher_events: Arc<AtomicU64>,
     pub(super) repo_paths: Arc<Mutex<Option<RepoPaths>>>,
     pub(super) noisy_dir_policies: Arc<Mutex<NoisyDirMap>>,
@@ -143,7 +144,8 @@ pub(super) struct BranchEntry {
     pub(super) wake: Arc<Notify>,
     pub(super) updates: broadcast::Sender<VcsBranchUpdate>,
     pub(super) snapshot: Mutex<BranchSnapshotState>,
-    /// Raw OS watcher callbacks received (before classification); see `watcher_event_counts`.
+    /// OS events delivered to the watcher callback (before classification, errors excluded); see
+    /// `watcher_event_counts`.
     pub(super) watcher_events: Arc<AtomicU64>,
     pub(super) repo_paths: Arc<Mutex<Option<RepoPaths>>>,
     pub(super) watcher: Arc<Mutex<Option<WatcherBundle>>>,
@@ -386,11 +388,11 @@ impl VcsStatusBroadcaster {
         }
     }
 
-    /// Raw OS watcher callbacks received so far by the active status and branch watchers for
-    /// `cwd`. Observability only: live tests wait for this count to move after poking the
-    /// repository's `.git` directory, which proves the OS watcher is delivering events, before
+    /// OS events (watcher errors excluded) delivered so far to the active status and branch
+    /// watchers for `cwd`. Observability only: live tests poke the repository's `.git` directory
+    /// until this count moves, which shows the OS watcher delivers events to its callback, before
     /// they arm a deadline on a live update. On macOS `FSEventStreamStart` returns before
-    /// fseventsd delivers to the new stream, so the readiness barrier alone does not prove it.
+    /// fseventsd delivers to the new stream, so the readiness barrier alone does not show that.
     #[doc(hidden)]
     pub fn watcher_event_counts(&self, cwd: &Path) -> VcsWatcherEventCounts {
         let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());

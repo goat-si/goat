@@ -378,10 +378,11 @@ async fn read_until(ws: &mut UiSocket, pred: impl Fn(&Value) -> bool) -> Value {
 ///
 /// The subscriptions' readiness barrier means the OS watches were installed. On macOS that is not
 /// the same as "delivering": `FSEventStreamStart` returns before fseventsd delivers to the new
-/// stream, and on a loaded Mac edits made in that gap arrive late or never. Probe files under
-/// `.git/` reach both raw watcher callbacks but change neither Git status nor the branch, so this
-/// wait cannot mint a frame; each probe gets a new name so the kernel cannot fold it into the
-/// previous one.
+/// stream, and on a loaded Mac edits made in that gap arrive late or never. The wait ends once an
+/// OS event has reached both watcher callbacks after probing starts; the probes (new files under
+/// `.git/`, a new name each so the kernel cannot fold one into the previous) make sure one does.
+/// Probe paths classify as ignored and change neither Git status nor the branch, so the asserted
+/// frames below still have to come from the test's own edits within their own deadlines.
 async fn wait_vcs_watchers_live(forge: &ForgeHost, repo: &Path) {
     const LIVE_TIMEOUT: Duration = Duration::from_secs(30);
     let before = forge.vcs_watcher_event_counts(repo);

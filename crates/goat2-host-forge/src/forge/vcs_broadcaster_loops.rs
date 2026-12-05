@@ -250,12 +250,12 @@ pub(super) async fn run_status_debouncer(
             return true;
         }
         let watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
-            watcher_events.fetch_add(1, Ordering::AcqRel);
             let Ok(event) = res else {
                 pending_local.store(true, Ordering::Release);
                 wake.notify_one();
                 return;
             };
+            watcher_events.fetch_add(1, Ordering::AcqRel);
             let repo_guard = repo_for_cb.lock().unwrap_or_else(|p| p.into_inner());
             let policies_guard = policies_for_cb.lock().unwrap_or_else(|p| p.into_inner());
             let decision = classify_status_event(
@@ -792,12 +792,12 @@ pub(super) async fn run_branch_debouncer(
             return true;
         }
         let watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
-            watcher_events.fetch_add(1, Ordering::AcqRel);
             let Ok(event) = res else {
                 pending.store(true, Ordering::Release);
                 wake.notify_one();
                 return;
             };
+            watcher_events.fetch_add(1, Ordering::AcqRel);
             let repo_guard = repo_for_cb.lock().unwrap_or_else(|p| p.into_inner());
             let hit = classify_branch_event(&event, &canonical_for_cb, repo_guard.as_ref());
             drop(repo_guard);
