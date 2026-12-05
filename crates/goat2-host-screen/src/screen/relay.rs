@@ -1073,6 +1073,30 @@ mod tests {
         relay
     }
 
+    // Adapt the old relay API to the owner-observation test until the owner feed exists.
+    fn owner_for_test(_relay: &TabRelay, _thread: &ThreadId) -> Option<(String, u64)> {
+        None
+    }
+
+    fn report_owner_for_test(relay: &TabRelay, seq: u64, key: &ScreenRelayThreadKey, tab: &ScreenTabRef, _owner: &str) -> bool {
+        relay.event(seq, key, tab, &ScreenTabEventKind::State, None)
+    }
+
+    #[test]
+    fn ownership_changes_are_sequenced_and_detach_is_unknown() {
+        let relay = relay();
+        let (seq, _) = holding(&relay);
+        let key = ScreenRelayThreadKey::new("env:t".to_owned()).unwrap();
+        let tab_ref = tab("env:t", "tab", 1);
+        assert!(report_owner_for_test(&relay, seq, &key, &tab_ref, "agent"));
+        let first = owner_for_test(&relay, &ThreadId::new("t")).expect("tab owner is replayable");
+        assert_eq!(first.0, "agent");
+        relay.detach(seq);
+        let detached = owner_for_test(&relay, &ThreadId::new("t")).expect("detached tab remains unknown");
+        assert_eq!(detached.0, "unknown");
+        assert!(detached.1 > first.1);
+    }
+
     fn soon() -> Instant {
         Instant::now() + Duration::from_secs(5)
     }
