@@ -1,0 +1,57 @@
+# Recorded 2026-12-05 on the same Mac mini: memory_pressure -p 14 had allocated for 3 minutes (kernel level critical, 48 GB of swap in use), then 30 s later.
+### p14 1796456475
+kern.memorystatus_vm_pressure_level: 4
+kern.memorystatus_level: 20
+hw.memsize: 34359738368
+vm.swapusage: total = 49152.00M  used = 48148.12M  free = 1003.88M  (encrypted)
+Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                                    52781.
+Pages active:                                 188838.
+Pages inactive:                               187844.
+Pages speculative:                                59.
+Pages throttled:                                   0.
+Pages wired down:                             328689.
+Pages purgeable:                                  26.
+"Translation faults":                    84231892421.
+Pages copy-on-write:                      7705654816.
+Pages zero filled:                       30796998497.
+Pages reactivated:                       16855303245.
+Pages purged:                               53459484.
+File-backed pages:                            157085.
+Anonymous pages:                              219656.
+Pages stored in compressor:                  2314221.
+Pages occupied by compressor:                1305474.
+Decompressions:                           9554580318.
+Compressions:                            10025141000.
+Pageins:                                  1123368119.
+Pageouts:                                     294727.
+Swapins:                                    30071732.
+Swapouts:                                   38272047.
+### p14_30s 1796456505
+kern.memorystatus_vm_pressure_level: 4
+kern.memorystatus_level: 19
+hw.memsize: 34359738368
+vm.swapusage: total = 55296.00M  used = 54822.19M  free = 473.81M  (encrypted)
+Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                                    20135.
+Pages active:                                 193737.
+Pages inactive:                               192608.
+Pages speculative:                               116.
+Pages throttled:                                   0.
+Pages wired down:                             330813.
+Pages purgeable:                                  34.
+"Translation faults":                    84232826859.
+Pages copy-on-write:                      7705664324.
+Pages zero filled:                       30797858897.
+Pages reactivated:                       16855309892.
+Pages purged:                               53472256.
+File-backed pages:                            157279.
+Anonymous pages:                              229182.
+Pages stored in compressor:                  2352787.
+Pages occupied by compressor:                1326276.
+Decompressions:                           9554608905.
+Compressions:                            10025956714.
+Pageins:                                  1123369142.
+Pageouts:                                     294727.
+Swapins:                                    30073296.
+Swapouts:                                   38699875.

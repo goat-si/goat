@@ -1,0 +1,23 @@
+# Recorded 2026-12-05 on lidge (bare-metal Linux 7.0, 16 cores, 32 GB) from an ssh session scope: no cgroup memory limit.
+7.0.0-44-generic
+0::/user.slice/user-1000.slice/session-c3676.scope
+dir=/sys/fs/cgroup/user.slice/user-1000.slice/session-c3676.scope
+## memory.max
+max
+## memory.high
+max
+## memory.current
+4452352
+## memory.pressure
+some avg10=0.00 avg60=0.00 avg300=0.00 total=0
+full avg10=0.00 avg60=0.00 avg300=0.00 total=0
+anon 729088
+file 0
+inactive_file 0
+active_file 0
+slab_reclaimable 4552
+## /proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.07 total=776859944
+full avg10=0.00 avg60=0.00 avg300=0.06 total=687529158
+MemTotal:       31881600 kB
+MemAvailable:   27514264 kB

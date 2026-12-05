@@ -222,6 +222,7 @@ fn open_host_with_id(device_id: &str, name: &str) -> (tempfile::TempDir, Host) {
         disk_available_bytes: Some(200 << 30),
         disk_total_bytes: Some(500 << 30),
         event_loop_delay_ms: Some(1),
+        ..crate::pressure::Sample::default()
     });
     (dir, host)
 }

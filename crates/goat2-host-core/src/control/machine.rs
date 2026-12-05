@@ -1136,7 +1136,12 @@ pub(crate) async fn placement(
         load_per_core: local_fleet_sample
             .as_ref()
             .and_then(|s| s.load_per_core)
-            .or_else(|| local_status.as_ref().and_then(|s| s.pressure.load_per_core)),
+            .or_else(|| local_status.as_ref().and_then(|s| s.pressure.load_per_core))
+            .or_else(|| {
+                local_fleet_sample
+                    .as_ref()
+                    .map(goat2_fleet::placement::cpu_as_load)
+            }),
         running: local_status
             .as_ref()
             .map(|s| s.admission.running)
@@ -1199,7 +1204,13 @@ pub(crate) async fn placement(
                             .sample
                             .as_ref()
                             .and_then(|s| s.load_per_core)
-                            .or_else(|| remote.pressure.as_ref().and_then(|p| p.load_per_core)),
+                            .or_else(|| remote.pressure.as_ref().and_then(|p| p.load_per_core))
+                            .or_else(|| {
+                                remote
+                                    .sample
+                                    .as_ref()
+                                    .map(goat2_fleet::placement::cpu_as_load)
+                            }),
                         running: remote
                             .admission
                             .as_ref()

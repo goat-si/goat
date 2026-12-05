@@ -8,6 +8,7 @@ pub mod auto_update;
 pub mod desktop_app;
 pub mod identity;
 pub mod label;
+pub mod memory;
 pub mod naming;
 pub mod placement;
 pub mod probe;
@@ -290,6 +291,7 @@ mod tests {
             memory_total_bytes: Some(16 << 30),
             disk_available_bytes: Some(300),
             disk_total_bytes: Some(1000),
+            ..Reading::default()
         }
     }
 
@@ -305,6 +307,20 @@ mod tests {
         // It is a valid lane C frame value.
         let json = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<HostSample>(&json).unwrap(), s);
+    }
+
+    #[test]
+    fn a_host_without_a_load_average_is_ranked_by_its_cpu() {
+        // Windows reports no load average: placement takes CPU busy instead of a flat 0.5.
+        let mut r = reading();
+        r.load_per_core = None;
+        r.cpu_utilization = Some(0.89);
+        let s = host_sample(&r, pressure(), disk(), admission()).unwrap();
+        assert_eq!(
+            s.load_per_core, None,
+            "the Machines card still shows no load"
+        );
+        assert_eq!(placement::cpu_as_load(&s), 0.89);
     }
 
     #[test]
