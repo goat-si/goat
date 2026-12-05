@@ -813,7 +813,8 @@ async fn change_thread_workspace(
         .store
         .card(thread_id)
         .ok_or_else(|| Refused::passing(Reason::ThreadNotFound, "no such thread"))?;
-    crate::mcp::remote_dispatch::check_peer_workspace_binding(&card).map_err(Refused::from)?;
+    crate::mcp::remote_dispatch::check_peer_workspace_binding(&card)
+        .map_err(|error| Refused::from(*error))?;
     if card.archived_at.is_some() {
         return Err(Refused::passing(Reason::NotAllowed, "thread is archived"));
     }

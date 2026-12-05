@@ -5823,7 +5823,7 @@ fn boxed_ui_thread_control<'a>(
             Some(binding) => Box::pin(PEER_WORKSPACE_BINDING.scope(Box::new(binding), run)).await,
             None => run.await,
         };
-        return encode_ui_reply(req_id, reply);
+        encode_ui_reply(req_id, reply)
     })
 }
 
@@ -6870,7 +6870,7 @@ struct PeerWorkspaceBinding {
 /// Fail closed if the thread changed after its peer workspace boundary was checked.
 pub(crate) fn check_peer_workspace_binding(
     card: &goat2_contracts::ThreadCard,
-) -> Result<(), goat2_contracts::CommandError> {
+) -> Result<(), Box<goat2_contracts::CommandError>> {
     PEER_WORKSPACE_BINDING
         .try_with(|binding| {
             let expected = &binding.card;
@@ -6879,10 +6879,10 @@ pub(crate) fn check_peer_workspace_binding(
                 || expected.resolved_cwd() != card.resolved_cwd()
                 || expected.project_id != card.project_id
             {
-                Err(crate::api::command_error(
+                Err(Box::new(crate::api::command_error(
                     crate::api::Reason::NotAllowed,
                     "Thread workspace changed during peer authorization",
-                ))
+                )))
             } else {
                 Ok(())
             }
@@ -6892,16 +6892,16 @@ pub(crate) fn check_peer_workspace_binding(
 
 pub(crate) fn check_peer_restore_project(
     project: &std::path::Path,
-) -> Result<(), goat2_contracts::CommandError> {
+) -> Result<(), Box<goat2_contracts::CommandError>> {
     PEER_WORKSPACE_BINDING
         .try_with(|binding| {
             if binding.restore_project.as_deref() == Some(project) {
                 Ok(())
             } else {
-                Err(crate::api::command_error(
+                Err(Box::new(crate::api::command_error(
                     crate::api::Reason::NotAllowed,
                     "Project workspace changed during peer authorization",
-                ))
+                )))
             }
         })
         .unwrap_or(Ok(()))

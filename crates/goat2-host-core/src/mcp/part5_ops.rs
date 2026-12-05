@@ -920,7 +920,8 @@ async fn person_worktree_handoff(host: &Host, frame: Command) -> crate::api::Com
             let path = Path::new(workspace.worktree_path.as_deref().ok_or_else(unknown)?);
             let checkout = crate::worktree::lease::try_share(path).map_err(|_| unknown())?;
             let card = host.store().card(&thread_id).ok_or_else(unknown)?;
-            crate::mcp::remote_dispatch::check_peer_workspace_binding(&card)?;
+            crate::mcp::remote_dispatch::check_peer_workspace_binding(&card)
+                .map_err(|error| *error)?;
             if card.archived_at.is_some()
                 || receipt.managed_record_digest()
                     != Some(
@@ -986,7 +987,8 @@ async fn person_worktree_handoff(host: &Host, frame: Command) -> crate::api::Com
             }
         }
     };
-    crate::worktree::handoff_person::check_interrupt(&host.options().data_dir, "after_bind")?;
+    crate::worktree::handoff_person::check_interrupt(&host.options().data_dir, "after_bind")
+        .map_err(|e| *e)?;
     // After the durable bind, finish independently of the socket: cancellation cannot
     // release the workspace guards while a continuation is still entering the mailbox.
     // A separate task also keeps SendInput off the outer command's stack.
@@ -999,8 +1001,10 @@ async fn person_worktree_handoff(host: &Host, frame: Command) -> crate::api::Com
             &bound.card,
             &bound.workspace,
             bound.started_from_origin,
-            run_setup_script,
-            continuation_prompt,
+            crate::worktree::handoff_person::HandoffOptions {
+                run_setup_script,
+                continuation_prompt,
+            },
             &mut receipt,
             &marker,
         )

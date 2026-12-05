@@ -96,7 +96,7 @@ pub async fn validate_peer_card_cwd(
     if !needs_workspace {
         return Ok(None);
     }
-    let resolved = crate::worktree::wiring::resolve_thread_cwd(&card)
+    let resolved = crate::worktree::wiring::resolve_thread_cwd(card)
         .await
         .map_err(thread_cwd_error)?;
     if resolved.trim().is_empty() {

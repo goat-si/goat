@@ -38,32 +38,21 @@ pub mod test_hooks {
     }
 }
 
-pub(crate) fn check_interrupt(data_dir: &Path, point: &str) -> Result<(), CommandError> {
+pub(crate) fn check_interrupt(data_dir: &Path, point: &str) -> Result<(), Box<CommandError>> {
     #[cfg(any(test, feature = "test-support"))]
     if test_hooks::take(data_dir, point) {
-        return Err(command_error(
+        return Err(Box::new(command_error(
             Reason::UnknownOutcome,
             "Injected handoff interruption",
-        ));
+        )));
     }
     let _ = (data_dir, point);
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn interruption_is_scoped_and_consumed_once() {
-        let a = Path::new("/handoff-test-a");
-        let b = Path::new("/handoff-test-b");
-        test_hooks::interrupt_once(a, "after_send");
-        assert!(check_interrupt(b, "after_send").is_ok());
-        assert!(check_interrupt(a, "after_bind").is_ok());
-        assert!(check_interrupt(a, "after_send").is_err());
-        assert!(check_interrupt(a, "after_send").is_ok());
-    }
+pub(crate) struct HandoffOptions {
+    pub run_setup_script: Option<bool>,
+    pub continuation_prompt: Option<ContinuationPrompt>,
 }
 
 pub(crate) async fn finish(
@@ -71,11 +60,14 @@ pub(crate) async fn finish(
     card: &ThreadCard,
     workspace: &ThreadWorkspace,
     started_from_origin: bool,
-    run_setup_script: Option<bool>,
-    continuation_prompt: Option<ContinuationPrompt>,
+    options: HandoffOptions,
     receipt: &mut Receipt,
     marker: &str,
 ) -> Result<WorktreeMcpHandoffResult, CommandError> {
+    let HandoffOptions {
+        run_setup_script,
+        continuation_prompt,
+    } = options;
     let invalid = || {
         command_error(
             Reason::InvalidRequest,
@@ -203,7 +195,7 @@ pub(crate) async fn finish(
                     },
                 }
             };
-            check_interrupt(data_dir, "after_setup")?;
+            check_interrupt(data_dir, "after_setup").map_err(|e| *e)?;
             let setup = WorktreeMcpSetupScriptStatus::Known(setup);
             receipt
                 .transition(Phase::SetupFinished {
@@ -261,7 +253,7 @@ pub(crate) async fn finish(
                     "Handoff continuation key belongs to another input",
                 ));
             }
-            check_interrupt(data_dir, "after_send")?;
+            check_interrupt(data_dir, "after_send").map_err(|e| *e)?;
             Continuation::Scheduled {
                 delivery: WorktreeContinuationDelivery::Queued,
                 detail: None,
@@ -282,7 +274,7 @@ pub(crate) async fn finish(
             .await
             {
                 Ok(_) => {
-                    check_interrupt(data_dir, "after_send")?;
+                    check_interrupt(data_dir, "after_send").map_err(|e| *e)?;
                     Continuation::Scheduled {
                         delivery: WorktreeContinuationDelivery::Queued,
                         detail: None,
@@ -330,4 +322,20 @@ pub(crate) async fn finish(
         })
         .map_err(save)?;
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interruption_is_scoped_and_consumed_once() {
+        let a = Path::new("/handoff-test-a");
+        let b = Path::new("/handoff-test-b");
+        test_hooks::interrupt_once(a, "after_send");
+        assert!(check_interrupt(b, "after_send").is_ok());
+        assert!(check_interrupt(a, "after_bind").is_ok());
+        assert!(check_interrupt(a, "after_send").is_err());
+        assert!(check_interrupt(a, "after_send").is_ok());
+    }
 }
