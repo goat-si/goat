@@ -160,9 +160,10 @@ describe("100-machine v1 seam renderer perf defenses", () => {
       ...card, machine: { nodeId: `remote-${i % 100}`, name: `Worker ${i % 100}` },
     }));
     const key = (card: ThreadCard) => threadKey(card.id, card.machine);
+    const route = (card: ThreadCard) => [card.machine?.nodeId, card.id];
     const subscriptions = () => transport.sent
       .filter((frame) => frame.type === "subscribe_thread")
-      .map((frame) => threadKey(frame.threadId, frame.machine));
+      .map((frame) => [frame.machine?.nodeId, frame.threadId]);
     emit(local[0]!);
     remote.slice(0, 50).forEach(emit);
     transport.emit({ type: "cards_caught_up", subId: sub.subId, cursor: { epoch: "e", cardSeq: seq } });
@@ -179,21 +180,18 @@ describe("100-machine v1 seam renderer perf defenses", () => {
       );
     });
 
-    const initialKeys = [local[0]!, ...remote.slice(0, 50)].map(key);
-    expect(subscriptions()).toEqual(initialKeys);
-    expect(currentGoat2InboxSource().waiting).toEqual(initialKeys);
+    const initial = [local[0]!, ...remote.slice(0, 50)];
+    expect(subscriptions()).toEqual(initial.map(route));
+    expect(currentGoat2InboxSource().waiting).toEqual(initial.map(key));
 
     act(() => {
-      // Newer cards arrive first. Each group's oldest 200 still get its watches.
-      local.slice(1).reverse().forEach(emit);
-      remote.slice(50).reverse().forEach(emit);
+      remote.slice(50, 60).forEach(emit);
       vi.advanceTimersByTime(50);
     });
+    const waiting = [local[0]!, ...remote.slice(0, 60)];
+    expect(subscriptions()).toEqual(waiting.map(route));
     const listed = currentGoat2InboxSource();
-    const watchedKeys = [...local.slice(0, 200), ...remote.slice(0, 200)].map(key);
-    expect(listed.waiting).toEqual(watchedKeys);
-    expect([...(listed.unwatched ?? [])].sort()).toEqual([key(local[200]!), key(remote[200]!)].sort());
-    expect(subscriptions().sort()).toEqual([...watchedKeys].sort());
+    expect(listed.waiting).toEqual(waiting.map(key));
 
     const sentBeforeChurn = transport.sent.length;
     act(() => {
@@ -204,6 +202,20 @@ describe("100-machine v1 seam renderer perf defenses", () => {
     });
     expect(currentGoat2InboxSource()).toBe(listed);
     expect(transport.sent).toHaveLength(sentBeforeChurn);
+
+    act(() => {
+      // Newer cards arrive first. Each group's oldest 200 still get its watches.
+      local.slice(1).reverse().forEach(emit);
+      remote.slice(60).reverse().forEach(emit);
+      vi.advanceTimersByTime(50);
+    });
+    const capped = currentGoat2InboxSource();
+    const watched = [...local.slice(0, 200), ...remote.slice(0, 200)];
+    expect(capped.waiting).toEqual(watched.map(key));
+    expect([...(capped.unwatched ?? [])].sort()).toEqual([key(local[200]!), key(remote[200]!)].sort());
+    const sent = subscriptions();
+    expect(sent).toHaveLength(400);
+    expect(sent).toEqual(expect.arrayContaining(watched.map(route)));
 
     act(() => { root.unmount(); });
     container.remove();
