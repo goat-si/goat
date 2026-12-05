@@ -837,6 +837,7 @@ fn a_row_is_offered_only_with_a_channel_a_login_path_and_a_newer_version() {
         version_text: "1.5.22".into(),
         kind,
         shadowed: Vec::new(),
+        first_on_path: true,
     };
     let native = install(InstallKind::native(&["update"]));
     let refused = install(InstallKind::Refused(

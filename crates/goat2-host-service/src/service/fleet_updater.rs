@@ -3411,7 +3411,12 @@ impl FleetBackend for LiveFleetBackend {
                     String::new()
                 } else {
                     format!(
-                        " (it is first on the login PATH; other copies there: {})",
+                        " ({}; other copies on the login PATH: {})",
+                        if install.first_on_path {
+                            "it is first on the login PATH"
+                        } else {
+                            "it is the copy GOAT's provider runs, not the first on the login PATH"
+                        },
                         install.shadowed.join(", ")
                     )
                 }

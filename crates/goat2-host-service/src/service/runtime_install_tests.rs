@@ -377,6 +377,7 @@ fn opencodex_versions_gate_the_pinned_update() {
             npm_prefix: None,
         },
         shadowed: Vec::new(),
+        first_on_path: true,
     };
     assert_eq!(install("2.97.0").refusal(), None);
     assert!(
@@ -676,6 +677,9 @@ fn the_provider_recorded_binary_wins_over_the_path_lookup() {
     let agy = row(&rows, "agy");
     assert_eq!(agy.command, pinned.display().to_string());
     assert_eq!(agy.version_text, "1.5.22");
+    // Review P2: the provider's own binary is not the PATH winner, and nothing says it is.
+    assert!(!agy.first_on_path);
+    assert_eq!(agy.shadowed, vec![on_path.display().to_string()]);
 }
 
 #[cfg(unix)]

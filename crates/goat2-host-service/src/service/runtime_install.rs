@@ -773,6 +773,9 @@ pub struct RuntimeInstall {
     pub kind: InstallKind,
     /// Other copies of the same program on the login PATH, after this one (commands).
     pub shadowed: Vec<String>,
+    /// Whether this is the first copy on the login PATH (false: the provider's own binary, which
+    /// another copy precedes on PATH).
+    pub first_on_path: bool,
 }
 
 impl RuntimeInstall {
@@ -810,6 +813,7 @@ fn install_of(row: &str, cand: &Candidate) -> RuntimeInstall {
         version_text: cand.version_text.clone(),
         kind: classify(&cand.runtime, cand),
         shadowed: Vec::new(),
+        first_on_path: true,
     }
 }
 
@@ -822,6 +826,7 @@ fn app_install(row: &str, app: &DesktopApp) -> RuntimeInstall {
         version_text: app.version.clone().unwrap_or_default(),
         kind: InstallKind::OpenCodexDesktop,
         shadowed: Vec::new(),
+        first_on_path: true,
     }
 }
 
@@ -885,7 +890,8 @@ fn with_other_copies(install: &mut RuntimeInstall, facts: &ProbeFacts, first: Op
     let same = |command: &str, real: &str| {
         command == install.command || (!real.is_empty() && real == install.real)
     };
-    let mut others: Vec<String> = Vec::new();
+    let mut others: Vec<(String, String)> = Vec::new();
+    install.first_on_path = first.is_none_or(|c| same(&c.command, &c.real));
     let copies = first
         .map(|c| (c.command.as_str(), c.real.as_str()))
         .into_iter()
@@ -897,17 +903,29 @@ fn with_other_copies(install: &mut RuntimeInstall, facts: &ProbeFacts, first: Op
                 .map(|(_, command, real)| (command.as_str(), real.as_str())),
         );
     for (command, real) in copies {
-        if !same(command, real) && !others.iter().any(|o| o == command) {
-            others.push(command.to_owned());
+        // One entry per file: /usr/bin/codex and /bin/codex (a /bin symlink) are the same copy.
+        let known = others
+            .iter()
+            .any(|(c, r)| c == command || (!real.is_empty() && r == real));
+        if !same(command, real) && !known {
+            others.push((command.to_owned(), real.to_owned()));
         }
     }
+    let others: Vec<String> = others.into_iter().map(|(command, _)| command).collect();
     if let InstallKind::Refused(why) = &install.kind
         && !others.is_empty()
     {
-        install.kind = InstallKind::Refused(format!(
-            "{why} It is first on PATH, so updating another copy ({}) would not change what runs.",
-            others.join(", ")
-        ));
+        install.kind = InstallKind::Refused(if install.first_on_path {
+            format!(
+                "{why} It is first on PATH, so updating another copy ({}) would not change what runs.",
+                others.join(", ")
+            )
+        } else {
+            format!(
+                "{why} It is the copy GOAT's provider runs; other copies on the login PATH ({}) would not change that.",
+                others.join(", ")
+            )
+        });
     }
     install.shadowed = others;
 }
