@@ -85,6 +85,14 @@ failure read as an older peer. All four fixed red-first (`an_unknown_steer_is_he
 `ignoreRequestIds` / `pendingRequestIds` / structured `result` on reply waits, and reply text beyond 16 000
 characters (read with `thread.read`).
 
+Review round 2 (gpt-6.1-terra xhigh, thr_12c8c654, CHANGES at 9c6cb1f5f1): P1 a declined delivery (a cancelled
+accepted steer, or a declined turn) kept the run attribution, so the run it was in came back as its reply although
+the fold puts the input back in the queue; P2 a request reopened by restart settlement with the same id was tracked
+twice. Both fixed red-first with the reviewer's reproduction (`a_declined_delivery_waits_for_the_run_that_takes_the_input_later`,
+`a_reopened_request_is_one_request_and_its_resolution_closes_it`). PART1 allows no third round, so this fix has no
+independent review; READY and the coordinator copy say so. A deleted thread (closed broadcast, no card) answers
+`idle`.
+
 Remote: `thread.wait` in reply mode with `host` goes over Pen 2 as `PeerRpcBody::WaitThread`, sent only to a peer
 that advertises `remote_dispatch.wait_reply/1`; the RPC deadline is the wait plus GOAT 1's 60 s answer margin. An
 older peer: `remote_outdated` with a note to update it or read the thread with `thread.read`; a plain

@@ -182,8 +182,15 @@ impl ReplyWatch {
                     self.run = Some(d.run_id.clone());
                     self.steering = None;
                 }
-                // A declined steer is queued again; a declined turn is settled by its run's end.
-                DeliveryOutcome::Declined => self.steering = None,
+                // Declined (a steer in its send window, a cancelled accepted steer, or a turn): the
+                // input goes back to the queue and the run it was in is not its reply
+                // (fold.rs input.delivered declined).
+                DeliveryOutcome::Declined => {
+                    self.steering = None;
+                    if self.run.as_ref() == Some(&d.run_id) {
+                        self.run = None;
+                    }
+                }
                 DeliveryOutcome::Refused => {
                     self.steering = None;
                     if after {
@@ -241,12 +248,16 @@ impl ReplyWatch {
                 if let Some(run) = r.run_id.as_ref().filter(|_| !resend) {
                     self.reached.insert(run.clone());
                 }
-                self.open.push(OpenRequest {
-                    id: r.request_id.clone(),
-                    run: r.run_id.clone(),
-                    resend,
-                    seq: line.seq,
-                });
+                // Restart settlement can reopen a request with the same id: one entry, as in the
+                // fold (fold.rs request.opened).
+                if !self.open.iter().any(|o| o.id == r.request_id) {
+                    self.open.push(OpenRequest {
+                        id: r.request_id.clone(),
+                        run: r.run_id.clone(),
+                        resend,
+                        seq: line.seq,
+                    });
+                }
             }
             LogEvent::RequestResolved(r) => {
                 let closed = self
@@ -254,6 +265,7 @@ impl ReplyWatch {
                     .iter()
                     .position(|o| o.id == r.request_id)
                     .map(|i| self.open.remove(i));
+                self.open.retain(|o| o.id != r.request_id);
                 if let Some(closed) = closed
                     && closed.resend
                     && self.held.is_some()
@@ -703,6 +715,77 @@ mod tests {
             run_finished(4, "r1", "completed"),
         ];
         assert_eq!(feed_all(&mut pending, &log), None);
+    }
+
+    /// Review round 2 P1: a delivery the engine declines (a cancelled accepted steer, or a declined
+    /// turn) sends the input back to the queue (fold.rs input.delivered declined), so the run it
+    /// was in is not its reply; the later run that takes it is.
+    #[test]
+    fn a_declined_delivery_waits_for_the_run_that_takes_the_input_later() {
+        let steer = vec![
+            run_started(1, "r1", &["other"]),
+            line(
+                2,
+                json!({"type": "input.steering", "inputId": "mine", "runId": "r1"}),
+            ),
+            line(
+                3,
+                json!({"type": "input.delivered", "inputId": "mine", "runId": "r1", "as": "steer", "outcome": "accepted"}),
+            ),
+            line(
+                4,
+                json!({"type": "input.delivered", "inputId": "mine", "runId": "r1", "as": "steer", "outcome": "declined"}),
+            ),
+            said(5, "r1", "the other sender's answer", None),
+            run_finished(6, "r1", "completed"),
+        ];
+        let turn = vec![
+            run_started(1, "r1", &["mine"]),
+            line(
+                2,
+                json!({"type": "input.delivered", "inputId": "mine", "runId": "r1", "as": "turn", "outcome": "declined"}),
+            ),
+            said(3, "r1", "not mine", None),
+            run_finished(4, "r1", "completed"),
+            line(
+                5,
+                json!({"type": "run.started", "runId": "r2", "inputIds": [], "generation": 1}),
+            ),
+            run_finished(6, "r2", "completed"),
+        ];
+        for log in [steer, turn] {
+            let mut watch = ReplyWatch::new(0, Some(InputId::new("mine")));
+            assert_eq!(feed_all(&mut watch, &log), None, "{log:?}");
+            let end = feed_all(
+                &mut watch,
+                &[
+                    run_started(7, "r3", &["mine"]),
+                    said(8, "r3", "my answer", None),
+                    run_finished(9, "r3", "completed"),
+                ],
+            )
+            .expect("the later run takes it");
+            let out = watch.result(&ThreadId::new("t"), ReplyWaitState::End(end), true);
+            assert_eq!(out.reply_text.as_deref(), Some("my answer"));
+        }
+    }
+
+    /// Review round 2 P2: restart settlement can reopen a request with the same id; it stays one
+    /// open request (fold.rs request.opened), and its resolution closes it.
+    #[test]
+    fn a_reopened_request_is_one_request_and_its_resolution_closes_it() {
+        let mut watch = ReplyWatch::new(0, None);
+        feed_all(
+            &mut watch,
+            &[
+                run_started(1, "r1", &[]),
+                opened(2, "q1", "r1"),
+                opened(3, "q1", "r1"),
+                resolved(4, "q1"),
+            ],
+        );
+        assert!(watch.needs_human().is_none());
+        assert_eq!(watch.open.len(), 0);
     }
 
     #[test]
