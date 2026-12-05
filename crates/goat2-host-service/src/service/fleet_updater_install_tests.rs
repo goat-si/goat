@@ -314,13 +314,46 @@ fn home_and_children() -> Vec<MockTargetBehavior> {
     home_and_children_rows()
 }
 
-/// Read-only live dry run (owner evidence, never in CI): probes the machines named in
-/// `GOAT2_RUNTIME_DRY_RUN_HOSTS` (comma-separated SSH aliases) through the real SSH path and prints
-/// what it found and how each row would be offered. It runs the probe script, the OpenCodex role
-/// read and the version feeds only; no update.
+/// Read-only live dry run (owner evidence, never in CI). With `GOAT2_RUNTIME_DRY_RUN_SCRIPT` set it
+/// prints the remote probe script; with `GOAT2_RUNTIME_DRY_RUN_OUTPUTS` (comma-separated files of
+/// that script's output, run on fleet machines) it prints each machine's installs and rows; with
+/// `GOAT2_RUNTIME_DRY_RUN_HOSTS` (SSH aliases) it probes them over the real SSH path. It runs the
+/// probe script, the OpenCodex role read and the version feeds only; no update.
 #[tokio::test]
 #[ignore = "live fleet machines; run by hand"]
 async fn live_dry_run_prints_detected_install_kinds() {
+    if std::env::var_os("GOAT2_RUNTIME_DRY_RUN_SCRIPT").is_some() {
+        println!(
+            "{}",
+            crate::service::runtime_install::probe_script(None, false)
+        );
+    }
+    let live_feeds = LiveFleetBackend::new("dry run", "0.0.0", None, Arc::new(Vec::new));
+    let outputs = std::env::var("GOAT2_RUNTIME_DRY_RUN_OUTPUTS").unwrap_or_default();
+    for file in outputs.split(',').map(str::trim).filter(|f| !f.is_empty()) {
+        let facts =
+            crate::service::runtime_install::parse_probe(&std::fs::read_to_string(file).unwrap());
+        println!("== {file}\nrecorded login PATH: {}", facts.record.is_some());
+        for install in crate::service::runtime_install::installs(&facts) {
+            let current = extract_version_token(&install.version_text)
+                .filter(|_| !install.version_text.is_empty());
+            let latest = live_feeds
+                .fetch_latest_runtime_version(&install.runtime, facts.platform)
+                .await;
+            let row = install_snapshot(&install, current, latest, facts.record.is_some(), None);
+            println!(
+                "{} {} ({:?})\n    kind {:?}\n    row {:?} -> {:?} selectable={} reason={:?}",
+                install.row,
+                install.command,
+                install.version_text,
+                install.kind,
+                row.current_version,
+                row.available_version,
+                row.selectable,
+                row.reason
+            );
+        }
+    }
     let hosts = std::env::var("GOAT2_RUNTIME_DRY_RUN_HOSTS").unwrap_or_default();
     let live = LiveFleetBackend::new("dry run", "0.0.0", None, Arc::new(Vec::new))
         .with_ssh_config_path(None);
