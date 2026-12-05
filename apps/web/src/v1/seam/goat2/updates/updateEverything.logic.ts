@@ -266,6 +266,18 @@ function machineRank(group: RuntimeMachineGroup): number {
 }
 
 /**
+ * The name of a machine known only by the ssh alias GOAT dialed (a check that failed before any
+ * row came back): Pen 2 writes `goat2-pen-<name>` (Dev `goat2-dev-pen-<name>`), and people know the
+ * machine by `<name>`. Other aliases (an ssh host such as `pen-production`) stay as they are.
+ */
+function machineNameOfAlias(host: string): string {
+  for (const prefix of ["goat2-dev-pen-", "goat2-pen-"]) {
+    if (host.startsWith(prefix) && host.length > prefix.length) return host.slice(prefix.length);
+  }
+  return host;
+}
+
+/**
  * Groups runtime rows per machine, as GOAT 1 lists one row per machine on its Runtimes tab
  * (apps/web/src/components/sidebar/updateEverything.logic.ts:283 @ origin/dev): this machine
  * first, then an OpenCodex Home before the rest of the fleet, which is the order updates run in.
@@ -299,7 +311,7 @@ export function groupRuntimeItemsByMachine(
     });
     const servers = check.appAndServers.filter((entry) => entry.hostId === host);
     const first = items[0] ?? servers[0];
-    const name = first ? formatMachineDisplayName(first.hostName, first.hostSubtitle) : host;
+    const name = first ? formatMachineDisplayName(first.hostName, first.hostSubtitle) : machineNameOfAlias(host);
     const server = servers.find(
       (entry) => entry.kind === "server" && entry.status === "update_available" && (entry.targetVersion?.trim() ?? "") !== "",
     );

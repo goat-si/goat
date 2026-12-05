@@ -182,6 +182,30 @@ describe("Runtimes tab grouped by machine", () => {
     expect(applyLabel()).toBe("Update 1");
   });
 
+  // Owner report 2026-12-05: two machines that were off on Pen showed as "goat2-pen-desktop-win"
+  // with ssh's "Connection closed by UNKNOWN port 65535". The host now sends a sentence; the
+  // machine is named as Pen names it, never by the ssh alias GOAT dialed.
+  it("names a machine that could not be checked by its Pen name, with the host's reason", async () => {
+    const offline = "desktop-win is offline on Pen, so GOAT cannot check it now; it is checked again once Pen sees it (turn it on, or run `goat2-pen up` there).";
+    await openRuntimesWith({
+      ...hostCheck,
+      timedOutHosts: [],
+      errors: [
+        { host: "goat2-pen-desktop-win", error: offline },
+        { host: "goat2-dev-pen-travel-mbp", error: "Pen could not reach travel-mbp." },
+        { host: "pen-production", error: "pen-production did not answer on SSH." },
+      ],
+    });
+    const win = header("goat2-pen-desktop-win");
+    expect(win?.textContent).toContain("desktop-win");
+    expect(win?.textContent).not.toContain("goat2-pen-");
+    expect(machine("goat2-pen-desktop-win").textContent).toContain(offline);
+    expect(header("goat2-dev-pen-travel-mbp")?.textContent).not.toContain("goat2-dev-pen-");
+    expect(header("goat2-dev-pen-travel-mbp")?.textContent).toContain("travel-mbp");
+    // An ssh host whose own name starts with pen- keeps its name.
+    expect(header("pen-production")?.textContent).toContain("pen-production");
+  });
+
   it("says in plain words why a runtime's latest version cannot be checked", async () => {
     await openRuntimesWith({
       ...hostCheck,
