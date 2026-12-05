@@ -744,9 +744,10 @@ fn a_read_only_open_builds_rows_from_the_folders_and_never_reads_the_index() {
     )
     .expect("a read-only store opens");
     assert!(store.card(&tid("kept")).unwrap().is_some());
+    let gone = store.card(&tid("gone"));
     assert!(
-        store.card(&tid("gone")).unwrap().is_none(),
-        "a row read from cards.sqlite was served"
+        matches!(gone, Ok(None)),
+        "a row read from cards.sqlite was served: {gone:?}"
     );
     let reason = serde_json::to_string(&report.index).unwrap();
     assert!(reason.contains("cards.sqlite is not opened"), "{reason}");

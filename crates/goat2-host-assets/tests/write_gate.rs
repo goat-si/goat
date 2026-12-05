@@ -297,7 +297,10 @@ fn snapshot(dir: &Path) -> std::collections::BTreeMap<String, (Vec<u8>, std::tim
                     rel,
                     // store.lock is locked by the open store (Windows refuses the read): its
                     // time is still compared.
-                    (std::fs::read(&path).unwrap_or_default(), meta.modified().unwrap()),
+                    (
+                        std::fs::read(&path).unwrap_or_default(),
+                        meta.modified().unwrap(),
+                    ),
                 );
             }
         }
@@ -347,11 +350,9 @@ fn an_upload_is_refused_before_staging_when_its_threads_gate_refuses() {
     });
     assert!(put.is_err(), "{put:?}");
     let parts = fx.threads.parent().unwrap().join("upload-parts");
-    assert!(
-        !parts.exists() || names(&parts).is_empty(),
-        "staged although the thread's gate refuses: {:?}",
-        names(&parts)
-    );
+    // Nothing was staged at all: upload-parts was never even made (a staged part is removed when
+    // the publication is refused, so an empty folder would not tell).
+    assert!(!parts.exists(), "staged although the thread's gate refuses");
 }
 
 /// Review R2 P1-1: in a read-only data folder the host's upload maintenance (`uploads.sweep()`,
@@ -425,15 +426,23 @@ fn a_read_only_data_folder_is_not_swept_and_takes_no_draft() {
     std::thread::sleep(Duration::from_millis(20));
     let before = snapshot(dir.path());
     let _ = uploads.sweep();
-    assert!(uploads.create(None, "draft-2", request()).is_err());
-    let after = snapshot(dir.path());
-    let changed: Vec<&String> = before
-        .keys()
-        .chain(after.keys())
-        .filter(|k| before.get(*k) != after.get(*k))
-        .collect();
+    let changed = |after: &std::collections::BTreeMap<String, (Vec<u8>, std::time::SystemTime)>| {
+        before
+            .keys()
+            .chain(after.keys())
+            .filter(|k| before.get(*k) != after.get(*k))
+            .cloned()
+            .collect::<Vec<String>>()
+    };
+    let swept = changed(&snapshot(dir.path()));
     assert!(
-        changed.is_empty(),
-        "the read-only data folder changed: {changed:?}"
+        swept.is_empty(),
+        "the sweep changed the read-only data folder: {swept:?}"
+    );
+    let draft = uploads.create(None, "draft-2", request());
+    let drafted = changed(&snapshot(dir.path()));
+    assert!(
+        draft.is_err() && drafted.is_empty(),
+        "a draft was written in the read-only data folder: {draft:?} {drafted:?}"
     );
 }
