@@ -273,6 +273,11 @@ pub struct Phones {
     /// version 2), so a phone pairs without a relay. Off by default: a phone build older than the one that dials QR
     /// addresses refuses a version 2 QR, so it stays off until such a build ships.
     qr_direct: std::sync::atomic::AtomicBool,
+    /// The list in memory is this machine's own list of phones: read from phones.json, saved since, or a first start
+    /// with no list. Only such a list is vouched for at the node (service.clients.vouch, Pen v1.8), which then tells a
+    /// phone the list does not name that it is no longer listed (GOAT 1 #3472/#3473). An unreadable or moved-aside
+    /// phones.json is not (the phones it named were never removed), until this host saves a list itself.
+    own_list: std::sync::atomic::AtomicBool,
 }
 
 /// RAII guard for one open phone WebSocket stream: marks the phone connected and updates
@@ -387,6 +392,11 @@ impl Phones {
                 (Vec::new(), Store::Broken)
             }
         };
+        // A moved-aside list stays the reason for an empty one across restarts until this host saves phones.json.
+        let own_list = match &store {
+            Store::File { phones, .. } => phones.exists() || !moved_aside_in(&dir),
+            Store::Memory | Store::Broken => false,
+        };
         let last_gen = match &store {
             Store::File { gen_path, .. } => std::fs::read_to_string(gen_path)
                 .ok()
@@ -394,12 +404,20 @@ impl Phones {
                 .unwrap_or(0),
             _ => 0,
         };
-        Self::with(store, list, last_gen)
+        let phones = Self::with(store, list, last_gen);
+        phones
+            .own_list
+            .store(own_list, std::sync::atomic::Ordering::SeqCst);
+        phones
     }
 
     /// A list kept in memory only (tests).
     pub fn in_memory() -> Self {
-        Self::with(Store::Memory, Vec::new(), 0)
+        let phones = Self::with(Store::Memory, Vec::new(), 0);
+        phones
+            .own_list
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        phones
     }
 
     fn with(store: Store, list: Vec<StoredPhone>, last_gen: u64) -> Self {
@@ -421,6 +439,7 @@ impl Phones {
             resending: std::sync::atomic::AtomicBool::new(false),
             rejoin: tokio::sync::Notify::new(),
             qr_direct: std::sync::atomic::AtomicBool::new(qr_direct_from_env()),
+            own_list: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -524,14 +543,11 @@ impl Phones {
     }
 
     /// Sends the current list to the node, when a registration is attached. True when the node took it (or no
-    /// registration exists: the next one gets the list in attach). A store that cannot be read sends nothing: its
-    /// empty list is not this machine's, and a Pen node (contract v1.8) tells a phone that an applied list does not
-    /// name it is no longer listed, a definite answer the phone acts on. Without a list the node refuses every phone
-    /// with the plain 4401 the phones recheck (GOAT 1 #3472/#3473, #3584).
+    /// registration exists: the next one gets the list in attach). A list that is this machine's own is then vouched
+    /// for (Pen v1.8): the node tells a phone it does not name that it is no longer listed, which the phone acts on
+    /// (GOAT 1 #3472/#3473). Any other list stays unvouched, so the node refuses its phones with the plain 4401 they
+    /// recheck (#3584). A node older than 1.8 refuses the vouch and changes nothing.
     async fn send(&self) -> bool {
-        if matches!(self.store, Store::Broken) {
-            return true;
-        }
         let registration = self
             .registration
             .lock()
@@ -545,7 +561,20 @@ impl Phones {
             .set_clients(generation, &self.client_pairs())
             .await
         {
-            Ok(()) => true,
+            Ok(()) => {
+                if !self.own_list.load(std::sync::atomic::Ordering::SeqCst) {
+                    return true;
+                }
+                // The list was taken either way. Without the vouch the node gives the plain 4401, as before v1.8; a vouch
+                // left unanswered marks the registration broken, and the next op on it registers again.
+                match registration.vouch_clients(generation).await {
+                    Ok(()) | Err(OpError::Refused) => {}
+                    Err(e) => {
+                        tracing::warn!(%e, "the Pen node did not answer the phone list's vouch")
+                    }
+                }
+                true
+            }
             Err(e) => {
                 tracing::warn!(%e, "the phone list did not reach the Pen node; registering again and sending it again");
                 self.rejoin.notify_one();
@@ -1207,8 +1236,23 @@ impl Phones {
             phones: self.list.lock().unwrap_or_else(|p| p.into_inner()).clone(),
         };
         let bytes = serde_json::to_vec_pretty(&file).map_err(std::io::Error::other)?;
-        write_atomic(path, &bytes)
+        write_atomic(path, &bytes)?;
+        // saved by this host: its own list from now on, also after a restart (phones.json exists again)
+        self.own_list
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
     }
+}
+
+/// Whether a phones.json that did not parse was moved aside in dir (phones.json.unreadable-<ms>).
+fn moved_aside_in(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries.flatten().any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("phones.json.unreadable-")
+        })
+    })
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
