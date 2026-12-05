@@ -94,15 +94,15 @@ describe("Bots rail: bots only, state in words", () => {
     expect(container!.querySelector("[data-now-item]")).toBeNull();
   });
 
-  it("names each row's state in its accessible name and shows running in text, not only by color or motion", async () => {
+  it("names each row's state in its accessible name and shows Working in text, not only by color or motion", async () => {
     await mountBots();
     const row = (id: string) => container!.querySelector<HTMLElement>(`[data-bot-row="${id}"]`)!;
     expect(row("reviewer").getAttribute("aria-label")).toBe("Reviewer, Needs you");
     expect(row("browser").getAttribute("aria-label")).toBe("Browser Hand, Needs you");
-    expect(row("ci").getAttribute("aria-label")).toBe("CI Watch, Running");
+    expect(row("ci").getAttribute("aria-label")).toBe("CI Watch, Working");
     expect(row("scout").getAttribute("aria-label")).toBe("Scout");
     expect(row("ci").getAttribute("data-bot-state")).toBe("working");
-    expect(row("ci").querySelector("[data-bot-status]")?.textContent).toBe("Running");
+    expect(row("ci").querySelector("[data-bot-status]")?.textContent).toBe("Working");
     expect(row("scout").querySelector("[data-bot-status]")).toBeNull();
   });
 });
