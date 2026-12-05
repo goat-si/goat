@@ -44,7 +44,7 @@ import {
   type ObservationLimits,
 } from "./Observation.ts";
 import { buildObservationDraft, type AxNode, type DomSnapshot, type FrameTreeNode } from "./ObservationDraftBuilder.ts";
-import { createAutomationActions } from "./AutomationActions.ts";
+import { createAutomationActions, maskAndAdmitStrings } from "./AutomationActions.ts";
 import {
   admitLeaseCall,
   AUTOMATION_PORT_VERSION,
@@ -389,12 +389,17 @@ export function createAutomationPorts(deps: {
   const refOf = (runtimeTabId: string, tab: Pick<AgentTab, "threadKey" | "generation">): AgentTabRef => ({ threadId: tab.threadKey, tabId: runtimeTabId, generation: tab.generation });
   const emit = (runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState | null, reset?: SurfaceResetReason, ownerReport = true) => {
     const nav = state ? toAutomationNavState(state.navStatus, state) : { phase: "idle" as const, canGoBack: false, canGoForward: false };
+    const raw = state && state.navStatus.kind !== "Idle" ? state.navStatus : null;
+    const metadata = tab.controller === "agent" && !tab.closed && raw
+      ? maskAndAdmitStrings(sessions, tab.threadKey, [raw.title, raw.url], DEFAULT_OBSERVATION_LIMITS.maxUrlChars, DEFAULT_OBSERVATION_LIMITS.maxTextChars)
+      : null;
     const event: AutomationEvent = {
       kind: "state",
       ref: refOf(runtimeTabId, tab),
       surfaceGeneration: tab.surfaceGeneration,
       controller: tab.controller,
       ...(ownerReport ? {} : { ownerReport: false }),
+      ...(metadata && Array.isArray(metadata) ? { title: metadata[0], url: metadata[1] } : {}),
       nav,
       ...(reset ? { reset } : {}),
     };

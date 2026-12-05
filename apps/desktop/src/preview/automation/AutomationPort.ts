@@ -140,6 +140,9 @@ export type AutomationEvent =
       readonly controller: AutomationController;
       /** False when this state change is not a fresh owner report for the host. */
       readonly ownerReport?: boolean;
+      /** Redacted page metadata, available only while the agent owns the tab. */
+      readonly title?: string;
+      readonly url?: string;
       readonly nav: AutomationNavState;
       readonly reset?: SurfaceResetReason;
     }
