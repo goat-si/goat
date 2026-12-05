@@ -725,6 +725,8 @@ pub struct RuntimeInstall {
     pub real: String,
     pub version_text: String,
     pub kind: InstallKind,
+    /// Other copies of the same program on the login PATH, after this one (commands).
+    pub shadowed: Vec<String>,
 }
 
 impl RuntimeInstall {
@@ -744,6 +746,7 @@ fn install_of(row: &str, cand: &Candidate) -> RuntimeInstall {
         real: cand.real.clone(),
         version_text: cand.version_text.clone(),
         kind: classify(&cand.runtime, cand),
+        shadowed: Vec::new(),
     }
 }
 
@@ -755,6 +758,7 @@ fn app_install(row: &str, app: &DesktopApp) -> RuntimeInstall {
         real: String::new(),
         version_text: app.version.clone().unwrap_or_default(),
         kind: InstallKind::OpenCodexDesktop,
+        shadowed: Vec::new(),
     }
 }
 
