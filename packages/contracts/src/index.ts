@@ -161,6 +161,7 @@ export * from "./usage.ts";
 export * from "./scheduledTask.ts";
 export * from "./scheduledTaskRecentRuns.ts";
 export * from "./notes.ts";
+export * from "./superRoom.ts";
 export * from "./worktreeMcp.ts";
 export * from "./resourceTelemetry.ts";
 export * from "./rpc.ts";

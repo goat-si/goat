@@ -85,3 +85,17 @@ export interface ChatComposerHandle {
   validateProviderInput: (providerInput: string) => boolean;
   setMultipleModelSelections: (selections: ReadonlyArray<ModelSelection>) => void;
 }
+
+export interface ComposerPendingProgress {
+  questionIndex: number;
+  isLastQuestion: boolean;
+  canAdvance: boolean;
+  customAnswer: string;
+  activeQuestion: {
+    id: string;
+    options: ReadonlyArray<unknown>;
+    initialAnswer?: string | undefined;
+    multiSelect?: boolean | undefined;
+    allowCustomAnswer?: boolean | undefined;
+  } | null;
+}

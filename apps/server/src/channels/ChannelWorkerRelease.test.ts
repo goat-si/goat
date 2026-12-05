@@ -158,6 +158,11 @@ it.effect.each(["bound", "upgraded unbound", "rollback unbound", "rollback stale
           yield* sql`ALTER TABLE channel_conversations DROP COLUMN slack_bot_id`;
           yield* sql`ALTER TABLE channel_inbox DROP COLUMN auth_session_id`;
           yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id > 178`;
+          yield* sql`DROP TABLE super_room_outbox`;
+          yield* sql`DROP TABLE super_room_deliveries`;
+          yield* sql`DROP TABLE super_room_messages`;
+          yield* sql`DROP TABLE super_room_members`;
+          yield* sql`DROP TABLE super_rooms`;
           yield* sql`DROP TABLE channel_bot_attention`;
           yield* sql`DROP INDEX channel_bot_attention_approval_openings`;
           yield* sql`DROP TRIGGER turn_memory_delete_thread`;

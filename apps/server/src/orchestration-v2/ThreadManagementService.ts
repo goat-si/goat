@@ -1684,7 +1684,29 @@ const make = Effect.gen(function* () {
   const interruptThread: ThreadManagementServiceShape["interruptThread"] = Effect.fn(
     "ThreadManagementService.interruptThread",
   )(function* (input) {
-    const target = yield* getProjectThreadRecords(input, ["runs", "providerTurns"]);
+    const load = getProjectThreadRecords(input, ["runs", "providerTurns"]);
+    let target = yield* load;
+    const queued =
+      input.cancelIfQueued &&
+      target.runs.find((run) => run.id === input.runId && run.status === "queued");
+    if (queued) {
+      const result = yield* Effect.result(
+        orchestrator.dispatch({
+          type: "queued-run.cancel",
+          commandId: input.commandId,
+          threadId: input.threadId,
+          runId: queued.id,
+        }),
+      );
+      if (result._tag === "Success") {
+        return { type: "interrupt_requested", run: queued, dispatch: result.success } as const;
+      }
+      // The scheduler may have started this exact run while cancellation was in flight.
+      target = yield* load;
+      if (target.runs.some((run) => run.id === queued.id && run.status === "queued")) {
+        return yield* result.failure;
+      }
+    }
     const explicitRun =
       input.runId === undefined
         ? undefined

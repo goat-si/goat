@@ -42,6 +42,7 @@ import * as SiteNotes from "./preview/SiteNotes.ts";
 import * as MemorySyncService from "./memory/MemorySyncService.ts";
 import { makeMemoryImportHandlers } from "./wsMemoryImportHandlers.ts";
 export { makeMemoryImportHandlers } from "./wsMemoryImportHandlers.ts";
+import { roomRpcHandlers, SuperRoomService } from "./superRoom/RoomRpcHandlers.ts";
 import * as NoteWorkService from "./notes/NoteWorkService.ts";
 import * as NotesService from "./notes/NotesService.ts";
 import { makeNoteRpcHandlersForSurface, ServerWsNotesRpcGroup } from "./notes/NotesRpcHandlers.ts";
@@ -3261,6 +3262,7 @@ export const layerWsRpc = (
           Pick<typeof handlers, RpcGroup.Rpcs<typeof ServerWsCoreWorkspaceRpcGroup>["_tag"]>
         >(handlers),
         ServerWsChannelRpcGroup.toLayer(channelHandlers),
+        yield* roomRpcHandlers,
         ServerWsNotesRpcGroup.toLayer(noteHandlers),
         ServerWsSpeechStreamRpcGroup.toLayer(speechStreamHandlers),
         makeGlobalSkillsRpcLayer(config.globalSkillsDir, serverSettings, providerRegistry),
@@ -3287,6 +3289,7 @@ export const layer = Layer.unwrap(
     const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
     const notes = yield* NotesService.NotesService;
     const noteWork = yield* NoteWorkService.NoteWorkService;
+    const superRooms = yield* SuperRoomService;
     const hostStatus = yield* HostStatusMcpService.HostStatusMcpService;
     const hubParityService = yield* HubParity.HubParity;
     const hubMembershipService = yield* HubMembership.HubMembership;
@@ -3346,6 +3349,7 @@ export const layer = Layer.unwrap(
               serverBrowser,
               reportProfiles,
             ).pipe(
+              Layer.provide(Layer.succeed(SuperRoomService, superRooms)),
               Layer.provideMerge(RpcSerialization.layerJson),
               // Handler-context reporters see only request defects, not server-wide defects.
               Layer.provide(DefectReporter.layer),

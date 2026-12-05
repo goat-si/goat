@@ -210,6 +210,19 @@ import Migration0194 from "./Migrations/194_SupersededRunAttemptIndex.ts";
 import Migration0195 from "./Migrations/195_ThreadHistoryArchiveWatermarks.ts";
 import Migration0196 from "./Migrations/196_McpThreadPageIndexes.ts";
 import Migration0197 from "./Migrations/197_ActiveShellIndexIndexes.ts";
+import Migration0198 from "./Migrations/198_ProjectSuperRooms.ts";
+import Migration0209 from "./Migrations/209_SuperRoomDeliveryWaves.ts";
+import Migration0210 from "./Migrations/210_SuperRoomDeliveryGuards.ts";
+import Migration0208 from "./Migrations/208_SuperRoomMemberModels.ts";
+import Migration0207 from "./Migrations/207_RemoveSuperRoomReplayMember.ts";
+import Migration0206 from "./Migrations/206_SuperRoomQueueOrder.ts";
+import Migration0205 from "./Migrations/205_SuperRoomOutbox.ts";
+import Migration0204 from "./Migrations/204_SuperRoomReferences.ts";
+import Migration0203 from "./Migrations/203_SuperRoomArchive.ts";
+import Migration0202 from "./Migrations/202_SuperRoomTitle.ts";
+import Migration0201 from "./Migrations/201_SuperRoomReplyRouting.ts";
+import Migration0200 from "./Migrations/200_SuperRoomSessions.ts";
+import Migration0199 from "./Migrations/199_SuperRoomMessageTimes.ts";
 import Migration0131 from "./Migrations/131_NotificationCursorRepair.ts";
 import Migration0133 from "./Migrations/133_McpEvalJournal.ts";
 import Migration0134 from "./Migrations/134_DecisionRoutes.ts";
@@ -413,6 +426,19 @@ export const migrationEntries = [
   [195, "ThreadHistoryArchiveWatermarks", Migration0195],
   [196, "McpThreadPageIndexes", Migration0196],
   [197, "ActiveShellIndexIndexes", Migration0197],
+  [198, "ProjectSuperRooms", Migration0198],
+  [199, "SuperRoomMessageTimes", Migration0199],
+  [200, "SuperRoomSessions", Migration0200],
+  [201, "SuperRoomReplyRouting", Migration0201],
+  [202, "SuperRoomTitle", Migration0202],
+  [203, "SuperRoomArchive", Migration0203],
+  [204, "SuperRoomReferences", Migration0204],
+  [205, "SuperRoomOutbox", Migration0205],
+  [206, "SuperRoomQueueOrder", Migration0206],
+  [207, "RemoveSuperRoomReplayMember", Migration0207],
+  [208, "SuperRoomMemberModels", Migration0208],
+  [209, "SuperRoomDeliveryWaves", Migration0209],
+  [210, "SuperRoomDeliveryGuards", Migration0210],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

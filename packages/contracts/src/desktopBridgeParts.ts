@@ -16,6 +16,7 @@ export interface DesktopPrimaryPasteBridge {
 }
 
 interface DesktopFileActionsBridge {
+  setRoomFilePreviewOpen?: (open: boolean) => void;
   toLocalBackendPath?: (backendId: string, path: string) => Promise<string | null>;
   startFileDrag?: (input: { environmentId: EnvironmentId; path: string }) => Promise<boolean>;
 }

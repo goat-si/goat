@@ -1,0 +1,3 @@
+{"type":"expect_outbound","frame":{"kind":"request","method":"session/prompt"}}
+{"type":"emit_inbound","frame":{"kind":"notification","method":"session/update","params":{"sessionId":"dev-replay-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ROOM_REPLY: The regression check passed for the shared change.\nHANDOFF: @room-reviewer"}}}}}
+{"type":"emit_inbound","frame":{"kind":"response","method":"session/prompt","result":{"stopReason":"end_turn"}}}

@@ -7,9 +7,10 @@ const CodexBackgroundTerminalsListResponse = Schema.Struct({
   data: Schema.Array(
     Schema.Struct({
       processId: Schema.String,
+      itemId: Schema.optionalKey(Schema.String),
     }),
   ),
-  nextCursor: Schema.NullOr(Schema.String),
+  nextCursor: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 export type CodexBackgroundTerminalsListPage = typeof CodexBackgroundTerminalsListResponse.Type;
 export const decodeCodexBackgroundTerminalTerminateResponse = Schema.decodeUnknownEffect(

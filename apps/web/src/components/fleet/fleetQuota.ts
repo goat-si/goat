@@ -127,6 +127,7 @@ export function fleetQuota(
   const inferredHosts = new Map<string, Map<string, string>>();
   const routed = new Map<string, Map<string, HostStatusQuota>>();
   const unreadable: FleetConsoleQuota[] = [];
+  const missing: FleetConsoleQuota[] = [];
   const localRows = rows.map((row) => {
     const metrics = row.entry?.metrics;
     if (metrics === undefined) return row;
@@ -188,6 +189,27 @@ export function fleetQuota(
       viaHub.set(row.key, homeName(id));
       return false;
     });
+    for (const provider of metrics.providers ?? []) {
+      if (!provider.enabled || provider.cli === "missing" || provider.instanceId === "devReplay")
+        continue;
+      const reading = metrics.quotas.find((q) => q.instanceId === provider.instanceId);
+      // Routed accounts already appear under their Home, including unreadable pools.
+      if (
+        reading &&
+        (!quotas.includes(reading) ||
+          (!reading.limits.unavailable && reading.limits.windows.length))
+      )
+        continue;
+      missing.push({
+        key: JSON.stringify(["unknown", row.key, provider.instanceId]),
+        label: provider.displayName ?? provider.instanceId,
+        host: row.label,
+        windows: [],
+        peak: null,
+        hidden: 0,
+        status: gt("Quota unknown"),
+      });
+    }
     if (homeId !== undefined) viaHub.set(row.key, homeName(homeId));
     return { ...row, entry: { ...row.entry!, metrics: { ...metrics, quotas } } };
   });
@@ -299,6 +321,7 @@ export function fleetQuota(
     ...pools,
     ...unreadable,
     ...quotaRows(localRows, maxWindows).map((row) => ({ ...row, hidden: 0 })),
+    ...missing,
   ];
   return { quotas, viaHub, inferredRows };
 }

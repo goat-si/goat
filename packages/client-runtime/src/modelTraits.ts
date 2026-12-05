@@ -105,6 +105,7 @@ export function getTraitSelectChange(
 }
 
 export function buildTraitsTriggerDisplay(input: {
+  localizeLabel?: (label: string) => string;
   provider: ProviderDriverKind;
   descriptors: ReadonlyArray<ProviderOptionDescriptor>;
   primarySelectDescriptorId: string | null;
@@ -117,6 +118,7 @@ export function buildTraitsTriggerDisplay(input: {
   speedLabel: string | null;
   ultracode: boolean;
 } {
+  const display = input.localizeLabel ?? ((label: string) => label);
   let fastModeFallbackLabel: string | null = null;
   let speedLabel: string | null = null;
   let reasoningLabelIndex = -1;
@@ -169,19 +171,19 @@ export function buildTraitsTriggerDisplay(input: {
       if (reasoningLabelIndex === -1 && isReasoningSelect(descriptor)) {
         reasoningLabelIndex = labels.length;
       }
-      labels.push(label);
+      labels.push(display(label));
     }
   }
 
   const ultracode = ultracodeLabelIndex >= 0;
   if (labels.length === 0 && fastModeFallbackLabel !== null) {
-    return { label: fastModeFallbackLabel, speedLabel, ultracode };
+    return { label: display(fastModeFallbackLabel), speedLabel, ultracode };
   }
   if (speedLabel) {
     if (reasoningLabelIndex >= 0) {
-      labels[reasoningLabelIndex] = `${labels[reasoningLabelIndex]} ${speedLabel}`;
+      labels[reasoningLabelIndex] = `${labels[reasoningLabelIndex]} ${display(speedLabel)}`;
     } else {
-      labels.push(speedLabel);
+      labels.push(display(speedLabel));
     }
   }
   return { label: labels.join(" · "), speedLabel, ultracode };

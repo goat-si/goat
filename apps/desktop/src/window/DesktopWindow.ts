@@ -1,6 +1,7 @@
 import { isSameOriginRendererNavigation } from "./rendererNavigation.ts";
-export { isSameOriginRendererNavigation } from "./rendererNavigation.ts";
-import { browserContextMenuPrefix } from "./browserContextMenu.ts";
+import { attachRoomFilePreviewBounds } from "./roomFilePreviewBounds.ts";
+import { contextMenuLabels } from "./contextMenuLabels.ts";
+import { browserContextMenuPrefix, parseMailtoAddress } from "./browserContextMenu.ts";
 import * as StackPopout from "../preview/PreviewSessionPopout.ts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -47,8 +48,7 @@ import {
   getInitialWindowBackgroundColor,
   getWindowTitleBarOptions,
   materialOptionsWithTitleBar,
-  MACOS_WORKSPACE_TOPBAR_HEIGHT,
-  MACOS_WINDOW_BUTTON_RADIUS,
+  syncMacosWindowButtons,
 } from "./DesktopWindowAppearance.ts";
 import * as DesktopWindowMaterial from "./material/DesktopWindowMaterial.ts";
 import type { DisplayBounds } from "./DesktopWindowBounds.ts";
@@ -62,32 +62,6 @@ import {
 import { makeQuitShortcutHandler } from "./QuitHold.ts";
 import { copyContextMenuImage } from "./ContextMenuImage.ts";
 import { attachMainWindowRemoteRequestHeaderPolicy } from "./RemoteRequestHeaders.ts";
-
-function parseMailtoAddress(rawUrl: string): Option.Option<string> {
-  let url: URL;
-  try {
-    url = new URL(rawUrl);
-  } catch {
-    return Option.none();
-  }
-  if (url.protocol !== "mailto:" || url.pathname === "") return Option.none();
-  try {
-    return Option.some(decodeURIComponent(url.pathname));
-  } catch {
-    return Option.some(url.pathname);
-  }
-}
-
-function syncMacosWindowButtons(window: Electron.BrowserWindow): void {
-  if (window.isDestroyed() || window.isFullScreen()) return;
-  window.setWindowButtonPosition({
-    x: 16,
-    y: Math.round(
-      (MACOS_WORKSPACE_TOPBAR_HEIGHT * window.webContents.getZoomFactor()) / 2 -
-        MACOS_WINDOW_BUTTON_RADIUS,
-    ),
-  });
-}
 
 const MAIN_WINDOW_BOUNDS_PERSIST_DEBOUNCE_MS = 500;
 const DEVELOPMENT_LOAD_RETRY_DELAYS_MS = [100, 250, 500, 1_000, 2_000] as const;
@@ -241,6 +215,12 @@ export const make = Effect.gen(function* () {
   const primaryPaste = yield* DesktopPrimaryPaste.DesktopPrimaryPaste;
   const desktopSettings = yield* DesktopAppSettings.DesktopAppSettings;
   const clientSettings = yield* DesktopClientSettings.DesktopClientSettings;
+  let menuLanguage: string | undefined;
+  yield* clientSettings.onCommitted((settings) => {
+    menuLanguage = settings.language;
+  });
+  const initialSettings = yield* clientSettings.get.pipe(Effect.catch(() => Effect.succeedNone));
+  menuLanguage ??= Option.getOrElse(initialSettings, () => DEFAULT_CLIENT_SETTINGS).language;
   const electronApp = yield* ElectronApp.ElectronApp;
   const rendererHistory = yield* DesktopRendererHistory.DesktopRendererHistory;
   const backendReadyRef = yield* Ref.make(false);
@@ -359,6 +339,7 @@ export const make = Effect.gen(function* () {
       readonly bounds: DesktopAppSettings.DesktopWindowBounds;
       readonly isMaximized: boolean;
     } | null = null;
+    const previewBounds = attachRoomFilePreviewBounds(window, applicationUrl);
     const readPersistableState = () => {
       if (window.isDestroyed()) {
         return null;
@@ -370,13 +351,14 @@ export const make = Effect.gen(function* () {
       }
       const isMaximized = window.isMaximized();
       const bounds =
-        window.isFullScreen() || isMaximized
+        previewBounds.normalBounds ??
+        (window.isFullScreen() || isMaximized
           ? normalBoundsOnWindowDisplay(
               window.getNormalBounds(),
               window.getBounds(),
               readDisplayBoundsOrEmpty(),
             )
-          : window.getBounds();
+          : window.getBounds());
       const persistableBounds = DesktopAppSettings.normalizeMainWindowBounds({
         x: Math.round(bounds.x),
         y: Math.round(bounds.y),
@@ -508,7 +490,10 @@ export const make = Effect.gen(function* () {
         // Right-clicking a guest may leave native editing roles targeting the host renderer.
         contents.focus();
 
-        const menuTemplate = browserContextMenuPrefix(contents, isBrowserContents);
+        const labels = contextMenuLabels(menuLanguage ?? DEFAULT_CLIENT_SETTINGS.language, () =>
+          Electron.app.getPreferredSystemLanguages(),
+        );
+        const menuTemplate = browserContextMenuPrefix(contents, isBrowserContents, labels.reload);
 
         if (params.misspelledWord) {
           for (const suggestion of params.dictionarySuggestions.slice(0, 5)) {
@@ -520,7 +505,7 @@ export const make = Effect.gen(function* () {
             });
           }
           if (params.dictionarySuggestions.length === 0) {
-            menuTemplate.push({ label: "No suggestions", enabled: false });
+            menuTemplate.push({ label: labels.noSuggestions, enabled: false });
           }
           menuTemplate.push({ type: "separator" });
         }
@@ -528,7 +513,7 @@ export const make = Effect.gen(function* () {
         if (Option.isSome(ElectronShell.parseSafeExternalUrl(params.linkURL))) {
           menuTemplate.push(
             {
-              label: "Copy Link",
+              label: labels.copyLink,
               click: () => {
                 void runPromise(electronShell.copyText(params.linkURL));
               },
@@ -541,7 +526,7 @@ export const make = Effect.gen(function* () {
         if (Option.isSome(mailtoAddress)) {
           menuTemplate.push(
             {
-              label: "Copy Email Address",
+              label: labels.copyEmail,
               click: () => {
                 void runPromise(electronShell.copyText(mailtoAddress.value));
               },
@@ -552,7 +537,7 @@ export const make = Effect.gen(function* () {
 
         if (params.mediaType === "image") {
           menuTemplate.push({
-            label: "Copy Image",
+            label: labels.copyImage,
             click: () => {
               void runPromise(
                 Effect.tryPromise(() => copyContextMenuImage(contents, params)).pipe(
@@ -565,10 +550,10 @@ export const make = Effect.gen(function* () {
         }
 
         menuTemplate.push(
-          { role: "cut", enabled: params.editFlags.canCut },
-          { role: "copy", enabled: params.editFlags.canCopy },
-          { role: "paste", enabled: params.editFlags.canPaste },
-          { role: "selectAll", enabled: params.editFlags.canSelectAll },
+          { role: "cut", label: labels.cut, enabled: params.editFlags.canCut },
+          { role: "copy", label: labels.copy, enabled: params.editFlags.canCopy },
+          { role: "paste", label: labels.paste, enabled: params.editFlags.canPaste },
+          { role: "selectAll", label: labels.selectAll, enabled: params.editFlags.canSelectAll },
         );
 
         void runPromise(
@@ -669,10 +654,20 @@ export const make = Effect.gen(function* () {
       event.preventDefault();
       window.setTitle(environment.displayName);
     });
+    if (environment.platform !== "darwin")
+      window.on("leave-full-screen", () => {
+        previewBounds.refresh();
+      });
+    window.on("restore", () => {
+      previewBounds.refresh();
+    });
     window.on("resize", scheduleBoundsPersist);
     window.on("move", scheduleBoundsPersist);
     window.on("maximize", scheduleBoundsPersist);
-    window.on("unmaximize", scheduleBoundsPersist);
+    window.on("unmaximize", () => {
+      previewBounds.refresh();
+      scheduleBoundsPersist();
+    });
     window.on("close", () => {
       runFork(flushBoundsPersist);
     });
@@ -688,6 +683,7 @@ export const make = Effect.gen(function* () {
         window.webContents.send(WINDOW_FULLSCREEN_STATE_CHANNEL, true);
       });
       window.on("leave-full-screen", () => {
+        previewBounds.refresh();
         syncMacosWindowButtons(window);
         window.webContents.send(WINDOW_FULLSCREEN_STATE_CHANNEL, false);
       });
@@ -736,6 +732,9 @@ export const make = Effect.gen(function* () {
       return retryInMs;
     };
 
+    window.webContents.on("did-start-navigation", (details) => {
+      if (details.isMainFrame && !details.isSameDocument) previewBounds.close();
+    });
     window.webContents.on("did-finish-load", () => {
       if (
         environment.isDevelopment &&

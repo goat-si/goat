@@ -1,6 +1,8 @@
+import "~/index.css";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeProjectRef } from "@goat/client-runtime/environment";
-import { ProjectId } from "@goat/contracts";
+import * as Effect from "effect/Effect";
+import { ProjectId, ProviderInstanceId, WS_METHODS } from "@goat/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts/settings";
 import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
@@ -17,6 +19,7 @@ import {
   ENVIRONMENT_ID,
   PROJECT_ID,
   installFakeEnvironment,
+  rpcRequests,
   type FakeDriver,
 } from "../../../test/fakeEnvironment";
 import { render } from "../../../test/render";
@@ -41,6 +44,44 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
 
 it("the new-thread project picker follows the manual sidebar project order", async () => {
   using _environment = installFakeEnvironment([], {
+    capabilities: { superRoomSessions: true, superRoomMemberModels: true },
+    rpc: {
+      [WS_METHODS.superRoomChange]: () => Effect.void,
+      [WS_METHODS.superRoomRead]: () =>
+        Effect.succeed({
+          enabled: true,
+          limit: 2,
+          members: [],
+          messages: [],
+          deliveries: [],
+          providers: [
+            {
+              handle: ProviderInstanceId.make("tester"),
+              label: "Tester",
+              modelSelection: { instanceId: ProviderInstanceId.make("tester"), model: "one" },
+              selectionSource: "manual" as const,
+              models: [
+                { slug: "one", name: "One" },
+                {
+                  slug: "two",
+                  name: "Two",
+                  capabilities: {
+                    optionDescriptors: [
+                      {
+                        id: "reasoningEffort",
+                        type: "select" as const,
+                        role: "reasoning" as const,
+                        label: "Effort",
+                        options: [{ id: "high", label: "High" }],
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        }),
+    },
     extraProjects: [
       { id: ProjectId.make("project-alpha"), title: "alpha" },
       { id: ProjectId.make("project-beta"), title: "beta" },
@@ -74,6 +115,21 @@ it("the new-thread project picker follows the manual sidebar project order", asy
   await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
   const trigger = document.querySelector<HTMLElement>("[data-draft-project-trigger]");
   if (!trigger) throw new Error("The draft project picker did not render.");
+  const room = page.getByRole("button", { name: "New group chat" });
+  const originalWidth = window.innerWidth,
+    originalHeight = window.innerHeight;
+  try {
+    for (const width of [1100, 760]) {
+      await page.viewport(width, 760);
+      await expect.element(room).toBeVisible();
+      const projectBox = trigger.getBoundingClientRect();
+      const roomBox = room.element().getBoundingClientRect();
+      expect(trigger.closest("h1")).not.toBeNull();
+      expect(roomBox.top).toBeGreaterThanOrEqual(projectBox.bottom);
+    }
+  } finally {
+    await page.viewport(originalWidth, originalHeight);
+  }
   await userEvent.click(page.elementLocator(trigger));
   await expect.element(page.getByRole("option", { name: "beta" })).toBeVisible();
 
@@ -91,4 +147,47 @@ it("the new-thread project picker follows the manual sidebar project order", asy
       expect.stringMatching(/alpha$/),
     ]);
   });
+  await userEvent.keyboard("{Escape}");
+  const editor = page.getByTestId("composer-editor");
+  await editor.fill("Test draft");
+  await expect.element(room).not.toBeInTheDocument();
+  await editor.fill("");
+  await expect.element(room).toBeVisible();
+  expect(room.element().parentElement?.textContent).toContain("/ commands. Or New group chat");
+  await room.click();
+  const dialog = page.getByRole("dialog");
+  const confirm = dialog.getByRole("button", { name: "Create", exact: true });
+  await expect.element(confirm).toBeDisabled();
+  await dialog.getByRole("combobox", { name: "Model" }).click();
+  await page.getByRole("option", { name: "Two · two" }).click();
+  await dialog.getByRole("combobox", { name: "Effort" }).click();
+  await page.getByRole("option", { name: "High" }).click();
+  await confirm.click();
+  await vi.waitFor(() => expect(router.state.location.pathname).toContain("/super-room/"));
+  expect(rpcRequests(WS_METHODS.superRoomChange)).toEqual([
+    {
+      projectId: PROJECT_ID,
+      roomId: new URLSearchParams(router.state.location.searchStr).get("roomId"),
+      change: {
+        kind: "create",
+        selections: [
+          {
+            instanceId: "tester",
+            model: "two",
+            options: [{ id: "reasoningEffort", value: "high" }],
+          },
+        ],
+      },
+    },
+  ]);
+  await router.navigate({ to: "/draft/$draftId", params: { draftId } });
+  await room.click();
+  await expect.element(confirm).toBeEnabled();
+  expect(dialog.getByRole("combobox", { name: "Model" }).element().textContent).toContain("Two");
+  expect(dialog.getByRole("combobox", { name: "Effort" }).element().textContent).toContain("High");
+  await dialog.getByRole("checkbox").click();
+  await userEvent.keyboard("{Escape}");
+  await room.click();
+  await expect.element(dialog.getByRole("checkbox")).toBeChecked();
+  await expect.element(confirm).toBeEnabled();
 });

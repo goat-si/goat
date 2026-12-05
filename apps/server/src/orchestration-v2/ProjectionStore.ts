@@ -1672,7 +1672,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 status = excluded.status,
                 created_at = excluded.created_at,
                 resolved_at = excluded.resolved_at,
-                payload_json = excluded.payload_json
+                payload_json = CASE
+                  WHEN excluded.status = 'resolved' AND json_extract(excluded.payload_json, '$.decision') IS NULL
+                    AND json_extract(orchestration_v2_projection_runtime_requests.payload_json, '$.decision') IS NOT NULL
+                  THEN json_set(excluded.payload_json, '$.decision',
+                    json_extract(orchestration_v2_projection_runtime_requests.payload_json, '$.decision'))
+                  ELSE excluded.payload_json END
             `;
               break;
             }

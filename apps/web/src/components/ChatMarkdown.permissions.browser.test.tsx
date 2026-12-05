@@ -467,3 +467,18 @@ it("opens an editor link over the desktop bridge on a click and on a middle-clic
   }
   expect(state.openExternal).toHaveBeenCalledTimes(2);
 });
+
+it("opens a Super Room code citation at its line without a thread", async () => {
+  using _fixture = setup();
+  const preview = vi.fn();
+  await using screen = await render(
+    <ChatMarkdown
+      cwd="/workspace/project"
+      environmentId={EnvironmentId.make("workspace")}
+      text="[ledger.mjs](/workspace/project/ledger.mjs:8)"
+      onPreviewFile={preview}
+    />,
+  );
+  await act(async () => screen.container.querySelector("a")!.click());
+  await vi.waitFor(() => expect(preview).toHaveBeenCalledExactlyOnceWith("ledger.mjs", 8));
+});

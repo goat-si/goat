@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { TurnFoldLabel } from "./TurnFoldLabel";
 import { useDisclosureReveal } from "./useDisclosureReveal";
 import { keyExtractor, getItemType, timelineListStateFor } from "./timelineListItems";
@@ -128,6 +129,7 @@ import { V2EventTimelineRow } from "./TimelineV2EventRow";
 import { useTimelineEndPin } from "./useTimelineEndPin";
 import { startTimelinePositionRestore } from "./useTimelinePositionRestore";
 import {
+  resolveTimelineEndInset,
   attachTimelineViewport,
   nextListOpening,
   type TimelineListOpening,
@@ -136,14 +138,6 @@ import {
 import { useThreadFindPositionReader } from "./useThreadFindPositionReader";
 import { ThreadActivityAnnouncer } from "./ThreadActivityAnnouncer";
 import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from "./useTimelineRows";
-// A floating preview over the lower half of a narrow chat covers the timeline's last rows,
-// so the end must scroll them above it as it does for the composer.
-function resolveTimelineEndInset(composerInset: number, canvas: ReturnType<typeof useChatCanvas>) {
-  const frame = canvas?.layout.overlapsChat ? canvas.layout.frame : null;
-  const height = canvas?.container.height ?? 0;
-  if (!frame || frame.y + frame.height / 2 < height / 2) return composerInset;
-  return Math.max(composerInset, Math.ceil(height - frame.y));
-}
 const EMPTY_TIMELINE_SKILLS: ReadonlyArray<ServerProviderSkill> = [];
 const TIMELINE_MAINTAIN_SCROLL_AT_END = {
   animated: false,
@@ -357,6 +351,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   topFadeEnabled = false,
   historyControls,
 }: MessagesTimelineProps) {
+  const gt = useGT();
   const canvas = useChatCanvas();
   const contentInsetEndAdjustment = resolveTimelineEndInset(composerInsetEnd, canvas);
   const listIdentityKey = displayThreadKey ?? routeThreadKey;
@@ -1322,7 +1317,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
           className="flex h-full items-center justify-center ps-(--chat-lane-inset-start) pe-(--chat-lane-inset-end)"
           style={{ paddingBottom: emptyPlaceholderInset }}
         >
-          <p className="text-sm text-muted-foreground">Send a message to start the conversation.</p>
+          <p className="text-sm text-muted-foreground">
+            {gt("Send a message to start the conversation.")}
+          </p>
         </div>
       </>
     );

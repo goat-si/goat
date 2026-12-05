@@ -43,6 +43,7 @@ export function makeFakeBrowserWindow() {
   };
 
   const window = {
+    setBounds: vi.fn(),
     close: vi.fn(),
     focus: vi.fn(),
     getBounds: vi.fn(() => ({ x: 0, y: 0, width: 1100, height: 780 })),

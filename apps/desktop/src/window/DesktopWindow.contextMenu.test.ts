@@ -1,3 +1,5 @@
+import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts";
+import * as DesktopClientSettings from "../settings/DesktopClientSettings.ts";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -36,6 +38,7 @@ it.effect("reloads only the browser page selected through its context menu", () 
     const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
     const menus = yield* Queue.unbounded<ElectronMenu.ElectronMenuTemplateInput>();
 
+    const clientSettingsLayer = DesktopClientSettings.layerTest();
     yield* Effect.gen(function* () {
       const desktopWindow = yield* DesktopWindow.DesktopWindow;
       yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
@@ -50,6 +53,12 @@ it.effect("reloads only the browser page selected through its context menu", () 
 
       const pages = [main, guest, otherGuest, popup];
       for (const page of pages) {
+        const chinese = page !== main;
+        if (page === guest) {
+          yield* Effect.flatMap(DesktopClientSettings.DesktopClientSettings, (store) =>
+            store.set({ ...DEFAULT_CLIENT_SETTINGS, language: "zh" }),
+          ).pipe(Effect.provide(clientSettingsLayer));
+        }
         const contextMenu = page.webContentsListeners.get("context-menu");
         if (!contextMenu) return yield* Effect.die("context-menu listener was not registered");
         contextMenu(
@@ -71,7 +80,13 @@ it.effect("reloads only the browser page selected through its context menu", () 
             ["selectAll", true],
           ],
         );
-        const reload = menu.template.find((item) => item.label === "Reload");
+        assert.deepEqual(
+          menu.template.filter((item) => item.role).map((item) => item.label),
+          chinese ? ["剪切", "复制", "粘贴", "全选"] : ["Cut", "Copy", "Paste", "Select All"],
+        );
+        const reload = menu.template.find(
+          (item) => item.label === (chinese ? "重新加载" : "Reload"),
+        );
         if (page === main) {
           assert.isUndefined(reload);
           continue;
@@ -91,6 +106,7 @@ it.effect("reloads only the browser page selected through its context menu", () 
     }).pipe(
       Effect.provide(
         layerTest({
+          clientSettingsLayer,
           window: main.window,
           createCount,
           mainWindow,

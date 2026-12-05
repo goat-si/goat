@@ -449,3 +449,11 @@ On mobile, use **Settings → Source control** to change selected environment de
 GOAT only pulls when it can fast-forward and the checkout has no changed files, untracked files,
 or local commits. It skips checkouts on another branch or without an upstream. If a checkout has
 local work, resolve it yourself before automatic pulls can resume.
+
+## Work with several agents in a Super room
+
+Choose **New group chat** from the project's new chat screen to start a separate Super room. Each room starts with all available coding providers enabled for the project. Open **Group members** to add or remove providers. Open a room from the sidebar to resume its conversation.
+
+Type `@` to see available members, including separate accounts of the same provider. Select an address and describe its task, for example `@codex implement the login change` or `@opencode review the diff and report findings only`. The first mention starts a supervised thread for that provider in the project checkout. Later mentions continue the same thread. The instructions apply to the task; GOAT still enforces the thread's approval mode.
+
+Send a message without mentions to request one reply from each group member. These replies end the round. To start a targeted task, type `@`, select one or more members, and describe the work. Each selected member receives the task with recent room messages. Members publish replies to the room and can request a handoff to other members of the room. A handoff waits for the other members working on the same step. If one fails, retry its delivery to include its result, or cancel the waiting handoff. Removing a member stops its ongoing delivery. The automatic handoff limit applies across all replies to one human message. Choose zero to keep dispatch manual. When a handoff reaches the limit, choose **Mention** on that delivery to prepare a new message, then send it to continue. **Stop further dispatch** cancels mentions still waiting in the room. A turn already delivered to a member thread can finish there.

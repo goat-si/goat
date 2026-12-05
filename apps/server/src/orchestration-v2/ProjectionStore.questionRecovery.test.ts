@@ -320,3 +320,38 @@ it.effect("SQL and memory restrict runtime request reads to explicit question ID
     { discard: true },
   );
 });
+
+it.effect(
+  "keeps an explicit decline after the provider acknowledges resolution without a decision",
+  () => {
+    const verify = Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const { threadId, requestId } = yield* questionRecoveryFixture("denied", {
+        kind: "file-read",
+      });
+      const request = (yield* store.getRuntimeRequest(threadId, requestId))!;
+      const resolved = { ...request, status: "resolved" as const, resolvedAt: request.createdAt };
+      for (const [index, payload] of [
+        { ...resolved, decision: "decline" as const },
+        resolved,
+      ].entries()) {
+        yield* store.apply({
+          id: EventId.make("denied:" + index),
+          type: "runtime-request.updated",
+          threadId,
+          nodeId: request.nodeId,
+          occurredAt: request.createdAt,
+          payload,
+        });
+      }
+      assert.equal((yield* store.getRuntimeRequest(threadId, requestId))?.decision, "decline");
+    });
+    return Effect.all(
+      [
+        verify.pipe(Effect.provide(layerTest)),
+        verify.pipe(Effect.provide(ProjectionStore.layerMemory)),
+      ],
+      { discard: true },
+    );
+  },
+);

@@ -1,3 +1,4 @@
+import { isRoomMemberThreadId } from "@goat/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
 import { useGlobalAgentStore } from "../../globalAgentStore";
 import { useThreadShells } from "../../state/entities";
@@ -19,6 +20,8 @@ export function useProjectOpenThreadShells() {
   const threads = useThreadShells();
   const hidden = usePaletteHiddenParentKeys();
   return threads.filter(
-    (thread) => !hidden.has(scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))),
+    (thread) =>
+      !isRoomMemberThreadId(thread.id) &&
+      !hidden.has(scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))),
   );
 }

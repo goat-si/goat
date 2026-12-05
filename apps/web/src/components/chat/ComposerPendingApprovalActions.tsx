@@ -30,6 +30,37 @@ const DEFAULT_APPROVAL_OPTIONS = [
   { decision: "accept", label: msg("Approve") },
 ] satisfies ReadonlyArray<ProviderApprovalOption>;
 
+function approvalLabel(option: ProviderApprovalOption, gt: ReturnType<typeof useGT>) {
+  switch (option.label) {
+    case "Approve":
+      return gt("Approve");
+    case "Decline":
+      return gt("Decline");
+    case "Cancel":
+      return gt("Cancel");
+    case "Allow once":
+      return gt("Allow once");
+    case "Deny":
+      return gt("Deny");
+    case "Always allow":
+      return gt("Always allow");
+    case "Allow for this session":
+    case "Always allow this session":
+      return gt("Always allow this session");
+    case "Allow for this thread":
+      return gt("Allow for this thread");
+    case "Allow all edits this session":
+      return gt("Allow all edits this session");
+  }
+  if (option.decision === "acceptForSession") {
+    const action = /^Allow every (.+) request this session$/su.exec(option.label);
+    if (action?.[1]) return gt("Allow every {action} request this session", { action: action[1] });
+    const scope = /^Allow (.+) this session$/su.exec(option.label);
+    if (scope?.[1]) return gt("Allow {scope} this session", { scope: scope[1] });
+  }
+  return option.label;
+}
+
 export const ComposerPendingApprovalActions = memo(function ComposerPendingApprovalActions({
   requestId,
   isResponding,
@@ -44,7 +75,7 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
     const standard = DEFAULT_APPROVAL_OPTIONS.find(
       (entry) => entry.decision === option.decision && entry.label === option.label,
     );
-    return standard ? m(standard.label) : option.label;
+    return standard ? m(standard.label) : approvalLabel(option, gt);
   }
   const primaryOptions = options.filter(
     (option) => option.decision === "decline" || option.decision === "accept",

@@ -273,6 +273,7 @@ import {
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { GoatBotSidebarTabs, useBotSidebarSelected } from "./goatBot/GoatBotSidebarTabs";
 import { DecisionInboxSidebarRow } from "./decisions/DecisionInboxSidebarRow";
+import { RoomSidebarLinks } from "./superRoom/RoomSidebarLinks";
 import { type SidebarRouteReveal, useActiveRowReveal } from "./sidebar/routeReveal";
 const projectsViewEnvironments = createProjectsViewEnvironmentAtoms({
   catalogAtom: environmentCatalog.catalogValueAtom,
@@ -2968,6 +2969,7 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
         </SidebarGroup>
       ) : null}
       <LocalSecondaryStatus />
+      <RoomSidebarLinks />
       <ul role="presentation">
         <DecisionInboxSidebarRow />
       </ul>

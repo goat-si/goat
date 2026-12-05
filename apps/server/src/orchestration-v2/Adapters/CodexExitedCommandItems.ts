@@ -51,32 +51,74 @@ export const terminateCodexBackgroundTerminal = Effect.fn(
         `Codex background terminal ${processId} remained active after termination.`,
       );
     }
-    if (page.nextCursor === null) return;
+    if (page.nextCursor == null) return;
     cursor = page.nextCursor;
   }
 }, Effect.timeout("10 seconds"));
 
+type TerminalPageEntry = CodexBackgroundTerminalsListPage["data"][number];
+type TerminalRequest<E> = (
+  method: string,
+  params: Record<string, unknown>,
+) => Effect.Effect<unknown, E>;
+
+const scanCodexBackgroundTerminals = Effect.fn("CodexAdapterV2.scanBackgroundTerminals")(function* <
+  E,
+>(request: TerminalRequest<E>, threadId: string, visit: (terminal: TerminalPageEntry) => void) {
+  const seen = new Set<string>();
+  let cursor: string | null | undefined;
+  while (true) {
+    const response = yield* request("thread/backgroundTerminals/list", {
+      threadId,
+      ...(cursor ? { cursor } : {}),
+    });
+    const page = yield* decodeCodexBackgroundTerminalsListResponse(response);
+    for (const terminal of page.data) visit(terminal);
+    cursor = page.nextCursor;
+    if (cursor == null) return;
+    if (seen.has(cursor))
+      return yield* toProtocolError("Codex returned a repeated terminal list cursor.");
+    seen.add(cursor);
+  }
+});
+
 export const listCodexBackgroundTerminalProcessIds = Effect.fn(
   "CodexAdapterV2.listBackgroundTerminalProcessIds",
-)(function* <E>(
-  request: (method: string, params: Record<string, unknown>) => Effect.Effect<unknown, E>,
-  nativeThreadId: string,
-) {
-  const liveProcessIds = new Set<string>();
-  let cursor: string | null = null;
-  while (true) {
-    const response: unknown = yield* request("thread/backgroundTerminals/list", {
-      threadId: nativeThreadId,
-      ...(cursor === null ? {} : { cursor }),
-    });
-    const page: CodexBackgroundTerminalsListPage =
-      yield* decodeCodexBackgroundTerminalsListResponse(response);
-    for (const terminal of page.data) liveProcessIds.add(terminal.processId);
-    if (page.nextCursor === null) break;
-    cursor = page.nextCursor;
-  }
-  return liveProcessIds;
+)(function* <E>(request: TerminalRequest<E>, threadId: string) {
+  const ids = new Set<string>();
+  yield* scanCodexBackgroundTerminals(request, threadId, (terminal) => ids.add(terminal.processId));
+  return ids;
 });
+
+// Keep verified item/process pairs for this interrupt even if turn/completed arrives first.
+export function makeCodexStopTerminalLookup<E>(request: TerminalRequest<E>) {
+  const byThread = new Map<string, Map<string, string | undefined>>();
+  return Effect.fn("CodexAdapterV2.stopTerminalLookup")(function* (
+    threadId: string,
+    items: Iterable<TrackedProcessCommandItem>,
+  ) {
+    const tracked = byThread.get(threadId) ?? new Map<string, string | undefined>();
+    byThread.set(threadId, tracked);
+    for (const item of items) {
+      if (item.processId !== undefined || !tracked.has(item.id))
+        tracked.set(item.id, item.processId);
+    }
+    if ([...tracked.values()].includes(undefined)) {
+      // Approval-gated commands can publish their process ID only in the terminal list.
+      yield* scanCodexBackgroundTerminals(request, threadId, (terminal) => {
+        if (terminal.itemId !== undefined && tracked.has(terminal.itemId)) {
+          tracked.set(terminal.itemId, terminal.processId);
+        }
+      }).pipe(
+        Effect.timeout("2 seconds"),
+        Effect.catch(() =>
+          Effect.logDebug("Could not resolve all Codex command process IDs before interrupt."),
+        ),
+      );
+    }
+    return new Set([...tracked.values()].filter((id) => id !== undefined));
+  });
+}
 
 export function selectExitedCodexCommandItemIds(
   runningByTurn: ReadonlyMap<string, ReadonlyMap<string, TrackedProcessCommandItem>>,

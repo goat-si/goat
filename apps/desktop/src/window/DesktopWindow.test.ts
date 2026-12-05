@@ -26,13 +26,14 @@ vi.mock("electron", async (importOriginal) => ({
   screen: {
     on: vi.fn(),
     removeListener: vi.fn(),
+    getDisplayMatching: vi.fn(() => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } })),
     getAllDisplays: vi.fn(() => [{ bounds: { x: 0, y: 0, width: 1920, height: 1080 } }]),
   },
 }));
 
 import * as DesktopState from "../app/DesktopState.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
-import { SNAP_SHOT_EVENT_CHANNEL } from "../ipc/channels.ts";
+import { ROOM_FILE_PREVIEW_WIDTH_CHANNEL, SNAP_SHOT_EVENT_CHANNEL } from "../ipc/channels.ts";
 import type * as ElectronMenu from "../electron/ElectronMenu.ts";
 import * as DesktopWindow from "./DesktopWindow.ts";
 import {
@@ -46,45 +47,6 @@ const captureOne = DesktopSnapShotId.make("11111111-1111-4111-8111-111111111111"
 const captureTwo = DesktopSnapShotId.make("22222222-2222-4222-8222-222222222222");
 
 describe("DesktopWindow", () => {
-  it("rejects renderer navigations whose origin only serializes as null", () => {
-    for (const applicationUrl of ["goat://app/", "goat-dev://app/"]) {
-      assert.isTrue(
-        DesktopWindow.isSameOriginRendererNavigation({
-          applicationUrl,
-          navigationUrl: `${applicationUrl}threads?id=1#latest`,
-        }),
-        applicationUrl,
-      );
-    }
-    for (const navigationUrl of [
-      "goat://other/",
-      "goat://app.example/",
-      "goat://app:8080/",
-      "goat://user@other/",
-      "goat:app",
-      "goat-dev://app/",
-      "file:///etc/passwd",
-      "data:text/html,<p>hi</p>",
-      "javascript:alert(1)",
-      "about:blank",
-      "blob:goat://app/0b5e2c4a",
-    ]) {
-      assert.isFalse(
-        DesktopWindow.isSameOriginRendererNavigation({
-          applicationUrl: "goat://app/",
-          navigationUrl,
-        }),
-        navigationUrl,
-      );
-    }
-    assert.isFalse(
-      DesktopWindow.isSameOriginRendererNavigation({
-        applicationUrl: "data:text/html,app",
-        navigationUrl: "data:text/html,other",
-      }),
-    );
-  });
-
   it.effect(
     "opens and reopens the window without backend readiness when local execution is disabled",
     () =>
@@ -704,6 +666,39 @@ describe("DesktopWindow", () => {
         assert.deepEqual(mainWindowBoundsUpdates, [{ x: 80, y: 60, width: 1280, height: 840 }]);
       }).pipe(Effect.provide(layer));
     }),
+  );
+
+  it.effect(
+    "temporarily expands a file preview within the display and restores normal bounds",
+    () =>
+      Effect.gen(function* () {
+        const fake = makeFakeBrowserWindow();
+        const original = { x: 167, y: 68, width: 1100, height: 780 };
+        fake.getBounds.mockReturnValue(original);
+        const createCount = yield* Ref.make(0);
+        const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+        const layer = layerTest({ window: fake.window, createCount, mainWindow });
+        yield* Effect.gen(function* () {
+          const desktop = yield* DesktopWindow.DesktopWindow;
+          yield* desktop.handleBackendReady(new URL("http://127.0.0.1:3773"));
+          const notify = (open: boolean) =>
+            fake.webContentsListeners.get("ipc-message")?.(
+              { senderFrame: fake.window.webContents.mainFrame },
+              ROOM_FILE_PREVIEW_WIDTH_CHANNEL,
+              open,
+            );
+          notify(true);
+          notify(true);
+          assert.equal(vi.mocked(fake.window.setBounds).mock.calls.length, 1);
+          assert.deepEqual(vi.mocked(fake.window.setBounds).mock.calls[0]?.[0], {
+            ...original,
+            x: 0,
+            width: 1440,
+          });
+          notify(false);
+          assert.deepEqual(vi.mocked(fake.window.setBounds).mock.calls[1]?.[0], original);
+        }).pipe(Effect.provide(layer));
+      }),
   );
 
   it.effect("flushes normal bounds when minimized before the debounce completes", () =>

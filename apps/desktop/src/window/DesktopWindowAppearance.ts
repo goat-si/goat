@@ -4,8 +4,8 @@ import type * as Electron from "electron";
 const TITLEBAR_HEIGHT = 40;
 // Matches --workspace-topbar-height in apps/web/src/index.css. Native macOS
 // buttons are 14 points tall and do not scale with the renderer's zoom.
-export const MACOS_WORKSPACE_TOPBAR_HEIGHT = 52;
-export const MACOS_WINDOW_BUTTON_RADIUS = 7;
+const MACOS_WORKSPACE_TOPBAR_HEIGHT = 52;
+const MACOS_WINDOW_BUTTON_RADIUS = 7;
 
 const TITLEBAR_COLOR = "#01000000"; // #00000000 does not work correctly on Linux
 const TITLEBAR_LIGHT_SYMBOL_COLOR = "#1f2937";
@@ -76,5 +76,16 @@ export function syncWindowAppearance(
         ...(platform === "win32" && materialActive ? { color: "#00000000" } : {}),
       });
     }
+  });
+}
+
+export function syncMacosWindowButtons(window: Electron.BrowserWindow): void {
+  if (window.isDestroyed() || window.isFullScreen()) return;
+  window.setWindowButtonPosition({
+    x: 16,
+    y: Math.round(
+      (MACOS_WORKSPACE_TOPBAR_HEIGHT * window.webContents.getZoomFactor()) / 2 -
+        MACOS_WINDOW_BUTTON_RADIUS,
+    ),
   });
 }

@@ -476,3 +476,23 @@ describe("Fleet route evidence", () => {
     ]);
   });
 });
+
+it("keeps configured clients with no quota reading distinct from measured zero usage", () => {
+  const host = row("mac", [quota("codex", 0)]);
+  const providers = ["codex", "opencode", "minimax", "deepseek", "devReplay", "disabled"].map(
+    (id) => ({
+      instanceId: ProviderInstanceId.make(id),
+      driver: ProviderDriverKind.make(id === "codex" ? id : "acpRegistry"),
+      enabled: id !== "disabled",
+    }),
+  );
+  const result = fleetQuota([
+    { ...host, entry: { ...host.entry!, metrics: { ...host.entry!.metrics!, providers } } },
+  ]);
+  expect(result.quotas.map((q) => [q.label, q.peak])).toEqual([
+    ["codex", 0],
+    ["opencode", null],
+    ["minimax", null],
+    ["deepseek", null],
+  ]);
+});

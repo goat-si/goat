@@ -157,6 +157,7 @@ import {
 } from "./sidebar/sidebarPartition";
 import { withBotSearchCandidates } from "./sidebar/botVisibility";
 import { useBotThreadKeys } from "./sidebar/useBotThreadKeys";
+import { RoomSidebarLinks } from "./superRoom/RoomSidebarLinks";
 import { usePromoteThread } from "./promoteThread";
 import { SidebarPriorityHeader } from "./sidebar/SidebarPriorityHeader";
 import { useSidebarPriorityRead } from "./sidebar/useSidebarPriorityRead";
@@ -705,6 +706,7 @@ function readRouteThreadKey(router: AnyRouter): string | null {
 }
 
 export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReveal }) {
+  const gt = useGT();
   const botSelected = useBotSidebarSelected();
   const {
     projects,
@@ -728,7 +730,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
   const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
-  const gt = useGT();
   const { resolveSnoozePresets, pickSnoozePreset, snoozeLabels, bulkSnoozeLabel } =
     useSidebarSnooze(timestampFormat);
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
@@ -2794,6 +2795,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         }
       >
         <SidebarGroup className="flex-1" role="presentation">
+          <RoomSidebarLinks scope={scopedProjectKeys} query={threadSearchQuery} />
           {isSearchingThreads ? (
             threadSearchResults.length > 0 ? (
               <TooltipProvider
@@ -2904,6 +2906,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             0 &&
           (settledCount === 0 || scopedProjectGroups.length > 0) ? (
             <SidebarEmptyState
+              scope={scopedProjectKeys}
               hasProjects={projects.length > 0}
               scopeCount={scopedProjectGroups.length}
               scopeName={scopedProjectGroup?.displayName}
@@ -3240,7 +3243,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 className={cn(
                                   workingThreads.length + snoozedThreads.length === 0 && "mt-auto",
                                 )}
-                                label="Settled"
+                                label={gt("Settled")}
                                 count={settledCount}
                                 hostsUndoNotice={
                                   workingThreads.length + snoozedThreads.length === 0
@@ -3259,7 +3262,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               <SidebarSectionPlaceholder
                                 key="settled-placeholder"
                                 marker="settled-placeholder"
-                                label="Settled"
+                                label={gt("Settled")}
                                 showHint={
                                   from !== null &&
                                   (renderedSettledThreads.length === 0 ||

@@ -155,3 +155,20 @@ describe("effort slider", () => {
     expect(effortStepFraction(0, 1)).toBe(0);
   });
 });
+
+it("localizes reasoning, speed and context separately in the composer summary", () => {
+  const labels: Record<string, string> = { Medium: "中", Fast: "快速", Standard: "标准" };
+  const display = buildTraitsTriggerDisplay({
+    provider: ProviderDriverKind.make("codex"),
+    descriptors: [
+      selectDescriptor("reasoningEffort", [{ id: "medium", label: "Medium" }], "medium"),
+      serviceTierDescriptor("priority"),
+      selectDescriptor("contextWindow", [{ id: "default", label: "Standard" }], "default"),
+    ],
+    primarySelectDescriptorId: "reasoningEffort",
+    ultrathinkPromptControlled: false,
+    localizeLabel: (value) => labels[value] ?? value,
+  });
+  expect(display.label).toBe("中 快速 · 标准");
+  expect(display.speedLabel).toBe("Fast");
+});

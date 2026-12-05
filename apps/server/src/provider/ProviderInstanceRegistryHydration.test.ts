@@ -14,9 +14,9 @@ import * as ServerConfig from "../config.ts";
 import * as Routes from "./CodexRouteService.ts";
 import * as RouteFixture from "./CodexRouteService.testkit.ts";
 import * as Settings from "../serverSettings.ts";
+import { DEV_REPLAY_INSTANCE_ID } from "./devReplayInstance.ts";
 import * as Mutator from "./ProviderInstanceRegistryMutator.ts";
 import {
-  DEV_REPLAY_INSTANCE_ID,
   layerSettingsWatcher,
   reconcileSnapshot,
   seedDevReplayInstance,

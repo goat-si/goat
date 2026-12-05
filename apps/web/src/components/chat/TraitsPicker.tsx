@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import {
   buildTraitsTriggerDisplay,
   effortStepFraction,
@@ -556,6 +557,34 @@ export const TraitsMenuContent = memo(function TraitsMenuContentImpl({
   );
 });
 
+function useTraitLabel() {
+  const gt = useGT();
+  return (label: string) => {
+    switch (label) {
+      case "Low":
+        return gt("Low");
+      case "Medium":
+        return gt("Medium");
+      case "High":
+        return gt("High");
+      case "Fast":
+        return gt("Fast");
+      case "Ultrafast":
+        return gt("Ultrafast");
+      case "Standard":
+        return gt("Standard");
+      case "Normal":
+        return gt("Normal");
+      case "Minimal":
+        return gt("Minimal");
+      case "Extra High":
+        return gt("Extra High");
+      default:
+        return label;
+    }
+  };
+}
+
 export const TraitsPicker = memo(function TraitsPicker({
   provider,
   instanceId,
@@ -580,6 +609,7 @@ export const TraitsPicker = memo(function TraitsPicker({
     hidden?: boolean;
     disabled?: boolean;
   }) {
+  const localizeLabel = useTraitLabel();
   const composerFloatingLayerProps = useComposerMenuProps();
   const [isMenuOpen, setIsMenuOpen] = useComposerMenuState(hidden || disabled);
   const { descriptors, primarySelectDescriptor, ultrathinkPromptControlled } =
@@ -607,6 +637,7 @@ export const TraitsPicker = memo(function TraitsPicker({
   }
 
   const { label: triggerLabel } = buildTraitsTriggerDisplay({
+    localizeLabel,
     provider,
     descriptors,
     primarySelectDescriptorId: primarySelectDescriptor?.id ?? null,
@@ -744,6 +775,8 @@ function ComposerTraitsPicker({
   triggerClassName?: string;
   onOpenModelPicker?: () => void;
 }) {
+  const localizeLabel = useTraitLabel();
+  const gt = useGT();
   const composerFloatingLayerProps = useComposerMenuProps();
   const [open, setOpen] = useComposerMenuState(hidden || disabled);
   const sliderInputRef = useRef<HTMLInputElement>(null);
@@ -763,7 +796,9 @@ function ComposerTraitsPicker({
     : false;
   const heading = controller.ultrathinkPromptControlled
     ? triggerLabel
-    : (steps[stepIndex]?.label ?? triggerLabel);
+    : steps[stepIndex]
+      ? localizeLabel(steps[stepIndex].label)
+      : triggerLabel;
   const otherSelects = controller.modelIsUnavailable
     ? []
     : controller.selectDescriptors.filter((descriptor) => descriptor !== reasoningDescriptor);
@@ -781,7 +816,7 @@ function ComposerTraitsPicker({
         render={
           <ComposerControl
             disabled={disabled}
-            aria-label={`Reasoning: ${triggerLabel}`}
+            aria-label={gt("Reasoning: {label}", { label: triggerLabel })}
             data-composer-shortcut="composer.effort"
             data-chat-composer-traits-trigger="true"
             size={size}
@@ -869,7 +904,9 @@ function ComposerTraitsPicker({
                   <SliderPrimitive.Thumb
                     inputRef={sliderInputRef}
                     getAriaLabel={() => reasoningDescriptor.label}
-                    getAriaValueText={(_formatted, value) => steps[value]?.label ?? ""}
+                    getAriaValueText={(_formatted, value) =>
+                      localizeLabel(steps[value]?.label ?? "")
+                    }
                     className="size-8 rounded-full bg-white shadow-md ring-1 ring-black/8 outline-none has-focus-visible:ring-2 has-focus-visible:ring-inset has-focus-visible:ring-ring"
                   />
                 </SliderPrimitive.Track>
@@ -896,7 +933,7 @@ function ComposerTraitsPicker({
                     className="flex items-center justify-between gap-3 text-xs"
                   >
                     <span className="text-muted-foreground">{descriptor.label}</span>
-                    <span className="truncate text-foreground">{value}</span>
+                    <span className="truncate text-foreground">{localizeLabel(value)}</span>
                   </div>
                 );
               })
@@ -925,7 +962,7 @@ function ComposerTraitsPicker({
                       className="flex-auto"
                       {...(option.description ? { title: option.description } : {})}
                     >
-                      {option.label}
+                      {localizeLabel(option.label)}
                     </ToggleGroupItem>
                   ))}
                 </ToggleGroup>

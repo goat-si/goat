@@ -1,6 +1,6 @@
 import { preserveAttemptDelivery } from "./AttemptInputDelivery.ts";
 import { attributePendingBackgroundTasks } from "./projectionProviderThread.ts";
-import { applyOrchestrationV2ThreadVisit } from "@goat/contracts";
+import { applyOrchestrationV2ThreadVisit, retainApprovalDecision } from "@goat/contracts";
 import * as LatestAnswer from "./ProjectionLatestAnswer.ts";
 import * as RunNotification from "./ProjectionRunNotification.ts";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
@@ -298,7 +298,10 @@ function applyToProjectionEvent(
     case "runtime-request.updated":
       return {
         ...base,
-        runtimeRequests: upsertById(base.runtimeRequests, event.payload),
+        runtimeRequests: upsertById(
+          base.runtimeRequests,
+          retainApprovalDecision(base.runtimeRequests, event.payload),
+        ),
       };
     case "message.updated":
       return {
