@@ -2003,7 +2003,13 @@ impl Store {
             // The cache does not belong to this log, or its native agent history is not at hand:
             // replay the whole log.
             match self.replay_folder(&slot.id)? {
-                Some((card, fold, health)) => {
+                Some((mut card, fold, health)) => {
+                    if card.epoch == slot.card.epoch
+                        && card.applied_seq >= slot.card.applied_seq
+                        && slot.card.has_delivered_conversation == Some(true)
+                    {
+                        card.has_delivered_conversation = Some(true);
+                    }
                     let card_seq = slot.card.card_seq;
                     slot.card = card;
                     slot.card.card_seq = card_seq;
@@ -2072,7 +2078,12 @@ impl Store {
             };
             if let LogEvent::Checkpoint(cp) = &line.event {
                 let card_seq = slot.card.card_seq;
+                let known_conversation = slot.card.epoch == cp.card.epoch
+                    && slot.card.has_delivered_conversation == Some(true);
                 slot.card = cp.card.clone();
+                if known_conversation {
+                    slot.card.has_delivered_conversation = Some(true);
+                }
                 strip_wire_only(&mut slot.card);
                 slot.card.card_seq = card_seq;
                 slot.fold = cp.fold.clone();

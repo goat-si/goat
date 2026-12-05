@@ -97,6 +97,7 @@ async fn resolved_and_missing_attachment_paths_reach_opencode() {
                 authored_range: None,
                 source_range: None,
                 native_skills: None,
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: InputId::from("input"),
                 text: "echo-attachment".into(),
                 attachments: vec![
@@ -143,6 +144,7 @@ async fn resolved_and_missing_attachment_paths_reach_opencode() {
                 authored_range: None,
                 source_range: None,
                 native_skills: None,
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: InputId::from("next"),
                 text: "hold-for-steer".into(),
                 attachments: vec![],
@@ -179,6 +181,7 @@ async fn resolved_and_missing_attachment_paths_reach_opencode() {
                     authored_range: None,
                     source_range: None,
                     native_skills: None,
+                    kind: goat2_engine_api::EngineInputKind::Prompt,
                     input_id: InputId::from("steer-one"),
                     text: "unread-steer".into(),
                     attachments: vec![]

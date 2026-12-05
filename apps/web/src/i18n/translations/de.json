@@ -2380,6 +2380,7 @@
   "voice.cancel": "Sprachaufnahme abbrechen (Escape)",
   "voice.confirm": "Sprachtext übernehmen",
   "context.startFirst": "Starte zuerst den Thread.",
+  "context.historyUnknown": "Der Gesprächsverlauf ist nicht verfügbar. Sende zuerst eine Nachricht.",
   "context.waitTurn": "Warte, bis die aktuelle Runde beendet ist.",
   "context.offline": "Nicht mit dem Host verbunden.",
   "context.waitModel": "Warte, bis der Modellwechsel abgeschlossen ist.",

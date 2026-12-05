@@ -97,6 +97,7 @@ async fn v2_probe_capabilities_and_turn_cross_the_helper() {
                 authored_range: None,
                 source_range: None,
                 native_skills: None,
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: InputId::from("input"),
                 text: "hello".into(),
                 attachments: vec![],
