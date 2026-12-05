@@ -1,12 +1,15 @@
 //! Runtime install kinds through the live backend (fixture layouts, loopback feeds) and the
 //! coordinator's honesty about what an apply did.
 
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Command;
 use std::sync::Arc;
 
 use super::test_support::*;
 use super::*;
+#[cfg(unix)]
 use crate::service::runtime_install::{
     DESKTOP_MANAGED, OPENCODEX_DESKTOP, RECORD_FILE, RuntimeLocations, write_record,
 };
@@ -36,6 +39,7 @@ fn link(target: &Path, path: &Path) {
 }
 
 /// What a fake runtime does on `update`.
+#[cfg(unix)]
 #[derive(Clone, Copy)]
 enum OnUpdate {
     /// Moves to the new version.
@@ -52,6 +56,7 @@ enum OnUpdate {
     Outcome(i32, &'static str, &'static str),
 }
 
+#[cfg(unix)]
 struct Machine {
     _dir: tempfile::TempDir,
     root: PathBuf,
@@ -60,6 +65,7 @@ struct Machine {
     log: PathBuf,
 }
 
+#[cfg(unix)]
 impl Machine {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -203,9 +209,11 @@ impl Machine {
     }
 }
 
+#[cfg(unix)]
 const AGY_MANIFEST: &str = r#"{"version":"1.5.24","url":"https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.24-1/linux-x64/cli_linux_x64.tar.gz","sha512":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#;
 
 /// Loopback feeds: OpenCodex 2.100.14 and agy 1.5.24 on every platform.
+#[cfg(unix)]
 async fn feeds() -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -240,6 +248,7 @@ async fn feeds() -> String {
     format!("http://{addr}")
 }
 
+#[cfg(unix)]
 async fn backend(m: &Machine) -> LiveFleetBackend {
     let base = feeds().await;
     LiveFleetBackend::new("This machine", "0.0.0", None, Arc::new(Vec::new))
@@ -256,6 +265,7 @@ fn local() -> FleetTarget {
     mk_target("local", "local", "This machine", true, &[])
 }
 
+#[cfg(unix)]
 async fn rows(live: &LiveFleetBackend) -> Vec<FleetRuntimeUpdateEntry> {
     let target = local();
     live.probe_runtimes(&target)
@@ -266,10 +276,37 @@ async fn rows(live: &LiveFleetBackend) -> Vec<FleetRuntimeUpdateEntry> {
         .collect()
 }
 
+#[cfg(unix)]
 fn entry<'a>(rows: &'a [FleetRuntimeUpdateEntry], runtime: &str) -> &'a FleetRuntimeUpdateEntry {
     rows.iter()
         .find(|r| r.runtime == runtime)
         .unwrap_or_else(|| panic!("no {runtime} row in {rows:#?}"))
+}
+
+/// This machine on Windows: GOAT cannot tell how runtimes are installed there, so the runtime
+/// check and an update both refuse with that reason and start no command (`runtime_command`).
+/// The fixture tests above need `sh`, symlinks and Unix modes, so they run on Unix only.
+#[cfg(windows)]
+#[tokio::test]
+async fn this_windows_machine_refuses_runtime_checks_and_updates_with_the_reason() {
+    let data = tempfile::tempdir().unwrap();
+    let live = LiveFleetBackend::new("This machine", "0.0.0", None, Arc::new(Vec::new))
+        .with_ssh_config_path(None)
+        .with_data_dir(Some(data.path().to_path_buf()));
+    let target = local();
+    assert_eq!(
+        live.probe_runtimes(&target).await.err().as_deref(),
+        Some(WINDOWS_RUNTIMES)
+    );
+    let row = build_runtime_entry(&target, mk_cli("agy", "1.5.22", "1.5.24"));
+    assert!(row.update_available, "{row:?}");
+    assert_eq!(
+        live.apply_runtime_update(&target, &row)
+            .await
+            .err()
+            .as_deref(),
+        Some(WINDOWS_RUNTIMES)
+    );
 }
 
 /// The owner's Update dialog showed "local update for `opencodex` failed:" with nothing after it:
@@ -470,6 +507,7 @@ async fn an_opencodex_before_the_pinned_update_is_updated_manually_once() {
     assert_eq!(m.changes(), "");
 }
 
+#[cfg(unix)]
 async fn ocx_outcome(on_update: OnUpdate) -> String {
     let m = Machine::new();
     let (bin, entry_path) = m.bun_ocx("2.100.12", on_update);
@@ -482,6 +520,7 @@ async fn ocx_outcome(on_update: OnUpdate) -> String {
         .unwrap_err()
 }
 
+#[cfg(unix)]
 const UNVERIFIED: &str = r#"{"schema":"ocx.update.result/1","applied":false,"fromVersion":"2.100.12","toVersion":"2.100.14","installer":"bun","restarted":false,"healthy":false,"rolledBack":false,"error":"outcome-unverified"}"#;
 
 /// Review R2 P1 (pinned slice): OpenCodex's own install-local state decides whether an update may

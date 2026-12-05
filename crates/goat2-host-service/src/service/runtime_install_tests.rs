@@ -1,12 +1,15 @@
 //! Install kinds against fixture layouts: the real probe script runs under `sh` with a fake HOME
 //! and a recorded login PATH, and fake CLIs log every run that is not `--version`.
 
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Command;
 
 use super::*;
 
 /// A plan token of the shape OpenCodex issues.
+#[cfg(unix)]
 const TOKEN: &str = "tok_0123456789abcdef";
 
 #[cfg(unix)]
@@ -59,6 +62,7 @@ pub(crate) fn fixture_tools(root: &Path) -> PathBuf {
     dir
 }
 
+#[cfg(unix)]
 struct Machine {
     _dir: tempfile::TempDir,
     root: PathBuf,
@@ -68,6 +72,7 @@ struct Machine {
 }
 
 /// A fake CLI: prints `version` for `--version`, logs `<label> <args> PATH1=<first PATH entry>` otherwise.
+#[cfg(unix)]
 fn cli(label: &str, version: &str, log: &Path) -> String {
     format!(
         "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '{version}'; exit 0; fi\n\
@@ -76,6 +81,7 @@ fn cli(label: &str, version: &str, log: &Path) -> String {
     )
 }
 
+#[cfg(unix)]
 impl Machine {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -217,6 +223,7 @@ impl Machine {
     }
 }
 
+#[cfg(unix)]
 fn row<'a>(rows: &'a [RuntimeInstall], name: &str) -> &'a RuntimeInstall {
     rows.iter()
         .find(|r| r.row == name)
