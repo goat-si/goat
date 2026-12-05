@@ -288,6 +288,8 @@ D=$WORK/cheap; mkdir -p "$D"; fixture "$D"
   lane goat2_ca sh -c 'echo m > crates/goat2-contracts/m.txt && git add crates && git commit -q -m ca'
   lane goat2_cb sh -c 'echo f > crates/k/f.txt && git add crates && git commit -q -m cb'
   lane goat2_cc sh -c 'echo cc > cc.txt && git add cc.txt && git commit -q -m cc'
+  # Not a lane: a later goat2 (pushed as a branch), for "goat2 moves between precheck iterations".
+  git checkout -q -b goat2_moved goat2; echo moved > moved.txt; git add moved.txt; git commit -q -m moved; git push -q origin HEAD
 )
 git -C "$D/desk" fetch -q origin
 FAKE="$D/fakebin"; mkdir -p "$FAKE"
@@ -298,6 +300,8 @@ if [ "$1" = metadata ]; then
 fi
 echo "cargo $*" >> "$CARGO_LOG"
 if [ "$1 $2 $3" = "test -p goat2-contracts" ] && [ -f crates/goat2-contracts/m.txt ] && [ -f crates/k/f.txt ]; then
+  # FAKE_MOVE_ONCE: on the first red, another desk lands (goat2 moves to FAKE_MOVED).
+  if [ -n "${FAKE_MOVE_ONCE:-}" ] && [ -f "$FAKE_MOVE_ONCE" ]; then rm -f "$FAKE_MOVE_ONCE"; git -C "$FAKE_ORIGIN" update-ref refs/heads/goat2 "$FAKE_MOVED"; fi
   echo "fixture inventory: m has no fixture"; exit 101
 fi
 exit 0
@@ -344,6 +348,7 @@ PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_PRECHECK_LANE_MERGE="$NEW_SCR
   run "$D" "$ROOT/scripts/train-precheck.sh" "$D/desk" "goat2_x@$X" "goat2_y@$Y" "goat2_cc@$CC"
 expect "precheck: conflicting squash is dropped" 4 "^  drop: goat2_y@$Y: does not apply on goat2 plus the squashes before it$"
 expect "precheck: train without the conflict" 4 "^  train: goat2_x@$X goat2_cc@$CC \(green\)$"
+expect "precheck: a conflict outcome still names the goat2 it built on" 4 "^precheck base: goat2 $G0$"
 PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_PRECHECK_LANE_MERGE="$NEW_SCRIPT" \
   run "$D" "$ROOT/scripts/train-precheck.sh" "$D/desk" "goat2_ca@$CA" "goat2_cc@$CC"
 expect "precheck: green train exits 0" 0 "^  train: goat2_ca@$CA goat2_cc@$CC \(green\)$"
@@ -351,6 +356,15 @@ run "$D" "$ROOT/scripts/train-precheck.sh" "$D/desk" "goat2_ca"
 expect "precheck: entry without @sha is refused" 2 "^bad train entry 'goat2_ca'"
 run "$D" "$NEW_SCRIPT" "$D/desk" --precheck goat2_ca "ca"
 expect "precheck: --precheck without --batch is a usage error" 2 "^usage: --precheck goes with --batch"
+# goat2 moves while the precheck runs: drops found on the old goat2 are not trusted; it starts over on the new one.
+MOVED=$(sha "$D" goat2_moved); touch "$D/move_once"
+PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_PRECHECK_LANE_MERGE="$NEW_SCRIPT" \
+  FAKE_MOVE_ONCE="$D/move_once" FAKE_ORIGIN="$D/origin.git" FAKE_MOVED="$MOVED" \
+  run "$D" "$ROOT/scripts/train-precheck.sh" "$D/desk" "goat2_ca@$CA" "goat2_cb@$CB" "goat2_cc@$CC"
+expect "precheck: goat2 moved between iterations -> start over" 4 "^== goat2 moved from ${G0:0:11} to ${MOVED:0:11} between iterations: starting over with the whole train$"
+expect "precheck: the summary is for the new goat2 only" 4 "^PRECHECK SUMMARY on goat2 $MOVED "
+[ "$(grep -c '^  drop: ' <<<"$OUT")" = 1 ] && grep -q "^  train: goat2_ca@$CA goat2_cc@$CC (green)$" <<<"$OUT" &&
+  ok "precheck: one drop and the green rest, all on the new goat2" || { fail "precheck: summary after the move"; sed 's/^/    /' <<<"$OUT"; }
 unset CARGO_LOG
 
 # ---- speculative pre-gate: Desk A publishes its candidate, Desk B gates on it (owner 2026-12-05) -----------------
@@ -443,6 +457,42 @@ BAD=$(sha "$D" goat2_bad)
 PATH="$FAKE2:$PATH" GOAT2_MERGE_SKIP_GATES="" run "$D" "$NEW_SCRIPT" "$D/desk" --batch --publish-candidate deskA "goat2_a@$CT" "a" "goat2_bad@$BAD" "bad"
 expect "publish: red train withdraws before the bisect" 1 "^candidate withdrawn: refs/goat2-candidates/deskA"
 [ -z "$(git -C "$D/origin.git" for-each-ref refs/goat2-candidates)" ] && ok "publish: no candidate ref after a red train" || fail "publish: candidate ref left after red"
+# The withdrawal is refused once (origin hook): the ref is kept in mind and withdrawn again when the script exits.
+cat > "$D/origin.git/hooks/pre-receive" <<EOF
+#!/bin/sh
+while read -r old new ref; do
+  case "\$ref" in refs/goat2-candidates/*)
+    if [ "\$new" = 0000000000000000000000000000000000000000 ] && [ -f '$D/refuse_once' ]; then rm -f '$D/refuse_once'; echo refused; exit 1; fi ;;
+  esac
+done
+exit 0
+EOF
+chmod +x "$D/origin.git/hooks/pre-receive"; touch "$D/refuse_once"
+PATH="$FAKE2:$PATH" GOAT2_MERGE_SKIP_GATES="" run "$D" "$NEW_SCRIPT" "$D/desk" --batch --publish-candidate deskA "goat2_b@$B" "b"
+expect "publish: a refused withdrawal is retried at exit" 0 "^note: could not withdraw refs/goat2-candidates/deskA now; retrying when the script exits$"
+expect "publish: the exit retry withdraws it" 0 "^candidate withdrawn: refs/goat2-candidates/deskA$"
+[ -z "$(git -C "$D/origin.git" for-each-ref refs/goat2-candidates)" ] && ok "publish: no candidate ref after the retry" || fail "publish: candidate ref left after a refused withdrawal"
+
+# ---- a check this machine cannot run blames no squash (cc-12 replay 2026-12-05: GOAT 1 not fetchable there) -------
+D=$WORK/v1env; mkdir -p "$D"; fixture "$D"
+(
+  cd "$D/seed"
+  git checkout -q goat2; mkdir -p scripts; printf 'V1_REF = "%s"\n' 0123456789abcdef0123456789abcdef01234567 > scripts/v1-lift.py
+  git add scripts; git commit -q -m v1lift; git push -q origin goat2
+  git checkout -q -b goat2_v1 goat2; mkdir -p apps/web/src/v1; echo x > apps/web/src/v1/x.ts; git add apps; git commit -q -m v1; git push -q origin HEAD
+)
+git -C "$D/desk" fetch -q origin
+C=$(sha "$D" goat2_c); V1=$(sha "$D" goat2_v1); G0=$(sha "$D" goat2)
+PATH="$FAKE2:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT_V1_LIFT_SOURCE="$D/no-goat1" \
+  run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_c@$C" "c" "goat2_v1@$V1" "v1"
+expect "env: v1 lift source missing -> GATE COULD NOT RUN, exit 1" 1 "^GATE COULD NOT RUN on "
+expect "env: the reason is printed" 1 "^cheap check could not run on this machine: v1 lift check$"
+grep -Eq '^(BROKEN BY|bisect:|GATE FAILED)' <<<"$OUT" && { fail "env: a machine problem was bisected or blamed on a squash"; sed 's/^/    /' <<<"$OUT"; } ||
+  ok "env: nothing bisected, no squash blamed"
+[ "$(sha "$D" goat2)" = "$G0" ] && ok "env: goat2 untouched" || fail "env: goat2 moved"
+PATH="$FAKE2:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT_V1_LIFT_SOURCE="$D/no-goat1" GOAT2_PRECHECK_LANE_MERGE="$NEW_SCRIPT" \
+  run "$D" "$ROOT/scripts/train-precheck.sh" "$D/desk" "goat2_c@$C" "goat2_v1@$V1"
+expect "env: the precheck reports an error, not an offender" 1 "^PRECHECK ERROR: lane-merge.sh --precheck exited 1 without naming a squash"
 
 echo
 if [ "$FAILS" -gt 0 ]; then echo "test-lane-merge: $FAILS failure(s)"; exit 1; fi

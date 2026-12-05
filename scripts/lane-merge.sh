@@ -64,12 +64,13 @@ set -uo pipefail
 G() { git -c user.name=JUN -c user.email=jun@lidgeai.com "$@"; }   # author/committer JUN on every machine
 # Self-hosting safety: scrub ambient GOAT 2 host/agent runtime vars before running gate build/test
 # commands so tests never inherit the running GOAT 2 app's data dir, port, owner id, or helpers.
-# Preserves GOAT2_MERGE_* and disk-preflight threshold variables. Never prints variable values.
+# Preserves GOAT2_MERGE_*, disk-preflight threshold variables and GOAT_V1_LIFT_SOURCE (the GOAT 1 checkout the v1 lift
+# check reads; the check's own error message asks for it). Never prints variable values.
 scrub_self_hosting_env() {
   local name
   while IFS= read -r name; do
     case "$name" in
-      GOAT2_MERGE_*|GOAT2_MIN_FREE_GB|GOAT2_WARN_FREE_GB) ;;
+      GOAT2_MERGE_*|GOAT2_MIN_FREE_GB|GOAT2_WARN_FREE_GB|GOAT_V1_LIFT_SOURCE) ;;
       GOAT2_*|GOAT_*|T3CODE_*|T3_ACP_MCP_*|ELECTRON_RUN_AS_NODE) unset "$name" ;;
     esac
   done < <(compgen -e)
@@ -174,6 +175,7 @@ mobile_gate() {
 # Repo Hygiene "v1 lift check"). 475aaf1945c landed a change to a lifted file because this gate did not run it. Runs
 # when the candidate changes the lifted tree, the seam or the lift lists; GOAT 1 comes from ~/Developer/goat (the
 # script's default) or, when that lacks V1_REF, from this repository after fetching the pinned commit as CI does.
+# Returns 2 when GOAT 1 at V1_REF is on neither: the machine cannot run the check, which is not a squash's fault.
 v1_lift_gate() {
   [ -f scripts/v1-lift.py ] || return 0
   grep -Eq '^(apps/web/src/v1/|scripts/v1-lift)' <<<"$(git diff --name-only "${BASE:-HEAD~1}" HEAD)" || return 0
@@ -184,7 +186,7 @@ v1_lift_gate() {
     full="$(sed -n 's/^ *V1_LIFT_REF_FULL: *\([0-9a-f]*\)$/\1/p' .github/workflows/ci.yml | head -1)"
     src="$(git rev-parse --show-toplevel)"
     git cat-file -e "$ref^{commit}" 2>/dev/null || { [ -n "$full" ] && git fetch -q --no-tags --depth=1 origin "$full"; } ||
-      { echo "v1 lift check: GOAT 1 at $ref is neither in $tried nor fetchable from origin; set GOAT_V1_LIFT_SOURCE to a GOAT 1 checkout that has it"; return 1; }
+      { echo "v1 lift check: GOAT 1 at $ref is neither in $tried nor fetchable from origin; set GOAT_V1_LIFT_SOURCE to a GOAT 1 checkout that has it"; return 2; }
   fi
   GOAT_V1_LIFT_SOURCE="$src" python3 scripts/v1-lift.py --check
 }
@@ -231,7 +233,9 @@ cheap_stage() {
     pnpm -r typecheck || { echo "cheap check red: pnpm -r typecheck"; return 1; }
   fi
   pnpm check:ratchets || { echo "cheap check red: pnpm check:ratchets"; return 1; }
-  v1_lift_gate || { echo "cheap check red: v1 lift check"; return 1; }
+  local v=0; v1_lift_gate || v=$?
+  [ "$v" = 2 ] && { echo "cheap check could not run on this machine: v1 lift check"; return 2; }
+  [ "$v" = 0 ] || { echo "cheap check red: v1 lift check"; return 1; }
   markers || { echo "cheap check red: conflict markers"; return 1; }
 }
 # Smart scope (owner 2026-12-01, Option A, docs/lanes/PART1.md): prints "<MODE> <crates...>".
@@ -316,8 +320,11 @@ gates() {
   # Stage 1, compile: a squash that does not build fails here in minutes (exit 3), and the bisect then compiles only.
   case "$mode" in FULL | SHARED | SCOPED) cargo fmt --check && cargo check --workspace --all-targets --locked || return 3 ;; esac
   [ -n "$CHECK_ONLY" ] && return 0
-  # Stage 2, the cheap combined checks (exit 4: the bisect and the train precheck run stages 1-2 only).
-  cheap_stage "$mode" "$scope_mode" "$changed" || return 4
+  # Stage 2, the cheap combined checks (exit 4: the bisect and the train precheck run stages 1-2 only; exit 6: this
+  # machine could not run one of them, which blames no squash).
+  local cs=0; cheap_stage "$mode" "$scope_mode" "$changed" || cs=$?
+  [ "$cs" = 2 ] && return 6
+  [ "$cs" = 0 ] || return 4
   [ -n "$CHEAP_ONLY" ] && return 0
   # Stage 3, clippy and the long tests; then the Pen and mobile gates (exit 1).
   if [ "$mode" = FULL ]; then
@@ -368,8 +375,14 @@ publish_cand() {
 }
 unpublish_cand() {
   [ -n "$PUBLISHED" ] || return 0
-  git push -q --force-with-lease="$PUB_REF:$PUBLISHED" origin ":$PUB_REF" 2>/dev/null && echo "candidate withdrawn: $PUB_REF"
-  PUBLISHED=""
+  if git push -q --force-with-lease="$PUB_REF:$PUBLISHED" origin ":$PUB_REF" 2>/dev/null; then
+    echo "candidate withdrawn: $PUB_REF"; PUBLISHED=""
+  elif [ "${1:-}" = final ]; then
+    echo "WARNING: could not withdraw $PUB_REF (still ${PUBLISHED:0:11}?): delete it by hand (git push origin :$PUB_REF) so Desk B stops waiting on it"
+    PUBLISHED=""
+  else
+    echo "note: could not withdraw $PUB_REF now; retrying when the script exits"   # PUBLISHED kept for the EXIT retry
+  fi
 }
 # Desk B (--on-candidate): the gated result counts only if goat2 becomes exactly the candidate it was gated on.
 discard() {
@@ -399,7 +412,7 @@ cand_wait() {
     sleep "$poll"; waited=$((waited + poll))
   done
 }
-trap 'release; unpublish_cand; back' EXIT
+trap 'release; unpublish_cand final; back' EXIT
 push_goat2() { if [ -n "$DRY" ]; then git push --dry-run origin HEAD:goat2; else git push -q origin HEAD:goat2; fi; }
 
 WAIVER=""
@@ -452,7 +465,9 @@ bisect_train() {
     mid=$(( (lo + hi) / 2 ))
     git checkout -q --detach "${SQUASHES[$((mid - 1))]}" || return 1
     echo "bisect: gating squashes 1..$mid (tip ${SQUASHES[$((mid - 1))]})"
-    if gates; then lo=$mid; else hi=$mid; fi
+    local r=0; gates || r=$?
+    [ "$r" = 6 ] && { echo "bisect stopped: this machine could not run a check on squashes 1..$mid (see above), so no squash is named"; return 1; }
+    if [ "$r" = 0 ]; then lo=$mid; else hi=$mid; fi
   done
   echo "BROKEN BY squash $hi of ${#SQUASHES[@]}: ${SQSPEC[$((hi - 1))]} (squashes 1..$((hi - 1)) gate green; 1..$hi is red, so it breaks alone or together with the squashes before it). goat2 untouched: drop or fix it and rerun the train."
 }
@@ -464,6 +479,7 @@ for round in 1 2 3 4 5 6 7 8; do
   [ -n "$CAND_TIP" ] && ROUND_BASE=$CAND_TIP   # Desk B: the train goes on top of Desk A's candidate (one round only)
   git checkout -q --detach "$ROUND_BASE" || exit 1
   BASE=$(git rev-parse HEAD)
+  [ -n "$PRECHECK" ] && echo "precheck base: goat2 $BASE"   # train-precheck.sh compares it across its iterations
   SQUASHES=(); SQSPEC=()
   for i in "${!SRCS[@]}"; do
     if ! git merge --squash -q "${SRCS[$i]}" >/dev/null 2>&1; then
@@ -492,6 +508,10 @@ for round in 1 2 3 4 5 6 7 8; do
   else echo "round $round: gating ${#SQUASHES[@]} squashes (tip $CAND) on goat2 $BASE (no lock held)"; fi
   publish_cand
   gates; rc=$?
+  if [ "$rc" = 6 ]; then
+    echo "GATE COULD NOT RUN on $CAND: this machine lacks what a check needs (see above). No squash is blamed and nothing is bisected; fix the machine (e.g. GOAT_V1_LIFT_SOURCE=<a GOAT 1 checkout>) or run on another one."
+    unpublish_cand; git reset -q --hard "$BASE"; exit 1
+  fi
   if [ "$rc" -ne 0 ]; then
     echo "GATE FAILED on $CAND"
     unpublish_cand   # this round is over: Desk B must not wait for a red tip while the bisect runs

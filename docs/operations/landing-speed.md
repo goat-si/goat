@@ -95,6 +95,10 @@ interface is stable, before it lands. Dependent lanes start from its head (PART1
    the offenders (and branches stacked on them) to their lanes and gates what is left. Train 29 lost rounds of
    50-60 min each to failures of exactly this kind (a contract fixture inventory missing `identity_read`, a byte
    edit to a lifted v1 file); the precheck finds them in the compile time plus minutes.
+   A check the machine itself cannot run blames no branch: when the v1 lift check finds GOAT 1 at its pinned commit
+   neither in `~/Developer/goat` nor fetchable from origin (the pen-cc VMs fetch through the relay), the gate stops with
+   `GATE COULD NOT RUN` (no bisect) and the precheck with `PRECHECK ERROR`; point `GOAT_V1_LIFT_SOURCE` at a GOAT 1
+   checkout that has the commit, or run on another machine.
 4. **Gate once, on the tip**, with exactly the gate `lane-merge.sh` runs for one squash, but over the whole train
    (`BASE..HEAD`), cheapest stage first so a red train fails early (owner 2026-12-05):
    1. `pnpm install --frozen-lockfile`; **compile**: `cargo fmt --check`, `cargo check --workspace --all-targets
