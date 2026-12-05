@@ -555,3 +555,22 @@ The separate real mesh run measured 1.8/2.6 ms first interaction, 1/0/1/0/4 visi
 One paired stream run finished its timed phases but failed the separate held-completion viewport assertion. Its unchanged replacement run passed and supplied the third complete observation. Investigating the failure found that the test checked only the first matching text node, including a hidden or out-of-scroller copy. A dedicated browser regression reproduced that predicate error. Additional diagnostics also observed the correct complete text mounted below the viewport in a later fresh run, demonstrating why text presence alone cannot prove visibility.
 
 The viewport-check correction and investigation are tracked separately from the completion lookup change. In an instrumented passing run without user input, the viewport classified a scroll adjustment as navigation away from the end and later rearmed follow. The earlier failing run did not capture its navigation transitions, so it does not establish the reason for its final scroll position.
+
+Slice 17 landed as `3529b47710b`. On that squash a direct diagnostic fired the real no-status clock callback three times in a mounted 120-turn timeline. Each callback caused one React commit and 59 renders. The observed script time was 2, 1 and 1 ms. A separate 65-second wall-clock run with normal scheduling recorded three commits, 261 renders and 13 ms of script; a control with only the status clock disconnected recorded three commits, 193 renders and 11 ms of script. This isolates a small periodic cost in a thread with no visible time label.
+
+### Q21 slice 18 — minute clock for timeline status
+
+An active thread with no clock-dependent status now reads a stable clock snapshot. Snoozed and explicitly settled cards retain the minute subscription, including during snooze expiry. The existing status component still decides whether a footer or action is visible. Terra xhigh reviewed 027c7cb983 against the snooze, wake, visit and SSR paths. The fake-clock regression observed a second render of an active owner at the minute boundary before the change. Tests covered deadline passage, dismissal, settled labels, a mounted hidden view, shared subscribers and cleanup.
+
+| Production median of three on lidge | 3529b47710b | 027c7cb983 |
+|---|---:|---:|
+| Status timer callbacks in 65 s | 1 | 0 |
+| All React commits during 65 s | 5 | 3 |
+| All component renders during 65 s | 252 | 193 |
+| All script ms during 65 s | 13 | 12 |
+| Q5 churn main-thread ms / commits | 2,284 / 147 | 2,318 / 147 |
+| Q5 reset main-thread ms / commits | 173 / 12 | 173 / 12 |
+
+Individually triggering the callback on the parent caused one commit and 59 renders on each of three trials. The candidate installed no status clock for this ordinary thread, with zero commits and renders in the same three measurement windows. These figures measure renderer work. The real mesh run rendered all 10,000 cards in 655.1 ms.
+
+Both Playwright snooze and cancel flows passed, and the two actual-hook unit suites passed all six cases. The 34 ms churn increase was inside the parent's 2,265–2,322 ms range. The clock experiment establishes a minute-boundary render reduction. It does not measure battery consumption.
