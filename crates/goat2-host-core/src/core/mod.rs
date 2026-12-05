@@ -253,6 +253,10 @@ pub struct HostOptions {
     /// commands, MCP thread.start/thread.launch/task.create, remote launch/task), `default`/`inherit` are accepted,
     /// a thread saved in Plan is served and run as default, and providers report Plan unsupported. Tests turn it on.
     pub plan_mode_enabled: bool,
+    /// The bot watchdog and work ledger switch (`GOAT2_BOT_WATCHDOG`, read once by [HostOptions::new]): on unless
+    /// the variable is 0, false, off or no. On, a bot's `task.create` / `thread.start` (here or on another machine)
+    /// goes through its work ledger and the supervisor watches the work ([crate::bot::watchdog]).
+    pub bot_watchdog: bool,
     pub data_dir: PathBuf,
     pub clone_allowed_roots: Option<Vec<PathBuf>>,
     pub clone_git_bin: Option<PathBuf>,
@@ -499,6 +503,7 @@ impl HostOptions {
             stop_agents_wait: Duration::from_secs(10),
             provider_handoff: true,
             plan_mode_enabled: false,
+            bot_watchdog: crate::bot::watchdog::enabled(),
             auto_settle_after: Some(Duration::from_millis(
                 (crate::thread_actions::rules::DEFAULT_AUTO_SETTLE_AFTER_DAYS
                     * crate::thread_actions::rules::DAY_MS) as u64,

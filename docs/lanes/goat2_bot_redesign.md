@@ -66,16 +66,20 @@ Every landing below is a squash on `origin/goat2`, checked with
 
 All blockers below must be resolved before enabling the corresponding switch by default.
 
-### `GOAT2_BOT_WATCHDOG=1` (default off)
+### `GOAT2_BOT_WATCHDOG` (default on since Wave 6)
 
-The gate runs from `crates/goat2-host-core/src/bot/mod.rs:90` to
-`watchdog.rs:1057-1061`, with related checks at `watchdog.rs:37` and
-`watchdog.rs:355-357`. The line references below describe the S3b slice as it
-was queued (landed as `357d3c2ee71`).
+W6-Watchdog-Default-On (`goat2_w6_watchdog_default_on`) turns the switch on by
+default. `HostOptions::bot_watchdog` (`crates/goat2-host-core/src/core/mod.rs`)
+reads `GOAT2_BOT_WATCHDOG` once when the host starts. The watchdog is on when the
+variable is unset or has any other value; only `0`, `false`, `off` or `no` (any
+case) turns it off. That is the kill switch: with it off, a bot's delegation skips
+the work ledger and no supervisor runs (`watchdog::switch_on`, `watchdog::start`).
 
-All three blockers below are resolved by W3b-Watchdog-Blockers (`81c7169a358`).
-What remains is the post-merge run on macOS and Linux; the switch stays off until
-both confirm them.
+The line references in blockers 1-3 describe the S3b slice as it was queued
+(landed as `357d3c2ee71`). W3b-Watchdog-Blockers (`81c7169a358`) resolved all
+three for local children, and Wave 6 closes the remote gap (item 4). Post-merge
+watch: one macOS and one Linux run of `goat2-host-core` and `goat2-host` with the
+variable unset.
 
 1. Resolved. In `crates/goat2-host-core/src/bot/watchdog.rs:438-443`, `report_seen`
    checks only `!f.running_child_ids.contains(&card.id)` for registered
@@ -97,6 +101,47 @@ both confirm them.
    `task.create` on another machine is not admitted, because its worker has no
    local card for the supervisor to free its lane. Admitting remote work needs
    end tracking from the remote report first.
+4. Resolved (Wave 6). A bot's `task.create` on another machine goes through
+   `work_ledger::admit_remote_start`, with the same answers as local work
+   (maxLanes FIFO, JOINED_NOTE, STOPPED_AGAIN, fan-out pause). Queued and joined
+   answers name the host. The entry is marked remote (`WorkEntry.remote`) and
+   records the correlation id of each launch frame before the frame leaves. Its
+   lane is settled this way:
+   - Nothing sent (refused before dialing, handshake failed, call cancelled): the
+     lane is freed at once.
+   - The peer refused the frame: the lane is freed at once, unless an earlier frame
+     of the same request may still have started the work.
+   - The frame was sent and the answer was lost: the lane stays held (outcome
+     unknown).
+   - A report from the peer, checked against the correlation and the peer
+     (`remote_dispatch::handle_deliver_origin_report` →
+     `work_ledger::remote_reported`): `completed` or `failed` frees the lane
+     and promotes the queue. This covers the worker's own `origin.report` and the
+     report the peer sends at each run end. `progress` and `needs_input` restart
+     the silence clock.
+   - No report for `remote_silence_ms` (default 4 h, `DEFAULT_REMOTE_SILENCE_MS`,
+     kept in the stored `WorkConfig`): `watchdog::scan` frees the lane, wakes
+     the bot once with `REMOTE_SILENT` and promotes the queue. The alert tells the
+     bot to check the worker with `thread.status` and the host. A promoted remote
+     piece the bot never started is freed after the same bound.
+
+   A remote worker has no card on this machine. So it never gets a STALLED alert,
+   reconcile never treats it as a deleted thread, and a local worker with the same
+   title never takes its lane. Known limits:
+   - A run the bot starts later on the same remote worker (`thread.send` with
+     `host`) is not admitted.
+   - A peer that stays offline holds one lane for at most the silence bound. A
+     worker that sends no report for longer than 4 h, including while it waits on
+     a person, gives its lane back early.
+   - `thread.launch` on another machine is not admitted (the same as local
+     `thread.launch`).
+
+   Tests: `work_ledger_tests.rs` (remote_work_holds_its_lane_until_its_peers_result,
+   a_remote_launch_that_never_started_frees_its_lane_at_once,
+   silent_remote_work_gives_its_lane_back_after_the_silence_bound,
+   the_watchdog_is_on_unless_explicitly_turned_off,
+   a_remote_lane_is_settled_by_the_launch_and_then_by_the_peers_reports) and the
+   two-host loopback `crates/goat2-host/tests/remote_dispatch_pen2/bot_remote_lanes.rs`.
 
 ### `GOAT2_POOL=1` (default off)
 

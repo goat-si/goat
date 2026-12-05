@@ -11,7 +11,8 @@ use goat2_contracts::{
 
 use super::watchdog::{self, Notice, WatchdogAlert, scan};
 use super::work_ledger::{
-    self, Admission, Promotion, WorkConfig, WorkLedger, WorkOrigin, WorkRequest, WorkState,
+    self, Admission, Observed, Promotion, RemoteSettled, WorkConfig, WorkLedger, WorkOrigin,
+    WorkRequest, WorkState,
 };
 use crate::core::{Host, HostOptions};
 
@@ -36,6 +37,7 @@ fn req(bot_id: &str, key: &str, origin: WorkOrigin) -> WorkRequest {
         origin,
         resume: false,
         request_id: None,
+        remote: false,
     }
 }
 
@@ -556,8 +558,12 @@ async fn test_host(dir: &std::path::Path) -> Host {
         auto_finish: false,
         ..Default::default()
     });
+    let mut opts = HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into());
+    // These tests drive the watchdog by hand with a fake clock: no supervisor of their own, and
+    // a bot's delegation goes through the ledger only where a test turns it on (ADMISSION_ON).
+    opts.bot_watchdog = false;
     let host = Host::open(
-        HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into()),
+        opts,
         Arc::new(store),
         Arc::new(fake),
         crate::stall::StallRecorder::open(dir).unwrap(),
@@ -654,6 +660,7 @@ async fn host_admission_is_kept_on_disk_across_a_host_restart() {
         origin: WorkOrigin::Bot,
         resume: false,
         request_id: None,
+        remote: false,
     };
     for i in 0..4 {
         assert!(matches!(
@@ -1231,6 +1238,7 @@ async fn a_failed_write_leaves_no_decision_behind() {
         origin: WorkOrigin::Bot,
         resume: false,
         request_id: None,
+        remote: false,
     };
     // The ledger is loaded, then its file cannot be written: a directory sits where it goes.
     work_ledger::with(&host, |_| ());
@@ -2582,6 +2590,7 @@ async fn an_earlier_person_stop_does_not_free_the_lane_of_a_worker_that_runs_aga
         origin: WorkOrigin::Bot,
         resume: false,
         request_id: None,
+        remote: false,
     };
     assert_eq!(
         work_ledger::admit(&host, other, now).unwrap(),
@@ -2611,5 +2620,343 @@ async fn an_earlier_person_stop_does_not_free_the_lane_of_a_worker_that_runs_aga
             |o| matches!(&o.notice, Notice::StoppedAgain { thread_id, .. } if thread_id == &card.id)
         ));
     });
+    host.shutdown().await;
+}
+
+// --- Remote work and the default-on switch (Wave 6, goat2_bot_redesign.md GOAT2_BOT_WATCHDOG) ---
+
+fn remote_req(key: &str, request: &str) -> WorkRequest {
+    WorkRequest {
+        bot_id: bot("b"),
+        work_key: key.into(),
+        target_machine: Some("peer-b".into()),
+        task: format!("do {key}"),
+        origin: WorkOrigin::Bot,
+        resume: false,
+        request_id: Some(request.into()),
+        remote: true,
+    }
+}
+
+fn start_key(key: &str) -> Admission {
+    Admission::Start {
+        work_key: work_ledger::normalize_work_key(key),
+    }
+}
+
+/// (a) Work sent to another machine holds a lane like local work; only its peer's result frees
+/// it. Progress keeps it, a report of another correlation changes nothing, and a worker seen
+/// here under the same title does not take its lane.
+#[test]
+fn remote_work_holds_its_lane_until_its_peers_result() {
+    let mut l = WorkLedger::new(WorkConfig {
+        max_lanes: 1,
+        ..WorkConfig::default()
+    });
+    let b = bot("b");
+    let worker = thread("thr_on_peer_b");
+    assert_eq!(
+        l.request(remote_req("Remote one", "r1"), T0),
+        start_key("Remote one")
+    );
+    assert!(l.remote_sending(&b, "r1", "corr-1"));
+    assert!(l.remote_started(&b, "r1", "corr-1", Some(&worker), T0 + 1));
+    assert_eq!(
+        l.request(remote_req("Remote two", "r2"), T0 + 2),
+        Admission::Queued { position: 1 }
+    );
+    assert_eq!(l.remote_host_of(&worker).as_deref(), Some("peer-b"));
+
+    assert_eq!(l.remote_report("corr-other", &worker, true, T0 + 3), None);
+    assert_eq!(
+        l.remote_report("corr-1", &worker, false, T0 + 10 * MIN),
+        Some(RemoteSettled::Alive)
+    );
+    assert_eq!(l.running(&b), 1, "progress is not a result");
+
+    let Some(RemoteSettled::Done(Some(p))) =
+        l.remote_report("corr-1", &worker, true, T0 + 20 * MIN)
+    else {
+        panic!("the result frees the lane for the queued piece");
+    };
+    assert_eq!(p.work_key, "remote two");
+    assert_eq!(p.target_machine.as_deref(), Some("peer-b"));
+    assert!(l.entry_for_thread(&worker).is_none());
+    assert_eq!(
+        l.remote_report("corr-1", &worker, true, T0 + 21 * MIN),
+        None
+    );
+    let text = watchdog::bot_text(&Notice::Promoted { promotion: p }).unwrap();
+    assert!(text.contains(r#"host "peer-b""#), "{text}");
+
+    // The promoted remote piece waits for the bot's call: a local worker with its title is new
+    // work, not the remote piece's start.
+    let local = thread("thr_local");
+    assert!(matches!(
+        l.observe_worker(&b, "Remote two", &local, None, T0 + 22 * MIN),
+        Observed::New { .. }
+    ));
+    let promoted = l.entries.iter().find(|e| e.remote.is_some()).unwrap();
+    assert_eq!(
+        (promoted.state, promoted.thread_id.as_ref()),
+        (WorkState::Running, None)
+    );
+}
+
+/// (b) A remote start that never happened frees its lane at once: refused before its frame left,
+/// or refused by the peer. A frame whose answer was lost may have started the work, so a later
+/// refusal of a retry keeps the lane until that frame's report.
+#[test]
+fn a_remote_launch_that_never_started_frees_its_lane_at_once() {
+    let mut l = WorkLedger::new(WorkConfig {
+        max_lanes: 1,
+        ..WorkConfig::default()
+    });
+    let b = bot("b");
+    assert_eq!(
+        l.request(remote_req("Remote one", "r1"), T0),
+        start_key("Remote one")
+    );
+    assert_eq!(
+        l.request(remote_req("Remote two", "r2"), T0),
+        Admission::Queued { position: 1 }
+    );
+    let p = l
+        .abandon_remote(&b, "r1", None, T0 + 1)
+        .expect("lane freed");
+    assert_eq!(p.work_key, "remote two");
+
+    // The promoted piece, claimed by the bot's next call, is refused by the peer.
+    assert_eq!(
+        l.request(remote_req("Remote two", "r2b"), T0 + 2),
+        start_key("Remote two")
+    );
+    assert!(l.remote_sending(&b, "r2b", "corr-2"));
+    assert_eq!(l.abandon_remote(&b, "r2b", Some("corr-2"), T0 + 3), None);
+    assert_eq!(l.running(&b), 0, "refused by the peer: freed");
+    assert!(l.entries.is_empty());
+
+    // Lost answer, then a retry the peer refuses: the first frame may run, the lane stays.
+    assert_eq!(
+        l.request(remote_req("Remote three", "r3"), T0 + 4),
+        start_key("Remote three")
+    );
+    assert!(l.remote_sending(&b, "r3", "corr-3"));
+    assert_eq!(
+        l.request(remote_req("Remote three", "r3"), T0 + 5),
+        start_key("Remote three")
+    );
+    assert!(l.remote_sending(&b, "r3", "corr-4"));
+    assert_eq!(l.abandon_remote(&b, "r3", Some("corr-4"), T0 + 6), None);
+    assert_eq!(l.running(&b), 1, "corr-3 may have started it");
+    assert_eq!(
+        l.remote_report("corr-3", &thread("thr_b3"), true, T0 + 7),
+        Some(RemoteSettled::Done(None))
+    );
+    assert_eq!(l.running(&b), 0);
+}
+
+/// (c) A peer that never answers again cannot hold a lane forever: after remote_silence_ms
+/// (default 4 h) with no report the lane is freed, the bot told once and the queue promoted.
+/// Any report restarts the clock; a remote worker is never called stalled (its card is not here).
+#[test]
+fn silent_remote_work_gives_its_lane_back_after_the_silence_bound() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut l = WorkLedger::new(WorkConfig {
+        max_lanes: 1,
+        ..WorkConfig::default()
+    });
+    assert_eq!(l.config.remote_silence_ms, 4 * HOUR);
+    let silence = l.config.remote_silence_ms;
+    let b = bot("b");
+    let worker = thread("thr_quiet");
+    assert_eq!(l.request(remote_req("Quiet", "r1"), T0), start_key("Quiet"));
+    l.remote_sending(&b, "r1", "corr-1");
+    l.remote_started(&b, "r1", "corr-1", Some(&worker), T0);
+    assert_eq!(
+        l.request(remote_req("Next", "r2"), T0),
+        Admission::Queued { position: 1 }
+    );
+
+    assert!(scan(&mut l, T0 + 30 * MIN).is_empty(), "never STALLED");
+    assert!(scan(&mut l, T0 + silence - 1).is_empty());
+    assert_eq!(
+        l.remote_report("corr-1", &worker, false, T0 + 2 * HOUR),
+        Some(RemoteSettled::Alive)
+    );
+    assert!(scan(&mut l, T0 + 2 * HOUR + silence - 1).is_empty());
+
+    // Stored and read back: the clock and the bound survive a restart.
+    let file = dir.path().join("ledger.json");
+    l.save(&file).unwrap();
+    let mut l = WorkLedger::load(&file).unwrap();
+    let due = T0 + 2 * HOUR + silence;
+    let alerts = scan(&mut l, due);
+    assert_eq!(
+        alerts,
+        [WatchdogAlert::RemoteSilent {
+            bot_id: b.clone(),
+            work_key: "quiet".into(),
+            seq: 1,
+            host: "peer-b".into(),
+            thread_id: Some(worker.clone()),
+            sent: true,
+            last_heard_at_ms: T0 + 2 * HOUR,
+        }]
+    );
+    let text = watchdog::bot_text(&Notice::Alert {
+        alert: alerts[0].clone(),
+    })
+    .unwrap();
+    assert!(
+        text.contains("REMOTE_SILENT") && text.contains("thread.status"),
+        "{text}"
+    );
+    assert!(l.entry_for_thread(&worker).is_none());
+    assert_eq!(l.running(&b), 1, "the queued piece took the lane");
+    assert!(
+        l.outbox.iter().any(|o| matches!(
+            &o.notice,
+            Notice::Promoted { promotion } if promotion.work_key == "next"
+        )),
+        "{:?}",
+        l.outbox
+    );
+    assert!(scan(&mut l, due + 1).is_empty(), "reported once");
+    assert_eq!(l.remote_report("corr-1", &worker, true, due + 2), None);
+
+    // The promoted piece the bot never started is reclaimed the same way.
+    let unused = scan(&mut l, due + silence);
+    assert!(
+        matches!(
+            unused.as_slice(),
+            [WatchdogAlert::RemoteSilent {
+                sent: false,
+                thread_id: None,
+                ..
+            }]
+        ),
+        "{unused:?}"
+    );
+    assert_eq!(l.running(&b), 0);
+}
+
+/// (d) GOAT2_BOT_WATCHDOG is on by default; only an explicit 0 / false / off / no turns it off.
+#[test]
+fn the_watchdog_is_on_unless_explicitly_turned_off() {
+    for (value, on) in [
+        (None, true),
+        (Some("1"), true),
+        (Some("true"), true),
+        (Some(""), true),
+        (Some("0"), false),
+        (Some("false"), false),
+        (Some("FALSE"), false),
+        (Some(" off "), false),
+        (Some("No"), false),
+    ] {
+        assert_eq!(watchdog::switch_on(value), on, "{value:?}");
+    }
+}
+
+/// On the host: a bot's remote lane is settled by the launch (nothing sent or refused: freed;
+/// sent with no answer: held), then by the peer's reports; reconcile and tick never treat the
+/// missing local card of a remote worker as a deleted or unstarted thread.
+#[tokio::test]
+async fn a_remote_lane_is_settled_by_the_launch_and_then_by_the_peers_reports() {
+    use crate::api::OriginReportStatus;
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    work_ledger::ADMISSION_ON
+        .lock()
+        .unwrap()
+        .insert(dir.path().to_path_buf());
+    let main = host.bots_snapshot()[0].clone();
+    let b = main.bot_id.clone();
+    let bot_thread = main.session_thread_id.clone();
+    work_ledger::with(&host, |l| l.set_max_lanes(&b, 1));
+    let admit = |title: &str, key: &str| {
+        work_ledger::admit_remote_start(&host, &bot_thread, title, "do it", Some(key), "peer-b")
+    };
+
+    // Dropped before its frame left (a refused handshake): nothing held.
+    drop(admit("Remote one", "k1").unwrap().expect("admitted"));
+    work_ledger::with(&host, |l| assert!(l.entries.is_empty()));
+
+    // Sent, no answer: held, and the next piece queues.
+    let mut lane = admit("Remote one", "k2").unwrap().expect("admitted");
+    lane.sending("corr-2");
+    drop(lane);
+    let queued = ok_value(*admit("Remote two", "k3").err().expect("queued"));
+    assert_eq!(queued["admission"], "QUEUED", "{queued}");
+    assert!(
+        queued["next"]
+            .as_str()
+            .unwrap()
+            .contains(r#"host "peer-b""#),
+        "{queued}"
+    );
+    let now = watchdog::now_ms();
+    watchdog::reconcile(&host, now);
+    watchdog::tick(&host, now + 20 * MIN);
+    work_ledger::with(&host, |l| assert_eq!(l.running(&b), 1, "still held"));
+
+    // The peer's result (the report hook) frees the lane for the queued piece.
+    work_ledger::remote_reported(
+        &host,
+        "corr-2",
+        &thread("thr_on_b"),
+        OriginReportStatus::Completed,
+    );
+    work_ledger::with(&host, |l| {
+        let e = l
+            .entries
+            .iter()
+            .find(|e| e.state == WorkState::Running)
+            .unwrap();
+        assert_eq!(e.work_key, "remote two", "promoted");
+    });
+
+    // The promoted piece's launch is refused by the peer: freed at once.
+    let mut lane = admit("Remote two", "k4")
+        .unwrap()
+        .expect("claims the promoted lane");
+    lane.sending("corr-4");
+    lane.failed();
+    work_ledger::with(&host, |l| assert_eq!(l.running(&b), 0));
+
+    // Started; a keyed retry goes to the peer again and changes nothing here.
+    let mut lane = admit("Remote three", "k5").unwrap().expect("admitted");
+    lane.sending("corr-5");
+    lane.started("corr-5", Some(&thread("thr_b5")));
+    let mut retry = admit("Remote three", "k5")
+        .unwrap()
+        .expect("passes through");
+    retry.sending("corr-6");
+    retry.failed();
+    work_ledger::with(&host, |l| {
+        let e = l.entry_for_thread(&thread("thr_b5")).expect("still held");
+        assert_eq!(e.remote.as_ref().unwrap().correlations, ["corr-5"]);
+    });
+    // Progress keeps it, the worker's failure frees it.
+    work_ledger::remote_reported(
+        &host,
+        "corr-5",
+        &thread("thr_b5"),
+        OriginReportStatus::Progress,
+    );
+    work_ledger::with(&host, |l| assert_eq!(l.running(&b), 1));
+    work_ledger::remote_reported(
+        &host,
+        "corr-5",
+        &thread("thr_b5"),
+        OriginReportStatus::Failed,
+    );
+    work_ledger::with(&host, |l| assert_eq!(l.running(&b), 0));
+    // Kept on disk.
+    let stored = WorkLedger::load(&work_ledger::path(&host)).unwrap();
+    assert!(stored.entries.is_empty(), "{:?}", stored.entries);
+
+    work_ledger::ADMISSION_ON.lock().unwrap().remove(dir.path());
     host.shutdown().await;
 }
