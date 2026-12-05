@@ -14,6 +14,7 @@ import type {
   DeviceListInput,
   DeviceOpenInput,
   DeviceServiceState,
+  DeviceSummary,
   DeviceSession,
   DeviceShutdownInput,
   EnvironmentId,
@@ -149,7 +150,7 @@ async function deviceHttpRequest<T>(
 ): Promise<T> {
   const config = getActiveHostHttpConfig();
   if (!config) {
-    throw new Error("No live GOAT host is connected for local iOS Simulators.");
+    throw new Error("No live GOAT host is connected for devices.");
   }
   const headers: Record<string, string> = {};
   if (config.token) headers.Authorization = `Bearer ${config.token}`;
@@ -544,7 +545,82 @@ export async function deviceAction(input: DeviceActionInput): Promise<DeviceDeta
   });
 }
 
+export interface PhysicalIosDeviceInfo {
+  udid: string; name: string; productType: string | null; deviceClass: string | null;
+  iosVersion: string | null; transport: "usb" | "wifi" | null; pairedWifi: boolean | null;
+  locked: boolean | null; paused: boolean | null; allowControl: boolean | null;
+}
+
+export function readDevicePhysicalMeta(device: DeviceSummary) {
+  const raw: Record<string, unknown> = isRecord(device) ? device : {};
+  const transport: "usb" | "wifi" | null = raw.transport === "usb" || raw.transport === "wifi" ? raw.transport : null;
+  const bool = (v: unknown) => typeof v === "boolean" ? v : null;
+  const auth = raw.waitAuth ?? raw.wait_auth;
+  const waitAuth = isRecord(auth) && typeof auth.reason === "string"
+    ? { reason: auth.reason, ...(typeof auth.threadId === "string" ? { threadId: auth.threadId } : {}) } : null;
+  return { transport, paused: bool(raw.paused), allowControl: bool(raw.allowControl ?? raw.allow_control), waitAuth,
+    wirelessAdb: device.platform === "android" && device.physical === true && /(?:^[^\s:]+:\d+$|_adb-tls-connect)/u.test(device.id) };
+}
+
+function validAddress(address: string): string {
+  const value = address.trim();
+  const match = /^(?:\[[^\]\s]+\]|[^\s:]+):(\d{1,5})$/u.exec(value);
+  const port = Number(match?.[1]);
+  if (!match || port < 1 || port > 65535) throw new Error("Enter a valid host:port address.");
+  return value;
+}
+async function deviceMutation<T>(path: string, body: unknown, environmentId?: EnvironmentId): Promise<T> {
+  const result = await deviceHttpRequest<T>(path, { method: "POST", body });
+  if (environmentId !== undefined) void storeForEnvironment(environmentId).fetchState();
+  else for (const store of storesByEnvironment.values()) void store.fetchState();
+  return result;
+}
+export async function deviceAdbPair(input: { address: string; pairingCode: string }, environmentId?: EnvironmentId) {
+  const address = validAddress(input.address);
+  if (!/^\d{4,12}$/u.test(input.pairingCode)) throw new Error("Enter a valid pairing code.");
+  try { return await deviceMutation<Record<string, never>>("/api/device/adb/pair", { address, pairingCode: input.pairingCode }, environmentId); }
+  catch { throw new Error("Pairing failed. Check the address and code, then try again."); }
+}
+export function deviceAdbConnect(input: { address: string }, environmentId?: EnvironmentId) {
+  return deviceMutation<{ ok?: boolean; address?: string; duplicateTransport?: boolean }>("/api/device/adb/connect", { address: validAddress(input.address) }, environmentId);
+}
+export function deviceAdbDisconnect(input: { address: string }, environmentId?: EnvironmentId) {
+  const serial = input.address.trim();
+  const address = serial.includes("_adb-tls-connect") && !/[\s\p{Cc}]/u.test(serial) ? serial : validAddress(input.address);
+  return deviceMutation<Record<string, never>>("/api/device/adb/disconnect", { address }, environmentId);
+}
+export async function devicePhysicalList(): Promise<PhysicalIosDeviceInfo[]> {
+  const payload = await deviceHttpRequest<unknown>("/api/device/physical-ios/devices", { method: "GET" });
+  const records = Array.isArray(payload) ? payload : isRecord(payload) && Array.isArray(payload.devices) ? payload.devices : null;
+  if (!records) throw new Error("Invalid physical device list response.");
+  const str = (v: unknown) => typeof v === "string" ? v : null;
+  const bool = (v: unknown) => typeof v === "boolean" ? v : null;
+  return records.filter(isRecord).filter((r) => typeof r.udid === "string" && typeof r.name === "string").map((r) => ({
+    udid: r.udid as string, name: r.name as string, productType: str(r.productType ?? r.product_type),
+    deviceClass: str(r.deviceClass ?? r.device_class), iosVersion: str(r.iosVersion ?? r.ios_version),
+    transport: r.transport === "usb" || r.transport === "wifi" ? r.transport : null,
+    pairedWifi: bool(r.pairedWifi ?? r.paired_wifi), locked: bool(r.locked), paused: bool(r.paused),
+    allowControl: bool(r.allowControl ?? r.allow_control),
+  }));
+}
+function physicalMutation(udid: string, action: string, body: unknown, environmentId?: EnvironmentId) {
+  if (!udid.trim()) throw new Error("Device ID is required.");
+  return deviceMutation<Record<string, never>>(`/api/device/physical-ios/${encodeURIComponent(udid)}/${action}`, body, environmentId);
+}
+export const devicePhysicalPairWifi = (input: { udid: string; enabled?: boolean }, env?: EnvironmentId) => physicalMutation(input.udid, "pair-wifi", { enabled: input.enabled ?? true }, env);
+export const devicePhysicalControlMode = (input: { udid: string; allowControl: boolean }, env?: EnvironmentId) => physicalMutation(input.udid, "control-mode", { allowControl: input.allowControl }, env);
+export const devicePhysicalPause = (input: { udid: string }, env?: EnvironmentId) => physicalMutation(input.udid, "pause", {}, env);
+export const devicePhysicalResume = (input: { udid: string }, env?: EnvironmentId) => physicalMutation(input.udid, "resume", {}, env);
+
 export const deviceEnvironment = {
+  adbPair: makeDeviceCommand("device.adbPair", (env, input: { address: string; pairingCode: string }) => deviceAdbPair(input, env)),
+  adbConnect: makeDeviceCommand("device.adbConnect", (env, input: { address: string }) => deviceAdbConnect(input, env)),
+  adbDisconnect: makeDeviceCommand("device.adbDisconnect", (env, input: { address: string }) => deviceAdbDisconnect(input, env)),
+  physicalList: makeDeviceCommand("device.physicalList", () => devicePhysicalList()),
+  physicalPairWifi: makeDeviceCommand("device.physicalPairWifi", (env, input: { udid: string; enabled?: boolean }) => devicePhysicalPairWifi(input, env)),
+  physicalControlMode: makeDeviceCommand("device.physicalControlMode", (env, input: { udid: string; allowControl: boolean }) => devicePhysicalControlMode(input, env)),
+  physicalPause: makeDeviceCommand("device.physicalPause", (env, input: { udid: string }) => devicePhysicalPause(input, env)),
+  physicalResume: makeDeviceCommand("device.physicalResume", (env, input: { udid: string }) => devicePhysicalResume(input, env)),
   list: makeDeviceCommand<DeviceListInput, DeviceServiceState>("device.list", (envId, input) =>
     deviceList(input, envId),
   ),

@@ -684,5 +684,7 @@
   "cd4f72ac92156a60": "Jetzt wechseln",
   "874d3705b30da727": "Nicht angemeldet",
   "42a02a4b27828027": "Nicht verfügbar",
-  "8bd4debf3479adec": "{provider}, {status}"
+  "8bd4debf3479adec": "{provider}, {status}",
+  "bdc0b4461091d084": "Um über Tailscale zu koppeln, schalte Tailscale auf diesem Handy und auf dem Gerät ein, angemeldet im selben Tailnet.",
+  "60211092e5e19da2": "Ohne Konto bekommt dieses Handy Benachrichtigungen nur, solange GOAT darauf geöffnet ist."
 }

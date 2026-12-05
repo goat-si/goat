@@ -228,43 +228,50 @@ pub fn read_tailscale_from(programs: &[String], limit: Duration) -> TailscaleRea
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        let Ok(mut child) = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()) else {
+        let Ok(child) = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()) else {
             continue;
         };
-        // Read stdout on its own thread so a large status cannot fill the pipe while we wait.
-        let Some(stdout) = child.stdout.take() else {
-            let _ = child.kill();
-            let _ = child.wait();
+        let Some(out) = bounded_stdout(child, limit) else {
             continue;
         };
-        let (sent, output) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            use std::io::Read;
-            let mut buf = Vec::new();
-            let _ = stdout.take(4 * 1024 * 1024).read_to_end(&mut buf);
-            let _ = sent.send(buf);
-        });
-        let deadline = Instant::now() + limit;
-        loop {
-            match child.try_wait() {
-                Ok(Some(_)) => break,
-                Ok(None) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(20))
-                }
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break;
-                }
-            }
-        }
-        // A descendant holding the pipe keeps the reader thread alive; it is left to end on its own.
-        let wait = deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(500);
-        let out = output.recv_timeout(wait).unwrap_or_default();
         // A stopped tailscaled still answers with JSON (BackendState "Stopped"); no answer at all reads as stopped.
         return parse_tailscale_status(&String::from_utf8_lossy(&out));
     }
     TailscaleRead::missing()
+}
+
+/// The stdout of a child spawned with a piped stdout, bounded: the child is killed at "limit" from now, and its
+/// output is awaited only a little past that, so a descendant that kept the stdout pipe open cannot hold the caller.
+/// None when the child has no stdout pipe (it is killed and reaped).
+fn bounded_stdout(mut child: std::process::Child, limit: Duration) -> Option<Vec<u8>> {
+    // Read stdout on its own thread so a large status cannot fill the pipe while we wait.
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    let (sent, output) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        let _ = stdout.take(4 * 1024 * 1024).read_to_end(&mut buf);
+        let _ = sent.send(buf);
+    });
+    let deadline = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+        }
+    }
+    // A descendant holding the pipe keeps the reader thread alive; it is left to end on its own.
+    let wait = deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(500);
+    Some(output.recv_timeout(wait).unwrap_or_default())
 }
 
 /// The OS account's full name (the passwd GECOS field's first part), when it is set. Unix only.
@@ -396,49 +403,93 @@ mod tests {
         );
     }
 
+    /// Writes an executable shell script at "path". The write runs under the spawn lock so no guarded spawn on
+    /// another test thread can inherit the still-open file and make the exec fail with ETXTBSY.
+    #[cfg(unix)]
+    fn write_script(path: &std::path::Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        goat2_engine_api::spawn_guard::create_locked(|| {
+            std::fs::write(path, body).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        });
+    }
+
     /// A tailscale that exits but leaves a child holding stdout (review P2): the read still ends near its bound.
+    /// AGENTS.md "Tests with a fake child and a short deadline": the bound is armed only after the fake proved it
+    /// started the holder (its pid file), so a slow shell on a loaded machine cannot be killed before that.
     #[cfg(unix)]
     #[test]
     fn a_child_that_keeps_stdout_open_cannot_hold_the_read() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let fake = dir.path().join("tailscale");
         let pid_file = dir.path().join("holder.pid");
-        // The background holder writes its pid so the test can reap it (AGENTS.md: a test reaps every child it starts).
-        std::fs::write(
+        // The pid file is written through a temp name and renamed, so a read never sees a half-written pid.
+        write_script(
             &fake,
-            format!(
-                "#!/bin/sh\necho '{{\"BackendState\":\"Stopped\"}}'\nsleep 30 &\necho $! > '{}'\nexit 0\n",
-                pid_file.display()
+            &format!(
+                "#!/bin/sh\necho '{{\"BackendState\":\"Stopped\"}}'\nsleep 30 &\necho $! > '{pid}.tmp'\nmv '{pid}.tmp' '{pid}'\nexit 0\n",
+                pid = pid_file.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let started = Instant::now();
-        let read = read_tailscale_from(&[fake.display().to_string()], Duration::from_millis(500));
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "read took {:?}",
-            started.elapsed()
         );
-        assert_ne!(read.state, TailscaleState::Missing);
-        // The script wrote the holder's pid before it exited; stop it (bounded wait for the file, then kill).
+        // Its own process group, so the shell and its holder are stopped together by group (no stale pid signalled).
+        use std::os::unix::process::CommandExt;
+        let mut cmd = Command::new(&fake);
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0);
+        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).unwrap();
+        let group = child.id() as i32;
+        // SAFETY: kill(2) on the process group this test created; the group outlives the shell while its holder runs.
+        let stop_group = || unsafe {
+            libc::kill(-group, libc::SIGKILL);
+        };
+        // Proof the fake started the holder: its pid file (bounded wait, no deadline armed yet).
         let wait_until = Instant::now() + Duration::from_secs(10);
-        let pid = loop {
-            if let Some(pid) = std::fs::read_to_string(&pid_file)
+        let ready = loop {
+            if std::fs::read_to_string(&pid_file)
                 .ok()
-                .and_then(|s| s.trim().parse::<i32>().ok())
+                .is_some_and(|s| s.trim().parse::<i32>().is_ok())
             {
-                break Some(pid);
+                break true;
             }
             if Instant::now() > wait_until {
-                break None;
+                break false;
             }
             std::thread::sleep(Duration::from_millis(20));
         };
-        let pid = pid.expect("the fake tailscale recorded its background child");
-        // SAFETY: kill(2) on the test's own grandchild pid; it is reparented to init, so init reaps it.
-        unsafe { libc::kill(pid, libc::SIGKILL) };
+        if !ready {
+            stop_group();
+            let _ = child.wait();
+            panic!("the fake tailscale did not record its background child within 10 s");
+        }
+        // Only now arm the bound under test. The holder keeps stdout open for 30 s; the read must not wait for it.
+        let started = Instant::now();
+        let out = bounded_stdout(child, Duration::from_millis(500));
+        let took = started.elapsed();
+        // The shell was reaped by bounded_stdout; the holder is reparented to init, which reaps it once killed.
+        stop_group();
+        assert!(took < Duration::from_secs(10), "read took {took:?}");
+        assert!(out.is_some(), "the fake had a stdout pipe");
+    }
+
+    /// read_tailscale_from runs the program it is given and parses its answer; a missing path reads as missing.
+    #[cfg(unix)]
+    #[test]
+    fn read_tailscale_from_runs_the_program_and_skips_missing_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("tailscale");
+        write_script(
+            &fake,
+            "#!/bin/sh\n[ \"$1 $2\" = 'status --json' ] || exit 1\necho '{\"BackendState\":\"Running\",\"Peer\":{\"k\":{\"HostName\":\"mac-studio\"}}}'\n",
+        );
+        // A generous bound: the fake exits at once, so the read ends at its exit and the bound never fires.
+        let read = read_tailscale_from(
+            &["/nonexistent/tailscale".into(), fake.display().to_string()],
+            Duration::from_secs(20),
+        );
+        assert_eq!(read.state, TailscaleState::Running);
+        assert_eq!(read.peer_host_names, vec!["mac-studio".to_owned()]);
         let absent = read_tailscale_from(
             &["/nonexistent/tailscale".into()],
             Duration::from_millis(100),

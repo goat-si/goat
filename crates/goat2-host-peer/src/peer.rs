@@ -31,6 +31,11 @@ pub const MESH_CAP_REMOTE_STOP: &str = "remote_dispatch.stop/1";
 /// start under way does not happen, and the queue is held), so nothing queued runs after it.
 /// A bot whose tools narrowed cancels its remote work this way (lane goat2_p7_host_events S1b).
 pub const MESH_CAP_REMOTE_CANCEL: &str = "remote_dispatch.cancel/1";
+/// Peer serves `PeerRpcBody::OrganizeThread`: an agent pins, snoozes, settles or archives a thread
+/// there (its launch, or any thread for a full peer) under the caller's runtime mode. Older peers
+/// decode `PeerRpcBody` with `deny_unknown_fields`, so the op is sent only to a peer that
+/// advertises this.
+pub const MESH_CAP_REMOTE_ORGANIZE: &str = "remote_dispatch.organize/1";
 /// Peer serves `PeerRpcBody::DecisionList`, `DecisionRead` and `DecisionAnswer`: an agent lists,
 /// reads and answers the decisions and questions of the threads it launched there, with the
 /// authority a local parent has over its workers' items.
@@ -55,6 +60,13 @@ pub const MESH_CAP_UI_DELETE_ARCHIVE: &str = "ui_thread_control.delete_archive/1
 /// Peer accepts a person's `answer_secret_request` for its own threads through
 /// [MESH_CAP_UI_THREAD_CONTROL]: the value is handed to the asking thread and never cached or logged.
 pub const MESH_CAP_UI_SECRET_ANSWERS: &str = "ui_thread_control.secret_answers/1";
+/// Peer accepts a person's side chat start (`start_thread` with `sideChatOf`, nothing else) and
+/// `fork_thread` (no `parent`) for its own threads through [MESH_CAP_UI_THREAD_CONTROL]: the side
+/// chat or fork is created on this machine, next to the thread.
+pub const MESH_CAP_UI_SIDE_CHAT_FORK: &str = "ui_thread_control.side_chat_fork/1";
+/// Peer accepts a person's `reorder_pinned_thread` and `stop_held_turn` for its own threads through
+/// [MESH_CAP_UI_THREAD_CONTROL].
+pub const MESH_CAP_UI_MORE_THREAD_COMMANDS: &str = "ui_thread_control.more_commands/1";
 /// Peer mints asset URLs for its own threads' files for a person on another machine
 /// (`ui_asset_open`) and serves their bytes by chunks (`ui_asset_read`).
 pub const MESH_CAP_UI_ASSETS: &str = "ui_assets/1";
@@ -100,7 +112,7 @@ pub const MESH_CAP_OPENCODEX_CHILD_SYNC: &str = "opencodex.child_sync/1";
 /// (`ThreadCard.botWorkKind`, S1b). Older `remote_dispatch/1` peers decode `PeerRpcBody` with
 /// `deny_unknown_fields`, so the field is sent only to a peer that advertises this.
 pub const MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND: &str = "remote_dispatch.bot_work_kind/1";
-pub const MESH_CAPABILITIES: [&str; 36] = [
+pub const MESH_CAPABILITIES: [&str; 39] = [
     "cards",
     "host_status",
     "usage",
@@ -111,6 +123,7 @@ pub const MESH_CAPABILITIES: [&str; 36] = [
     MESH_CAP_REMOTE_SEND_MODE,
     MESH_CAP_REMOTE_STOP,
     MESH_CAP_REMOTE_CANCEL,
+    MESH_CAP_REMOTE_ORGANIZE,
     MESH_CAP_REMOTE_DECISIONS,
     MESH_CAP_UI_START_THREAD,
     MESH_CAP_UI_START_INTERACTION,
@@ -122,6 +135,8 @@ pub const MESH_CAPABILITIES: [&str; 36] = [
     MESH_CAP_UI_THREAD_INTERACTION,
     MESH_CAP_UI_DELETE_ARCHIVE,
     MESH_CAP_UI_SECRET_ANSWERS,
+    MESH_CAP_UI_SIDE_CHAT_FORK,
+    MESH_CAP_UI_MORE_THREAD_COMMANDS,
     MESH_CAP_UI_ASSETS,
     MESH_CAP_UI_REMOTE_SKILLS,
     MESH_CAP_UI_REMOTE_PREVIEW,

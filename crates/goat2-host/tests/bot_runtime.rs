@@ -5141,7 +5141,7 @@ async fn narrowing_a_bots_tools_stops_its_work_refuses_new_runs_and_replaces_its
         t.fake
             .turn_texts(&id)
             .last()
-            .is_some_and(|text| text.contains("## Current message\nand now?"))
+            .is_some_and(|text| text.ends_with("## Current message\nand now?"))
     })
     .await;
 }
