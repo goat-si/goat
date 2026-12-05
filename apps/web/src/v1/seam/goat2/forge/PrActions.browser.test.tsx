@@ -351,6 +351,7 @@ it("enables auto-merge with the selected method and approves pending workflows",
   await page.getByRole("menuitem", { name: "Confirm auto-merge?" }).click();
   await expect.poll(() => action.mock.calls.length).toBe(1);
   expect(action.mock.calls[0]?.[0]).toMatchObject({ input: { action: "enable-auto-merge", mergeMethod: "squash" } });
+  expect(action.mock.calls[0]?.[0].input).not.toHaveProperty("headSha");
   await expect.element(page.getByText(/2 workflows/i)).toBeVisible();
   await page.getByRole("button", { name: "Approve workflows to run" }).click();
   await page.getByRole("button", { name: "Confirm approve?" }).click();
@@ -366,6 +367,16 @@ it("shows the armed auto-merge method and disables it when permitted", async () 
   await page.getByRole("menuitem", { name: "Disable auto-merge" }).click();
   await expect.poll(() => action.mock.calls.length).toBe(1);
   expect(action.mock.calls[0]?.[0]).toMatchObject({ input: { action: "disable-auto-merge" } });
+});
+it("includes the head guard for auto-merge only when the selected method supports it", async () => {
+  const caps = { ...permissions, autoMergeEnabled: false, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, "enable-auto-merge"], expectedHeadMergeMethods: ["squash"] }, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, "enable-auto-merge"] } };
+  const { action } = show({ caps });
+  await page.getByLabelText("Merge method").selectOptions("squash");
+  await page.getByRole("button", { name: "More pull request actions" }).click();
+  await page.getByRole("menuitem", { name: "Enable auto-merge" }).click();
+  await page.getByRole("menuitem", { name: "Confirm auto-merge?" }).click();
+  await expect.poll(() => action.mock.calls.length).toBe(1);
+  expect(action.mock.calls[0]?.[0]).toMatchObject({ input: { action: "enable-auto-merge", mergeMethod: "squash", headSha: "deadbeef1234" } });
 });
 it("hides reported auto-merge and workflow actions when permissions do not allow them", async () => {
   show({ caps: { ...permissions, autoMergeEnabled: true, autoMergeMethod: "squash", workflowApprovalsRequired: 2, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, "disable-auto-merge", "approve-workflows"] } } });
