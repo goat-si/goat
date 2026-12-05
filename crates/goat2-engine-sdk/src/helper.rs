@@ -16,10 +16,10 @@ use goat2_contracts::{
     ServerProviderState, ThreadId, TurnItem,
 };
 use goat2_engine_api::{
-    EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession, LaunchSpec,
-    ProbeOptions, ProbeOutcome, ProbeUsageUpdate, ProviderTarget, RequestAnswer,
-    SEND_REFUSED_MEMORY_WITHDRAWN, SendGate, SessionSpec, SteerResult, SteerStatus, TurnOutcome,
-    TurnSettings, TurnStartResult,
+    EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession,
+    Instructions, LaunchSpec, ProbeOptions, ProbeOutcome, ProbeUsageUpdate, ProviderTarget,
+    RequestAnswer, SEND_REFUSED_MEMORY_WITHDRAWN, SendGate, SessionSpec, SteerResult, SteerStatus,
+    TurnOutcome, TurnSettings, TurnStartResult,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
@@ -34,6 +34,9 @@ const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(90);
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+/// P0-01.8: how long the helper may take to withdraw a session's memory (OpenCode 2 bounds its
+/// server write at 10 s too).
+const WITHDRAW_MEMORY_TIMEOUT: Duration = Duration::from_secs(10);
 /// A probe's skills or slash commands that do not decode (never the engine's own text).
 const UNREADABLE_CATALOG: &str =
     "The engine reported skills or slash commands GOAT could not read.";
@@ -472,14 +475,12 @@ impl EngineFactory for HelperFactory {
         self.start_gated(spec, None).await
     }
 
-    /// P0-01.8: Cursor and Muse (and the scripted engine) are gated. OpenCode is not, and the
-    /// host keeps its own check for it (lane doc `goat2_p0_send_gate.md`): a restarted OpenCode 2
-    /// session rewrites the server's `goat` instructions entry only before its first prompt,
-    /// and work the OpenCode server runs in between can still read the old entry. Its gating
-    /// code stays in place for the host-to-helper clear of those instructions that comes next.
-    /// Keyed on the driver, so a session reports what its factory does.
+    /// P0-01.8: every helper engine is gated. OpenCode joined once the host could withdraw the
+    /// memory a live session keeps outside the gated writes ([HelperSession::withdraw_memory]):
+    /// OpenCode 2 keeps the session's instructions in the server's `goat` instructions entry, which
+    /// the server's own background work reads between a memory pause and the session restart.
     fn send_gate_support(&self) -> bool {
-        !matches!(self.driver, EngineDriver::Opencode)
+        true
     }
 
     /// P0-01.8: the session's instructions reach the helper only in `initialize` (launch
@@ -1790,6 +1791,30 @@ impl EngineSession for HelperSession {
     async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError> {
         self.client
             .call("turn.interrupt", json!({ "turnId": turn_id }), CALL_TIMEOUT)
+            .await
+            .map(|_| ())
+            .map_err(transport_error)
+    }
+
+    /// P0-01.8: `session.withdraw_memory` with `replacement` (the session's instructions built
+    /// without memory; null for none). A plain record: it carries no memory, so it is written
+    /// while the session's gate refuses (memory is already off when the host calls this). Each
+    /// engine replaces the instructions it keeps for later provider calls; OpenCode 2 rewrites
+    /// the server's `goat` instructions entry (bounded at 10 s). Bounded here by
+    /// [WITHDRAW_MEMORY_TIMEOUT]; any failure is an error and the host stops the session.
+    async fn withdraw_memory(&self, replacement: Option<Instructions>) -> Result<(), EngineError> {
+        let instructions = replacement.map(|instructions| {
+            json!({
+                "appendSystemPrompt": instructions.append_system_prompt,
+                "firstMessagePreamble": instructions.first_message_preamble,
+            })
+        });
+        self.client
+            .call(
+                "session.withdraw_memory",
+                json!({ "instructions": instructions }),
+                WITHDRAW_MEMORY_TIMEOUT,
+            )
             .await
             .map(|_| ())
             .map_err(transport_error)

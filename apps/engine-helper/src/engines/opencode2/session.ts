@@ -5,7 +5,7 @@ import type { FormInfo, ModelInfo, ModelRef, PermissionRequest, V2Event } from "
 import type { EngineHost, EngineSession } from "../../engine.ts";
 import { errorItem, item } from "../../items.ts";
 import { failureCategory, safeFailure } from "../../failures.ts";
-import { HelperError, type EngineInput, type InitializeParams, type RequestAnswer, type TurnOutcome, type TurnSettings } from "../../protocol.ts";
+import { HelperError, type EngineInput, type InitializeParams, type Instructions, type RequestAnswer, type TurnOutcome, type TurnSettings } from "../../protocol.ts";
 import { externalOpenCodeMcpConfig, goatRemoteMcpConfig, isReservedOpenCodeMcpName } from "../opencode/goatMcpConfig.ts";
 import { safeHost } from "../opencode/redact.ts";
 import { externalServerUrl } from "../opencode/runtime.ts";
@@ -65,6 +65,10 @@ export class OpenCode2Session implements EngineSession {
   private readonly runtime: OpenCode2Runtime;
   private readonly host: EngineHost;
   private readonly params: InitializeParams;
+  /** GOAT's instructions: written to the server's "goat" instructions entry before every turn; session.withdraw_memory replaces them. */
+  private instructions: Instructions | null | undefined;
+  /** The last write of the "goat" instructions entry (settled either way): writes go out one at a time, in call order. */
+  private entryWrite: Promise<void> = Promise.resolve();
   private readonly timer: OpenCode2Delay;
   private readonly shutdownSignal = new AbortController();
   private readonly requests = new Map<string, Pending>();
@@ -105,7 +109,7 @@ export class OpenCode2Session implements EngineSession {
   /** Resume cancels GOAT steers left in the durable inbox, so unread steers are taken back. */
   readonly unreadSteersCancelledOnExit = true;
   private constructor(runtime: OpenCode2Runtime, params: InitializeParams, host: EngineHost, id: string, model: ModelRef | undefined, catalog: ModelInfo[], wait: OpenCode2Delay) {
-    this.runtime = runtime; this.params = params; this.host = safeHost(host, params, runtime.redactionSecrets ?? []); this.engineRef = id; this.nativeModel = model; this.timer = wait;
+    this.runtime = runtime; this.params = params; this.instructions = params.instructions; this.host = safeHost(host, params, runtime.redactionSecrets ?? []); this.engineRef = id; this.nativeModel = model; this.timer = wait;
     this.settings = { modelSelection: params.modelSelection, runtimeMode: params.runtimeMode, ...(params.interactionMode !== undefined ? { interactionMode: params.interactionMode } : {}) }; this.first = params.resume === null;
     for (const entry of catalog) this.catalog.set(`${entry.providerID}/${entry.id}`, entry);
   }
@@ -804,6 +808,35 @@ export class OpenCode2Session implements EngineSession {
     return { status: "accepted" as const, turnId: id };
     } finally { this.starting = false; }
   }
+  /** Writes the server's "goat" instructions entry after any earlier write of it has settled, so the last call's value lands last. */
+  private writeGoatEntry(value: string, signal: AbortSignal): Promise<void> {
+    const write = this.entryWrite.then(() => {
+      if (signal.aborted) throw new Error("OpenCode 2 instructions write cancelled");
+      const aborted = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(new Error("OpenCode 2 instructions write cancelled")), { once: true }));
+      return Promise.race([this.runtime.client.session.instructions.entry.put({ sessionID: this.engineRef, key: "goat", value }, { signal }), aborted]);
+    }).then(() => undefined);
+    this.entryWrite = write.catch(() => undefined);
+    return write;
+  }
+  /**
+   * P0-01.8 (GOAT 1 #3973): the server keeps GOAT's instructions in the session's "goat" entry and
+   * its own background work reads them, so memory going off rewrites that entry at once (bounded,
+   * 10 s) with the instructions built without memory, or "" when there are none. Later turns write
+   * the replacement too. GOAT 1 clears its memory entry only inside a turn
+   * (packages/provider-opencode/src/server/v2/adapter.ts:3287-3306).
+   */
+  async withdrawMemory(instructions: Instructions | null) {
+    this.instructions = instructions;
+    if (this.closed) throw new HelperError("transport", "OpenCode 2 session is closed");
+    const controller = new AbortController(); const stop = () => controller.abort();
+    this.shutdownSignal.signal.addEventListener("abort", stop, { once: true });
+    try {
+      await Promise.race([
+        this.writeGoatEntry(instructions?.appendSystemPrompt ?? "", controller.signal).catch(() => { throw new HelperError("transport", "OpenCode 2 could not replace GOAT's instructions"); }),
+        this.timer(10_000, controller.signal).then(() => { throw new HelperError("transport", "OpenCode 2 did not replace GOAT's instructions within 10 s"); }),
+      ]);
+    } finally { this.shutdownSignal.signal.removeEventListener("abort", stop); controller.abort(); }
+  }
   async startTurn(inputs: ReadonlyArray<EngineInput>, settings: TurnSettings) {
     if (this.closed || this.active || this.starting || this.uncertain || this.recovering || this.discardingWake || this.awaitingCancelledForm) return { status: "declined" as const, reason: "OpenCode 2 session is not ready for a new turn" };
     this.starting = true;
@@ -820,10 +853,11 @@ export class OpenCode2Session implements EngineSession {
         if (this.closed) return { status: "declined" as const, reason: "OpenCode 2 session is closed" };
         try { await this.ensureMcp(); } catch { throw new HelperError("start_failed", "OpenCode 2 could not connect the GOAT MCP server"); }
         if (this.closed) return { status: "declined" as const, reason: "OpenCode 2 session is closed" };
-        if (this.params.instructions?.appendSystemPrompt) await bounded(10_000, this.shutdownSignal.signal, (signal) => this.runtime.client.session.instructions.entry.put({ sessionID: this.engineRef, key: "goat", value: this.params.instructions!.appendSystemPrompt! }, { signal }));
+        const goat = this.instructions?.appendSystemPrompt;
+        if (goat) await bounded(10_000, this.shutdownSignal.signal, (signal) => this.writeGoatEntry(goat, signal));
         if (this.mcpFresh && olderThan226(this.runtime.version)) await this.timer(250, this.shutdownSignal.signal);
         this.mcpFresh = false;
-        const prompt = await buildOpenCode2Prompt(inputs, this.first ? this.params.instructions?.firstMessagePreamble : null);
+        const prompt = await buildOpenCode2Prompt(inputs, this.first ? this.instructions?.firstMessagePreamble : null);
         if (!prompt.text && !prompt.files.length) return { status: "declined" as const, reason: "OpenCode 2 requires text or an attachment" };
         if (this.closed) return { status: "declined" as const, reason: "OpenCode 2 session is closed" };
         const id = `${this.engineRef}:attempt:${randomUUID()}`;

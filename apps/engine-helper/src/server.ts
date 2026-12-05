@@ -361,6 +361,17 @@ export function createServer(options: ServerOptions): HelperServer {
       case "request.answer":
         await requireSession().answerRequest(String(params.key ?? ""), params.answer as never);
         return {};
+      case "session.withdraw_memory": {
+        const current = requireSession();
+        const instructions = params.instructions ?? null;
+        if (instructions !== null && !isObject(instructions)) throw new HelperError("bad_request", "instructions must be an object or null");
+        for (const field of ["appendSystemPrompt", "firstMessagePreamble"] as const) {
+          const value = instructions?.[field];
+          if (value !== undefined && value !== null && typeof value !== "string") throw new HelperError("bad_request", `instructions.${field} must be a string or null`);
+        }
+        await current.withdrawMemory(instructions as never);
+        return {};
+      }
       case "session.set_config": {
         const current = requireSession();
         if (current.setConfig === undefined) {
