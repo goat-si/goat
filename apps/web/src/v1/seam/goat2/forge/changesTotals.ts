@@ -1,9 +1,8 @@
-// GOAT 2 seam (lane goat2_right_panel_git_pr S1): the details card's Changes row totals.
+// GOAT 2 seam (lane goat2_right_panel_git_pr S1; branchChanges wired in lane goat2_git_live_refresh S3):
 // resolveChangesTotals adapts GOAT 1 apps/web/src/components/GitActionsControl.logic.ts:540-600 and useChangesTotals
 // adapts apps/web/src/components/useChangesTotals.ts:15-74 @ 916b5ccc1b2. v1 read the Diff panel's branch-range preview
 // (one cached query); GOAT 2 asks the host's `vcs_diff` branch scope with the same base and whitespace choice the
-// Changes tab uses, so the row and the tab compare the same thing. GOAT 2's git status has no `branchChanges`, so the
-// fallback is the working tree only.
+// Changes tab uses, and falls back to `status.branchChanges` -> `status.workingTree` in exact v1 precedence order.
 import type { PullRequestChangeBreakdown } from "@goat/contracts";
 import { summarizeChangedFiles } from "@goat/shared/changedFileKind";
 import type { GitStatusResult } from "@goat2/contracts-rs";
@@ -26,8 +25,8 @@ export type ChangesLineTotals = {
   readonly breakdown?: PullRequestChangeBreakdown;
 };
 
-/** v1 resolveChangesTotals: a branch comparison the host could read wins (an empty one reads +0 -0 against its base, as
- * v1's preview with no files), otherwise the working tree against HEAD. */
+/** v1 resolveChangesTotals (`GitActionsControl.logic.ts:552-600`): a ready `vcs_diff` branch comparison wins,
+ * then non-zero `status.branchChanges`, then non-zero `status.workingTree`, then `branchChanges ?? workingTree`. */
 export function resolveChangesTotals(
   status: GitStatusResult | null | undefined,
   branch: DiffList | null | undefined,
@@ -50,18 +49,25 @@ export function resolveChangesTotals(
     };
   }
   if (!status) return null;
-  const tree = status.workingTree;
+  const branchTotals = status.branchChanges;
+  const tree = { ...status.workingTree, baseRef: null as string | null };
+  const selected =
+    branchTotals && (branchTotals.insertions > 0 || branchTotals.deletions > 0)
+      ? branchTotals
+      : tree.insertions > 0 || tree.deletions > 0
+        ? tree
+        : (branchTotals ?? tree);
   let breakdown: PullRequestChangeBreakdown = null;
-  if (includeBreakdown) {
+  if (includeBreakdown && selected === tree) {
     const files = tree.files.map((file) => ({ path: file.path, additions: file.insertions, deletions: file.deletions }));
     const fileInsertions = files.reduce((sum, file) => sum + file.additions, 0);
     const fileDeletions = files.reduce((sum, file) => sum + file.deletions, 0);
-    if (fileInsertions === tree.insertions && fileDeletions === tree.deletions) breakdown = summarizeChangedFiles(files);
+    if (fileInsertions === selected.insertions && fileDeletions === selected.deletions) breakdown = summarizeChangedFiles(files);
   }
   return {
-    insertions: tree.insertions,
-    deletions: tree.deletions,
-    baseRef: null,
+    insertions: selected.insertions,
+    deletions: selected.deletions,
+    baseRef: selected.baseRef,
     ...(includeBreakdown ? { breakdown } : {}),
   };
 }

@@ -18,6 +18,7 @@ import {
 import { conversation, detail, typedAnswer } from "./useMobileGoatBotSession.fixtures";
 import * as botSessions from "./useMobileGoatBotSession";
 import { syncMobileGoatBotMembers } from "./mobileGoatBotMembers";
+import { mobileGoatBotEnvironmentInput } from "./mobileGoatBotEnvironments";
 import * as fileOwnership from "../../lib/composerAttachmentFiles";
 
 beforeEach(setupSession);
@@ -544,6 +545,28 @@ describe("mobile GOAT Bot session selection", () => {
     expect(harness.save).toHaveBeenCalledWith({ goatBotRef: bot(EnvironmentId.make("new-B")) });
     expect(view.session.availability).toBe("ready");
   });
+  it("can send at once on a connected GOAT 2 host, which takes no Home claims", async () => {
+    // The GOAT 2 session's config: the channel ledger and bot task threads, no goatBotHome.
+    harness.environments = [
+      mobileGoatBotEnvironmentInput({
+        environmentId: EnvironmentId.make("goat2-mbp"),
+        label: "jun's MacBook Pro",
+        connection: { phase: "connected" },
+        serverConfig: {
+          environment: {
+            label: "jun's MacBook Pro",
+            capabilities: { repositoryIdentity: true, channelLedger: true, goatBotTaskThreads: true },
+          },
+          settings: {} as never,
+        },
+      }),
+    ];
+    await render();
+    expect(harness.run).toHaveBeenCalledTimes(1);
+    expect(harness.save).toHaveBeenCalledWith({ goatBotRef: bot(EnvironmentId.make("goat2-mbp")) });
+    expect(view.session.availability).toBe("ready");
+    expect(view.session.canSend).toBe(true);
+  });
   it("does not ensure until delayed preferences identify stored B", async () => {
     harness.environments = [environment("loading-A"), environment("loading-B")];
     harness.loaded = false;
@@ -819,4 +842,27 @@ it("refreshes the work list per finished record or chip move (card or not), not 
     counts.push(harness.refresh.mock.calls.length);
   }
   expect(counts).toEqual([0, 0, 1, 2]);
+});
+
+it("on a host that takes no task-scoped input (GOAT 2), a task screen sends nothing rather than drop its task", async () => {
+  const env = EnvironmentId.make("goat2-task");
+  harness.environments = [environment(env)];
+  harness.botRef = bot(env);
+  harness.items = conversation({ environmentId: "env", threadId: "worker-1" });
+  harness.supportsTaskThreads = true;
+  harness.taskScopedIngest = false;
+  view.taskId = ChannelTaskId.make("t-fix");
+  await render();
+  expect(view.session.canSend).toBe(false);
+  expect(view.session.availability).toBe("permission");
+  await act(async () => {
+    expect(view.session.onSend("stop this")).toBe(false);
+    expect(view.session.onAnswer("yes")).toBe(false);
+  });
+  expect(harness.run.mock.calls.some(([, , args]) => args.input?.text !== undefined)).toBe(false);
+  // The main chat on the same host still sends.
+  view.taskId = undefined;
+  await render();
+  expect(view.session.canSend).toBe(true);
+  await botSessions.disposeMobileGoatBotEnvironment(env);
 });

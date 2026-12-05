@@ -1,0 +1,208 @@
+// @vitest-environment jsdom
+// Part 10 first run (PRD part10 identity.md "첫 실행"): what a person sees on a fresh machine. The host answers
+// identity_read / identity_set through a real HostClient over a scripted transport.
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { MachineIdentity } from "@goat2/contracts-rs";
+import { HostClient } from "../host/client.ts";
+import { HostProvider } from "../host/HostProvider.tsx";
+import { memoryStorage } from "../host/outbox.ts";
+import type { ConnectionState, Transport } from "../host/transport.ts";
+import type { ClientFrame, HostFrame } from "../host/wire.ts";
+import { setWebLocaleForTest } from "../i18n/index.ts";
+import { FirstRunIdentityGate } from "./FirstRunIdentityGate.tsx";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+class ScriptedTransport implements Transport {
+  state: ConnectionState = "open";
+  readonly sent: ClientFrame[] = [];
+  private readonly frameCbs = new Set<(frame: HostFrame) => void>();
+  private readonly stateCbs = new Set<(state: ConnectionState) => void>();
+  send(frame: ClientFrame): void { this.sent.push(frame); }
+  onFrame(cb: (frame: HostFrame) => void): () => void { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
+  onState(cb: (state: ConnectionState) => void): () => void { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
+  emit(frame: unknown): void { for (const cb of [...this.frameCbs]) cb(frame as HostFrame); }
+  close(): void { this.state = "closed"; }
+  last<T extends ClientFrame["type"]>(type: T): Extract<ClientFrame, { type: T }> | undefined {
+    return this.sent.filter((f): f is Extract<ClientFrame, { type: T }> => f.type === type).at(-1);
+  }
+}
+
+const since = "2026-12-05T00:00:00.000Z";
+function hostStatus(t: ScriptedTransport, machineIdentity: boolean) {
+  const sub = t.last("subscribe_host_status");
+  expect(sub).toBeDefined();
+  t.emit({
+    type: "host_status",
+    subId: sub!.subId,
+    pressure: { level: "ok", since, reasons: [], loadPerCore: 0.2, eventLoopDelayMs: null },
+    disk: { level: "ok", since, availableBytes: 80 * 2 ** 30, totalBytes: 256 * 2 ** 30 },
+    admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
+    ...(machineIdentity ? { machineIdentity: true } : {}),
+  });
+}
+
+const fresh: MachineIdentity = {
+  machineName: "juns-macbook-pro",
+  suggestedOwnerName: "Jun Kim",
+  account: "anonymous",
+  tailscale: "running",
+  machines: 2,
+  needsConfirmation: true,
+};
+
+let cleanup: (() => void) | null = null;
+
+async function flush() {
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+}
+
+async function mountFirstRun(identity: MachineIdentity | null, machineIdentity = true) {
+  const transport = new ScriptedTransport();
+  const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  act(() => {
+    root.render(createElement(HostProvider, {
+      value: { client, now: () => new Date(since), desktop: true, build: null },
+      children: createElement(FirstRunIdentityGate),
+    }));
+  });
+  cleanup = () => { act(() => root.unmount()); container.remove(); };
+  act(() => hostStatus(transport, machineIdentity));
+  await flush();
+  if (identity !== null) {
+    const read = transport.last("identity_read");
+    expect(read, "the host is asked once it advertises machineIdentity").toBeDefined();
+    act(() => transport.emit({ type: "command_result", reqId: read!.reqId, ok: true, value: { identity } }));
+    await flush();
+  }
+  return { transport, container };
+}
+
+function screen(): HTMLElement | null {
+  return document.body.querySelector<HTMLElement>('[data-onboarding-step="j0"]');
+}
+
+function field(label: string): HTMLInputElement {
+  const labelled = [...document.body.querySelectorAll<HTMLLabelElement>("label")].find((l) => l.textContent?.trim().startsWith(label));
+  expect(labelled, "field " + label).toBeDefined();
+  const input = document.getElementById(labelled!.htmlFor) as HTMLInputElement | null;
+  expect(input).not.toBeNull();
+  return input!;
+}
+
+function button(text: string): HTMLButtonElement | undefined {
+  return [...document.body.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === text);
+}
+
+function type(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  act(() => {
+    setter.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+beforeEach(() => {
+  setWebLocaleForTest(null);
+  localStorage.clear();
+});
+
+afterEach(() => {
+  cleanup?.();
+  cleanup = null;
+  document.body.innerHTML = "";
+});
+
+describe("first run: owner name and this machine's name", () => {
+  it("never appears on a host that cannot keep the names", async () => {
+    const { transport } = await mountFirstRun(null, false);
+    expect(transport.last("identity_read")).toBeUndefined();
+    expect(screen()).toBeNull();
+  });
+
+  it("shows the owner name from Tailscale, this machine's name, and the honest no-account state", async () => {
+    await mountFirstRun(fresh);
+    const s = screen();
+    expect(s, "first run is on screen").not.toBeNull();
+    expect(s!.getAttribute("role")).toBe("dialog");
+    expect(s!.textContent).toContain("Name your machines");
+    expect(field("Your name").value).toBe("Jun Kim");
+    expect(field("This machine").value).toBe("juns-macbook-pro");
+    expect(s!.textContent).toContain("Use without an account · Tailscale only");
+    expect(s!.textContent).toContain("You can sign in later. Nothing is lost.");
+    // No pretend login: nothing says signed in, and there is no sign-in button that cannot work.
+    expect(s!.textContent).not.toMatch(/signed in/i);
+    expect(button("Sign in")).toBeUndefined();
+    expect(button("Continue")).toBeDefined();
+  });
+
+  it("saves both names through the host and goes away", async () => {
+    const { transport } = await mountFirstRun(fresh);
+    type(field("Your name"), "병준");
+    await act(async () => { button("Continue")!.click(); });
+    const set = transport.last("identity_set");
+    expect(set).toMatchObject({ type: "identity_set", ownerName: "병준", machineName: "juns-macbook-pro" });
+    act(() => transport.emit({
+      type: "command_result", reqId: set!.reqId, ok: true,
+      value: { identity: { ...fresh, ownerName: "병준", needsConfirmation: false } },
+    }));
+    await flush();
+    expect(screen()).toBeNull();
+  });
+
+  it("asks before keeping an image hostname that many machines share (the cursor case)", async () => {
+    const { transport } = await mountFirstRun({ ...fresh, machineName: "cursor", sharedName: "image_hostname" });
+    const s = screen()!;
+    expect(s.textContent).toContain("Many machines are called “cursor”");
+    expect(button("Continue"), "the shared name is never confirmed by a plain Continue").toBeUndefined();
+    expect(button("Use “cursor” anyway")).toBeDefined();
+
+    type(field("This machine"), "cc-11");
+    expect(screen()!.textContent).not.toContain("Many machines are called");
+    await act(async () => { button("Continue")!.click(); });
+    expect(transport.last("identity_set")).toMatchObject({ machineName: "cc-11" });
+  });
+
+  it("offers the computer's own name when the hostname is shared", async () => {
+    await mountFirstRun({ ...fresh, machineName: "localhost", sharedName: "image_hostname", suggestedMachineName: "studio-mac" });
+    expect(field("This machine").value).toBe("studio-mac");
+    expect(button("Continue")).toBeDefined();
+  });
+
+  it("names another tailnet device with the same name", async () => {
+    await mountFirstRun({ ...fresh, machineName: "mac-studio", sharedName: "tailnet_duplicate" });
+    expect(screen()!.textContent).toContain("Another device on your tailnet is also called “mac-studio”");
+  });
+
+  it("refuses a machine name Pen cannot take before asking the host", async () => {
+    const { transport } = await mountFirstRun(fresh);
+    type(field("This machine"), "Home Mac");
+    expect(screen()!.textContent).toContain("Use lowercase letters, digits, dots, dashes or underscores");
+    expect(button("Continue")!.disabled).toBe(true);
+    type(field("This machine"), "home-mac");
+    type(field("Your name"), "   ");
+    expect(button("Continue")!.disabled).toBe(true);
+    expect(transport.last("identity_set")).toBeUndefined();
+  });
+
+  it("says when Tailscale is off, and keeps the screen with the host's reason when a save fails", async () => {
+    const { transport } = await mountFirstRun({ ...fresh, tailscale: "stopped", suggestedOwnerName: null });
+    expect(screen()!.textContent).toContain("Turn on Tailscale to reach your other machines");
+    expect(field("Your name").value).toBe("");
+    type(field("Your name"), "Jun");
+    await act(async () => { button("Continue")!.click(); });
+    const set = transport.last("identity_set")!;
+    act(() => transport.emit({
+      type: "command_result", reqId: set.reqId, ok: false,
+      error: { code: 400, reason: "invalid_request", message: "Another machine in your fleet is already called \"juns-macbook-pro\". Pick a different name.", retryable: false },
+    }));
+    await flush();
+    expect(screen()).not.toBeNull();
+    expect(screen()!.querySelector('[role="alert"]')?.textContent).toContain("already called");
+  });
+});

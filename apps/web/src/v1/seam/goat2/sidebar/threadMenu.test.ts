@@ -6,7 +6,8 @@ import { __setClientSettingsForTests } from "../../hooks/useSettings.ts";
 import { __resetSnoozeSettingsCacheForTests,
   __liveSnoozeHostForTests, updateSnoozeSettings } from "../generalSnoozePrefs.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
-import { runThreadMenuPick, threadLinkMarkdown, threadMenuItems, type ThreadMenuActions } from "./threadMenu.ts";
+import { runThreadMenuPick, startSidebarThreadOnBranch, threadLinkMarkdown, threadMenuItems, type ThreadMenuActions } from "./threadMenu.ts";
+import { __resetNewThreadDraftForTests, readNewThreadDraft } from "../newThreadDraft.ts";
 
 const NOW = new Date("2026-11-30T09:00:00Z");
 const card = (over: Partial<Goat2SidebarCard> = {}): Goat2SidebarCard => ({
@@ -77,7 +78,7 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
     const remote = card({ machine: { nodeId: "remote", name: "Remote Mac" }, workspace: { branch: "main", worktreePath: null, preparation: null } });
     const options = { fork: { canFork: true, canForkIntoWorktree: true, inWorktree: false, needsServerUpdate: false }, projectFilter: { label: "Project", isActive: false } };
     const { items, snoozePresets } = threadMenuItems(remote, NOW, options);
-    for (const id of ["new-thread-on-branch", "fork", "fork:current", "fork:worktree", "pin", "settle", "snooze", "snooze:custom", "rename", "regenerate-title", "auto-settle", "auto-settle:enabled", "auto-settle:disabled"]) {
+    for (const id of ["fork", "fork:current", "fork:worktree", "pin", "settle", "snooze", "snooze:custom", "rename", "regenerate-title", "auto-settle", "auto-settle:enabled", "auto-settle:disabled"]) {
       const item = byId(items, id);
       expect(item, id).toBeDefined();
       expect(item?.disabled, id).toBe(true);
@@ -90,16 +91,16 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
     for (const id of ["unpin", "unsettle", "unsnooze"]) expect(byId(alternate, id)?.disabled).toBe(true);
     const invoked: string[] = [];
     const actions = new Proxy({}, { get: (_target, name) => () => invoked.push(String(name)) }) as ThreadMenuActions;
-    for (const id of ["pin", "unpin", "settle", "unsettle", "snooze:custom", "snooze:after:45", "unsnooze", "auto-settle:enabled", "rename", "regenerate-title", "fork:current", "fork:worktree", "new-thread-on-branch"]) runThreadMenuPick(id, remote, snoozePresets, NOW, actions);
+    for (const id of ["pin", "unpin", "settle", "unsettle", "snooze:custom", "snooze:after:45", "unsnooze", "auto-settle:enabled", "rename", "regenerate-title", "fork:current", "fork:worktree"]) runThreadMenuPick(id, remote, snoozePresets, NOW, actions);
     expect(invoked).toEqual([]);
     runThreadMenuPick("mark-unread", remote, snoozePresets, NOW, actions);
     runThreadMenuPick("archive", remote, snoozePresets, NOW, actions);
     runThreadMenuPick("delete", remote, snoozePresets, NOW, actions);
     expect(invoked).toEqual(["markUnread", "archive", "delete"]);
-    // A host that forwards them (remoteThreadCommands) runs the forwarded picks on the thread's machine; fork and
-    // new-thread-on-branch stay off (not forwarded yet).
+    // A host that forwards them (remoteThreadCommands) runs the forwarded picks on the thread's machine; fork stays
+    // off (not forwarded by this host).
     invoked.length = 0;
-    for (const id of ["pin", "settle", "rename", "regenerate-title", "unsnooze", "fork:current", "new-thread-on-branch"]) runThreadMenuPick(id, remote, snoozePresets, NOW, actions, { remoteThreadCommands: true });
+    for (const id of ["pin", "settle", "rename", "regenerate-title", "unsnooze", "fork:current"]) runThreadMenuPick(id, remote, snoozePresets, NOW, actions, { remoteThreadCommands: true });
     expect(invoked).toEqual(["pin", "settle", "rename", "regenerateTitle", "unsnooze"]);
   });
 
@@ -250,5 +251,26 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
     const expectedTime = formatShortTimestamp(new Date(NOW.getTime() + 45 * 60_000).toISOString(), "24-hour");
     expect(snoozePresets[0]?.whenLabel).toBe(expectedTime);
     expect(byId(items, "snooze:after:45")?.detail).toBe(expectedTime);
+  });
+});
+
+describe("New thread on this branch for a thread on another machine (goat2_remote_actions_parity S3)", () => {
+  afterEach(() => { __resetNewThreadDraftForTests(); });
+
+  it("is live and targets the new-thread draft at the thread's machine, project, branch and worktree", () => {
+    const machine = { nodeId: "studio-node", name: "mac-studio" };
+    const remote = card({ machine, projectId: "proj-r", workspace: { branch: "feature/remote", worktreePath: "/r/wt", preparation: null } } as Partial<Goat2SidebarCard>);
+    const { items, snoozePresets } = threadMenuItems(remote, NOW);
+    live(items, "new-thread-on-branch");
+    expect(byId(items, "new-thread-on-branch")?.detail).toBeUndefined();
+    let branchAsked: string | null = null;
+    const actions = new Proxy({}, { get: (_t, name) => name === "newThreadOnBranch" ? (b: string) => { branchAsked = b; } : () => {} }) as ThreadMenuActions;
+    runThreadMenuPick("new-thread-on-branch", remote, snoozePresets, NOW, actions);
+    expect(branchAsked).toBe("feature/remote");
+    startSidebarThreadOnBranch(remote, "feature/remote", null);
+    const draft = readNewThreadDraft();
+    expect(draft.machine).toEqual(machine);
+    expect(draft.projectId).toBe("proj-r");
+    expect(draft.workspace).toMatchObject({ branch: "feature/remote", worktreePath: "/r/wt", envMode: "worktree" });
   });
 });

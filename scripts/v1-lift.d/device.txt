@@ -1,9 +1,9 @@
-# Device Stage 1 (Local Mac iOS Simulator 3D renderer & panel). v1 @ 916b5ccc1b2.
+# Device iOS and Android 3D renderer, models, and panel. v1 @ 916b5ccc1b2.
 # Pure client-runtime device engine (verbatim):
 pkg:@goat/client-runtime/device/hub-access
 pkg:@goat/client-runtime/device/screenshot
 pkg:@goat/client-runtime/device/phone-interaction
-pkg:@goat/client-runtime/device/shape-profile
+pkg:@goat/client-runtime/device/duo-viewer
 pkg:@goat/client-runtime/device/duo-control
 packages/client-runtime/src/device/homeButton.ts
 packages/client-runtime/src/device/androidFoldScene.ts
@@ -11,10 +11,15 @@ packages/client-runtime/src/device/renderScheduler.ts
 packages/client-runtime/src/device/deviceMotion.ts
 packages/client-runtime/src/device/deviceFraming.ts
 packages/client-runtime/src/device/deviceViewSnap.ts
+packages/client-runtime/src/device/duoScene.ts
+packages/client-runtime/src/device/duoSnap.ts
 
-# Stage 1 iPhone 3D models & Apple provenance manifest (verbatim):
+# iPhone, iPad, and Duo 3D models & Apple provenance manifest (verbatim):
 apps/web/src/components/device/models/iphone-18-pro.glb
 apps/web/src/components/device/models/iphone-18-pro-max.glb
+apps/web/src/components/device/models/ipad-pro-13-m5.glb
+apps/web/src/components/device/models/ipad-pro-13-m5-magic-keyboard.glb
+apps/web/src/components/device/models/iphone-duo.glb
 apps/web/src/components/device/models/sources.json
 
 # Supporting UI primitive (verbatim):
@@ -22,6 +27,10 @@ apps/web/src/components/ui/discovery-list.tsx
 
 # Web device components & helpers (verbatim):
 apps/web/src/components/device/DeviceLoadingView.tsx
+adapted:apps/web/src/components/device/DeviceDuoViewport.tsx a078ccd0fadffbd11015e33d99696d304ba0f7f73944598dfb22ef942a77aa84  # reclaim panel canvases on unmount
+apps/web/src/components/device/DeviceDuoControls.tsx
+apps/web/src/components/device/DeviceDuoGlyph.tsx
+apps/web/src/components/device/DeviceAndroidFoldControls.tsx
 apps/web/src/components/device/DeviceToolsPanel.tsx
 apps/web/src/components/device/DeviceOwnership.tsx
 apps/web/src/components/device/DeviceHostUpdates.tsx
@@ -31,14 +40,15 @@ apps/web/src/components/device/deviceFold.ts
 apps/web/src/components/device/useDeviceControls.ts
 
 # Client-runtime device adaptations (L1 SOTA stream/WebGL/model parity):
+adapted:packages/client-runtime/src/device/shapeProfile.ts 583a217a855a5a92c90f517f299865568159a11499ed72e20292d6a79bece57b  # recognize physical iOS product identifiers
 adapted:packages/client-runtime/src/device/stream.ts 465fce744aca69e24f6dc001960a7151dc422d33af3b9a9501215baf60d92eae  # prefer-hardware decode, 1-slot VideoFrame mailbox, transient iOS recovery, fast abort/backpressure, WebRTC level 5.2 & T3 #45606/#45653/#46006/#48247
 adapted:packages/client-runtime/src/device/frame.ts 9147f6cb14eac464f83525083c5e83068cde2504bf32ab6171e1b34fb1609f54  # cached opaque low-latency 2D context
-adapted:packages/client-runtime/src/device/model.ts 2a28c83e8c921286f89d22487694dc199168fed1e90b87cbd3c46876183bcf63  # map GOAT Dev iPhone, iPhone Air, and modern iPhone 14+ simulators
-adapted:packages/client-runtime/src/device/phoneViewer.ts 48d6115923ff1606d6c93015a69c36010425778220b7044eb56745e46a3be7e8  # high-performance WebGL, direct texSubImage2D GPU upload + zero-size-guarded FBO flush, layout fast-path
-adapted:packages/client-runtime/src/device/modelScene.ts 815d2bc12c946c9058fdc8a705e87abcb3badcb3d0bc04fc50ffbbf1653da07a  # bounded GLB ArrayBuffer cache + preloadDeviceModel
-adapted:packages/client-runtime/src/device/phoneScene.ts 0974c3dd7708345736c9e32fc594dfed94146921a7c9ead47f8fc3443c1e31d7  # O(1) zero-alloc display projection with shape-aware corner check
+adapted:packages/client-runtime/src/device/model.ts 495f844ac433febb7740dc6cbd0c7cca7e33dbe8caf7b5bc5d2aa9780d27c680  # map GOAT Dev iPhone, iPhone Air, and modern iPhone 14+ simulators
+adapted:packages/client-runtime/src/device/phoneViewer.ts 561f0c5e6aecc21097e4f0fb5c76eb909f29dc08135d02ab76ea17b46f9bf824  # high-performance WebGL, direct texSubImage2D GPU upload + zero-size-guarded FBO flush, layout fast-path
+adapted:packages/client-runtime/src/device/modelScene.ts 8833aa484f8619daf407bdd01d7c56757fb7f8288cee6c1f725fb895bb368070  # bounded GLB ArrayBuffer cache + preloadDeviceModel
+adapted:packages/client-runtime/src/device/phoneScene.ts 10e8c6a7a51594eea7ca40415645c8613d2381564950736a8b80508f10778458  # O(1) zero-alloc display projection with shape-aware corner check
 
-# Web device component adaptations (Stage 1 + L1 3D bezel default, embedded layout & idle reclamation):
+# Web device component adaptations (W2-L2 tablet and fold parity, L1 3D and idle reclamation):
 adapted:apps/web/src/components/device/phoneTrackpad.ts a39eca361cd9f50e905390059f3161b7998ee57f7b2dbe660b2745a8904ca575  # avoid per-wheel getBoundingClientRect when clientWidth/Height present
 adapted:apps/web/src/components/device/DevicePhoneViewport.tsx a8fe4a82982edfa2c769eaea645946e3d29927cd6b847f92264df74ed1340ddc  # preloadPhoneViewer, directFrameSink wiring, cached pointerdown DOMRect
 adapted:apps/web/src/components/device/DeviceWorkspace.tsx b7a75b276e80e98adf93a0d6df39d68a50dbd0bcc5da75040878cfa297e745a7  # onOpenSettings wiring + useDocumentVisible idle pause
@@ -46,7 +56,9 @@ adapted:apps/web/src/components/device/DeviceControlsRail.tsx 2bb954aff52a04b5ea
 adapted:apps/web/src/components/device/deviceFrameLayout.ts d4c4a5e21b497d23124d2fc55b9d7d80c2743fe78252299992e5977c3420904b  # optional 5th padding parameter preserving 4-arg contract
 adapted:apps/web/src/components/device/deviceStreamSession.ts 30eef58ccc3a5e259f3a7321c313a39fb5d4fdff90277433d1fd4e07148bd257  # setDirectFrameSink GPU bypass + finalizer canvas reclamation
 adapted:apps/web/src/components/device/mountDeviceViewer.ts f33ead54e4c385193fb2a419be98786ec563f31c132371aab54bf10d2a1f641b  # goat2Desktop.onTrackpadScrollEnd bridge + directFrameSink wiring
-adapted:apps/web/src/components/device/deviceModels.ts 7ba26671c94e2b5b52adc13da85e44596b83408c6993f09e41d0cf8e888aa57e  # Stage 1 iPhone 18 Pro / Pro Max .glb only
-adapted:apps/web/src/components/device/DeviceStreamView.tsx 0bbdf4bf5575fbfa27dd6fbf9a06ecaf730d0093b071dff262c3bc155da5f4cb  # 3D default, framed flat bezel, viewer preload, cached pointer rect, useDocumentVisible reclamation
+adapted:apps/web/src/components/device/deviceModels.ts be5ea6743582286e74565da1db7de06f33ebea00e0673be0aa35f5e4f5b827d6  # W2-L2 iPhone, iPad, Duo and Magic Keyboard assets
+adapted:apps/web/src/components/device/DeviceStreamView.tsx ee0f4961701a85039c2d57f125db498d3688ffa4b1927adf3d8af5ac7f1d139d  # 3D default, framed flat bezel, viewer preload, cached pointer rect, useDocumentVisible reclamation
 adapted:apps/web/src/components/device/DeviceSetup.tsx 12a8957e2ebb82d59aef9ac2a3c3e47081eb36c705d1809b94b6d5859dcf9c9f  # Stage 1 Local Mac iOS Simulator setup
 adapted:apps/web/src/components/device/DevicePanel.tsx af2edd801f1348113d831de26fdd6d3ce9a66ee0df84efa0ebc2404d8aba69bd  # mode="embedded" shell, hide Agent access bar when activeDevice streaming, Device settings menu link
+
+adapted:packages/client-runtime/src/device/duoViewer.ts 10917b87c38eabe1ddf770b4b4d5e3604e41e1a88848d03927e195388ec116aa  # reclaim surface canvases on disposal

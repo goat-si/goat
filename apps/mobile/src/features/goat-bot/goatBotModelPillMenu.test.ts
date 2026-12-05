@@ -1,5 +1,7 @@
 import { expect, it, vi } from "vite-plus/test";
 
+import { ProviderInstanceId } from "@goat/contracts";
+
 import { goatBotModelPillMenu } from "./goatBotModelPillMenu";
 
 const main = {
@@ -19,4 +21,33 @@ it("never offers the main bot's model in a member's chat whose own model is not 
     label: "gpt-6-luna",
     opens: true,
   });
+});
+
+it("names the main bot's next model in a member chat on the main bot's model", () => {
+  const mainNext = {
+    selection: { instanceId: ProviderInstanceId.make("claudeAgent"), model: "sonnet" },
+    providerLabel: "Claude",
+  };
+  const member = {
+    label: "Sonnet",
+    accessibilityLabel: "Scout model: Sonnet (same as GOAT Bot)",
+    title: "Scout's model",
+    canChange: true,
+    items: [],
+    select: vi.fn(),
+    followsMain: true,
+    next: null,
+  };
+  expect(goatBotModelPillMenu(member, { ...main, next: mainNext }, true)?.next).toEqual(mainNext);
+  const own = {
+    selection: { instanceId: ProviderInstanceId.make("codex"), model: "astra" },
+    providerLabel: "Codex",
+  };
+  expect(
+    goatBotModelPillMenu(
+      { ...member, followsMain: false, next: own },
+      { ...main, next: mainNext },
+      true,
+    )?.next,
+  ).toEqual(own);
 });

@@ -67,6 +67,12 @@ pub const MESH_CAP_UI_THREAD_VIEW: &str = "ui_thread_view/1";
 pub const MESH_CAP_EFFECTIVE_CWD: &str = "effective_cwd/1";
 /// Peer serves thread-scoped remote Files, terminal and Git/Version Control operations.
 pub const MESH_CAP_UI_REMOTE_PANELS: &str = "ui_remote_panels/1";
+/// Peer streams live `HostFrame::GitActionProgress` frames for `ClientFrame::GitRunAction` over
+/// [PEER_PANEL_STREAM_PATH].
+pub const MESH_CAP_UI_REMOTE_GIT_ACTION_STREAM: &str = "ui_remote_git_action_stream/1";
+/// Peer serves live `subscribe_vcs_status` / `subscribe_vcs_branch` streams over
+/// [PEER_PANEL_STREAM_PATH] and `vcs_refresh_upstream` panel RPCs.
+pub const MESH_CAP_UI_REMOTE_VCS_STATUS: &str = "ui_remote_vcs_status/1";
 /// Peer serves remote settings and provider instance reads, subscriptions and mutations.
 pub const MESH_CAP_UI_REMOTE_SETTINGS: &str = "ui_remote_settings/1";
 /// Peer takes a person's attachments for its own threads (`ui_attachment_offer` and
@@ -77,7 +83,7 @@ pub const MESH_CAP_UI_ATTACHMENTS: &str = "ui_thread_control.attachments/1";
 /// (`ThreadCard.botWorkKind`, S1b). Older `remote_dispatch/1` peers decode `PeerRpcBody` with
 /// `deny_unknown_fields`, so the field is sent only to a peer that advertises this.
 pub const MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND: &str = "remote_dispatch.bot_work_kind/1";
-pub const MESH_CAPABILITIES: [&str; 30] = [
+pub const MESH_CAPABILITIES: [&str; 32] = [
     "cards",
     "host_status",
     "usage",
@@ -106,6 +112,8 @@ pub const MESH_CAPABILITIES: [&str; 30] = [
     MESH_CAP_UI_THREAD_VIEW,
     MESH_CAP_EFFECTIVE_CWD,
     MESH_CAP_UI_REMOTE_PANELS,
+    MESH_CAP_UI_REMOTE_GIT_ACTION_STREAM,
+    MESH_CAP_UI_REMOTE_VCS_STATUS,
     MESH_CAP_UI_REMOTE_SETTINGS,
     MESH_CAP_UI_ATTACHMENTS,
 ];

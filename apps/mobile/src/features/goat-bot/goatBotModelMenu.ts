@@ -110,10 +110,10 @@ export function goatBotMemberModelMenu(
     label,
     accessibilityLabel: `${member.name} model: ${label}${own === null ? ` (same as ${mainName})` : ""}`,
     items,
-    next:
-      own === null
-        ? mainNextModel(state)
-        : { selection: own, providerLabel: providerLabelOf(state, own) },
+    // A member on the main bot's model takes the main bot's own menu's next model (goatBotModelPillMenu): this
+    // machine's settings do not hold the main bot's profile model on a GOAT 2 host.
+    followsMain: own === null,
+    next: own === null ? null : { selection: own, providerLabel: providerLabelOf(state, own) },
   };
 }
 

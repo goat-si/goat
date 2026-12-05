@@ -20,7 +20,15 @@ export function resolveDeviceModelId(platform: DevicePlatform, name: string): De
   if (/^iPhone Duo$/i.test(name)) return "iphone-duo";
   if (/^iPhone 18 Pro Max$/i.test(name)) return "iphone-18-pro-max";
   if (/^iPhone 18 Pro$/i.test(name)) return "iphone-18-pro";
-  if (/^iPad Pro 13-inch \(M5\)$/i.test(name)) return "ipad-pro-13-m5";
+  if (/^(?:GOAT Dev iPad|iPad(?:\b.*|\d+,\d+))$/i.test(name)) return "ipad-pro-13-m5";
+  const product = /^iPhone(\d+),(\d+)$/i.exec(name);
+  if (product) {
+    const major = Number(product[1]);
+    const minor = Number(product[2]);
+    if (major < 14 || (major === 14 && minor === 6)) return null;
+    const large = new Set(["14,3", "14,8", "15,3", "15,5", "16,2", "17,2", "17,4", "18,2", "18,4"]);
+    return large.has(`${major},${minor}`) ? "iphone-18-pro-max" : "iphone-18-pro";
+  }
   if (/^GOAT Dev iPhone(?: Max| Plus)$/i.test(name) || /^iPhone (?:1[4-9]|[2-9]\d)(?: Pro Max| Plus)$/i.test(name)) return "iphone-18-pro-max";
   if (/^GOAT Dev iPhone$/i.test(name) || /^iPhone Air$/i.test(name) || /^iPhone (?:1[4-9]|[2-9]\d)(?:e| Air| Pro)?$/i.test(name)) return "iphone-18-pro";
   return null;

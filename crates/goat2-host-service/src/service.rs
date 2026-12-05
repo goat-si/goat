@@ -10,6 +10,7 @@ pub mod env;
 pub mod fleet_latest;
 pub mod fleet_updater;
 pub mod launchd;
+pub mod runtime_install;
 pub mod systemd;
 pub mod task;
 pub mod updater;

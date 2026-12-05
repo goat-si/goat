@@ -14,6 +14,7 @@ import {
   type Goat2ResolveRequest,
   type V1RequestDock,
 } from "./useRequestDock.tsx";
+import { resetKeptRequestDocksForTests } from "./keptDocks.ts";
 import type { Goat2OpenRequest } from "./requests.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -25,6 +26,7 @@ let container: HTMLDivElement | null = null;
 
 afterEach(() => {
   setWebLocaleForTest(null);
+  resetKeptRequestDocksForTests();
   if (root) {
     act(() => root?.unmount());
     root = null;
