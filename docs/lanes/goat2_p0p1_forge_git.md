@@ -22,3 +22,7 @@ Eight simultaneous passive readers in one worktree launched **64 Git children, 8
 Independent Terra review at `bf36904f5` found no P0/P1 blockers. The global two-read limit covers the raw scan. Discovery and optional branch totals can issue additional Git commands. The short TTL limits reuse, and idle snapshot storage is reclaimed on later worktree access. The reviewer identified both as P2 follow-ups. GOAT 1 queues refresh requests at `apps/server/src/vcs/VcsStatusBroadcaster.ts:520`.
 
 S2 and S3 were verified as existing behavior. Local thread/turn commit listing in S4 remains open.
+
+S2 has no new product diff. S1 READY. Verify existing mobile-to-host fast-forward pull at 3394f420d, including refusal to merge a divergent history. GOAT 2 baseline updated to `adab277a3`.
+
+S3 has no new product diff. S2 fast-forward tests passed. Verify safe publication and upstream counts against landed squash 18e9bb48c. GOAT 2 baseline updated to `adab277a3`.
