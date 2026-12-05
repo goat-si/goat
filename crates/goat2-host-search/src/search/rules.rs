@@ -18,7 +18,7 @@ pub const SNIPPET_LENGTH: usize = 240;
 pub const MESSAGE_HIT_LIMIT: usize = 2000;
 /// Newest index hits the filters may pass over (ThreadSearch.ts:108).
 pub const MESSAGE_CANDIDATE_LIMIT: usize = 10_000;
-/// Newest messages a scan reads (ThreadSearch.ts:110).
+/// v1 legacy message scan limit (ThreadSearch.ts:110); retained for API compatibility.
 pub const MESSAGE_SCAN_LIMIT: i64 = 20_000;
 /// Matching threads one machine considers per search (ThreadSearchMcpService.ts:34).
 pub const MATCH_SCAN_LIMIT: usize = 1000;
@@ -102,7 +102,7 @@ fn is_cjk(c: char) -> bool {
 }
 
 /// Two Chinese, Japanese, or Korean characters already make a common word.
-fn has_cjk_word(token: &str) -> bool {
+pub(super) fn has_cjk_word(token: &str) -> bool {
     token
         .chars()
         .any(|c| is_cjk(c) || (0xac00..=0xd7af).contains(&(c as u32)))
@@ -237,16 +237,17 @@ pub struct Substring {
 /// The SQL inputs for a message search (ThreadSearch.ts:163 `buildMessageSearch`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessageSearch {
-    /// The FTS5 query, or None to scan the newest messages.
+    /// The FTS5 trigram query, when all searchable words have at least three characters.
     pub fts_match: Option<String>,
+    pub(super) pair_match: Option<(String, Option<String>)>,
     pub substrings: Vec<Substring>,
     /// For each short word outside ASCII, the spellings a hit must contain one of.
     pub short_spellings: Vec<Vec<String>>,
 }
 
 /// None when the query has no token long enough to search. Tokens of three or more characters go to
-/// the trigram index as quoted phrases; shorter ones, and every token when the index cannot serve
-/// the query (two-character CJK words), are checked as substrings.
+/// the trigram index as quoted phrases. Two-character CJK words use the pair index;
+/// SQL substring checks and the matcher verify its candidates.
 pub fn build_message_search(query: &str, has_index: bool) -> Option<MessageSearch> {
     let Tokens { long, short, .. } = message_search_tokens(query);
     if long.is_empty() {
@@ -264,6 +265,7 @@ pub fn build_message_search(query: &str, has_index: bool) -> Option<MessageSearc
         long.iter().chain(narrowing).collect()
     };
     Some(MessageSearch {
+        pair_match: has_index.then(|| pair_query(query)).flatten(),
         fts_match: indexed.then(|| {
             long.iter()
                 .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
@@ -817,4 +819,51 @@ fn shortest_span(places: &[Vec<usize>]) -> (usize, usize) {
         }
     }
     best
+}
+
+/// Encode adjacent characters as an FTS-safe ASCII term.
+fn pair_term(a: char, b: char) -> String {
+    format!("p{:06x}{:06x}", a as u32, b as u32)
+}
+
+pub(super) fn pair_terms(text: &str) -> String {
+    let mut terms = BTreeSet::new();
+    let mut previous = None;
+    for current in text.chars() {
+        if let Some(before) = previous {
+            let is_cjk_pair = |c: char| is_cjk(c) || (0xac00..=0xd7af).contains(&(c as u32));
+            if is_cjk_pair(before) || is_cjk_pair(current) {
+                let plain = [lower_one(before), lower_one(current)];
+                let folded = fold_in_place(&[before, current]);
+                terms.insert(pair_term(plain[0], plain[1]));
+                terms.insert(pair_term(folded[0], folded[1]));
+            }
+        }
+        previous = Some(current);
+    }
+    terms.into_iter().collect::<Vec<_>>().join(" ")
+}
+
+/// Two-character CJK tokens are ANDed; alternate case/fold spellings are ORed.
+pub(super) fn pair_query(query: &str) -> Option<(String, Option<String>)> {
+    let tokens = message_search_tokens(query);
+    let mut pairs = Vec::new();
+    let mut long = Vec::new();
+    for token in tokens.long {
+        let chars: Vec<char> = token.chars().collect();
+        if chars.len() == 2 && has_cjk_word(&token) {
+            let folded = fold_in_place(&chars);
+            let a = pair_term(chars[0], chars[1]);
+            let b = pair_term(folded[0], folded[1]);
+            pairs.push(if a == b { a } else { format!("({a} OR {b})") });
+        } else if chars.len() >= 3 {
+            long.push(format!("\"{}\"", token.replace('"', "\"\"")));
+        }
+    }
+    (!pairs.is_empty()).then(|| {
+        (
+            pairs.join(" AND "),
+            (!long.is_empty()).then(|| long.join(" ")),
+        )
+    })
 }

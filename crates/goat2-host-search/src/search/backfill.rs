@@ -232,7 +232,7 @@ impl SearchIndex {
     /// Completeness and progress read together (progress is set exactly when incomplete).
     pub fn status(&self) -> (bool, Option<Progress>) {
         let state = lock(&self.backfill);
-        let complete = self.is_complete();
+        let complete = self.is_complete() && self.pairs_complete();
         (complete, (!complete).then_some(state.progress))
     }
 
@@ -459,6 +459,7 @@ impl SearchIndex {
                     .max(head);
                 continue;
             }
+            tx.execute("DELETE FROM pair_search WHERE rowid IN (SELECT rowid FROM messages WHERE thread_id = ?1 AND indexed = 1)", [id.as_str()])?;
             tx.execute(
                 "DELETE FROM message_search WHERE rowid IN
                    (SELECT rowid FROM messages WHERE thread_id = ?1 AND indexed = 1)",
@@ -501,6 +502,7 @@ impl SearchIndex {
                         "INSERT INTO message_search (rowid, text) VALUES (?1, ?2)",
                         params![rowid, m.text],
                     )?;
+                    super::write_pairs(&tx, rowid, &m.text)?;
                 }
             }
             let indexed_seq = row.as_ref().map_or(read_to, |r| r.indexed_seq.max(read_to));
@@ -527,7 +529,9 @@ impl SearchIndex {
         {
             let mut state = lock(&self.backfill);
             if state.started
-                || (self.is_complete() && !self.needs_auto_vacuum_migration())
+                || (self.is_complete()
+                    && self.pairs_complete()
+                    && !self.needs_auto_vacuum_migration())
                 || self.stop.load(Ordering::SeqCst)
             {
                 return;
@@ -546,7 +550,7 @@ impl SearchIndex {
 
     fn run_backfill(&self, store: Weak<dyn ThreadStore>, pressure: Arc<dyn Pressure>) {
         lower_thread_priority();
-        if self.is_complete() {
+        if self.is_complete() && self.pairs_complete() {
             if !self.stop.load(Ordering::SeqCst) {
                 self.migrate_auto_vacuum_if_needed();
                 self.maintain(true);
@@ -564,7 +568,27 @@ impl SearchIndex {
                 let Some(strong) = store.upgrade() else {
                     return;
                 };
-                let result = self.backfill_step_try(&*strong, &*pressure, 1);
+                let result = if !self.pairs_complete() {
+                    if !pressure.ok() {
+                        Ok(Step::Paused)
+                    } else {
+                        self.migrate_pairs_batch(256).map(|done| {
+                            if done && self.is_complete() {
+                                Step::Done
+                            } else {
+                                Step::More
+                            }
+                        })
+                    }
+                } else {
+                    self.backfill_step_try(&*strong, &*pressure, 1).map(|step| {
+                        if step == Step::Done && !self.pairs_complete() {
+                            Step::More
+                        } else {
+                            step
+                        }
+                    })
+                };
                 drop(strong);
                 step = match result {
                     Ok(step) => step,

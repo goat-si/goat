@@ -20,8 +20,8 @@
 //!   [Progress] (owner 2026-11-29).
 //! - **How it matches:** GOAT v1's rules (`ThreadSearch.ts`, `069_ThreadMessageSearch.ts`,
 //!   `paletteSearch.ts` at `916b5ccc1b2`, see [rules]): an FTS5 trigram table for tokens of three or
-//!   more characters, a scan of the newest 20,000 messages for two-character Korean / Chinese /
-//!   Japanese words, short tokens only narrowing, one best message per thread, threads newest
+//!   more characters, a pair index for two-character Korean / Chinese / Japanese words,
+//!   short tokens only narrowing, one best message per thread, threads newest
 //!   first, 240-character snippets. A message's rowid is derived from its own time
 //!   ([alloc_rowid]), so rowid order is message recency whichever path wrote the row (append,
 //!   catch-up, backfill), which v1's newest-first limits rely on.
@@ -54,7 +54,7 @@ pub use wrapper::{SearchingStore, catch_up_at_start, run_search};
 /// The index file in the data dir.
 pub const FILE_NAME: &str = "search.sqlite";
 /// Bumped when the tables change; another value recreates the file (it is a cache).
-const SCHEMA_VERSION: &str = "5";
+const SCHEMA_VERSION: &str = "6";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -99,6 +99,9 @@ CREATE VIRTUAL TABLE IF NOT EXISTS message_search USING fts5(
   content = '',
   contentless_delete = 1,
   tokenize = 'trigram remove_diacritics 1'
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS pair_search USING fts5(
+  terms, content = '', contentless_delete = 1
 );
 ";
 
@@ -220,6 +223,7 @@ pub struct SearchIndex {
     read: Mutex<Connection>,
     /// Mirrors meta `complete`.
     complete: AtomicBool,
+    pairs_complete: AtomicBool,
     backfill: Mutex<backfill::State>,
     /// The background backfill: stop flag, its wake-up and its thread, joined at host shutdown.
     stop: AtomicBool,
@@ -473,7 +477,23 @@ impl SearchIndex {
         {
             return Err(SearchError::Schema("a table is missing".into()));
         }
+        let existing = tables.contains("meta");
+        let pair_table_exists = tables.contains("pair_search");
+        write.execute_batch("BEGIN IMMEDIATE")?;
         write.execute_batch(SCHEMA)?;
+        // A missing derived table is rebuilt from messages, without reading thread bodies.
+        if existing && !pair_table_exists {
+            write.execute(
+                "DELETE FROM meta WHERE key IN ('pairs_complete', 'pairs_cursor')",
+                [],
+            )?;
+        }
+        if !existing {
+            write.execute(
+                "INSERT INTO meta (key, value) VALUES ('pairs_complete', '1')",
+                [],
+            )?;
+        }
         let version: Option<String> = write
             .query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| {
                 r.get(0)
@@ -481,6 +501,20 @@ impl SearchIndex {
             .optional()?;
         match version.as_deref() {
             Some(SCHEMA_VERSION) => {}
+            Some("5") => {
+                write.execute(
+                    "INSERT INTO pair_search(pair_search) VALUES ('delete-all')",
+                    [],
+                )?;
+                write.execute(
+                    "UPDATE meta SET value = ?1 WHERE key = 'schema'",
+                    [SCHEMA_VERSION],
+                )?;
+                write.execute(
+                    "DELETE FROM meta WHERE key IN ('pairs_complete', 'pairs_cursor')",
+                    [],
+                )?;
+            }
             Some(other) => return Err(SearchError::Schema(other.to_owned())),
             None => {
                 write.execute(
@@ -489,6 +523,12 @@ impl SearchIndex {
                 )?;
             }
         }
+        write.execute_batch("COMMIT")?;
+        let pairs_complete: bool = write.query_row(
+            "SELECT coalesce((SELECT value = '1' FROM meta WHERE key = 'pairs_complete'), 0)",
+            [],
+            |r| r.get(0),
+        )?;
         let complete: Option<String> = write
             .query_row("SELECT value FROM meta WHERE key = 'complete'", [], |r| {
                 r.get(0)
@@ -513,6 +553,7 @@ impl SearchIndex {
             write: Mutex::new(write),
             read: Mutex::new(read),
             complete: AtomicBool::new(complete.as_deref() == Some("1")),
+            pairs_complete: AtomicBool::new(pairs_complete),
             backfill: Mutex::new(backfill::State::default()),
             stop: AtomicBool::new(false),
             wake: (Mutex::new(()), std::sync::Condvar::new()),
@@ -643,6 +684,59 @@ impl SearchIndex {
     /// Whether every thread is in the index.
     pub fn is_complete(&self) -> bool {
         self.complete.load(Ordering::SeqCst)
+    }
+
+    fn pairs_complete(&self) -> bool {
+        self.pairs_complete.load(Ordering::SeqCst)
+    }
+
+    /// One bounded transaction, resumable even when messages are concurrently written.
+    fn migrate_pairs_batch(&self, batch: usize) -> SearchResult<bool> {
+        let mut conn = lock(&self.write);
+        let tx = conn.transaction()?;
+        let cursor: Option<i64> = tx
+            .query_row(
+                "SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'pairs_cursor'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let (count, last, bytes) = {
+            let mut stmt = tx.prepare("SELECT rowid, CASE WHEN indexed = 1 THEN text ELSE '' END, indexed FROM messages WHERE rowid >= ?1 ORDER BY rowid LIMIT ?2")?;
+            let start = cursor.map(|n| n.saturating_add(1)).unwrap_or(i64::MIN);
+            let mut rows = stmt.query(params![start, batch as i64])?;
+            let mut count = 0;
+            let mut last = None;
+            let mut bytes = 0usize;
+            while let Some(row) = rows.next()? {
+                let rowid: i64 = row.get(0)?;
+                let text: String = row.get(1)?;
+                let indexed: bool = row.get(2)?;
+                if indexed {
+                    tx.execute("DELETE FROM pair_search WHERE rowid = ?1", [rowid])?;
+                    write_pairs(&tx, rowid, &text)?;
+                }
+                count += 1;
+                last = Some(rowid);
+                bytes = bytes.saturating_add(text.len());
+                if bytes >= 1024 * 1024 {
+                    break;
+                }
+            }
+            (count, last, bytes)
+        };
+        let done = last == Some(i64::MAX) || (count < batch && bytes < 1024 * 1024);
+        if done {
+            tx.execute("INSERT INTO meta(key,value) VALUES('pairs_complete','1') ON CONFLICT(key) DO UPDATE SET value='1'", [])?;
+            tx.execute("DELETE FROM meta WHERE key='pairs_cursor'", [])?;
+        } else if let Some(rowid) = last {
+            tx.execute("INSERT INTO meta(key,value) VALUES('pairs_cursor',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [rowid.to_string()])?;
+        }
+        tx.commit()?;
+        if done {
+            self.pairs_complete.store(true, Ordering::SeqCst);
+        }
+        Ok(done)
     }
 
     /// A write's ticket, taken before its job is queued.
@@ -970,10 +1064,17 @@ impl SearchIndex {
                 "INSERT INTO message_search (message_search) VALUES ('delete-all')",
                 [],
             )?;
+            tx.execute(
+                "INSERT INTO pair_search (pair_search) VALUES ('delete-all')",
+                [],
+            )?;
             tx.execute("DELETE FROM messages", [])?;
+            tx.execute("INSERT INTO meta(key, value) VALUES ('pairs_complete', '1') ON CONFLICT(key) DO UPDATE SET value='1'", [])?;
+            tx.execute("DELETE FROM meta WHERE key = 'pairs_cursor'", [])?;
             tx.execute("DELETE FROM threads", [])?;
             self.mark_complete(&tx, false)?;
             tx.commit()?;
+            self.pairs_complete.store(true, Ordering::SeqCst);
             self.generation.fetch_add(1, Ordering::SeqCst);
         }
         self.reset_backfill();
@@ -1230,6 +1331,7 @@ fn apply_ops(tx: &Transaction<'_>, thread: &str, at: &str, ops: &[Op]) -> Search
                                 "INSERT INTO message_search (rowid, text) VALUES (?1, ?2)",
                                 params![rowid, pending],
                             )?;
+                            write_pairs(tx, rowid, &pending)?;
                             tx.execute(
                                 "UPDATE messages SET indexed = 1 WHERE rowid = ?1",
                                 [rowid],
@@ -1253,6 +1355,7 @@ fn apply_ops(tx: &Transaction<'_>, thread: &str, at: &str, ops: &[Op]) -> Search
                                 "INSERT INTO message_search (rowid, text) VALUES (?1, ?2)",
                                 params![rowid, text],
                             )?;
+                            write_pairs(tx, rowid, text)?;
                         }
                     }
                 }
@@ -1275,6 +1378,7 @@ fn apply_ops(tx: &Transaction<'_>, thread: &str, at: &str, ops: &[Op]) -> Search
                     "INSERT INTO message_search (rowid, text) VALUES (?1, ?2)",
                     params![rowid, text],
                 )?;
+                write_pairs(tx, rowid, text)?;
             }
         }
     }
@@ -1298,13 +1402,26 @@ fn delete_message(conn: &Connection, thread: &str, id: &str, run: &str) -> Searc
     if let Some((rowid, indexed)) = old {
         if indexed {
             conn.execute("DELETE FROM message_search WHERE rowid = ?1", [rowid])?;
+            conn.execute("DELETE FROM pair_search WHERE rowid = ?1", [rowid])?;
         }
         conn.execute("DELETE FROM messages WHERE rowid = ?1", [rowid])?;
     }
     Ok(())
 }
 
+fn write_pairs(conn: &Connection, rowid: i64, text: &str) -> SearchResult<()> {
+    let terms = rules::pair_terms(text);
+    if !terms.is_empty() {
+        conn.execute(
+            "INSERT INTO pair_search(rowid, terms) VALUES (?1, ?2)",
+            params![rowid, terms],
+        )?;
+    }
+    Ok(())
+}
+
 fn delete_thread_rows(conn: &Connection, id: &str) -> SearchResult<()> {
+    conn.execute("DELETE FROM pair_search WHERE rowid IN (SELECT rowid FROM messages WHERE thread_id = ?1 AND indexed = 1)", [id])?;
     conn.execute(
         "DELETE FROM message_search WHERE rowid IN
            (SELECT rowid FROM messages WHERE thread_id = ?1 AND indexed = 1)",

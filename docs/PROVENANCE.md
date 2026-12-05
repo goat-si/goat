@@ -1698,6 +1698,9 @@ Perf vs v1: v1's settlement sweep read candidate projections from SQLite every m
 | `goat2-host/src/{main.rs,terminal/tui.rs}` launcher and relay directory | herdr-core `v0.1.22` `terminal.run` argv | `goat2-host --terminal-tui` is handled first in `main`, before host argument parsing, logging, process group or runtime (an integration test runs the real binary). Relay directories `/tmp/g2-tui-<uuid>` (short for `sun_path`) left by a host that died mid hand-off are swept at terminal service start when they belong to this user and are older than 60 s (a relay lives at most the 15 s handshake). `terminal_resume` runs in `spawn_blocking` (it may materialize the Codex overlay home and read launch-argument files). |
 
 ## goat2-host search module (lane P5-S, 2026-11-29), from goat-si/goat `916b5ccc1b2`
+
+The table records the original P5-S port. For Q9, the two-character CJK path in `goat2-host-search` now uses indexed candidates across history. The original 20,000-message scan and the measured comparison are documented in the [Q9 lane report](lanes/goat2_p5_search_cjk_full.md).
+
 | GOAT 2 | Source | How |
 |---|---|---|
 | `crates/goat2-host/src/search/rules.rs` character classes, `fold_character`, `fold_in_place`, `is_cjk`, `has_cjk_word`, `is_word_start`, `strip_wrapping_quotes`, `fold_search_query` | packages/shared/src/paletteSearch.ts:10-146 | ported to Rust: `\p{L}`/`\p{N}`/`\p{Ll}`/`\p{Lu}`/`\p{So}`/`\p{M}` through `unicode-general-category`, NFKD/NFC through `unicode-normalization` (both already in Cargo.lock); offsets are `char` indices instead of UTF-16 units, so a character outside the BMP is never folded (as v1, whose per-unit fold leaves surrogates alone) and lowercasing stays one character for one |

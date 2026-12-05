@@ -7,8 +7,8 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params_from_iter};
 
 use super::rules::{
-    self, MATCH_SCAN_LIMIT, MESSAGE_CANDIDATE_LIMIT, MESSAGE_HIT_LIMIT, MESSAGE_SCAN_LIMIT,
-    MessageMatcher, MessageSearch,
+    self, MATCH_SCAN_LIMIT, MESSAGE_CANDIDATE_LIMIT, MESSAGE_HIT_LIMIT, MessageMatcher,
+    MessageSearch,
 };
 use super::{
     SearchIndex, SearchMatch, SearchRequest, SearchResult, SearchResults, kind_from, kind_text,
@@ -37,7 +37,15 @@ impl SearchIndex {
                 r.get(0)
             })
             .optional()?;
-        let index_complete = complete.as_deref() == Some("1");
+        let pair_complete: Option<String> = snapshot
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'pairs_complete'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let index_complete =
+            complete.as_deref() == Some("1") && pair_complete.as_deref() == Some("1");
         let progress = (!index_complete).then(|| self.backfill_progress());
         let conn = &*snapshot;
         let empty = SearchResults {
@@ -379,23 +387,45 @@ fn narrowing(column: &str, search: &MessageSearch, params: &mut Vec<Value>) -> S
     sql
 }
 
-/// The newest hits (ThreadSearch.ts:221 `messageHitsQuery`): through the trigram index, or a scan
-/// of the newest 20,000 messages when a word is too short for trigrams.
+/// The newest message candidates through the trigram or pair index.
 fn message_hits(
     conn: &Connection,
     search: &MessageSearch,
     eligible: &Eligibility,
 ) -> SearchResult<Vec<MessageRow>> {
     let mut params: Vec<Value> = Vec::new();
-    let sql = match &search.fts_match {
-        Some(fts) => {
-            params.push(Value::Text(fts.clone()));
-            params.push(Value::Text(fts.clone()));
-            params.push(Value::Integer(MESSAGE_CANDIDATE_LIMIT as i64 - 1));
-            params.extend(eligible.params.iter().cloned());
-            let narrow = narrowing("m.text", search, &mut params);
-            format!(
-                "SELECT {THREAD_COLUMNS}, m.message_id, m.role, m.text, m.created_at, m.run_id
+    let sql = if let Some((pairs, long)) = &search.pair_match {
+        params.push(Value::Text(pairs.clone()));
+        params.extend(eligible.params.iter().cloned());
+        let intersection = if let Some(long) = long {
+            params.push(Value::Text(long.clone()));
+            "INTERSECT SELECT rowid FROM message_search WHERE message_search MATCH ?"
+        } else {
+            ""
+        };
+        let narrow = narrowing("m.text", search, &mut params);
+        format!(
+            "WITH candidates AS MATERIALIZED (
+            SELECT pair_search.rowid FROM pair_search WHERE pair_search MATCH ?
+            AND EXISTS (SELECT 1 FROM messages AS m JOIN threads AS t ON t.thread_id = m.thread_id
+                        WHERE m.rowid = pair_search.rowid AND {})
+            {intersection} ORDER BY 1 DESC LIMIT {MESSAGE_CANDIDATE_LIMIT}
+        ) SELECT {THREAD_COLUMNS}, m.message_id, m.role, m.text, m.created_at, m.run_id
+        FROM candidates c JOIN messages m ON m.rowid = c.rowid
+        JOIN threads t ON t.thread_id = m.thread_id
+        WHERE {narrow} ORDER BY c.rowid DESC LIMIT {MESSAGE_HIT_LIMIT}",
+            eligible.sql
+        )
+    } else {
+        match &search.fts_match {
+            Some(fts) => {
+                params.push(Value::Text(fts.clone()));
+                params.push(Value::Text(fts.clone()));
+                params.push(Value::Integer(MESSAGE_CANDIDATE_LIMIT as i64 - 1));
+                params.extend(eligible.params.iter().cloned());
+                let narrow = narrowing("m.text", search, &mut params);
+                format!(
+                    "SELECT {THREAD_COLUMNS}, m.message_id, m.role, m.text, m.created_at, m.run_id
                  FROM message_search
                  JOIN messages AS m ON m.rowid = message_search.rowid
                  JOIN threads AS t ON t.thread_id = m.thread_id
@@ -407,28 +437,10 @@ fn message_hits(
                    AND {} AND {narrow}
                  ORDER BY message_search.rowid DESC
                  LIMIT {MESSAGE_HIT_LIMIT}",
-                eligible.sql
-            )
-        }
-        None => {
-            params.push(Value::Integer(MESSAGE_SCAN_LIMIT - 1));
-            params.extend(eligible.params.iter().cloned());
-            let narrow = narrowing("m.text", search, &mut params);
-            format!(
-                "SELECT {THREAD_COLUMNS}, m.message_id, m.role, m.text, m.created_at, m.run_id
-                 FROM messages AS m
-                 JOIN threads AS t ON t.thread_id = m.thread_id
-                 WHERE m.indexed = 1
-                   -- A scan reads every message it passes, so it stops at the newest ones.
-                   -- Rowids are message times (alloc_rowid), so these are the newest messages.
-                   AND m.rowid >= coalesce((
-                     SELECT rowid FROM messages WHERE indexed = 1
-                     ORDER BY rowid DESC LIMIT 1 OFFSET ?), -9223372036854775808)
-                   AND {} AND {narrow}
-                 ORDER BY m.rowid DESC
-                 LIMIT {MESSAGE_HIT_LIMIT}",
-                eligible.sql
-            )
+                    eligible.sql
+                )
+            }
+            None => unreachable!("searchable tokens must have an index candidate"),
         }
     };
     let mut stmt = conn.prepare_cached(&sql)?;
