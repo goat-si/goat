@@ -11,6 +11,27 @@ pub enum Category {
     Index,
     Keys,
     Worktrees,
+    Caches,
+    VoiceModels,
+    Models,
+    Recovery,
+}
+impl Category {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Threads => "threads",
+            Self::Assets => "assets",
+            Self::Logs => "logs",
+            Self::Temp => "temp",
+            Self::Index => "index",
+            Self::Keys => "keys",
+            Self::Worktrees => "worktrees",
+            Self::Caches => "caches",
+            Self::VoiceModels => "voice_models",
+            Self::Models => "models",
+            Self::Recovery => "recovery",
+        }
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScanStatus {
@@ -120,10 +141,21 @@ mod unix {
             b"tmp" | b"temp" => Some(Category::Temp),
             b"mcp-keys" => Some(Category::Keys),
             b"worktrees" => Some(Category::Worktrees),
+            b"cache" | b"caches" => Some(Category::Caches),
+            b"speech" => Some(Category::VoiceModels),
+            b"models" => Some(Category::Models),
             b"cards.sqlite" | b"cards.sqlite-wal" | b"cards.sqlite-shm" | b"search.sqlite"
             | b"search.sqlite-wal" | b"search.sqlite-shm" => Some(Category::Index),
             _ => None,
         }
+    }
+    fn valid_thread_id(name: &[u8]) -> bool {
+        !name.is_empty()
+            && name.len() <= 128
+            && name[0] != b'.'
+            && name
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
     }
     pub fn scan(root: &File, limits: ScanLimits) -> Measurement {
         let mut report = Measurement::new(ScanStatus::Complete);
@@ -189,14 +221,11 @@ mod unix {
             let Some(mut cat) = cat else {
                 continue;
             };
-            let child_thread = if depth == 1 && cat == Category::Threads {
-                Some(OsStr::from_bytes(bytes).to_owned())
-            } else {
-                thread.clone()
-            };
-            if depth == 2 && cat == Category::Threads && bytes == b"blobs" && child_thread.is_some()
+            if depth == 1
+                && ((cat == Category::VoiceModels && bytes != b"models")
+                    || (cat == Category::Models && bytes != b"bekko-embedding-v1-a8m"))
             {
-                cat = Category::Assets;
+                continue;
             }
             let fd = unsafe { libc::dirfd(stream.0) };
             let mut s: libc::stat = unsafe { std::mem::zeroed() };
@@ -210,6 +239,32 @@ mod unix {
             if s.st_dev != device {
                 out.status = ScanStatus::Partial;
                 continue;
+            }
+            let is_dir = s.st_mode & libc::S_IFMT == libc::S_IFDIR;
+            if (depth == 0 || depth == 1)
+                && matches!(cat, Category::VoiceModels | Category::Models)
+                && !is_dir
+            {
+                continue;
+            }
+            let child_thread = if depth == 1 && cat == Category::Threads {
+                if bytes.starts_with(b".trash-")
+                    || bytes.starts_with(b".restore-staging-")
+                    || bytes.starts_with(b".restore-intent-")
+                {
+                    cat = Category::Recovery;
+                }
+                if cat == Category::Threads && is_dir && valid_thread_id(bytes) {
+                    Some(OsStr::from_bytes(bytes).to_owned())
+                } else {
+                    None
+                }
+            } else {
+                thread.clone()
+            };
+            if depth == 2 && cat == Category::Threads && bytes == b"blobs" && child_thread.is_some()
+            {
+                cat = Category::Assets;
             }
             match s.st_mode & libc::S_IFMT {
                 libc::S_IFREG => {
@@ -229,6 +284,11 @@ mod unix {
                     match open_dir(fd, name) {
                         Ok(child) => match stat(child.as_raw_fd()) {
                             Ok(opened) if opened.st_dev == device && opened.st_ino == s.st_ino => {
+                                if depth == 1 && cat == Category::Threads {
+                                    if let Some(id) = &child_thread {
+                                        out.threads.entry(id.clone()).or_default();
+                                    }
+                                }
                                 walk(
                                     child,
                                     depth + 1,
@@ -266,6 +326,57 @@ mod tests {
         let path = root.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, vec![0; size]).unwrap();
+    }
+    #[test]
+    fn known_model_cache_and_thread_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        for (path, size) in [
+            ("cache/a", 2),
+            ("caches/b", 3),
+            ("speech/models/a", 5),
+            ("models/bekko-embedding-v1-a8m/rev/a", 7),
+            ("speech/settings.json", 100),
+            ("models/unknown/a", 100),
+            ("threads/.trash-old/log", 11),
+            ("threads/.restore-staging-x/blobs/a", 13),
+            ("threads/.restore-intent-x", 17),
+            ("threads/stray", 19),
+            ("threads/.unknown/file", 23),
+            ("threads/live/blobs/nested/a", 29),
+        ] {
+            put(dir.path(), path, size);
+        }
+        fs::create_dir_all(dir.path().join("threads/empty-valid")).unwrap();
+        fs::create_dir_all(dir.path().join("threads/.empty-unknown")).unwrap();
+        fs::create_dir_all(dir.path().join("threads/invalid name")).unwrap();
+        let names = || {
+            let mut names: Vec<_> = fs::read_dir(dir.path().join("threads"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            names.sort();
+            names
+        };
+        let before = names();
+        let root = fs::File::open(dir.path()).unwrap();
+        let first = scan(&root, limits(100));
+        let second = scan(&root, limits(100));
+        assert_eq!(first.status, ScanStatus::Complete);
+        assert_eq!(first.total_bytes(), 129);
+        assert_eq!(first.categories[&Category::Caches], 5);
+        assert_eq!(first.categories[&Category::VoiceModels], 5);
+        assert_eq!(first.categories[&Category::Models], 7);
+        assert_eq!(first.categories[&Category::Recovery], 41);
+        assert_eq!(first.categories[&Category::Threads], 42);
+        assert_eq!(first.categories[&Category::Assets], 29);
+        assert_eq!(Category::VoiceModels.as_str(), "voice_models");
+        assert_eq!(first.threads.len(), 2);
+        assert_eq!(first.threads[std::ffi::OsStr::new("empty-valid")], 0);
+        assert_eq!(first.threads[std::ffi::OsStr::new("live")], 29);
+        assert_eq!(first.categories, second.categories);
+        assert_eq!(first.threads, second.threads);
+        assert_eq!(before, names());
+        assert_eq!(first.recoverable_bytes, None);
     }
     #[test]
     fn exact_totals_and_thread_blobs() {
