@@ -825,6 +825,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_assets: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS].
     supports_ui_remote_skills: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_OPENCODEX_CHILD_SYNC].
+    supports_opencodex_child_sync: bool,
     deadline: tokio::time::Instant,
 }
 
@@ -1017,6 +1019,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == MESH_CAP_UI_START_INTERACTION),
+        supports_opencodex_child_sync: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_OPENCODEX_CHILD_SYNC),
         supports_ui_new_thread_options,
         supports_ui_list_refs,
         supports_ui_thread_control,
@@ -4336,6 +4343,28 @@ pub async fn handle_peer_rpc_with_access(
             }
             return ui_asset_read(host, req_id, token, offset, len).await;
         }
+        PeerRpcBody::OpencodexChildSync { link_id } => {
+            // Fleet maintenance from this machine's OpenCodex Home: full peers only (checked again here for
+            // callers without the stream gate).
+            if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::RemoteUpdate)) {
+                return PeerRpcResponse::from_surface(
+                    req_id,
+                    SurfaceResult::err(
+                        ErrorCode::PermissionDenied,
+                        "not_allowed",
+                        "Only a full peer may ask this machine to sync OpenCodex",
+                        false,
+                    ),
+                );
+            }
+            let outcome = crate::opencodex_child_sync::serve(host, &link_id).await;
+            match serde_json::to_value(&outcome) {
+                Ok(value) => SurfaceResult::ok(value),
+                Err(err) => {
+                    SurfaceResult::err(ErrorCode::Internal, "internal", err.to_string(), false)
+                }
+            }
+        }
         PeerRpcBody::UiAttachmentOffer {
             thread_id,
             source_id,
@@ -4874,6 +4903,66 @@ fn selects_plan(
                 selection,
             )
         })
+}
+
+/// The Home asks one Child (by its Pen device id) for a fenced sync bound to `link_id` (P1-03.1). Anything after the
+/// request went out, including an answer this build cannot read, is an unknown outcome: the sync may have run.
+pub(crate) async fn opencodex_child_sync_rpc(
+    host: &Host,
+    device_id: &str,
+    link_id: &str,
+    deadline: Duration,
+) -> goat2_host_service::service::opencodex_child_sync::ChildSyncAnswer {
+    use goat2_contracts::OpenCodexSyncUnknownCauseKnown;
+    use goat2_host_service::service::opencodex_child_sync::{
+        ChildSyncAnswer, RPC_MARGIN, one_line,
+    };
+    let mut client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, device_id).await
+    {
+        Ok(client) => client,
+        Err(SurfaceResult::Error { error }) => {
+            return ChildSyncAnswer::Unreachable(one_line(&error.message));
+        }
+        Err(_) => return ChildSyncAnswer::Unreachable("no answer to the handshake".to_owned()),
+    };
+    if client.peer_device_id != device_id {
+        return ChildSyncAnswer::Unreachable("the machine's identity changed".to_owned());
+    }
+    if !client.supports_opencodex_child_sync {
+        return ChildSyncAnswer::TooOld;
+    }
+    client.deadline = tokio::time::Instant::now() + deadline + RPC_MARGIN;
+    let lost = || ChildSyncAnswer::Lost(OpenCodexSyncUnknownCauseKnown::StreamLost.into());
+    let response = match send_peer_rpc(
+        client,
+        PeerRpcBody::OpencodexChildSync {
+            link_id: link_id.to_owned(),
+        },
+    )
+    .await
+    {
+        Ok((response, _, _)) => response,
+        Err(SurfaceResult::Error { error }) if error.code == ErrorCode::Timeout => {
+            return ChildSyncAnswer::Lost(OpenCodexSyncUnknownCauseKnown::TimedOut.into());
+        }
+        Err(_) => return lost(),
+    };
+    if !response.ok {
+        // Refused before anything ran (no access, a malformed request): nothing changed there.
+        let message = response
+            .error
+            .map_or_else(|| "refused".to_owned(), |e| e.message);
+        return ChildSyncAnswer::Answered(goat2_contracts::OpenCodexChildSyncOutcome::Failed {
+            error: one_line(&format!("the machine refused: {message}")),
+        });
+    }
+    match response
+        .value
+        .map(serde_json::from_value::<goat2_contracts::OpenCodexChildSyncOutcome>)
+    {
+        Some(Ok(outcome)) => ChildSyncAnswer::Answered(outcome),
+        _ => lost(),
+    }
 }
 
 pub(crate) async fn ui_thread_control(

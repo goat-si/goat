@@ -188,6 +188,10 @@ impl FleetBackend for MockFleetBackend {
         })
     }
 
+    async fn home_link_status(&self, _home: &FleetTarget) -> Result<String, String> {
+        Ok(r#"{"links":[{"id":"lnk_0000000000000001","alias":"peer-1","direction":"hub-initiated","state":"connected"}]}"#.to_owned())
+    }
+
     async fn sync_opencodex(
         &self,
         target: &FleetTarget,
@@ -318,7 +322,9 @@ async fn host_commands_execute_ssh_prepare_and_fleet_updater_end_to_end() {
         );
     }
 
-    // 4. opencodex_sync syncs Home then Child and reports models_loaded.
+    // 4. opencodex_sync syncs the Home and reports models_loaded. Its Child peer-1 is reached only over SSH (not a
+    // Pen member with a GOAT host that can hold its work), so it is deferred and no `ocx sync` runs for it
+    // (P1-03.1: a Child's sync restarts its OpenCodex runtime and ends the turns it relays).
     let sync = host
         .command(ClientFrame::OpencodexSync {
             req_id: "r4".into(),
@@ -329,9 +335,24 @@ async fn host_commands_execute_ssh_prepare_and_fleet_updater_end_to_end() {
         .expect("opencodex_sync ok");
     let sync_res = sync.opencodex_sync.expect("opencodex_sync payload");
     assert_eq!(sync_res.home_host.as_deref(), Some("local"));
-    assert_eq!(sync_res.synced_hosts, vec!["local", "peer-1"]);
+    assert_eq!(sync_res.synced_hosts, vec!["local"]);
     assert!(sync_res.failed_hosts.is_empty());
     assert_eq!(sync_res.models_loaded, 12);
+    let deferred: Vec<_> = sync_res
+        .deferred_hosts
+        .iter()
+        .map(|d| (d.host.as_str(), d.reason.as_str()))
+        .collect();
+    assert_eq!(deferred, vec![("peer-1", "not_fenced")]);
+    assert!(
+        !trace
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.starts_with("sync:peer-1")),
+        "{:?}",
+        trace.lock().unwrap()
+    );
 }
 
 #[test]

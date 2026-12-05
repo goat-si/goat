@@ -73,11 +73,14 @@ pub const MESH_CAP_UI_REMOTE_SETTINGS: &str = "ui_remote_settings/1";
 /// `ui_attachment_chunk` on `/mesh/rpc`), then a `send_input` naming them through
 /// [MESH_CAP_UI_THREAD_CONTROL].
 pub const MESH_CAP_UI_ATTACHMENTS: &str = "ui_thread_control.attachments/1";
+/// Peer runs a fenced, link-bound OpenCodex Child sync for its Home (`opencodex_child_sync` on `/mesh/rpc`, P1-03.1):
+/// it closes admission of new work, checks that none runs, and runs `ocx sync --expect-link` under that hold.
+pub const MESH_CAP_OPENCODEX_CHILD_SYNC: &str = "opencodex.child_sync/1";
 /// Peer reads `botWorkKind` on a `launch_thread` RPC and records it on the new thread's card
 /// (`ThreadCard.botWorkKind`, S1b). Older `remote_dispatch/1` peers decode `PeerRpcBody` with
 /// `deny_unknown_fields`, so the field is sent only to a peer that advertises this.
 pub const MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND: &str = "remote_dispatch.bot_work_kind/1";
-pub const MESH_CAPABILITIES: [&str; 30] = [
+pub const MESH_CAPABILITIES: [&str; 31] = [
     "cards",
     "host_status",
     "usage",
@@ -108,6 +111,7 @@ pub const MESH_CAPABILITIES: [&str; 30] = [
     MESH_CAP_UI_REMOTE_PANELS,
     MESH_CAP_UI_REMOTE_SETTINGS,
     MESH_CAP_UI_ATTACHMENTS,
+    MESH_CAP_OPENCODEX_CHILD_SYNC,
 ];
 
 /// Card subscriptions one peer stream may hold (a linking host needs one; lane E P2 on 190566ffbf).

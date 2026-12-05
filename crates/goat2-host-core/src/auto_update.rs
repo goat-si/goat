@@ -86,11 +86,7 @@ impl AutoUpdateHost for HostAdapter {
     }
 
     fn hold_new_work(&self) -> Option<Box<dyn Send + Sync>> {
-        let host = self.host()?;
-        let hold = host.inner.sched.hold_new_runs();
-        // Under the hold no new run starts; anything admitted or queued before it still counts.
-        let idle = host.busy_threads() == 0 && host.inner.sched.running() == 0;
-        idle.then(|| Box::new(hold) as Box<dyn Send + Sync>)
+        hold_new_work(&self.host()?)
     }
 
     async fn machine_busy(&self, target_id: &str) -> Option<u32> {
@@ -112,6 +108,15 @@ impl AutoUpdateHost for HostAdapter {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
     }
+}
+
+/// Closes admission of new runs on this host and answers the hold only when no thread works under it (automatic
+/// updates, and the fenced OpenCodex Child sync, P1-03.1). Dropping the hold reopens admission.
+pub(crate) fn hold_new_work(host: &Host) -> Option<Box<dyn Send + Sync>> {
+    let hold = host.inner.sched.hold_new_runs();
+    // Under the hold no new run starts; anything admitted or queued before it still counts.
+    let idle = host.busy_threads() == 0 && host.inner.sched.running() == 0;
+    idle.then(|| Box::new(hold) as Box<dyn Send + Sync>)
 }
 
 /// Creates this host's runner (once) and returns it; `service` is true when the host runs as

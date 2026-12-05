@@ -132,12 +132,29 @@ export interface OpenCodexSyncInput {
 export interface OpenCodexSyncFailure {
   readonly host: string;
   readonly error: string;
+  /** Set when the Child refused a sync bound to another link (nothing changed there). */
+  readonly linkMismatch?: string;
+}
+
+/** A Child not synced this time, nothing changed on it (P1-03.1): busy, not reachable over Pen, too old, ... */
+export interface OpenCodexSyncDeferred {
+  readonly host: string;
+  readonly reason: string;
+  readonly busyThreads?: number;
+}
+
+/** A Child whose sync was sent and never answered: it may have run. Never retried automatically. */
+export interface OpenCodexSyncUnknown {
+  readonly host: string;
+  readonly cause: string;
 }
 
 export interface OpenCodexSyncResult {
   readonly homeHost: string;
   readonly syncedHosts: ReadonlyArray<string>;
   readonly failedHosts: ReadonlyArray<OpenCodexSyncFailure>;
+  readonly deferredHosts: ReadonlyArray<OpenCodexSyncDeferred>;
+  readonly unknownHosts: ReadonlyArray<OpenCodexSyncUnknown>;
   readonly modelsLoaded: number;
 }
 
@@ -478,7 +495,26 @@ function parseOpenCodexSyncFailure(value: unknown): OpenCodexSyncFailure | null 
   const host = nonEmptyString(value["host"]) ?? nonEmptyString(value["hostId"]);
   if (!host) return null;
   const error = nonEmptyString(value["error"]) ?? nonEmptyString(value["message"]) ?? "";
-  return { host, error };
+  const linkMismatch = nonEmptyString(value["linkMismatch"]);
+  return linkMismatch ? { host, error, linkMismatch } : { host, error };
+}
+
+function parseOpenCodexSyncDeferred(value: unknown): OpenCodexSyncDeferred | null {
+  if (!isRecord(value)) return null;
+  const host = nonEmptyString(value["host"]);
+  const reason = nonEmptyString(value["reason"]);
+  if (!host || !reason) return null;
+  const busy = value["busyThreads"];
+  return typeof busy === "number" && Number.isInteger(busy) && busy >= 0
+    ? { host, reason, busyThreads: busy }
+    : { host, reason };
+}
+
+function parseOpenCodexSyncUnknown(value: unknown): OpenCodexSyncUnknown | null {
+  if (!isRecord(value)) return null;
+  const host = nonEmptyString(value["host"]);
+  const cause = nonEmptyString(value["cause"]);
+  return host && cause ? { host, cause } : null;
 }
 
 export function parseOpenCodexSyncResult(value: unknown): OpenCodexSyncResult | null {
@@ -515,6 +551,16 @@ export function parseOpenCodexSyncResult(value: unknown): OpenCodexSyncResult | 
         .map(parseOpenCodexSyncFailure)
         .filter((entry): entry is OpenCodexSyncFailure => entry !== null)
     : [];
+  const deferredHosts = Array.isArray(container["deferredHosts"])
+    ? (container["deferredHosts"] as ReadonlyArray<unknown>)
+        .map(parseOpenCodexSyncDeferred)
+        .filter((entry): entry is OpenCodexSyncDeferred => entry !== null)
+    : [];
+  const unknownHosts = Array.isArray(container["unknownHosts"])
+    ? (container["unknownHosts"] as ReadonlyArray<unknown>)
+        .map(parseOpenCodexSyncUnknown)
+        .filter((entry): entry is OpenCodexSyncUnknown => entry !== null)
+    : [];
   const rawModelsLoaded = container["modelsLoaded"];
   const modelsLoaded =
     typeof rawModelsLoaded === "number" && Number.isFinite(rawModelsLoaded) && rawModelsLoaded >= 0
@@ -525,6 +571,8 @@ export function parseOpenCodexSyncResult(value: unknown): OpenCodexSyncResult | 
     homeHost,
     syncedHosts,
     failedHosts,
+    deferredHosts,
+    unknownHosts,
     modelsLoaded,
   };
 }
@@ -954,6 +1002,8 @@ export class FakeFleetUpdateController {
       homeHost,
       syncedHosts,
       failedHosts: [],
+      deferredHosts: [],
+      unknownHosts: [],
       modelsLoaded: 14,
     };
   }

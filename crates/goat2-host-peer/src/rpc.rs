@@ -90,6 +90,12 @@ pub enum PeerRpcBody {
     /// A person's attachment for one of the receiving host's threads ([crate::peer::MESH_CAP_UI_ATTACHMENTS]):
     /// the receiver makes (or finds) its own upload for these bytes and answers
     /// [UiAttachmentOffered]. Needs the same peer capability as [PeerRpcBody::UiThreadControl].
+    /// The Home asks this machine, an OpenCodex Child, for a fenced sync bound to the Home's link to it
+    /// ([crate::peer::MESH_CAP_OPENCODEX_CHILD_SYNC], P1-03.1). Needs [crate::peer::PeerCapability::RemoteUpdate] (full
+    /// peers only). The answer is a [goat2_contracts::OpenCodexChildSyncOutcome].
+    OpencodexChildSync {
+        link_id: String,
+    },
     UiAttachmentOffer {
         thread_id: ThreadId,
         /// The sender's id for these bytes (its draft upload). The receiver keys its upload by it
