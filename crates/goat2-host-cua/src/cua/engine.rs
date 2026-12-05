@@ -15291,13 +15291,22 @@ while True:
             .tempdir_in("/tmp")
             .unwrap();
         let log = dir.path().join("calls.jsonl");
-        let extra = r#"
-        if name == "click":
-            time.sleep(2.0)
-            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"confirmed"})})
+        // The slow mutation is press_key: it reaches the driver on every OS, while a pixel click
+        // off macOS is refused (stale_reference, nothing sent) without a screenshot basis. The
+        // driver proves it received the key, then never answers, so only the call deadline can
+        // end the call, however loaded the machine is. The recycle below kills this driver.
+        let received = log.with_extension("mutation-received");
+        let extra = format!(
+            r#"
+        if name == "press_key":
+            with open({received:?}, "w") as marker:
+                marker.write(str(os.getpid()))
+            time.sleep(120)
             handled = True
-"#;
-        let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
+"#,
+            received = received.display().to_string(),
+        );
+        let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
         let exe = write_fake_mcp_executable(dir.path(), "timeout-rec-driver", &script);
         let launch = DriverLaunch {
             executable: exe,
@@ -15324,11 +15333,15 @@ while True:
         };
 
         let mut short_ctx = bound_ctx();
-        short_ctx.deadline = tokio::time::Instant::now() + Duration::from_millis(180);
+        short_ctx.deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         let err = engine
-            .call(short_ctx, AppMethod::Click, json!({"x": 10, "y": 10}))
+            .call(short_ctx, AppMethod::PressKey, json!({"key": "a"}))
             .await
-            .expect_err("slow click must time out");
+            .expect_err("unanswered press_key must time out");
+        assert!(
+            received.exists(),
+            "the driver must have received the press_key before its deadline"
+        );
         assert_eq!(err.code(), "unknown_outcome");
         assert_eq!(err.effect(), Effect::Unknown);
         assert!(
@@ -15336,7 +15349,7 @@ while True:
             "timeout must mark connection timeout_suspect"
         );
 
-        // Next call must recycle the driver connection and never replay the timed-out click.
+        // Next call must recycle the driver connection and never replay the timed-out press_key.
         engine
             .call(startup_ctx(), AppMethod::ListApps, json!({}))
             .await
@@ -15358,7 +15371,17 @@ while True:
             "cursor emitter epoch must advance on reconnect"
         );
 
-        let click_count = std::fs::read_to_string(&log)
+        // The recycled driver was still blocked in press_key; the recycle must have stopped it.
+        let old_pid = pid1.expect("first driver pid") as i32;
+        let old_gone = tokio::time::timeout(Duration::from_secs(10), async {
+            while unsafe { libc::kill(old_pid, 0) == 0 } {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert!(old_gone.is_ok(), "recycled driver pid {old_pid} must be stopped");
+
+        let press_count = std::fs::read_to_string(&log)
             .unwrap()
             .lines()
             .filter(|l| {
@@ -15366,10 +15389,10 @@ while True:
                     .ok()
                     .and_then(|v| v.get("tool").and_then(Value::as_str).map(str::to_owned))
                     .as_deref()
-                    == Some("click")
+                    == Some("press_key")
             })
             .count();
-        assert_eq!(click_count, 1, "timed-out mutation must NEVER be replayed");
+        assert_eq!(press_count, 1, "timed-out mutation must NEVER be replayed");
     }
 
     #[cfg(unix)]
