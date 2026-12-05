@@ -201,6 +201,21 @@ function resolveFonts(sans: string | undefined, code: string | undefined): HtmlR
   };
 }
 
+interface CachedHtmlThemeEntry {
+  readonly resolvedTheme: ThemeAppearance;
+  readonly activePaletteId: string;
+  readonly customThemes: ReadonlyArray<ImportedThemePalette>;
+  readonly environmentTheme: ImportedThemePalette | null;
+  readonly highContrast: boolean;
+  readonly reducedMotion: boolean;
+  readonly fontScale: number;
+  readonly fontFamilySans: string | undefined;
+  readonly fontFamilyCode: string | undefined;
+  readonly result: HtmlRenderTheme;
+}
+
+let cachedHtmlThemeEntry: CachedHtmlThemeEntry | null = null;
+
 export function useHtmlRenderTheme(): HtmlRenderTheme {
   const { resolvedTheme } = useTheme();
   const paletteState = useAppearancePaletteState();
@@ -217,18 +232,51 @@ export function useHtmlRenderTheme(): HtmlRenderTheme {
       ? Math.min(1.35, Math.max(0.85, rawInterfaceSize / 14))
       : 1;
 
+  const activePaletteId = paletteState.activePaletteId;
+  const customThemes = paletteState.customThemes;
+  const environmentTheme = paletteState.environmentTheme;
+  const fontFamilySans = settings.fontFamilySans;
+  const fontFamilyCode = settings.fontFamilyCode;
+
+  if (
+    cachedHtmlThemeEntry !== null &&
+    cachedHtmlThemeEntry.resolvedTheme === resolvedTheme &&
+    cachedHtmlThemeEntry.activePaletteId === activePaletteId &&
+    cachedHtmlThemeEntry.customThemes === customThemes &&
+    cachedHtmlThemeEntry.environmentTheme === environmentTheme &&
+    cachedHtmlThemeEntry.highContrast === highContrast &&
+    cachedHtmlThemeEntry.reducedMotion === reducedMotion &&
+    cachedHtmlThemeEntry.fontScale === fontScale &&
+    cachedHtmlThemeEntry.fontFamilySans === fontFamilySans &&
+    cachedHtmlThemeEntry.fontFamilyCode === fontFamilyCode
+  ) {
+    return cachedHtmlThemeEntry.result;
+  }
+
   const colors = resolveEffectiveColors(
     resolvedTheme,
-    paletteState.activePaletteId,
-    paletteState.customThemes,
-    paletteState.environmentTheme,
+    activePaletteId,
+    customThemes,
+    environmentTheme,
     highContrast,
   );
-  const fonts = resolveFonts(settings.fontFamilySans, settings.fontFamilyCode);
-
-  return htmlRenderTheme(colors, resolvedTheme, fonts, {
+  const fonts = resolveFonts(fontFamilySans, fontFamilyCode);
+  const result = htmlRenderTheme(colors, resolvedTheme, fonts, {
     highContrast,
     reducedMotion,
     fontScale,
   });
+  cachedHtmlThemeEntry = {
+    resolvedTheme,
+    activePaletteId,
+    customThemes,
+    environmentTheme,
+    highContrast,
+    reducedMotion,
+    fontScale,
+    fontFamilySans,
+    fontFamilyCode,
+    result,
+  };
+  return result;
 }

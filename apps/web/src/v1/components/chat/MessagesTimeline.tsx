@@ -1184,6 +1184,19 @@ const ConversationTimeline = memo(function ConversationTimeline({
     setTimelineScrollNode(scrollNode);
     registerTimeline?.(scrollNode);
     onScrollableNodeChange?.(scrollNode);
+    let scrollIdleTimer: ReturnType<typeof setTimeout> | null = null;
+    const onPassiveTimelineScroll = () => {
+      if (!scrollNode) return;
+      if (scrollNode.dataset.timelineScrolling !== "true") {
+        scrollNode.dataset.timelineScrolling = "true";
+      }
+      if (scrollIdleTimer !== null) clearTimeout(scrollIdleTimer);
+      scrollIdleTimer = setTimeout(() => {
+        scrollIdleTimer = null;
+        delete scrollNode.dataset.timelineScrolling;
+      }, 120);
+    };
+    scrollNode?.addEventListener("scroll", onPassiveTimelineScroll, { passive: true });
     const viewport = scrollNode ? attachTimelineViewport(scrollNode) : null;
     viewportRef.current = viewport;
     const stopPreservingReadingPosition = scrollNode
@@ -1216,6 +1229,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
     return () => {
       memoryViewRef.current?.scheduler.endView();
       memoryViewRef.current = null;
+      scrollNode?.removeEventListener("scroll", onPassiveTimelineScroll);
+      if (scrollIdleTimer !== null) {
+        clearTimeout(scrollIdleTimer);
+        scrollIdleTimer = null;
+      }
+      if (scrollNode) delete scrollNode.dataset.timelineScrolling;
       stopListeningToContentSize?.();
       stopPreservingReadingPosition?.();
       stopRememberingRelease?.();

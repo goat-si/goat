@@ -6169,5 +6169,12 @@
   "pullRequestPanel.revertChanges": "Revert changes",
   "pullRequestPanel.confirmClose": "Confirm close?",
   "pullRequestPanel.confirmRevert": "Confirm revert?",
-  "pullRequestPanel.methodRebaseShort": "Rebase"
+  "pullRequestPanel.methodRebaseShort": "Rebase",
+  "chat.visualCdnEnabled": "CDN",
+  "chat.visualCdnHost": "CDN · {hosts}",
+  "chat.visualCdnBlocked": "CDN blocked",
+  "chat.visualCdnEnabledHint": "Curated CDN libraries allowed (network fetch/XHR still blocked). Click to manage in Settings.",
+  "chat.visualCdnBlockedHint": "External CDN libraries are disabled in Settings; rendered offline instead. Click to manage.",
+  "settings.general.visualsAllowCdn.title": "Allow curated CDN libraries in live visuals",
+  "settings.general.visualsAllowCdn.description": "Permit opt-in live-html cdn widgets to load scripts and fonts from vetted CDNs (cdnjs, jsDelivr npm, esm.sh, Google Fonts) while keeping fetch, XHR, WebSockets, and forms blocked."
 }

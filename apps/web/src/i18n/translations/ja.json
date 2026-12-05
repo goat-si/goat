@@ -6169,5 +6169,12 @@
   "pullRequestPanel.revertChanges": "変更を取り消す",
   "pullRequestPanel.confirmClose": "クローズを確認しますか？",
   "pullRequestPanel.confirmRevert": "取り消しを確認しますか？",
-  "pullRequestPanel.methodRebaseShort": "リベース"
+  "pullRequestPanel.methodRebaseShort": "リベース",
+  "chat.visualCdnEnabled": "CDN",
+  "chat.visualCdnHost": "CDN · {hosts}",
+  "chat.visualCdnBlocked": "CDN ブロック中",
+  "chat.visualCdnEnabledHint": "許可された CDN ライブラリのみ読み込みます（fetch/XHR は引き続きブロック）。クリックして設定を開きます。",
+  "chat.visualCdnBlockedHint": "設定で外部 CDN が無効なためオフラインで表示しています。クリックして設定を開きます。",
+  "settings.general.visualsAllowCdn.title": "ライブビジュアルで許可された CDN ライブラリを許可",
+  "settings.general.visualsAllowCdn.description": "オプトインの live-html cdn ウィジェットが検証済み CDN（cdnjs、jsDelivr npm、esm.sh、Google Fonts）からスクリプトとフォントを読み込めるようにします。fetch、XHR、WebSocket、フォーム送信は引き続きブロックされます。"
 }

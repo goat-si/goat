@@ -8,7 +8,7 @@ import type {
   SelectableMarkdownSkill,
 } from "../../native/SelectableMarkdownText";
 import { withChipIcon } from "../../native/useEnrichedLinkVariants";
-import { useContextChipIcons, useLiveThreadLinkLabels } from "../../state/entities";
+import { useContextChipIcons, useLiveThreadLinkLabels, useServerConfigs } from "../../state/entities";
 import {
   AssistantMarkdownBlocks,
   type MarkdownLinkHandlers,
@@ -28,6 +28,8 @@ export const AssistantMarkdownContent = memo(function AssistantMarkdownContent(p
   const iconSubtleColor = useUniwindTheme()["--color-icon-subtle"];
   const liveMarkdown = useLiveThreadLinkLabels(props.markdown, props.environmentId);
   const threadIcons = useContextChipIcons(props.environmentId, liveMarkdown);
+  const allowVisualCdn =
+    useServerConfigs().get(props.environmentId)?.settings.visualsAllowCdn ?? true;
   const linkHandlers: MarkdownLinkHandlers = {
     ...props.linkHandlers,
     linkCustomization: (href) =>
@@ -42,6 +44,7 @@ export const AssistantMarkdownContent = memo(function AssistantMarkdownContent(p
       markdownStyles={props.markdownStyles}
       linkHandlers={linkHandlers}
       onUseArtifactTemplate={props.onUseArtifactTemplate}
+      allowVisualCdn={allowVisualCdn}
       renderImage={props.renderImage}
       skills={props.skills}
     />

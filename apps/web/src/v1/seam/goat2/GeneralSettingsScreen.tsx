@@ -219,6 +219,25 @@ function GeneralDisplaySection({ host }: { readonly host: HostGeneralSettingsSta
         />}
       />
       <SettingsRow
+        id="visuals-allow-cdn"
+        title={webT("settings.general.visualsAllowCdn.title")}
+        description={webT("settings.general.visualsAllowCdn.description")}
+        status={
+          host.errors.visuals ??
+          (host.status === "unavailable" ? host.unavailableReason ?? undefined : undefined)
+        }
+        control={
+          <Switch
+            aria-label={webT("settings.general.visualsAllowCdn.title")}
+            checked={host.settings.visuals?.allowCdn ?? true}
+            disabled={host.status !== "live" || host.saving.visuals}
+            onCheckedChange={(checked) =>
+              void host.save("visuals", { visuals: { allowCdn: Boolean(checked) } })
+            }
+          />
+        }
+      />
+      <SettingsRow
         id="time-format"
         title={webT("settings.general.timeFormat.title")}
         description={webT("settings.general.timeFormat.description")}

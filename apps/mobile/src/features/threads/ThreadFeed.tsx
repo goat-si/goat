@@ -263,6 +263,7 @@ import { htmlRenderFrameHeight } from "@goat/shared/htmlRender";
 import { htmlRenderRowHeight, ThreadHtmlRender } from "./HtmlRenderWebView";
 import {
   getCachedWidgetHeight,
+  quantizeMobileWidgetVisibilityBucket,
   ThreadWidgetVisibilityContext,
   type MobileWidgetVisibility,
 } from "./widgetWebViewLru";
@@ -626,15 +627,18 @@ function ThreadFeedScrollView(props: ComponentPropsWithRef<typeof Animated.Scrol
 
 const INITIAL_WIDGET_VISIBILITY: MobileWidgetVisibility = { visible: false, sizeVisible: 0 };
 
+export { quantizeMobileWidgetVisibilityBucket };
+
 function ThreadMediaVisibility(props: { readonly children: ReactNode }) {
   const [visibility, setVisibility] = useState<MobileWidgetVisibility>(INITIAL_WIDGET_VISIBILITY);
   useViewabilityAmount<ThreadFeedEntry>(
     useCallback((token) => {
-      const nextVisible = token.sizeVisible > 0;
+      const bucket = quantizeMobileWidgetVisibilityBucket(token.sizeVisible, token.size);
+      const nextVisible = bucket > 0;
       setVisibility((prev) =>
-        prev.visible === nextVisible && prev.sizeVisible === token.sizeVisible
+        prev.visible === nextVisible && prev.sizeVisible === bucket
           ? prev
-          : { visible: nextVisible, sizeVisible: token.sizeVisible },
+          : { visible: nextVisible, sizeVisible: bucket },
       );
     }, []),
   );
@@ -871,6 +875,7 @@ function renderFeedEntry(
     readonly workRowSizing: ReturnType<typeof deriveThreadWorkLogSizing>;
     readonly workGroupScrollPositions: Map<string, ThreadWorkGroupScrollPosition>;
     readonly terminalAssistantMessageIds: ReadonlySet<string>;
+    readonly turnCopyTextByTerminalId?: ReadonlyMap<string, string>;
     readonly unsettledTurnId: RunId | null;
     readonly compactionLabelsByEntryId: ReadonlyMap<string, { title: string; compacting: string }>;
     readonly failedRunIds: ReadonlySet<RunId>;
@@ -1554,7 +1559,7 @@ function renderFeedEntry(
             {statusBadge ? <AssistantStatusBadge status={statusBadge} /> : null}
             <CopyTextButton
               accessibilityLabel="Copy message"
-              text={renderedText}
+              text={props.turnCopyTextByTerminalId?.get(message.id) ?? renderedText}
               tintColor={iconSubtleColor}
               buttonSize={props.replyActionSize.button}
               iconSize={props.replyActionSize.icon}
@@ -1888,6 +1893,41 @@ function DisclosureRow(props: {
   );
 }
 
+export function deriveMobileTurnCopyTextByTerminalId(
+  presentedFeed: ReadonlyArray<ThreadFeedRow>,
+  terminalAssistantMessageIds: ReadonlySet<string>,
+): ReadonlyMap<string, string> {
+  const segmentsByRunId = new Map<RunId, string[]>();
+  const terminalIdByRunId = new Map<RunId, string>();
+  for (const entry of presentedFeed) {
+    if (entry.type !== "message" || entry.message.role !== "assistant" || !entry.message.runId) {
+      continue;
+    }
+    const text = renderAssistantCitationsAsText(
+      resolveUserMessagePresentation(entry.message).text,
+    ).trim();
+    if (text.length > 0) {
+      const bucket = segmentsByRunId.get(entry.message.runId);
+      if (bucket) {
+        bucket.push(text);
+      } else {
+        segmentsByRunId.set(entry.message.runId, [text]);
+      }
+    }
+    if (terminalAssistantMessageIds.has(entry.message.id)) {
+      terminalIdByRunId.set(entry.message.runId, entry.message.id);
+    }
+  }
+  const out = new Map<string, string>();
+  for (const [runId, terminalId] of terminalIdByRunId) {
+    const segments = segmentsByRunId.get(runId);
+    if (segments && segments.length > 1) {
+      out.set(terminalId, segments.join("\n\n"));
+    }
+  }
+  return out;
+}
+
 /**
  * Derives the per-row primitive flags `IsolatedFeedEntry` compares so streaming deltas
  * (which produce fresh `props.feed` arrays and lookup Sets/Maps) never break `React.memo`
@@ -1898,6 +1938,7 @@ export function deriveIsolatedFeedRowProps(
   lookups: {
     readonly failedRunIds: ReadonlySet<RunId>;
     readonly terminalAssistantMessageIds: ReadonlySet<string>;
+    readonly turnCopyTextByTerminalId?: ReadonlyMap<string, string>;
     readonly compactionLabelsByEntryId: ReadonlyMap<
       string,
       { readonly title: string; readonly compacting: string }
@@ -1906,6 +1947,7 @@ export function deriveIsolatedFeedRowProps(
 ): {
   readonly isFailedRun: boolean;
   readonly isTerminalAssistantMessage: boolean;
+  readonly turnCopyText: string | undefined;
   readonly compactionLabelTitle: string | undefined;
   readonly compactionLabelCompacting: string | undefined;
 } {
@@ -1917,11 +1959,15 @@ export function deriveIsolatedFeedRowProps(
     entry.type === "message" &&
     entry.message.role === "assistant" &&
     lookups.terminalAssistantMessageIds.has(entry.message.id);
+  const turnCopyText = isTerminalAssistantMessage
+    ? lookups.turnCopyTextByTerminalId?.get(entry.message.id)
+    : undefined;
   const compactionLabels =
     entry.type === "activity-group" ? lookups.compactionLabelsByEntryId.get(entry.id) : undefined;
   return {
     isFailedRun,
     isTerminalAssistantMessage,
+    turnCopyText,
     compactionLabelTitle: compactionLabels?.title,
     compactionLabelCompacting: compactionLabels?.compacting,
   };
@@ -1938,6 +1984,7 @@ export const IsolatedFeedEntry = memo(
     readonly appearanceKey: object;
     readonly isFailedRun: boolean;
     readonly isTerminalAssistantMessage: boolean;
+    readonly turnCopyText?: string | undefined;
     readonly compactionLabelTitle: string | undefined;
     readonly compactionLabelCompacting: string | undefined;
     readonly render: () => ReactNode;
@@ -1950,6 +1997,7 @@ export const IsolatedFeedEntry = memo(
     prev.appearanceKey === next.appearanceKey &&
     prev.isFailedRun === next.isFailedRun &&
     prev.isTerminalAssistantMessage === next.isTerminalAssistantMessage &&
+    prev.turnCopyText === next.turnCopyText &&
     prev.compactionLabelTitle === next.compactionLabelTitle &&
     prev.compactionLabelCompacting === next.compactionLabelCompacting,
 );
@@ -2956,6 +3004,10 @@ export const ThreadFeed = memo(function ThreadFeed({
     }
     return new Set(terminalIdsByTurn.values());
   }, [props.feed]);
+  const turnCopyTextByTerminalId = useMemo(
+    () => deriveMobileTurnCopyTextByTerminalId(presentedFeed, terminalAssistantMessageIds),
+    [presentedFeed, terminalAssistantMessageIds],
+  );
   // The threads each run started or messaged, for the cards after its answer (folded work included).
   const turnThreadTargets = useMemo(() => collectFeedTurnThreadTargets(props.feed), [props.feed]);
   // An interrupted run unfolds; a run that is no longer latest folds back.
@@ -3260,6 +3312,7 @@ export const ThreadFeed = memo(function ThreadFeed({
     const rowIsolation = deriveIsolatedFeedRowProps(info.item, {
       failedRunIds,
       terminalAssistantMessageIds,
+      turnCopyTextByTerminalId,
       compactionLabelsByEntryId,
     });
     return (
@@ -3290,6 +3343,7 @@ export const ThreadFeed = memo(function ThreadFeed({
                     appearanceKey={listAppearanceData}
                     isFailedRun={rowIsolation.isFailedRun}
                     isTerminalAssistantMessage={rowIsolation.isTerminalAssistantMessage}
+                    turnCopyText={rowIsolation.turnCopyText}
                     compactionLabelTitle={rowIsolation.compactionLabelTitle}
                     compactionLabelCompacting={rowIsolation.compactionLabelCompacting}
                     render={() =>
@@ -3310,6 +3364,7 @@ export const ThreadFeed = memo(function ThreadFeed({
                       workRowSizing,
                       workGroupScrollPositions,
                       terminalAssistantMessageIds,
+                      turnCopyTextByTerminalId,
                       unsettledTurnId,
                       compactionLabelsByEntryId,
                       failedRunIds,

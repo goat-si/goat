@@ -48,6 +48,8 @@ export type LiveVisualBlockSegment =
       readonly kind: "live-html";
       readonly html: string;
       readonly mode: LiveVisualMode;
+      readonly cdn?: boolean | undefined;
+      readonly compact?: boolean | undefined;
       readonly title?: string | undefined;
       readonly closed: boolean;
       readonly isFinal: boolean;
@@ -67,14 +69,18 @@ const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)$/;
 
 function parseLiveVisualMeta(meta: string): {
   readonly mode: LiveVisualMode;
+  readonly cdn: boolean;
+  readonly compact: boolean;
   readonly title?: string | undefined;
 } {
   const mode: LiveVisualMode = /(?:^|\s)(?:wide|mode=wide)(?=\s|$)/i.test(meta)
     ? "wide"
     : "inline";
+  const cdn = /(?:^|\s)cdn(?=\s|$)/i.test(meta);
+  const compact = /(?:^|\s)(?:density=)?compact(?=\s|$)/i.test(meta);
   const titleMatch = /(?:^|\s)title=(?:"([^"]+)"|'([^']+)')/i.exec(meta);
   const title = (titleMatch?.[1] ?? titleMatch?.[2])?.trim();
-  return title ? { mode, title } : { mode };
+  return title ? { mode, cdn, compact, title } : { mode, cdn, compact };
 }
 
 /**
@@ -143,7 +149,7 @@ export function splitLiveVisualBlocks(
     }
 
     const meta = firstSpace === -1 ? "" : info.slice(firstSpace + 1).trim();
-    const { mode, title } = parseLiveVisualMeta(meta);
+    const { mode, cdn, compact, title } = parseLiveVisualMeta(meta);
     const bodyStart = nextCursor;
     let bodyEnd = markdown.length;
     let closed = false;
@@ -189,6 +195,8 @@ export function splitLiveVisualBlocks(
         kind: "live-html",
         html: body,
         mode,
+        ...(cdn ? { cdn: true } : {}),
+        ...(compact ? { compact: true } : {}),
         ...(title ? { title } : {}),
         closed,
         isFinal: closed || !streaming,
@@ -310,6 +318,7 @@ export function AssistantMarkdownBlocks(props: {
   readonly onUseArtifactTemplate?: ((template: CodexArtifactTemplate) => void) | undefined;
   readonly onRequestVisualFix?: ((errorMessage: string) => void) | undefined;
   readonly visualScopeId?: string | undefined;
+  readonly allowVisualCdn?: boolean | undefined;
   readonly renderImage: MarkdownImageRenderer;
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill> | undefined;
 }) {
@@ -410,6 +419,9 @@ export function AssistantMarkdownBlocks(props: {
               html={segment.html}
               isFinal={segment.isFinal}
               mode={segment.mode}
+              cdn={segment.cdn}
+              compact={segment.compact}
+              allowCdn={props.allowVisualCdn}
               title={segment.title}
               onRequestFix={props.onRequestVisualFix}
             />

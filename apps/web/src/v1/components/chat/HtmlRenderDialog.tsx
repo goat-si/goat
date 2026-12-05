@@ -23,6 +23,8 @@ export interface HtmlRenderDialogLiveHtml {
   readonly html: string;
   readonly isFinal: boolean;
   readonly mode?: WidgetDisplayMode | undefined;
+  readonly cdn?: boolean | undefined;
+  readonly compact?: boolean | undefined;
 }
 
 function LiveDialogDocument(props: {
@@ -31,7 +33,12 @@ function LiveDialogDocument(props: {
   readonly onContentHeight: (height: number) => void;
 }) {
   const theme = useHtmlRenderTheme();
-  const [shellHtml] = useState(() => buildLiveVisualShellHtml(theme));
+  const [shellHtml] = useState(() =>
+    buildLiveVisualShellHtml(theme, {
+      allowCdn: props.liveHtml.cdn === true,
+      compact: props.liveHtml.compact === true,
+    }),
+  );
   const frameRef = useRef<HTMLIFrameElement>(null);
   const portRef = useRef<MessagePort | null>(null);
   const loadCountRef = useRef(0);
