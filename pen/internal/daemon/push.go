@@ -240,11 +240,18 @@ func OpenService(ctx context.Context, relays []string, id *ident.Identity, m mes
 
 // OpenServiceVia is OpenService that also names the relay the session runs on.
 func OpenServiceVia(ctx context.Context, relays []string, id *ident.Identity, m mesh.Member, name string) (*session.Secure, string, error) {
+	sec, used, _, err := OpenServicePath(ctx, relays, id, m, name)
+	return sec, used, err
+}
+
+// OpenServicePath is OpenServiceVia that also returns the URL that won: a direct candidate's own URL when used is
+// relay.DirectLabel, else the relay's (pathrace.OpenPathsWinner).
+func OpenServicePath(ctx context.Context, relays []string, id *ident.Identity, m mesh.Member, name string) (*session.Secure, string, string, error) {
 	noise, err := ident.DecodeKey(m.NoisePub)
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
-	return openMemberPathsVia(ctx, directURLs(m), relays, id, m.NodeID, noise, session.Payload{V: 1, Stream: "service", Name: name})
+	return openMemberPathsWinner(ctx, directURLs(m), relays, id, m.NodeID, noise, session.Payload{V: 1, Stream: "service", Name: name})
 }
 
 // Join runs the joiner side of tok against its relay and returns the verified set (not yet saved).
