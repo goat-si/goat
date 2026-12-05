@@ -90,6 +90,7 @@ pub fn initial(
         machine: None,
         fenced: None,
         provider_wait: None,
+        limit_recovery: None,
         start_hold: None,
         run_stop: None,
         repository_key: None,
@@ -356,6 +357,21 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
     match &line.event {
         LogEvent::ThreadCreated(_) | LogEvent::Checkpoint(_) => {}
         LogEvent::GoalUpdated(e) => card.goal = e.goal.clone(),
+        LogEvent::LimitRecoveryUpdated(e) => {
+            let identity_matches = fold
+                .latest_recovery_run
+                .as_ref()
+                .is_some_and(|r| r.run_id == e.run_id && r.generation == e.generation);
+            let previous = fold.latest_recovery_request_id.as_ref();
+            let replacement_matches = e.recovery.as_ref().is_none_or(|r| {
+                r.run_id == e.run_id && r.generation == e.generation && r.request_id == e.request_id
+            });
+            if identity_matches && previous == e.previous_request_id.as_ref() && replacement_matches
+            {
+                card.limit_recovery = e.recovery.clone();
+                fold.latest_recovery_request_id = Some(e.request_id.clone());
+            }
+        }
         // G16 (C5-24): the engine follows the move, the old native session never resumes (the
         // next run.started records the new engine ref), and the move waits in pendingHandoff
         // until the handoff item with its id settles. Consecutive moves before a turn runs
@@ -617,6 +633,12 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
         },
         LogEvent::RunStarted(e) => {
             record_activity(card, &line.at);
+            card.limit_recovery = None;
+            fold.latest_recovery_request_id = None;
+            fold.latest_recovery_run = Some(RecoveryRunIdentity {
+                run_id: e.run_id.clone(),
+                generation: e.generation,
+            });
             fold.report = None;
             fold.active_run_id = Some(e.run_id.clone());
             // C5-25: the line's own `at`, copied exactly. `LogLine.at` is unchecked, so a
@@ -800,6 +822,9 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                 fold.active_run_started_at = None;
                 fold.active_run_reached_engine = false;
                 fold.last_run_outcome = Some(e.outcome.clone());
+                if e.outcome != RunOutcome::Failed {
+                    fold.latest_recovery_run = None;
+                }
             }
         }
         LogEvent::ChildStarted(e) => {
@@ -1209,6 +1234,32 @@ mod tests {
 #[cfg(test)]
 mod restart_durability_tests {
     use super::*;
+
+    #[test]
+    fn recovery_survives_card_roundtrip() {
+        let (card, _) = fixture();
+        let mut value = serde_json::to_value(card).unwrap();
+        value["limitRecovery"] = serde_json::json!({
+            "runId": "run-old", "resetAt": "2026-12-03T00:00:00Z", "autoResume": true, "snooze": true,
+            "requestId": "request-1", "generation": 1
+        });
+        let card: ThreadCard = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(card).unwrap()["limitRecovery"],
+            value["limitRecovery"]
+        );
+        value["limitRecovery"]["autoResume"] = false.into();
+        value["limitRecovery"]["snooze"] = false.into();
+        value["limitRecovery"]
+            .as_object_mut()
+            .unwrap()
+            .remove("resetAt");
+        let card: ThreadCard = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(card).unwrap()["limitRecovery"],
+            value["limitRecovery"]
+        );
+    }
 
     fn fixture() -> (ThreadCard, Fold) {
         let value: serde_json::Value = serde_json::from_str(include_str!(

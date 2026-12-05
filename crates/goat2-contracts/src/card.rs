@@ -477,6 +477,23 @@ pub struct ProviderWait {
     pub gives_up_at: Option<crate::IsoDateTime>,
 }
 
+/// Durable recovery intent for a failed usage-limited run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LimitRecovery {
+    pub run_id: RunId,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub generation: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reset_at: Option<crate::IsoDateTime>,
+    pub auto_resume: bool,
+    pub snooze: bool,
+    pub request_id: String,
+}
+
 crate::open_enum! {
     /// [RunStartHold::reason]: why a queued run start waits for an active native turn to clear
     /// (GOAT 1 `RunStartHoldReactor.ts`).
@@ -620,6 +637,10 @@ pub struct ThreadCard {
     #[ts(optional)]
     #[schemars(with = "ProviderWait")]
     pub provider_wait: Option<ProviderWait>,
+    /// Persisted recovery intent; absent for old cards or when cleared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub limit_recovery: Option<LimitRecovery>,
     /// A queued start waits behind an active native turn ([RunStartHold]). In memory only, as
     /// `fenced` and `providerWait`: never persisted to disk, overlaid when served, and cleared when
     /// the run starts or finishes. Absent when none; null is invalid.
@@ -997,7 +1018,9 @@ impl CardFile {
 
     /// Version a cached card and its fold, including the goal downgrade fence.
     pub fn version_for_card(card: &ThreadCard, fold: &Fold) -> u32 {
-        if card.goal.is_some() {
+        if card.limit_recovery.is_some() || fold.latest_recovery_request_id.is_some() {
+            crate::limits::CARD_FILE_LIMIT_RECOVERY_VERSION
+        } else if card.goal.is_some() {
             crate::limits::CARD_FILE_GOAL_VERSION
         } else {
             Self::version_for(fold)

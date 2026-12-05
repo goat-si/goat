@@ -241,6 +241,7 @@ impl World {
                     }),
                     fenced: None,
                     provider_wait: None,
+                    limit_recovery: None,
                     start_hold: None,
                     run_stop: None,
                     repository_key: None,

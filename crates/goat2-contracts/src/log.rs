@@ -44,7 +44,8 @@ pub struct LogLine {
     /// Line format version: [LOG_FORMAT_VERSION], or
     /// [crate::limits::PROVIDER_SWITCHED_LINE_VERSION] on a `provider.switched` line and on a
     /// `checkpoint` whose fold holds a pending handoff; [crate::limits::GOAL_LINE_VERSION] on a
-    /// `goal.updated` or a checkpoint holding a goal ([LogEvent::line_version] sets it).
+    /// goal update or checkpoint holding a goal; [crate::limits::LIMIT_RECOVERY_LINE_VERSION] on
+    /// recovery updates and checkpoints retaining their identity ([LogEvent::line_version] sets it).
     pub v: u32,
     /// Per-thread sequence, starting at 1, at most [crate::limits::MAX_SAFE_WIRE_INTEGER].
     #[serde(with = "crate::serde_util::safe_u64")]
@@ -75,6 +76,8 @@ impl LogLine {
 pub enum LogEvent {
     #[serde(rename = "goal.updated")]
     GoalUpdated(GoalUpdated),
+    #[serde(rename = "limit_recovery.updated")]
+    LimitRecoveryUpdated(LimitRecoveryUpdated),
     #[serde(rename = "thread.created")]
     ThreadCreated(Box<ThreadCreated>),
     #[serde(rename = "thread.changed")]
@@ -113,8 +116,9 @@ pub enum LogEvent {
 
 impl LogEvent {
     /// Every wire `type` tag, in declaration order.
-    pub const TYPE_TAGS: [&'static str; 18] = [
+    pub const TYPE_TAGS: [&'static str; 19] = [
         "goal.updated",
+        "limit_recovery.updated",
         "thread.created",
         "thread.changed",
         "input.accepted",
@@ -138,6 +142,7 @@ impl LogEvent {
     pub fn type_tag(&self) -> &'static str {
         match self {
             Self::GoalUpdated(_) => "goal.updated",
+            Self::LimitRecoveryUpdated(_) => "limit_recovery.updated",
             Self::ThreadCreated(_) => "thread.created",
             Self::ThreadChanged(_) => "thread.changed",
             Self::InputAccepted(_) => "input.accepted",
@@ -163,6 +168,10 @@ impl LogEvent {
     /// [crate::limits::GOAL_LINE_VERSION] for a goal change or checkpoint retaining a goal.
     pub fn line_version(&self) -> u32 {
         match self {
+            Self::LimitRecoveryUpdated(_) => crate::limits::LIMIT_RECOVERY_LINE_VERSION,
+            Self::Checkpoint(c) if c.fold.latest_recovery_request_id.is_some() => {
+                crate::limits::LIMIT_RECOVERY_LINE_VERSION
+            }
             Self::GoalUpdated(_) => crate::limits::GOAL_LINE_VERSION,
             Self::Checkpoint(c) if c.card.goal.is_some() => crate::limits::GOAL_LINE_VERSION,
             Self::ProviderSwitched(_) => crate::limits::PROVIDER_SWITCHED_LINE_VERSION,
@@ -179,6 +188,7 @@ impl LogEvent {
             Self::InputDelivered(e) => Some(&e.run_id),
             Self::InputSteering(e) => Some(&e.run_id),
             Self::RunStarted(e) => Some(&e.run_id),
+            Self::LimitRecoveryUpdated(e) => Some(&e.run_id),
             Self::RunAccepted(e) => Some(&e.run_id),
             Self::ItemCompleted(e) => Some(&e.run_id),
             Self::RequestOpened(e) => e.run_id.as_ref(),
@@ -187,6 +197,31 @@ impl LogEvent {
             _ => None,
         }
     }
+}
+
+/// Compare-and-set a recovery intent against the latest run and previous request identity.
+/// Each update, including a cancellation, must use a fresh request id for the lifetime of the run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LimitRecoveryUpdated {
+    pub run_id: RunId,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub generation: u64,
+    pub previous_request_id: Option<String>,
+    pub request_id: String,
+    pub recovery: Option<crate::LimitRecovery>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryRunIdentity {
+    pub run_id: RunId,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub generation: u64,
 }
 
 /// A session-level provider goal change. Null clears the goal.
@@ -1209,6 +1244,14 @@ pub struct UserNotified {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Fold {
+    /// Latest run identity, retained after completion for recovery updates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub latest_recovery_run: Option<RecoveryRunIdentity>,
+    /// Last update, including a cancellation, to prevent stale writes after a clear.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub latest_recovery_request_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub report: Option<ThreadReport>,

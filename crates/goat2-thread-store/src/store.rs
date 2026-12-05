@@ -2926,8 +2926,8 @@ impl Store {
         })
     }
 
-    /// Compact when this append wrote a checkpoint (one follows every run.finished, so no run is
-    /// active and the checkpoint carries the whole fold) and the hot file either passed the
+    /// Compact when this append wrote a checkpoint (after run.finished or a recovery update, when no
+    /// run is active and the checkpoint carries the whole fold) and the hot file either passed the
     /// threshold or is past [CHECKPOINT_HEAVY_MIN_BYTES] and mostly superseded checkpoint copies
     /// (P0-02.4: a fold with 256 native agents copies ~170 KB per run).
     fn compaction_plan(&self, slot: &mut Slot) -> Option<CompactionPlan> {
@@ -3066,6 +3066,30 @@ impl Store {
             return invalid(format!("invalid or unknown value in {field}"));
         }
         match event {
+            LogEvent::LimitRecoveryUpdated(e) => {
+                if !fold
+                    .latest_recovery_run
+                    .as_ref()
+                    .is_some_and(|r| r.run_id == e.run_id && r.generation == e.generation)
+                    || fold.latest_recovery_request_id.as_ref() != e.previous_request_id.as_ref()
+                    || fold.active_run_id.is_some()
+                    || fold.last_run_outcome != Some(RunOutcome::Failed)
+                    || e.request_id.is_empty()
+                    || e.previous_request_id.as_ref() == Some(&e.request_id)
+                {
+                    return invalid("stale limit recovery update".into());
+                }
+                if let Some(recovery) = &e.recovery {
+                    if recovery.run_id != e.run_id
+                        || recovery.generation != e.generation
+                        || recovery.request_id != e.request_id
+                        || (recovery.reset_at.is_none()
+                            && (recovery.auto_resume || recovery.snooze))
+                    {
+                        return invalid("invalid limit recovery intent".into());
+                    }
+                }
+            }
             // The steer send boundary: only a queued input, only into the active run.
             LogEvent::InputSteering(e) => {
                 if fold.active_run_id.as_ref() != Some(&e.run_id) {
@@ -3491,7 +3515,10 @@ impl Store {
                     )));
                 }
             }
-            let is_finish = matches!(event, LogEvent::RunFinished(_));
+            let is_finish = matches!(
+                event,
+                LogEvent::RunFinished(_) | LogEvent::LimitRecoveryUpdated(_)
+            );
             if let (Some(text), LogEvent::ItemCompleted(item)) = (blob_text, &event) {
                 pending_blobs.push((lines.len(), item.item.id.to_string(), text));
             }
