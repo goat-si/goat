@@ -17,6 +17,7 @@
 pub mod admin;
 pub mod attach;
 pub mod carry;
+pub mod consent_manifest;
 pub mod create;
 pub mod default_branch;
 pub mod directory;
