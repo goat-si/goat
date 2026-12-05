@@ -104,3 +104,19 @@ holds more than 20). A full-screen Retina screenshot (3024 x 1964) is over 10 MB
 - The release packaging (`.github/workflows/goat2-release.yml` staging, `scripts/release/release-types.ts`
   `GOAT2_SERVER_HELPERS`, install scripts) is a CI change and goes to Desk A as its own READY once the host READY lands;
   the Dev app (`scripts/build-dev-app.sh`) ships the helper from S2 on.
+
+## Verdict (lane end, 2026-12-05)
+
+| Item | Verdict | Where |
+|---|---|---|
+| Streaming capture (AudioWorklet) with live preview | LANDED `a04941caa3d` | web S1: worklet capture, 16 kHz PCM16 frames to `/ws/speech`, "Listening live · m:ss", words so far, after-stop fallback, 4 s no-sound stop |
+| Local speech engine | LANDED `f52bc73a30d` (+ P2s in `f2ff0d0e894`) | `apps/speech-helper` (transcribe-cpp 0.4.1 as GOAT 1), shipped in the Dev app, probed in the signed app |
+| Consent + download flow with progress and size | LANDED `f2ff0d0e894`, `ad6614cb9cd` | Voice models dialog from the mic; hidden until the host reports `catalog` |
+| Host: catalog, download/progress, selection, helper backend | READY at Desk A: `goat2_p6_voice_host` @ `306701dcc` | real-host e2e passed (download, live partials, WS + HTTP 16/24 kHz, restart) |
+| Model survives restart | in the host READY (`<data>/speech/settings.json` + model files in the data dir; e2e restart kept ready + selection) | |
+| Release builds carry the engine | READY at Desk A: `goat2_p6_voice_release` @ `6317715c9` | omitted on windows arm64 (no prebuild) |
+| Screenshot attachment in the composer | LANDED `c2ce096224f`, `436392592b1` | images fitted to 2000 px and compressed under 10 MB before upload, as GOAT 1 |
+
+Open (P2/P3, not blocking): managing models once one is installed needs a right-click (GOAT 1 is the same); the host's
+`accelerator` field reflects its fallback state rather than the helper's reported backend; no macOS or Windows run of the
+host branch or release packaging yet (Linux only).
