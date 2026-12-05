@@ -517,9 +517,10 @@ mod xml_tests {
     const CAPTURE: &str = include_str!("fixtures/schtasks-windows-capture.txt");
 
     fn spec() -> super::super::Spec {
+        use super::super::tests::abs;
         super::super::Spec {
-            exe: "/opt/a&b/goat2-host.exe".into(),
-            data_dir: "/home/test/data".into(),
+            exe: abs("/opt/a&b/goat2-host.exe"),
+            data_dir: abs("/home/test/data"),
             port: 0,
             path_env: "/bin".into(),
         }
