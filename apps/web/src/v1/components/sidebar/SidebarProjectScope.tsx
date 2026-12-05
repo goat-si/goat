@@ -4,6 +4,7 @@ import { FolderIcon, FolderPlusIcon, SettingsIcon } from "~/components/solar";
 import {
   useReducer,
   useRef,
+  useSyncExternalStore,
   type MouseEvent as ReactMouseEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
@@ -28,6 +29,8 @@ import {
 } from "../ui/combobox";
 import { SidebarHeaderIconButton } from "./SidebarThreadHeader";
 
+const noProjectOrderSubscription = () => () => {};
+
 export function SidebarProjectScope(props: {
   readonly onAddProject: () => void;
   readonly projectGroups: readonly SidebarProjectSnapshot[];
@@ -38,11 +41,16 @@ export function SidebarProjectScope(props: {
   readonly showProjectEnvironments: boolean;
   readonly primaryEnvironmentId: EnvironmentId | null;
   readonly environmentMachineById: ReadonlyMap<EnvironmentId, EnvironmentMachineKind>;
+  /** GOAT 2: observe activity order only while it is visible in the menu or multi-selection. */
+  readonly projectOrderSource?: {
+    readonly subscribe: (listener: () => void) => () => void;
+    readonly getSnapshot: () => readonly SidebarProjectSnapshot[];
+  };
 }) {
   const {
     onAddProject,
-    projectGroups,
-    scopedProjectGroups,
+    projectGroups: baseProjectGroups,
+    scopedProjectGroups: baseScopedProjectGroups,
     projectScopeKeys,
     setProjectScopeKeys,
     openProjectSettings,
@@ -54,6 +62,11 @@ export function SidebarProjectScope(props: {
     reduceSidebarProjectScopeMenuState,
     { open: false, query: "" },
   );
+  const source = props.projectOrderSource;
+  const observeOrder = source !== undefined && (projectScopeMenuState.open || baseScopedProjectGroups.length > 1);
+  const readGroups = observeOrder ? source.getSnapshot : () => baseProjectGroups;
+  const projectGroups = useSyncExternalStore(observeOrder ? source.subscribe : noProjectOrderSubscription, readGroups, readGroups);
+  const scopedProjectGroups = source ? projectGroups.filter((group) => projectScopeKeys.includes(group.projectKey)) : baseScopedProjectGroups;
   const projectScopeFilter = useComboboxFilter();
   // Safari may click after Ctrl+click opens settings; suppress that selection until reopening.
   const suppressNextScopeChangeRef = useRef(false);

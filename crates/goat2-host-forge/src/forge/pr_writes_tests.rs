@@ -15,9 +15,18 @@ mod read_invalidation;
 #[path = "pr_writes_review_regressions.rs"]
 mod review_regressions;
 
+/// An absolute checkout folder on this OS that nothing reads (the host refuses a relative cwd, and
+/// `/repo` has no drive, so it is relative on Windows).
+fn abs(name: &str) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(format!(r"C:\{name}"))
+    } else {
+        PathBuf::from(format!("/{name}"))
+    }
+}
+
 fn scratch() -> tempfile::TempDir {
-    let path = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
-        .join(".cache/goat2/scratch/forge");
+    let path = crate::forge::test_home().join(".cache/goat2/scratch/forge");
     std::fs::create_dir_all(&path).unwrap();
     tempfile::Builder::new()
         .prefix("pr-writes-")
@@ -243,7 +252,7 @@ async fn timed_out_write_is_dispatched_once_with_admitted_credential() {
     )
     .unwrap();
     let request = PullRequestRef {
-        cwd: "/repo".into(),
+        cwd: abs("repo"),
         host: "example.test".into(),
         repository: "org/repo".into(),
         number: 1.try_into().unwrap(),
@@ -421,8 +430,8 @@ async fn concurrent_identical_writes_are_independent_and_publish_invalidations()
     let mut changes = host.subscribe_invalidations();
     let (a, b) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         tokio::join!(
-            host.pull_request_comment("/repo".into(), pr.clone(), json!({"body":"hello"})),
-            host.pull_request_comment("/repo".into(), pr, json!({"body":"hello"}))
+            host.pull_request_comment(abs("repo"), pr.clone(), json!({"body":"hello"})),
+            host.pull_request_comment(abs("repo"), pr, json!({"body":"hello"}))
         )
     })
     .await
@@ -463,7 +472,7 @@ async fn successful_write_invalidates_cached_read() {
         None,
     );
     let request = PullRequestRef {
-        cwd: "/repo".into(),
+        cwd: abs("repo"),
         host: "example.test".into(),
         repository: "org/repo".into(),
         number: 1.try_into().unwrap(),
@@ -480,7 +489,7 @@ async fn successful_write_invalidates_cached_read() {
         )
         .unwrap();
     let mut second_request = request.clone();
-    second_request.cwd = "/other".into();
+    second_request.cwd = abs("other");
     let second = service
         .open_scoped_surface(
             second_request,
@@ -500,7 +509,7 @@ async fn successful_write_invalidates_cached_read() {
         repository: request.repository,
         number: request.number,
     };
-    host.pull_request_comment("/repo".into(), pr, json!({"body":"hello"}))
+    host.pull_request_comment(abs("repo"), pr, json!({"body":"hello"}))
         .await
         .unwrap();
     assert_eq!(service.read(surface).await.unwrap().title, "read-3");
@@ -511,7 +520,7 @@ async fn successful_write_invalidates_cached_read() {
         invalidations.try_recv().unwrap().cwd,
     ];
     cwds.sort();
-    assert_eq!(cwds, [PathBuf::from("/other"), PathBuf::from("/repo")]);
+    assert_eq!(cwds, [abs("other"), abs("repo")]);
     service.close_surface(surface);
     service.close_surface(second);
 }
@@ -551,7 +560,7 @@ async fn unknown_write_invalidates_and_is_never_retried() {
     };
     let mut changes = host.subscribe_invalidations();
     let error = host
-        .pull_request_comment("/repo".into(), pr, json!({"body":"hello"}))
+        .pull_request_comment(abs("repo"), pr, json!({"body":"hello"}))
         .await
         .unwrap_err();
     assert!(error.to_string().contains("may have been applied"));
@@ -633,7 +642,7 @@ async fn cancelling_a_dispatched_write_invalidates_its_pr() {
     let owner = host.clone();
     let task = tokio::spawn(async move {
         owner
-            .pull_request_comment("/repo".into(), pr, json!({"body":"hello"}))
+            .pull_request_comment(abs("repo"), pr, json!({"body":"hello"}))
             .await
     });
     tokio::time::timeout(std::time::Duration::from_secs(10), started.notified())
@@ -746,7 +755,7 @@ async fn merge_on_hold_is_refused_before_mutation() {
     };
     assert!(matches!(
         host.pull_request_run_action(
-            "/repo".into(),
+            abs("repo"),
             pr,
             json!({"action":"merge","mergeMethod":"squash","headSha":"abcdef123"})
         )
@@ -863,7 +872,7 @@ async fn each_host_write_method_dispatches_the_matching_operation() {
         repository: "org/repo".into(),
         number: 1.try_into().unwrap(),
     };
-    let cwd = PathBuf::from("/repo");
+    let cwd = abs("repo");
     let capabilities = host
         .pull_request_capabilities(cwd.clone(), pr.clone())
         .await
@@ -985,7 +994,7 @@ async fn host_refusal_never_dispatches_a_mutation() {
         number: 1.try_into().unwrap(),
     };
     assert!(matches!(
-        host.pull_request_comment("/repo".into(), pr, json!({"body":"hello"}))
+        host.pull_request_comment(abs("repo"), pr, json!({"body":"hello"}))
             .await,
         Err(ForgeHostError::Precondition(_))
     ));
@@ -1021,18 +1030,18 @@ async fn expected_account_mismatch_is_refused_before_write() {
         number: 1.try_into().unwrap(),
     };
     assert!(matches!(
-        host.pull_request_capabilities_for_account("/repo".into(), pr.clone(), Some("other"))
+        host.pull_request_capabilities_for_account(abs("repo"), pr.clone(), Some("other"))
             .await,
         Err(ForgeHostError::Precondition(_))
     ));
     assert!(
-        host.pull_request_capabilities_for_account("/repo".into(), pr.clone(), Some("42"))
+        host.pull_request_capabilities_for_account(abs("repo"), pr.clone(), Some("42"))
             .await
             .is_ok()
     );
     assert!(matches!(
         host.pull_request_comment(
-            "/repo".into(),
+            abs("repo"),
             pr.clone(),
             json!({"body":"hello","expectedAccountId":"other"})
         )
@@ -1048,7 +1057,7 @@ async fn expected_account_mismatch_is_refused_before_write() {
             .any(|method| method == "pr.comment")
     );
     host.pull_request_comment(
-        "/repo".into(),
+        abs("repo"),
         pr,
         json!({"body":"hello","expectedAccountId":"42"}),
     )

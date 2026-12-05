@@ -318,6 +318,7 @@ vi.mock("./MobileBotStatusCard", () => ({
     return <p>status card</p>;
   },
 }));
+vi.mock("./MobileBotChannelsRow", () => ({ MobileBotChannelsRow: () => null }));
 vi.mock("./MobileBotComputer", () => ({
   MobileBotComputer: (props: { workKey?: string }) => {
     state.machinesKey = props.workKey;

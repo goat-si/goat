@@ -4,10 +4,11 @@
 // (history is not news); a thread that first appears later starts from no answer, so the answer it arrives with is
 // unread, even if it arrived while the person was in bot home or settings.
 import { useEffect, useSyncExternalStore } from "react";
-import { useHostSelector } from "../host/HostProvider.tsx";
+import { useClient } from "../host/HostProvider.tsx";
+import { changedCardKeys } from "../host/cardRevisions.ts";
 import type { UiState, UiStore } from "../ui-state/uiState.ts";
 import { excerptKey, prunedReadState } from "./readState.ts";
-import { cardsSettled } from "../host/store.ts";
+import { cardsSettled, type HostState } from "../host/store.ts";
 import { threadKeyParts } from "../host/threadIdentity.ts";
 
 const MANUAL_UNREAD_STORAGE_KEY = "goat2:manual-unread-threads";
@@ -106,41 +107,79 @@ export function resetManualUnreadForTests(): void {
   commitManualUnread(new Set());
 }
 
+type Cards = HostState["cards"];
+
+function baselinePatch(ui: UiState, cards: Cards, settled: boolean, changed: readonly string[] | null): Partial<UiState> | undefined {
+  if (ui.hostReadState) return;
+  const firstSync = !ui.readBaselineDone;
+  const keys = (!firstSync && changed) || Object.keys(cards);
+  if (keys.some((key) => cards[key]?.unread === true)) {
+    return { hostReadState: true };
+  }
+  if (firstSync && !settled) return;
+  const additions = new Map<string, string>();
+  for (const key of keys) {
+    const card = cards[key];
+    if (card && card.kind !== "bot" && ui.firstSeenAnswers?.[key] === undefined && ui.readPositions?.[key] === undefined) {
+      additions.set(key, firstSync ? excerptKey(card.latestAnswerExcerpt) : "");
+    }
+  }
+  if (additions.size === 0 && !firstSync) return;
+  let baselines = Object.fromEntries(additions);
+  if (!firstSync && changed && additions.size > 1) {
+    // Newly arrived threads all start at the empty baseline. Keep the full rebuild's key order.
+    baselines = Object.fromEntries(Object.keys(cards).filter((key) => additions.has(key)).map((key) => [key, ""]));
+  }
+  return { readBaselineDone: true, firstSeenAnswers: { ...ui.firstSeenAnswers, ...baselines } };
+}
+
+function pruneBaselines(ui: UiState, setUi: UiStore["set"], cards: Cards) {
+  let present: Set<string> | undefined;
+  const known = (id: string) => {
+    if (cards[id] !== undefined) return true;
+    const parts = threadKeyParts(id);
+    if (parts === null) return false;
+    if (!present) {
+      present = new Set<string>();
+      for (const card of Object.values(cards)) if (card.machine) present.add(card.machine.nodeId);
+    }
+    return !present.has(parts.nodeId);
+  };
+  pruneManualUnreadThreads(known);
+  if (prunedReadState(ui, known)) setUi((st) => prunedReadState(st, known) ?? {});
+}
+
 export function useReadBaselines(ui: UiState, setUi: UiStore["set"]): void {
-  // Settled, not just caught up: while a machine's cards are sent again after its reset (R-D) they are briefly missing,
-  // and their read state must not be pruned.
-  const snap = useHostSelector((s) => ({ cards: s.state.cards, cardsCaughtUp: cardsSettled(s.state), fromCache: s.fromCache }));
+  const client = useClient();
   useEffect(() => {
-    // Keyed by the store key (threadKey): the prune below checks snap.cards[key], so a bare remote id here would be
-    // added and pruned on every pass (an update loop that white-screened the app once a remote card was linked).
-    const entries = Object.entries(snap.cards);
-    const cards = entries.map(([, c]) => c);
-    if (!ui.hostReadState && cards.some((c) => c.unread === true)) { setUi({ hostReadState: true }); return; }
-    if (ui.hostReadState) return;
-    const firstSync = !ui.readBaselineDone;
-    if (firstSync && !(snap.cardsCaughtUp && !snap.fromCache)) return;
-    const seen = ui.firstSeenAnswers ?? {};
-    const fresh = entries.filter(([key, c]) => c.kind !== "bot" && seen[key] === undefined && ui.readPositions?.[key] === undefined);
-    if (fresh.length === 0 && !firstSync) return;
-    setUi((st) => ({
-      readBaselineDone: true,
-      firstSeenAnswers: { ...st.firstSeenAnswers, ...Object.fromEntries(fresh.map(([key, c]) => [key, firstSync ? excerptKey(c.latestAnswerExcerpt) : ""])) },
-    }));
-  }, [snap.cards, snap.cardsCaughtUp, snap.fromCache, ui.hostReadState, ui.firstSeenAnswers, ui.readPositions, ui.readBaselineDone, setUi]);
-  // After a full card sync, read state of threads the host no longer sends is dropped (and the old readMarks map, which
-  // nothing reads), so ui-state does not grow with every thread ever seen.
-  useEffect(() => {
-    if (!snap.cardsCaughtUp || snap.fromCache) return;
-    // A remote machine with no cards right now (offline, left) keeps its read state, which lives only on this client.
-    const present = new Set<string>();
-    for (const card of Object.values(snap.cards)) if (card.machine) present.add(card.machine.nodeId);
-    const known = (id: string) => {
-      if (snap.cards[id] !== undefined) return true;
-      const parts = threadKeyParts(id);
-      return parts !== null && !present.has(parts.nodeId);
+    let previous: { cards: Cards; caughtUp: boolean; fromCache: boolean; manual: ReadonlySet<string> } | undefined;
+    const check = () => {
+      const { state, fromCache } = client.getSnapshot();
+      const cards = state.cards;
+      const caughtUp = cardsSettled(state);
+      const last = previous;
+      const sameSync = last && caughtUp === last.caughtUp && fromCache === last.fromCache;
+      if (sameSync && cards === last.cards) return;
+      const manual = getManualUnreadThreadIds();
+      const changed = sameSync ? changedCardKeys(last.cards, cards) : null;
+      previous = { cards, caughtUp, fromCache, manual };
+      const settled = caughtUp && !fromCache;
+      const patch = baselinePatch(ui, cards, settled, changed);
+      if (patch) {
+        // The UI store updates synchronously. A second card publication may precede React's next commit.
+        setUi((current) => {
+          if (current.hostReadState === ui.hostReadState && current.readBaselineDone === ui.readBaselineDone &&
+              current.firstSeenAnswers === ui.firstSeenAnswers && current.readPositions === ui.readPositions) return patch;
+          return baselinePatch(current, cards, settled, null) ?? {};
+        });
+      }
+      if (!caughtUp || fromCache) return;
+      if (changed && last?.manual === manual && changed.every((key) =>
+        last.cards[key]?.machine?.nodeId === cards[key]?.machine?.nodeId)) return;
+      pruneBaselines(ui, setUi, cards);
     };
-    pruneManualUnreadThreads(known);
-    if (prunedReadState(ui, known) === null) return;
-    setUi((st) => prunedReadState(st, known) ?? {});
-  }, [snap.cards, snap.cardsCaughtUp, snap.fromCache, ui.readPositions, ui.firstSeenAnswers, ui.readMarks, setUi]);
+    const stop = client.subscribe(check);
+    check();
+    return stop;
+  }, [client, ui.hostReadState, ui.firstSeenAnswers, ui.readPositions, ui.readBaselineDone, ui.readMarks, setUi]);
 }

@@ -26,6 +26,11 @@ pub const MESH_CAP_REMOTE_SEND_MODE: &str = "remote_dispatch.send_mode/1";
 /// Peer serves `PeerRpcBody::StopThread` and `PeerRpcBody::InterruptThread`: an agent stops a
 /// thread it launched there without sending it another input.
 pub const MESH_CAP_REMOTE_STOP: &str = "remote_dispatch.stop/1";
+/// Peer serves `PeerRpcBody::CancelThread`: the launcher cancels a thread it launched there the
+/// way `task.cancel` does locally (a running run ends with the given reason and `stoppedBy`, a
+/// start under way does not happen, and the queue is held), so nothing queued runs after it.
+/// A bot whose tools narrowed cancels its remote work this way (lane goat2_p7_host_events S1b).
+pub const MESH_CAP_REMOTE_CANCEL: &str = "remote_dispatch.cancel/1";
 /// Peer serves `PeerRpcBody::OrganizeThread`: an agent pins, snoozes, settles or archives a thread
 /// there (its launch, or any thread for a full peer) under the caller's runtime mode. Older peers
 /// decode `PeerRpcBody` with `deny_unknown_fields`, so the op is sent only to a peer that
@@ -112,16 +117,23 @@ pub const MESH_CAP_OPENCODEX_CHILD_SYNC: &str = "opencodex.child_sync/1";
 /// (`ThreadCard.botWorkKind`, S1b). Older `remote_dispatch/1` peers decode `PeerRpcBody` with
 /// `deny_unknown_fields`, so the field is sent only to a peer that advertises this.
 pub const MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND: &str = "remote_dispatch.bot_work_kind/1";
-pub const MESH_CAPABILITIES: [&str; 39] = [
+/// Peer serves `PeerRpcBody::WaitThread`: a reply wait (`thread.wait` with `afterSeq`, `inputId` or
+/// `returnReply`) on one of its threads, under the authorization of a remote `thread.read`
+/// (docs/lanes/goat2_mcp_reply_delivery.md S1). Older peers decode `PeerRpcBody` with
+/// `deny_unknown_fields`, so it is asked only of a peer that advertises this.
+pub const MESH_CAP_REMOTE_WAIT_REPLY: &str = "remote_dispatch.wait_reply/1";
+pub const MESH_CAPABILITIES: [&str; 41] = [
     "cards",
     "host_status",
     "usage",
     MESH_CAP_REMOTE_DISPATCH,
     MESH_CAP_REMOTE_DISPATCH_LINEAGE,
     MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND,
+    MESH_CAP_REMOTE_WAIT_REPLY,
     MESH_CAP_REMOTE_DISPATCH_INTERACTION,
     MESH_CAP_REMOTE_SEND_MODE,
     MESH_CAP_REMOTE_STOP,
+    MESH_CAP_REMOTE_CANCEL,
     MESH_CAP_REMOTE_ORGANIZE,
     MESH_CAP_REMOTE_RESEND,
     MESH_CAP_REMOTE_DECISIONS,

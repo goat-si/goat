@@ -155,6 +155,26 @@ describe("HostClient remote thread guard", () => {
     client.close();
   });
 
+  it("routes commit reads and commit diffs to the remote machine only with panel support", async () => {
+    const { transport, client } = connected();
+    await expect(client.vcsCommits({ threadId: "t-remote" })).rejects.toThrow(/update/i);
+    expect(transport.sent.some((f) => f.type === "vcs_commits")).toBe(false);
+    hostStatus(transport, { remotePanels: true });
+    const commits = client.vcsCommits({ threadId: "t-remote", runId: "run" });
+    const diff = client.vcsDiff({ threadId: "t-remote", scope: "commit", commitSha: "abc", ignoreWhitespace: true });
+    const requests = transport.sent.filter((f) => f.type === "vcs_commits" || f.type === "vcs_diff");
+    expect(requests).toMatchObject([
+      { type: "vcs_commits", threadId: "t-remote", runId: "run", machine: { nodeId: "mbp-hub" } },
+      { type: "vcs_diff", threadId: "t-remote", scope: "commit", commitSha: "abc", machine: { nodeId: "mbp-hub" } },
+    ]);
+    for (const request of requests) {
+      if (request.type === "vcs_commits" || request.type === "vcs_diff") transport.emit({ type: "error", reqId: request.reqId, code: "not_available", message: "unsupported" });
+    }
+    await expect(commits).rejects.toThrow("unsupported");
+    await expect(diff).rejects.toThrow("unsupported");
+    client.close();
+  });
+
   it("opens images and files of a remote thread through this host only when it serves them from that machine", async () => {
     const older = connected();
     const refused = await older.client.command({ type: "create_asset_url", threadId: "t-remote", attachmentId: "att_1" });

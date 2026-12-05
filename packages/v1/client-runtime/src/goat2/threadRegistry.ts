@@ -138,9 +138,31 @@ function parentKeysForCard(
   return [];
 }
 
+function goalEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function engineDriverEqual(
+  a: NonNullable<ThreadCard["engineRef"]>["driver"] | undefined,
+  b: NonNullable<ThreadCard["engineRef"]>["driver"] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (typeof a === "object" && a !== null && typeof b === "object" && b !== null) {
+    return a.acpRegistry.agentId === b.acpRegistry.agentId;
+  }
+  return false;
+}
+
+function isRunningChildCard(card: ThreadCard): boolean {
+  return !card.fenced && !card.archivedAt && (card.activeRunId != null || card.status === "running");
+}
+
 function childCardViewEqual(a: ThreadCard | undefined, b: ThreadCard | undefined): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
+  const bothRunning = isRunningChildCard(a) && isRunningChildCard(b);
   return (
     a.id === b.id &&
     a.title === b.title &&
@@ -149,7 +171,7 @@ function childCardViewEqual(a: ThreadCard | undefined, b: ThreadCard | undefined
     a.activeRunStartedAt === b.activeRunStartedAt &&
     a.latestRunCompletedAt === b.latestRunCompletedAt &&
     a.latestRunOutcome === b.latestRunOutcome &&
-    a.latestAnswerExcerpt === b.latestAnswerExcerpt &&
+    (bothRunning || a.latestAnswerExcerpt === b.latestAnswerExcerpt) &&
     a.archivedAt === b.archivedAt &&
     Boolean(a.fenced) === Boolean(b.fenced) &&
     a.needsYou?.kind === b.needsYou?.kind &&
@@ -163,15 +185,25 @@ function childCardViewEqual(a: ThreadCard | undefined, b: ThreadCard | undefined
 }
 
 function ownCardViewEqual(a: ThreadCard | undefined, b: ThreadCard | undefined): boolean {
-  if (!childCardViewEqual(a, b) || !a || !b) return a === b;
+  if (a === b) return true;
+  if (!a || !b) return false;
   return (
+    a.id === b.id &&
+    a.cardSeq === b.cardSeq &&
+    a.kind === b.kind &&
+    a.botId === b.botId &&
+    a.status === b.status &&
+    a.activeRunId === b.activeRunId &&
+    a.activeRunStartedAt === b.activeRunStartedAt &&
     a.appliedSeq === b.appliedSeq &&
-    a.followUpMode === b.followUpMode &&
+    engineDriverEqual(a.engineRef?.driver, b.engineRef?.driver) &&
+    a.engineRef?.id === b.engineRef?.id &&
+    Boolean(a.fenced) === Boolean(b.fenced) &&
     a.fenced?.at === b.fenced?.at &&
     a.fenced?.reason === b.fenced?.reason &&
     startHoldEqual(a.startHold, b.startHold) &&
     runStopEqual(a.runStop, b.runStop) &&
-    JSON.stringify(Reflect.get(a, "goal")) === JSON.stringify(Reflect.get(b, "goal"))
+    goalEqual(Reflect.get(a, "goal"), Reflect.get(b, "goal"))
   );
 }
 
