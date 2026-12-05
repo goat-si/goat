@@ -5752,8 +5752,8 @@ fn send_owner(tx: &Tx, sub: &str, thread: &ThreadId, record: crate::screen::rela
             generation: record.tab_ref.generation,
             owner: record.owner,
             sequence: record.sequence,
-            title: record.title,
-            url: record.url,
+            title: None,
+            url: None,
             closed: record.closed,
         },
     );
@@ -14047,7 +14047,10 @@ mod tests {
             );
             let received = received.unwrap();
             assert_eq!(received["owner"], owner);
-            assert!(received.get("title").is_none(), "live owner must omit title");
+            assert!(
+                received.get("title").is_none(),
+                "live owner must omit title"
+            );
             assert!(received.get("url").is_none(), "live owner must omit URL");
         }
     }

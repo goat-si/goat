@@ -139,6 +139,10 @@
             Some(&ScreenTabController::Agent),
             Some(("Example", "https://example.test/"))
         ));
+        let (stored, _) = relay.watch_owners(&h.thread_id);
+        assert_eq!(stored.len(), 1);
+        assert!(stored[0].title.is_none());
+        assert!(stored[0].url.is_none());
         let (client_io, server_io) = tokio::io::duplex(1 << 16);
         h.streams
             .send((peer_io(Vec::new(), server_io), h.paired.clone()))
@@ -175,8 +179,14 @@
         );
         let owner = owner.unwrap();
         assert_eq!(owner["owner"], "agent");
-        assert!(owner.get("title").is_none(), "phone replay must not include title");
-        assert!(owner.get("url").is_none(), "phone replay must not include URL");
+        assert!(
+            owner.get("title").is_none(),
+            "phone replay must not include title"
+        );
+        assert!(
+            owner.get("url").is_none(),
+            "phone replay must not include URL"
+        );
         assert_eq!(received.unwrap()["ownerEpoch"], relay.owner_epoch());
         assert!(relay.event_with_metadata(
             seq,
@@ -202,17 +212,35 @@
         assert_eq!(person["owner"], "person");
         assert!(person.get("title").is_none());
         assert!(person.get("url").is_none());
-        assert!(relay.event_with_metadata(seq, &key, &tab, &ScreenTabEventKind::State, None, Some(&ScreenTabController::Agent), Some(("Example", "https://example.test/"))));
+        assert!(relay.event_with_metadata(
+            seq,
+            &key,
+            &tab,
+            &ScreenTabEventKind::State,
+            None,
+            Some(&ScreenTabController::Agent),
+            Some(("Example", "https://example.test/"))
+        ));
         let agent = tokio::time::timeout(Duration::from_secs(2), async {
             loop {
                 let message = ws.next().await.unwrap().unwrap();
                 let WsMsg::Text(text) = message else { continue };
                 let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-                if value["type"] == "browser_tab_owner" { return value; }
+                if value["type"] == "browser_tab_owner" {
+                    return value;
+                }
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         assert_eq!(agent["owner"], "agent");
-        assert!(agent.get("title").is_none(), "phone live frame must not include title");
-        assert!(agent.get("url").is_none(), "phone live frame must not include URL");
+        assert!(
+            agent.get("title").is_none(),
+            "phone live frame must not include title"
+        );
+        assert!(
+            agent.get("url").is_none(),
+            "phone live frame must not include URL"
+        );
     }
 

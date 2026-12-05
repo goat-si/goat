@@ -669,7 +669,7 @@ impl TabRelay {
         owner: BrowserTabOwner,
         closed: bool,
         controller: Option<&ScreenTabController>,
-        metadata: Option<(&str, &str)>,
+        _metadata: Option<(&str, &str)>,
     ) {
         let key = tab_key(&tab_ref);
         if !closed && !state.owners.contains_key(&key) && state.owners.len() >= TABS_KEPT {
@@ -691,15 +691,8 @@ impl TabRelay {
         let controller = controller
             .filter(|value| !matches!(value, ScreenTabController::Unknown(_)))
             .cloned();
-        let (title, url) = if owner == BrowserTabOwner::Agent && !closed {
-            metadata
-                .filter(|(title, url)| title.len() <= 4096 && url.len() <= 4096)
-                .map_or((None, None), |(title, url)| {
-                    (Some(title.to_owned()), Some(url.to_owned()))
-                })
-        } else {
-            (None, None)
-        };
+        // Never retain page metadata: the desktop cannot yet prove all frame secrets were read.
+        let (title, url) = (None, None);
         if let Some(old) = state.owners.get(&key) {
             if tab_ref.generation < old.tab_ref.generation
                 || (old.closed && tab_ref.generation == old.tab_ref.generation)

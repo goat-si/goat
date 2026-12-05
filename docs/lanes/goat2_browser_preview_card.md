@@ -103,9 +103,8 @@ and out-of-process child frames were omitted and cookies covered only the top UR
 from all frames, including cross-origin/OOPIF, and cookies for every origin, and fail closed on any incomplete source
 before title or URL metadata can be re-enabled. Owner records, replay, pill and cursor remain available.
 
-Follow-up: the host still retains and forwards optional owner title/URL supplied by a desktop
-(`crates/goat2-host-screen/src/screen/relay.rs`, `crates/goat2-host-ws/src/ws/mod.rs`); no landed desktop sends them.
-Strip those fields for phones until frame-complete secret collection is available.
+The host also discards any owner title/URL supplied by a desktop and omits both from live and replay frames.
+The additive wire fields remain for compatibility and are not populated by the host.
 
 On the phone, show the browser placeholder, cursor and engine/machine pill for an agent-owned tab once its owner
 replay has completed. Title and address remain unavailable under decision (b) above. Person, unknown, missing records,
