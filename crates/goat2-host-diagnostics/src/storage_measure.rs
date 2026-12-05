@@ -53,6 +53,51 @@ pub struct DirectoryIdentity {
     pub inode: u64,
 }
 
+/// Report-only discoveries. Neither a name nor this report authorizes removal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuildOutputKind {
+    NodeModules,
+    CargoTarget,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct BuildOutput {
+    pub relative_path: std::path::PathBuf,
+    pub kind: BuildOutputKind,
+    pub logical_bytes: Option<u64>,
+}
+
+#[derive(Debug)]
+pub struct BuildOutputScan {
+    pub status: ScanStatus,
+    pub outputs: Vec<BuildOutput>,
+    pub visited_entries: usize,
+}
+
+/// Discover names below one receipt-verified worktree; `root` is the open data directory.
+/// `components` are the individual components after `worktrees`, and `expected` is
+/// the caller's verified worktree identity. Results are observations only.
+pub fn discover_build_outputs(
+    root: &File,
+    components: &[&std::ffi::OsStr],
+    expected: DirectoryIdentity,
+    limits: ScanLimits,
+    max_outputs: usize,
+) -> std::io::Result<BuildOutputScan> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        unix::build_outputs::discover(root, components, expected, limits, max_outputs)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (root, components, expected, limits, max_outputs);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "confined scan unsupported",
+        ))
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct CandidateMeasurement {
     pub logical_bytes: u64,
@@ -124,6 +169,7 @@ pub fn scan(root: &File, limits: ScanLimits) -> Measurement {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix {
+    pub(super) mod build_outputs;
     use super::*;
     use sha2::{Digest, Sha256};
     use std::{
