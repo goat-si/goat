@@ -4247,6 +4247,23 @@ export const host_frame__bot_removed = {
   "type": "bot_removed"
 } satisfies HostFrame;
 
+export const host_frame__browser_tab_owner = {
+  "generation": 1,
+  "owner": "agent",
+  "sequence": 2,
+  "subId": "s",
+  "tabId": "tab",
+  "threadId": "t",
+  "type": "browser_tab_owner"
+} satisfies HostFrame;
+
+export const host_frame__browser_tab_owners_caught_up = {
+  "ownerEpoch": "0123456789abcdef",
+  "subId": "s",
+  "threadId": "t",
+  "type": "browser_tab_owners_caught_up"
+} satisfies HostFrame;
+
 export const host_frame__c537_report = {
   "report": {
     "bytesFreed": 0,

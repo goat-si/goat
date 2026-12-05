@@ -102,6 +102,13 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
     invoked.length = 0;
     for (const id of ["pin", "settle", "rename", "regenerate-title", "unsnooze", "fork:current"]) runThreadMenuPick(id, remote, snoozePresets, NOW, actions, { remoteThreadCommands: true });
     expect(invoked).toEqual(["pin", "settle", "rename", "regenerateTitle", "unsnooze"]);
+    // A host that forwards fork_thread (remoteSideChatFork) forks it on its machine: the items are live and run.
+    invoked.length = 0;
+    const forwarded = threadMenuItems(remote, NOW, { ...options, remoteThreadCommands: true, remoteSideChatFork: true }).items;
+    for (const id of ["fork", "fork:current", "fork:worktree"]) live(forwarded, id);
+    live(forwarded, "new-thread-on-branch");
+    for (const id of ["fork:current", "fork:worktree"]) runThreadMenuPick(id, remote, snoozePresets, NOW, actions, { remoteSideChatFork: true });
+    expect(invoked).toEqual(["fork", "fork"]);
   });
 
   it("enables Mark unread on idle threads, hides it while running, and keeps snooze presets + Custom… live", () => {

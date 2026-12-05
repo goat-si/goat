@@ -2,7 +2,7 @@ import { useWebT } from "../../../i18n/index.ts";
 // Seam (G20) for v1 apps/web/src/hooks/useForkPaletteItems.tsx @916b5ccc1b2:
 // Wires CommandPalette "Fork thread" / "Fork thread in new worktree" actions to GOAT 2's live `fork_thread` host command.
 import { createElement, useRef, useState, useSyncExternalStore } from "react";
-import { findThreadCard } from "../../../host/threadIdentity.ts";
+import { findThreadCard, threadKey } from "../../../host/threadIdentity.ts";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { ThreadId, type EnvironmentId } from "@goat/contracts";
 import type { ForkWorktreeOptions, ThreadCard } from "@goat2/contracts-rs";
@@ -56,22 +56,23 @@ export function useForkPaletteItems(
 
   const connected = client !== null ? hostConnected : (port?.connected ?? false);
   const forkLabel = card.workspace?.worktreePath ? t("fork.sameWorktree") : t("fork.thread");
-  const disabled = card.machine
+  // A thread on another machine forks there when this host forwards fork_thread (host_status remoteSideChatFork).
+  const remoteBlocked = card.machine != null && client?.remoteSideChatFork() !== true;
+  const disabled = remoteBlocked && card.machine
     ? { disabled: true as const, description: remoteActionDetail(forkLabel, card.machine) }
     : forking
     ? { disabled: true as const, description: t("fork.forking") }
     : !connected || client === null
       ? { disabled: true as const, description: t("settings.machines.notConnected") }
       : {};
-  const isRemoteThread = card.machine != null;
-  const canForkIntoWorktree =
-    !isRemoteThread &&
-    (checkpointsCache?.loaded
+  // This client's checkpoint cache reads this machine's folders: a remote thread's card says whether it is in git.
+  const canForkIntoWorktree = !remoteBlocked &&
+    (card.machine == null && checkpointsCache?.loaded
       ? checkpointsCache.isGitRepo
       : Boolean(card.workspace?.branch || card.workspace?.worktreePath));
 
   const runFork = async (worktree?: ForkWorktreeOptions) => {
-    if (card.machine || inFlightRef.current) return;
+    if (remoteBlocked || inFlightRef.current) return;
     if (!client) {
       toastManager.add({
         type: "error",
@@ -83,7 +84,8 @@ export function useForkPaletteItems(
     inFlightRef.current = true;
     setForking(true);
     try {
-      await forkOperation({ client, threadId: card.id, ...(worktree ? { worktree } : {}), open: (forkedId) => {
+      // The machine-scoped key: HostClient sends a remote thread's fork to its machine, never a same-id local thread.
+      await forkOperation({ client, threadId: threadKey(card.id, card.machine), ...(worktree ? { worktree } : {}), open: (forkedId) => {
         const currentPort = currentPalettePort();
         if (currentPort) {
           currentPort.openThread(forkedId);

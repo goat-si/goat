@@ -36,6 +36,18 @@ const DEFAULT_TAB_STATE = {
 import { previewRuntimeTabId } from "./previewRuntimeTabId";
 
 describe("desktopTabLifetime", () => {
+  it("forgets hibernated defaults when the final lease is released", async () => {
+    createTab.mockResolvedValue(undefined);
+    const first = acquireDesktopTab("tab_defaults_cleanup");
+    await first.ready;
+    expect(await first.hibernate(42, undefined, undefined, undefined, { zoomFactor: 2, audioMuted: true, colorScheme: "dark" })).toBe(true);
+    first.release();
+    await vi.advanceTimersByTimeAsync(0);
+    const second = acquireDesktopTab("tab_defaults_cleanup");
+    await second.ready;
+    expect(createTab).toHaveBeenLastCalledWith("tab_defaults_cleanup", DEFAULT_TAB_STATE);
+    second.release();
+  });
   it("rechecks protection after cleanup and cancels without finishing", async () => {
     createTab.mockResolvedValue(undefined);
     let settle!: () => void;

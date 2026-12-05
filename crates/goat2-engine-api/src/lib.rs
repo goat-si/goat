@@ -834,6 +834,16 @@ pub enum EngineEvent {
         failure: goat2_contracts::ProviderFailure,
         retry: goat2_contracts::ProviderRetry,
     },
+    /// The running turn waits on a tool call that is not an item of its own (Codex `sleep`,
+    /// which ends early when input arrives): `waiting` true when it starts, false when it ends.
+    /// Live only, never stored or shown. The host counts a started one as in flight, like a
+    /// running tool item, so the model's silence notice stays off while the turn waits on it;
+    /// both are signs of life of the turn. Drivers whose tools are all items never send it.
+    ToolWait {
+        turn_id: String,
+        item_id: ItemId,
+        waiting: bool,
+    },
     TurnFinished {
         turn_id: String,
         outcome: TurnOutcome,
