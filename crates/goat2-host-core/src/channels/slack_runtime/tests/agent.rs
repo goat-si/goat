@@ -541,7 +541,10 @@ async fn an_approval_card_is_answered_once_by_an_allowed_person_in_its_own_threa
         .as_str()
         .unwrap()
         .to_owned();
-    assert_eq!(open_requests(&h, &thread), [request_id.clone()]);
+    assert_eq!(
+        open_requests(&h, &thread),
+        std::slice::from_ref(&request_id)
+    );
     let card_ts = "1700000500.000100";
     wait_for(|| rt.agent.card(&request_id)).await;
 
@@ -572,7 +575,10 @@ async fn an_approval_card_is_answered_once_by_an_allowed_person_in_its_own_threa
     ));
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(h.calls("slack/update_message").is_empty());
-    assert_eq!(open_requests(&h, &thread), [request_id.clone()]);
+    assert_eq!(
+        open_requests(&h, &thread),
+        std::slice::from_ref(&request_id)
+    );
 
     h.emit(click(
         lease_seq,
