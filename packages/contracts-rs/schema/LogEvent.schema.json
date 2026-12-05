@@ -3418,6 +3418,39 @@
         }
       ]
     },
+    "RunStartHold": {
+      "description": "[ThreadCard::start_hold]: a queued start waits behind an active native turn in the engine\n(GOAT 1 `RunStartHold.ts`, `RunStartHoldReactor.ts`). In memory only: cleared when the held\nturn begins or finishes.",
+      "properties": {
+        "nativeTurnId": {
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/RunStartHoldReason"
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId"
+        }
+      },
+      "required": [
+        "runId",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "RunStartHoldReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "unowned_turn",
+            "restart_survivor"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "RunStarted": {
       "description": "`run.started`: written to disk before anything is sent to the engine (send boundary).",
       "properties": {
@@ -3452,6 +3485,29 @@
         "runId",
         "inputIds",
         "generation"
+      ],
+      "type": "object"
+    },
+    "RunStopState": {
+      "description": "[ThreadCard::run_stop]: an interrupt/stop was requested for an active run and is waiting for\nthe engine turn to settle (GOAT 1 `Orchestrator.ts` `run_interrupt_request`). In memory only:\ncleared when the run finishes or the session exits.",
+      "properties": {
+        "background": {
+          "type": "boolean"
+        },
+        "requestedAt": {
+          "$ref": "#/$defs/IsoDateTime"
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId"
+        },
+        "unresponsiveAt": {
+          "$ref": "#/$defs/IsoDateTime"
+        }
+      },
+      "required": [
+        "runId",
+        "requestedAt",
+        "background"
       ],
       "type": "object"
     },
@@ -4043,6 +4099,10 @@
           "maxItems": 32,
           "type": "array"
         },
+        "runStop": {
+          "$ref": "#/$defs/RunStopState",
+          "description": "An interrupt/stop was requested for an active run ([RunStopState]). In memory only, as\n`fenced` and `providerWait`: never persisted to disk, overlaid when served, and cleared when\nthe run finishes or the session exits. Absent when none; null is invalid."
+        },
         "settledAt": {
           "type": [
             "string",
@@ -4081,6 +4141,10 @@
             "string",
             "null"
           ]
+        },
+        "startHold": {
+          "$ref": "#/$defs/RunStartHold",
+          "description": "A queued start waits behind an active native turn ([RunStartHold]). In memory only, as\n`fenced` and `providerWait`: never persisted to disk, overlaid when served, and cleared when\nthe run starts or finishes. Absent when none; null is invalid."
         },
         "status": {
           "$ref": "#/$defs/ThreadStatus"

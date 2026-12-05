@@ -530,7 +530,11 @@ fn normalize_runtime_mode(mode: &goat2_contracts::RuntimeMode) -> goat2_contract
 
 impl Host {
     /// Host-authoritative check for whether `thread_id` is currently in read-only Plan mode.
+    /// Always false while Plan is off (HostOptions::plan_mode_enabled): a thread saved in Plan runs as default.
     pub fn is_thread_in_plan_mode(&self, thread_id: &ThreadId) -> bool {
+        if !self.inner.opts.plan_mode_enabled {
+            return false;
+        }
         let Some(card) = self.inner.store.card(thread_id) else {
             return false;
         };
@@ -543,6 +547,11 @@ impl Host {
         self.inner
             .providers
             .instance_launch_args_is_plan_mode(&card.engine.provider_instance_id)
+    }
+
+    /// `is_plan_mode_card` under the host switch: false for every card while Plan is off.
+    pub(crate) fn card_in_plan_mode(&self, card: &ThreadCard) -> bool {
+        self.inner.opts.plan_mode_enabled && crate::core::is_plan_mode_card(card)
     }
 
     /// Writes commit only while the caller's run is still the thread's active run (the MCP
@@ -1197,26 +1206,22 @@ impl Host {
         Ok(ctx)
     }
 
-    fn workspace_root(
+    async fn workspace_root(
         &self,
         caller: &Caller,
         thread: Option<&ThreadId>,
         project: Option<&goat2_contracts::ProjectId>,
     ) -> Result<(String, Vec<std::path::PathBuf>), Box<SurfaceResult>> {
         if outside_client_for_caller(caller).is_some() {
-            let mut known: Vec<std::path::PathBuf> = self
-                .inner
-                .store
-                .cards()
-                .into_iter()
-                .filter(|card| card.kind == ThreadKind::User || card.workspace.is_some())
-                .filter_map(|card| {
-                    crate::worktree::wiring::resolve_existing_thread_cwd(&card)
-                        .ok()
-                        .filter(|p| !p.trim().is_empty())
-                })
-                .map(std::path::PathBuf::from)
-                .collect();
+            let mut known = resolved_thread_roots(
+                self.inner
+                    .store
+                    .cards()
+                    .into_iter()
+                    .filter(|card| card.kind == ThreadKind::User || card.workspace.is_some())
+                    .collect(),
+            )
+            .await;
             let root = if let Some(project) = project {
                 let projects = self.inner.projects.as_ref().map_err(|_| {
                     Box::new(err(
@@ -1249,7 +1254,7 @@ impl Host {
                     "Pass projectId or threadId: this MCP client is not running inside a GOAT thread.",
                 )));
             };
-            return Ok((root, known));
+            return Ok(order_known_roots(root, known));
         }
         let caller_card = self.inner.store.card(&caller.thread_id).ok_or_else(|| {
             Box::new(err(
@@ -1262,19 +1267,15 @@ impl Host {
             Some(id) if id != &caller.thread_id => self.own_child(caller, id)?,
             _ => caller_card.clone(),
         };
-        let mut known: Vec<std::path::PathBuf> = self
-            .inner
-            .store
-            .cards()
-            .into_iter()
-            .filter(|card| card.kind == ThreadKind::User || card.workspace.is_some())
-            .filter_map(|card| {
-                crate::worktree::wiring::resolve_existing_thread_cwd(&card)
-                    .ok()
-                    .filter(|p| !p.trim().is_empty())
-            })
-            .map(std::path::PathBuf::from)
-            .collect();
+        let mut known = resolved_thread_roots(
+            self.inner
+                .store
+                .cards()
+                .into_iter()
+                .filter(|card| card.kind == ThreadKind::User || card.workspace.is_some())
+                .collect(),
+        )
+        .await;
         let root = if let Some(project) = project {
             if caller_card.project_id.as_ref() != Some(project) {
                 return Err(Box::new(err(
@@ -1305,16 +1306,17 @@ impl Host {
                 "Thread has no workspace",
             )));
         };
-        Ok((root, known))
+        Ok(order_known_roots(root, known))
     }
 
-    fn workspace_write_root(
+    async fn workspace_write_root(
         &self,
         caller: &Caller,
         args: &WorkspaceWriteArgs,
     ) -> Result<(String, Vec<std::path::PathBuf>), Box<SurfaceResult>> {
-        let root =
-            self.workspace_root(caller, args.thread_id.as_ref(), args.project_id.as_ref())?;
+        let root = self
+            .workspace_root(caller, args.thread_id.as_ref(), args.project_id.as_ref())
+            .await?;
         let card = self.inner.store.card(&caller.thread_id).ok_or_else(|| {
             Box::new(err(
                 ErrorCode::NotFound,
@@ -1861,19 +1863,21 @@ impl Host {
         if let Some(secrets) = self.secret_requests() {
             self.inner.screen.set_secret_requests(secrets.clone());
         }
-        let upload_roots: Vec<std::path::PathBuf> = self
+        let upload_card = self
             .inner
             .store
             .card(&caller.thread_id)
-            .filter(|card| card.workspace.is_some() || card.kind == ThreadKind::User)
-            .and_then(|card| {
-                crate::worktree::wiring::resolve_existing_thread_cwd(&card)
-                    .ok()
-                    .filter(|p| !p.trim().is_empty())
-            })
-            .map(std::path::PathBuf::from)
-            .into_iter()
-            .collect();
+            .filter(|card| card.workspace.is_some() || card.kind == ThreadKind::User);
+        let upload_roots: Vec<std::path::PathBuf> = match upload_card {
+            Some(card) => crate::worktree::wiring::resolve_thread_cwd(&card)
+                .await
+                .ok()
+                .filter(|p| !p.trim().is_empty())
+                .map(std::path::PathBuf::from)
+                .into_iter()
+                .collect(),
+            None => Vec::new(),
+        };
         let outcome = self
             .inner
             .screen
@@ -2831,7 +2835,7 @@ impl McpHost for Host {
                     .is_some_and(|p| !p.trim().is_empty())
         });
         let cwd = if has_worktree {
-            match crate::worktree::wiring::resolve_existing_thread_cwd(&card) {
+            match crate::worktree::wiring::resolve_thread_cwd(&card).await {
                 Ok(path) => path,
                 Err(e @ crate::worktree::wiring::WorktreeCwdError::WorktreeMissing { .. }) => {
                     return err(ErrorCode::Unavailable, "worktree_missing", e.to_string());
@@ -3167,11 +3171,16 @@ impl McpHost for Host {
                 "Invalid workspace search",
             );
         }
-        let (root, known) =
-            match self.workspace_root(caller, args.thread_id.as_ref(), args.project_id.as_ref()) {
-                Ok(v) => v,
-                Err(e) => return *e,
-            };
+        let (root, known) = match self
+            .workspace_root(caller, args.thread_id.as_ref(), args.project_id.as_ref())
+            .await
+        {
+            Ok(v) => v,
+            Err(e) => return *e,
+        };
+        if let Err(refusal) = workspace_root_answers(&root).await {
+            return refusal;
+        }
         let data_dir = self.inner.opts.data_dir.clone();
         match tokio::task::spawn_blocking(move || {
             if !crate::files::file_io::known_workspace(&root, &known) {
@@ -3309,6 +3318,7 @@ impl McpHost for Host {
         args: &WorkspaceWriteArgs,
     ) -> Result<(), SurfaceError> {
         self.workspace_write_root(caller, args)
+            .await
             .map(|_| ())
             .map_err(|failure| match *failure {
                 SurfaceResult::Error { error } => error,
@@ -3339,10 +3349,13 @@ impl McpHost for Host {
                 "Invalid workspace write",
             );
         }
-        let (root, known) = match self.workspace_write_root(caller, &args) {
+        let (root, known) = match self.workspace_write_root(caller, &args).await {
             Ok(root) => root,
             Err(e) => return *e,
         };
+        if let Err(refusal) = workspace_root_answers(&root).await {
+            return refusal;
+        }
         let internal_dir = self.inner.opts.data_dir.clone();
         match tokio::task::spawn_blocking(move || {
             if !file_io::known_workspace(&root, &known) {
@@ -3506,11 +3519,16 @@ impl McpHost for Host {
                 "Invalid workspace path or page range",
             );
         }
-        let (root, known) =
-            match self.workspace_root(caller, args.thread_id.as_ref(), args.project_id.as_ref()) {
-                Ok(v) => v,
-                Err(e) => return *e,
-            };
+        let (root, known) = match self
+            .workspace_root(caller, args.thread_id.as_ref(), args.project_id.as_ref())
+            .await
+        {
+            Ok(v) => v,
+            Err(e) => return *e,
+        };
+        if let Err(refusal) = workspace_root_answers(&root).await {
+            return refusal;
+        }
         let internal_dir = self.inner.opts.data_dir.clone();
         let result = tokio::task::spawn_blocking(move || {
             if !file_io::known_workspace(&root, &known) {
@@ -3610,11 +3628,16 @@ impl McpHost for Host {
                 "Invalid workspace path or page",
             );
         }
-        let (root, known) =
-            match self.workspace_root(caller, args.thread_id.as_ref(), args.project_id.as_ref()) {
-                Ok(v) => v,
-                Err(e) => return *e,
-            };
+        let (root, known) = match self
+            .workspace_root(caller, args.thread_id.as_ref(), args.project_id.as_ref())
+            .await
+        {
+            Ok(v) => v,
+            Err(e) => return *e,
+        };
+        if let Err(refusal) = workspace_root_answers(&root).await {
+            return refusal;
+        }
         let data_dir = self.inner.opts.data_dir.clone();
         let result = tokio::task::spawn_blocking(move || {
             if !crate::files::file_io::known_workspace(&root, &known) {
@@ -4205,11 +4228,13 @@ impl McpHost for Host {
     }
 
     async fn thread_start(&self, caller: &Caller, args: ThreadStartMcpInput) -> SurfaceResult {
-        if args.interaction_mode.is_some() && !self.inner.opts.plan_mode_enabled {
+        if args.interaction_mode == Some(goat2_contracts::ChildInteractionMode::Plan)
+            && !self.inner.opts.plan_mode_enabled
+        {
             return err(
                 ErrorCode::PermissionDenied,
                 "not_allowed",
-                "interaction mode is not enabled",
+                "Plan mode is not enabled",
             );
         }
         if args.mode == Some(StartMode::Wait)
@@ -4572,7 +4597,7 @@ impl McpHost for Host {
             .unwrap_or_else(|| clamp_chars(args.task.lines().next().unwrap_or("Task").trim(), 80));
         let child_cwd = match args.cwd.clone() {
             Some(explicit) => explicit,
-            None => match crate::worktree::wiring::resolve_existing_thread_cwd(&parent) {
+            None => match crate::worktree::wiring::resolve_thread_cwd(&parent).await {
                 Ok(cwd) => cwd,
                 Err(e) => {
                     return err(ErrorCode::Unavailable, "worktree_missing", e.to_string());
@@ -9567,6 +9592,68 @@ pub(crate) fn render_permits() -> &'static std::sync::Arc<tokio::sync::Semaphore
     })
 }
 
+/// Every live thread folder that resolves on disk (as `resolve_existing_thread_cwd`: a missing,
+/// unreadable or preparing worktree is no root), checked a few at a time with bounded probes
+/// (fs_gate). A folder that does not answer is left out (narrower confinement, never wider), and so
+/// is every folder not checked within twice the probe bound.
+async fn resolved_thread_roots(cards: Vec<goat2_contracts::ThreadCard>) -> Vec<std::path::PathBuf> {
+    const AT_ONCE: usize = 8;
+    let mut roots = Vec::new();
+    let mut pending = cards.into_iter();
+    let mut running = tokio::task::JoinSet::new();
+    let deadline = tokio::time::Instant::now() + 2 * goat2_host_worktree::fs_gate::PROBE_TIMEOUT;
+    loop {
+        while running.len() < AT_ONCE
+            && let Some(card) = pending.next()
+        {
+            running.spawn(async move {
+                crate::worktree::wiring::resolve_thread_cwd(&card)
+                    .await
+                    .ok()
+                    .filter(|path| !path.trim().is_empty())
+            });
+        }
+        match tokio::time::timeout_at(deadline, running.join_next()).await {
+            Ok(Some(Ok(Some(root)))) => roots.push(std::path::PathBuf::from(root)),
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => break,
+        }
+    }
+    roots
+}
+
+/// The MCP workspace roots with the ones holding `root` first and those whose folder is known not
+/// to answer left out, so the confinement check in the blocking task neither waits on a stuck
+/// unrelated folder nor reaches one before the match.
+fn order_known_roots(
+    root: String,
+    known: Vec<std::path::PathBuf>,
+) -> (String, Vec<std::path::PathBuf>) {
+    let mut known: Vec<std::path::PathBuf> = known
+        .into_iter()
+        .filter(|path| !goat2_host_worktree::fs_gate::is_not_responding(path))
+        .collect();
+    known.sort_by_key(|path| !std::path::Path::new(&root).starts_with(path));
+    (root, known)
+}
+
+/// The MCP workspace root's folder answers a bounded disk check (fs_gate) before the workspace
+/// tool's blocking task touches it: a folder that never answers refuses the call within the
+/// probe bound instead of holding a blocking thread and the call forever.
+async fn workspace_root_answers(root: &str) -> Result<(), SurfaceResult> {
+    let probe = std::path::PathBuf::from(root);
+    goat2_host_worktree::fs_gate::probe(root, move || probe.is_dir())
+        .await
+        .map(|_| ())
+        .map_err(|failure| {
+            err(
+                ErrorCode::Unavailable,
+                "workspace_not_responding",
+                failure.to_string(),
+            )
+        })
+}
+
 #[cfg(test)]
 mod handoff_tests {
     use std::sync::Arc;
@@ -11847,6 +11934,8 @@ mod paging_tests {
             machine: None,
             fenced: None,
             provider_wait: None,
+            start_hold: None,
+            run_stop: None,
             handoff_pending: None,
             bot_work_kind: None,
         }

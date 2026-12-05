@@ -3,6 +3,7 @@
 // shows the live card the host relays for it, and opens it the way the sidebar opens a remote thread.
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { HostClient } from "../../../host/client.ts";
@@ -41,7 +42,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function renderCards(cards: ReadonlyArray<ThreadCard>, targets: TurnThreadTarget[], environmentId: string = GOAT2_ENVIRONMENT_ID) {
+function renderCards(
+  cards: ReadonlyArray<ThreadCard>,
+  targets: TurnThreadTarget[],
+  environmentId: string = GOAT2_ENVIRONMENT_ID,
+  turnItemSource?: TimelineRowSharedState["turnItemSource"],
+) {
   const sent: ClientFrame[] = [];
   const listeners = new Set<(frame: HostFrame) => void>();
   const transport: Transport = {
@@ -61,7 +67,7 @@ function renderCards(cards: ReadonlyArray<ThreadCard>, targets: TurnThreadTarget
     demo: null,
   });
   const onOpenThread = vi.fn();
-  const ctx = { activeThreadEnvironmentId: environmentId, onOpenThread } as unknown as TimelineRowSharedState;
+  const ctx = { activeThreadEnvironmentId: environmentId, onOpenThread, turnItemSource } as unknown as TimelineRowSharedState;
   const row: CardsRow = { kind: "thread-cards", id: "cards-1", createdAt: "2026-12-01T12:00:00.000Z", runId: "r1", targets } as CardsRow;
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -295,3 +301,107 @@ describe("turn thread cards for a thread on another machine", () => {
     expect(frames.some((frame) => frame.includes("summary"))).toBe(false);
   });
 });
+
+// What a reloaded turn holds (owner bug 2026-12-05, Antigravity on mbp-hub launching on cc-03): the host keeps every tool
+// output out of the log (thread-store blob.rs prepare_item), so the launch call carries only outputOmitted and its
+// compact metadata (the thread id, never host or peerNodeId), and the thread_created item names no machine either.
+describe("turn thread cards after a reload, when the log kept no tool output", () => {
+  const at = (s: number) => new Date(Date.parse("2026-12-05T08:00:00.000Z") + s * 1000).toISOString();
+  const storedLines = (): LogLine[] => [
+    line(1, at(1), { type: "input.accepted", inputId: "in-1", from: { kind: "user" }, mode: "followup", text: "Dispatch the fix", clientRequestId: "cr-1" }),
+    line(2, at(2), { type: "run.started", runId: "r1", inputIds: ["in-1"], generation: 1, engineRef: null }),
+    line(3, at(3), {
+      type: "item.completed", runId: "r1", engineLocator: null,
+      item: { ...item("t-parent", "r1", "launch:corr-1", at(3), {
+        type: "thread_created", targetThreadId: "t-remote", targetRunId: null, targetProviderInstanceId: "codex", targetModel: "claude",
+      } as never), title: "P0 Fix" } as never,
+    }),
+    // Antigravity's goat_call as the ACP engine records it: the target path only, and the output left to its blob.
+    line(4, at(4), {
+      type: "item.completed", runId: "r1", engineLocator: null,
+      item: item("t-parent", "r1", "call-1", at(4), {
+        type: "dynamic_tool", toolName: "goat.goat_call", input: { path: "thread.launch" },
+        outputOmitted: true, outputMeta: { threadId: "t-remote" },
+      } as never),
+    }),
+    // A remote task.create through Antigravity's own spelling of the tool: its thread is on the studio too.
+    line(5, at(5), {
+      type: "item.completed", runId: "r1", engineLocator: null,
+      item: item("t-parent", "r1", "call-2", at(5), {
+        type: "dynamic_tool", toolName: "mcp_goat_goat_call", input: { path: "task.create" },
+        outputOmitted: true, outputMeta: { threadId: "t-task", taskId: "task-1" },
+      } as never),
+    }),
+    line(6, at(6), {
+      type: "item.completed", runId: "r1", engineLocator: null,
+      item: item("t-parent", "r1", "a1", at(6), { type: "assistant_message", messageId: "m-a1", text: "Dispatched.", streaming: false } as never),
+    }),
+    line(7, at(7), { type: "run.finished", runId: "r1", outcome: "completed" }),
+  ];
+  const storedCardsRow = () => {
+    const projected = projectGoat2Thread({ threadId: "t-parent", lines: storedLines(), streaming: {} });
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: deriveTimelineEntriesFromVisibleTurnItems({ visibleTurnItems: projected.visibleTurnItems, optimisticMessages: [] }),
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      expandedRunIds: new Set(),
+    });
+    return rows.find((r): r is CardsRow => r.kind === "thread-cards");
+  };
+  // What get_turn_item answers for a call: the host restores its kept output (commands.rs get_turn_item).
+  const keptCall = (id: string, path: string, output: Record<string, unknown>) =>
+    ({ id, type: "dynamic_tool", status: "completed", toolName: "goat.goat_call", input: { path }, output }) as never;
+  const keptSource = (kept: Record<string, unknown>) => {
+    const asked: string[] = [];
+    const detail = (input: { readonly itemId: string }) => {
+      asked.push(input.itemId);
+      return Atom.make(AsyncResult.success({ item: kept[input.itemId] ?? null } as never));
+    };
+    return { asked, source: { detail, commandOutput: () => Atom.make(AsyncResult.initial()) } as never };
+  };
+
+  it("keeps the call whose kept output names the machine on each thread the turn started", () => {
+    const targets = storedCardsRow()?.targets ?? [];
+    expect(targets.map(({ threadId, title, via, host, nodeId }) => ({ threadId, title, via, host, nodeId }))).toEqual([
+      { threadId: "t-remote", title: "P0 Fix", via: "launch", host: null, nodeId: null },
+      { threadId: "t-task", title: null, via: "launch", host: null, nodeId: null },
+    ]);
+    expect(targets.map((target) => target.result?.item.id)).toEqual(["call-1", "call-2"]);
+  });
+
+  it("reads the kept output when the thread is not here, links its machine and shows the card when it arrives", async () => {
+    const targets = storedCardsRow()?.targets ?? [];
+    const { asked, source } = keptSource({
+      "call-1": keptCall("call-1", "thread.launch", { threadId: "t-remote", runId: "rr-1", host: "Mac Studio", peerNodeId: "peer-b" }),
+      "call-2": keptCall("call-2", "task.create", { taskId: "task-1", threadId: "t-task", host: "Mac Studio", peerNodeId: "peer-b" }),
+    });
+    const { container, sent, client, emit, onOpenThread } = renderCards([], targets, GOAT2_ENVIRONMENT_ID, source);
+    expect(asked).toEqual(["call-1", "call-2"]);
+    // The machine is named and asked to link, so its cards can arrive; never "not available in this app".
+    expect(container.textContent).toContain("On Mac Studio · can't reach it from here right now");
+    expect(container.textContent).not.toContain("Not available in this app");
+    expect(interestFrames(sent).some((frame) => frame.includes("peer-b") && frame.includes("visible"))).toBe(true);
+
+    const cardsSubId = client.getSnapshot().state.cardsSubId!;
+    await act(async () => {
+      const published = nextPublish(client);
+      emit({ type: "card_changed", subId: cardsSubId, card: card("t-remote", "P0 Fix on the studio", { machine: STUDIO, status: "running" }) });
+      await published;
+    });
+    const button = container.querySelector<HTMLButtonElement>("button");
+    expect(button?.textContent).toContain("P0 Fix on the studio");
+    expect(button?.textContent).toContain("Working");
+    act(() => button!.click());
+    expect(onOpenThread.mock.calls).toEqual([[threadKey("t-remote", STUDIO)]]);
+  });
+
+  it("does not read the kept output of a thread held on this machine", () => {
+    const targets = storedCardsRow()?.targets ?? [];
+    const { asked, source } = keptSource({});
+    const { container } = renderCards([card("t-remote", "Here"), card("t-task", "Task here")], targets, GOAT2_ENVIRONMENT_ID, source);
+    expect(asked).toEqual([]);
+    expect(container.querySelectorAll("button")).toHaveLength(2);
+  });
+});
+

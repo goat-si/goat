@@ -99,7 +99,8 @@ pub(crate) async fn sync_thread_now(
     if !is_syncable_card(&card) {
         return Ok(false);
     }
-    let cwd = crate::worktree::wiring::resolve_existing_thread_cwd(&card)
+    let cwd = crate::worktree::wiring::resolve_thread_cwd(&card)
+        .await
         .ok()
         .map(PathBuf::from);
     let mut changed = false;

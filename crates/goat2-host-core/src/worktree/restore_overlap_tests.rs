@@ -278,3 +278,72 @@ async fn a_run_already_going_around_the_folder_does_not_stop_a_restore() {
         "v1\n"
     );
 }
+
+/// P0 2026-12-05 (review r1): a busy thread whose folder never answers, elsewhere on the host, must
+/// not park the runtime worker of a restore (the idle check used to canonicalize every busy
+/// thread's folder on it). The restore answers within the probe bound, failing closed (it cannot
+/// tell whether that thread uses the same folder), and the runtime keeps serving.
+#[test]
+fn a_busy_thread_in_a_stuck_folder_never_parks_a_restore() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let stuck = elsewhere.path().join("stuck");
+    std::fs::create_dir_all(&stuck).unwrap();
+    let stuck_s = stuck.to_string_lossy().into_owned();
+    let f = rt.block_on(fixture(
+        FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        },
+        // An absolute folder: the fixture joins it onto the repository, which keeps it as is.
+        &[("thr-busy", stuck_s.as_str())],
+    ));
+    rt.block_on(send(&f.host, "thr-busy"));
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while started(&f.fake).is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "thr-busy never started"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let folder = goat2_host_worktree::fs_gate::test_hooks::stick(&stuck);
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let host = f.host.clone();
+    let asked = std::time::Instant::now();
+    rt.spawn(async move {
+        let _ = done_tx.send(host.command(revert_frame()).await);
+    });
+    // Wait (bounded) until the restore's probe of the stuck folder is parked, then arm the bound.
+    assert!(
+        folder.wait_entered(1, Duration::from_secs(10)),
+        "the restore never probed the busy thread's folder"
+    );
+    let (ping_tx, ping_rx) = std::sync::mpsc::channel();
+    rt.spawn(async move {
+        let _ = ping_tx.send(());
+    });
+    assert!(
+        ping_rx.recv_timeout(Duration::from_secs(3)).is_ok(),
+        "the stuck folder parked the runtime worker"
+    );
+    let bound = goat2_host_worktree::fs_gate::PROBE_TIMEOUT * 2 + Duration::from_secs(10);
+    let err = done_rx
+        .recv_timeout(bound.saturating_sub(asked.elapsed()))
+        .expect("the restore never answered")
+        .expect_err("a restore cannot tell whether the stuck busy thread uses its folder");
+    assert_eq!(err.reason, "busy", "{err:?}");
+    assert!(err.message.contains("not responding"), "{err:?}");
+    assert_eq!(
+        std::fs::read_to_string(f.repo.join("a.txt")).unwrap(),
+        "v2\n",
+        "files were rewritten"
+    );
+    drop(folder);
+    rt.block_on(f.host.shutdown());
+    rt.shutdown_timeout(Duration::from_secs(5));
+}

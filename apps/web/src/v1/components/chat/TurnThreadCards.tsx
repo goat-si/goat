@@ -1,12 +1,15 @@
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
+import { turnItemDetailRevision } from "@goat/client-runtime/work-log/item-detail";
+import type { EnvironmentId, OrchestrationV2TurnItem, ThreadId } from "@goat/contracts";
 import { backgroundWorkHoldsCompletion } from "@goat/shared/orchestrationV2PendingBackgroundWork";
 import { RocketIcon, SendIcon } from "~/components/solar";
 import { use, useId, useState } from "react";
 
 import { cn } from "../../lib/utils";
 import { useQuietThreadShell, useTurnThreadCardPlace } from "../../state/entities";
+import { useTurnItemDetail, type TurnItemDetailSource } from "../../state/queries";
 import { Button } from "../ui/button";
+import { goatThreadCallOfItem } from "./goatThreadCalls";
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 import { TimelineRowCtx } from "./timelineRowContext";
 import type { TurnThreadTarget } from "./turnThreadTargets";
@@ -64,6 +67,7 @@ export function TurnThreadCardsRow({
           target={target}
           environmentId={ctx.activeThreadEnvironmentId}
           onOpen={ctx.onOpenThread}
+          detailSource={ctx.turnItemSource?.detail}
         />
       ))}
       {hidden > 0 ? (
@@ -77,15 +81,47 @@ export function TurnThreadCardsRow({
   );
 }
 
+/**
+ * Where the kept output of the call that started or messaged the thread says it runs: null until that output is read,
+ * or when it names no such thread. The log keeps only the call's thread ids (goatThreadCalls.ts placed).
+ */
+export function keptResultPlace(
+  target: TurnThreadTarget,
+  kept: OrchestrationV2TurnItem | null | undefined,
+): { readonly threadId: string; readonly host: string | null; readonly nodeId: string | null } | null {
+  if (kept == null || target.result === undefined) return null;
+  const call = goatThreadCallOfItem(kept, target.result.sourceItemId, null);
+  if (call === null || !call.placed || !call.threadIds.includes(target.threadId)) return null;
+  return { threadId: target.threadId, host: call.host, nodeId: call.nodeId };
+}
+
 function TurnThreadCard(props: {
   readonly target: TurnThreadTarget;
   readonly environmentId: EnvironmentId;
   readonly onOpen: (threadId: ThreadId) => void;
+  readonly detailSource: TurnItemDetailSource | undefined;
 }) {
   const { target } = props;
   // A thread on another machine shows the card its host relays and opens like a remote thread in the sidebar.
   // Quiet: a card changes with its title and status, not with every streamed token.
-  const place = useTurnThreadCardPlace(target, props.environmentId);
+  const named = useTurnThreadCardPlace(target, props.environmentId);
+  // A reloaded turn names no machine for its threads (the log keeps no tool output): when the thread is not held here,
+  // the call's kept output says which machine it runs on, and that place links the machine so its card arrives.
+  const result = target.result !== undefined && named.key === null && !named.ambiguous ? target.result : null;
+  const kept = useTurnItemDetail(
+    result === null
+      ? null
+      : {
+          environmentId: props.environmentId,
+          threadId: result.sourceThreadId,
+          itemId: result.sourceItemId,
+          revision: turnItemDetailRevision(result.item),
+        },
+    props.detailSource,
+  );
+  const keptPlace = result === null ? null : keptResultPlace(target, kept.data?.item);
+  const placedByKept = useTurnThreadCardPlace(keptPlace, props.environmentId);
+  const place = keptPlace === null ? named : placedByKept;
   const shell = useQuietThreadShell(place.ref);
   const title = shell?.title.trim() || target.title || "Another thread";
   const openable = shell !== null && shell.deletedAt === null && place.key !== null;
@@ -104,7 +140,9 @@ function TurnThreadCard(props: {
           ? `On ${machineName} · can't reach it from here right now`
           : elsewhere !== null
             ? `On ${elsewhere} · that machine isn't connected to this app`
-            : "Not available in this app"
+            : result !== null && kept.isPending
+              ? "Finding where it runs…"
+              : "Not available in this app"
       : shell.deletedAt !== null
         ? "Deleted"
         : shell.source.latestAnswerExcerpt !== undefined

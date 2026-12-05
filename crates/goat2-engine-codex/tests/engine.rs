@@ -6782,7 +6782,7 @@ async fn a_start_waiting_on_a_turn_codex_cannot_report_is_declined_after_three_f
         ));
     }
     let t = synthetic("stale-listed-unreadable", entries);
-    let h = start(&t, RuntimeMode::ApprovalRequired, Some(&thread), |o| {
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, Some(&thread), |o| {
         o.foreign_turn_recheck = Duration::from_millis(100);
     })
     .await;
@@ -6799,6 +6799,23 @@ async fn a_start_waiting_on_a_turn_codex_cannot_report_is_declined_after_three_f
         matches!(result, TurnStartResult::Declined { .. }),
         "{result:?}"
     );
+    // Refusing the adopting steer puts the start into an unowned-turn hold, and declining after
+    // three failed status reads clears that hold before settling.
+    assert!(matches!(
+        next(&mut h).await,
+        EngineEvent::StartHoldChanged {
+            hold: Some(goat2_contracts::RunStartHold {
+                reason: goat2_contracts::RunStartHoldReason::UnownedTurn,
+                native_turn_id: Some(ref turn),
+                ..
+            }),
+            ..
+        } if turn == "stale-turn"
+    ));
+    assert!(matches!(
+        next(&mut h).await,
+        EngineEvent::StartHoldChanged { hold: None, .. }
+    ));
     finish(h).await;
 }
 
@@ -6847,6 +6864,297 @@ async fn a_stop_while_the_adopting_steer_is_out_interrupts_the_turn_codex_names(
         "{result:?}"
     );
     until_marker(&mut h).await;
+    finish(h).await;
+}
+
+#[tokio::test]
+async fn start_hold_changed_emits_unowned_turn_and_clears_on_start_and_interrupt() {
+    // Unowned turn holds queued start after steer refusal, then clears when turn finishes and own turn starts.
+    let t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let template = basic_turn_start_template(&thread);
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("thread/started"));
+    entries.extend(foreign_started(&thread, "foreign-turn"));
+    entries.push(marker(1));
+    entries.push(adopting_steer(3, &thread, "foreign-turn", "goat-input-1"));
+    entries.push(emit(
+        json!({"id": 3, "error": {"code": -32600, "message": "turn is compacting"}}),
+    ));
+    entries.push(expect(json!({
+        "id": 4,
+        "method": "thread/read",
+        "params": {"threadId": thread, "includeTurns": false}
+    })));
+    entries.push(emit(json!({
+        "id": 4,
+        "result": {"thread": {"id": thread, "status": {"type": "active", "activeFlags": []}}}
+    })));
+    entries.push(thread_idle(&thread));
+    entries.push(turn_completed(&thread, "foreign-turn", "completed"));
+    entries.extend(later_turn(&template, 5, &thread, "own-turn"));
+    let t = synthetic("start-hold-unowned-clear", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |o| {
+        o.foreign_turn_recheck = Duration::from_millis(50);
+    })
+    .await;
+    until_marker(&mut h).await;
+    let result = h
+        .session
+        .start_turn(
+            input("goat-input-1", "hi"),
+            &settings(RuntimeMode::ApprovalRequired),
+        )
+        .await;
+    assert_eq!(accepted(result), "own-turn");
+    let before_started = until(&mut h, |e| matches!(e, EngineEvent::TurnStarted { .. })).await;
+    let holds: Vec<_> = before_started
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::StartHoldChanged { run_id, hold } => Some((run_id.clone(), hold.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        holds,
+        vec![
+            (
+                goat2_contracts::RunId::new("run-1"),
+                Some(goat2_contracts::RunStartHold {
+                    run_id: goat2_contracts::RunId::new("run-1"),
+                    reason: goat2_contracts::RunStartHoldReason::UnownedTurn,
+                    native_turn_id: Some("foreign-turn".into()),
+                })
+            ),
+            (goat2_contracts::RunId::new("run-1"), None),
+        ],
+        "expected unowned_turn hold then clear before TurnStarted: {holds:#?}"
+    );
+    finish(h).await;
+
+    // Interrupt while waiting behind a refused steer emits StartHoldChanged(None) before returning Declined.
+    let t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("thread/started"));
+    entries.extend(foreign_started(&thread, "foreign-turn"));
+    entries.push(marker(1));
+    entries.push(adopting_steer(3, &thread, "foreign-turn", "goat-input-1"));
+    entries.push(emit(
+        json!({"id": 3, "error": {"code": -32600, "message": "turn is compacting"}}),
+    ));
+    entries.extend(turn_interrupt(4, &thread, "foreign-turn"));
+    entries.push(thread_idle(&thread));
+    entries.push(turn_completed(&thread, "foreign-turn", "interrupted"));
+    entries.push(marker(2));
+    let t = synthetic("start-hold-interrupt-clear", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    until_marker(&mut h).await;
+    let approval = settings(RuntimeMode::ApprovalRequired);
+    let EngineHandle {
+        session, events, ..
+    } = &mut h;
+    let mut seen_holds = Vec::new();
+    let (result, ()) = tokio::join!(
+        session.start_turn(input("goat-input-1", "hi"), &approval),
+        async {
+            loop {
+                let event = tokio::time::timeout(Duration::from_secs(10), events.recv())
+                    .await
+                    .expect("StartHoldChanged in time")
+                    .expect("events open");
+                if let EngineEvent::StartHoldChanged { run_id, hold } = event {
+                    let is_some = hold.is_some();
+                    seen_holds.push((run_id, hold));
+                    if is_some {
+                        break;
+                    }
+                }
+            }
+            session.interrupt("any").await.unwrap();
+            loop {
+                let event = tokio::time::timeout(Duration::from_secs(10), events.recv())
+                    .await
+                    .expect("StartHoldChanged clear in time")
+                    .expect("events open");
+                if let EngineEvent::StartHoldChanged { run_id, hold } = event {
+                    let is_none = hold.is_none();
+                    seen_holds.push((run_id, hold));
+                    if is_none {
+                        break;
+                    }
+                }
+            }
+        }
+    );
+    assert!(
+        matches!(result, TurnStartResult::Declined { .. }),
+        "{result:?}"
+    );
+    assert_eq!(
+        seen_holds,
+        vec![
+            (
+                goat2_contracts::RunId::new("run-1"),
+                Some(goat2_contracts::RunStartHold {
+                    run_id: goat2_contracts::RunId::new("run-1"),
+                    reason: goat2_contracts::RunStartHoldReason::UnownedTurn,
+                    native_turn_id: Some("foreign-turn".into()),
+                })
+            ),
+            (goat2_contracts::RunId::new("run-1"), None),
+        ]
+    );
+    until_marker(&mut h).await;
+    finish(h).await;
+}
+
+#[tokio::test]
+async fn start_hold_changed_emits_restart_survivor_for_stopped_turn_and_clears() {
+    let t = load("codex-0.167.0/resume.json");
+    let thread = recorded_thread(&t);
+    let template = basic_turn_start_template(&thread);
+    let mut entries = entries_until(
+        &t,
+        |e| matches!(e, Entry::EmitInbound { frame, .. } if frame.pointer("/result/thread/id").is_some()),
+    );
+    // An orphan active-goal turn started on resume is put into `stopped_turns` while `native_running` stays set.
+    entries.push(goal_updated(&thread, "active"));
+    entries.extend(foreign_started(&thread, "survivor-turn"));
+    entries.extend(goal_pause(50, &thread));
+    entries.extend(turn_interrupt(51, &thread, "survivor-turn"));
+    entries.push(goal_updated(&thread, "paused"));
+    entries.push(marker(1));
+    // Once start_turn sees stopped_turns contains "survivor-turn", it enters quiet_wait and sends turn/interrupt again.
+    entries.extend(turn_interrupt(52, &thread, "survivor-turn"));
+    entries.push(thread_idle(&thread));
+    entries.push(turn_completed(&thread, "survivor-turn", "interrupted"));
+    entries.extend(later_turn(&template, 53, &thread, "own-turn"));
+    let t = synthetic("start-hold-restart-survivor", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, Some(&thread), |_| {}).await;
+    until_marker(&mut h).await;
+    let result = h
+        .session
+        .start_turn(
+            input("goat-input-1", "hi"),
+            &settings_for(RuntimeMode::ApprovalRequired, "run-survivor"),
+        )
+        .await;
+    assert_eq!(accepted(result), "own-turn");
+    let before_started = until(&mut h, |e| matches!(e, EngineEvent::TurnStarted { .. })).await;
+    let holds: Vec<_> = before_started
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::StartHoldChanged { run_id, hold } => Some((run_id.clone(), hold.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        holds,
+        vec![
+            (
+                goat2_contracts::RunId::new("run-survivor"),
+                Some(goat2_contracts::RunStartHold {
+                    run_id: goat2_contracts::RunId::new("run-survivor"),
+                    reason: goat2_contracts::RunStartHoldReason::RestartSurvivor,
+                    native_turn_id: Some("survivor-turn".into()),
+                })
+            ),
+            (goat2_contracts::RunId::new("run-survivor"), None),
+        ],
+        "expected restart_survivor hold then clear before TurnStarted: {holds:#?}"
+    );
+    finish(h).await;
+}
+
+#[tokio::test]
+async fn stop_held_turn_interrupts_only_named_unowned_turn_and_starts_held_message() {
+    let t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let template = basic_turn_start_template(&thread);
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("thread/started"));
+    entries.extend(foreign_started(&thread, "foreign-turn"));
+    entries.push(marker(1));
+    entries.push(adopting_steer(3, &thread, "foreign-turn", "goat-input-1"));
+    entries.push(emit(
+        json!({"id": 3, "error": {"code": -32600, "message": "turn is compacting"}}),
+    ));
+    // Targeted stop_held_turn("foreign-turn") interrupts only that turn; the held dispatch stays
+    // alive and starts `own-turn` as soon as Codex reports `foreign-turn` interrupted.
+    entries.extend(turn_interrupt(4, &thread, "foreign-turn"));
+    entries.push(thread_idle(&thread));
+    entries.push(turn_completed(&thread, "foreign-turn", "interrupted"));
+    entries.extend(later_turn(&template, 5, &thread, "own-turn"));
+    let t = synthetic("stop-held-turn-starts-held-message", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |o| {
+        o.foreign_turn_recheck = Duration::from_secs(60);
+    })
+    .await;
+    until_marker(&mut h).await;
+    let approval = settings(RuntimeMode::ApprovalRequired);
+    let EngineHandle {
+        session, events, ..
+    } = &mut h;
+    let mut seen_holds = Vec::new();
+    let (result, (wrong_outcome, match_outcome)) = tokio::join!(
+        session.start_turn(input("goat-input-1", "hi"), &approval),
+        async {
+            loop {
+                let event = tokio::time::timeout(Duration::from_secs(10), events.recv())
+                    .await
+                    .expect("StartHoldChanged(Some) in time")
+                    .expect("events open");
+                if let EngineEvent::StartHoldChanged { run_id, hold } = event {
+                    let is_some = hold.is_some();
+                    seen_holds.push((run_id, hold));
+                    if is_some {
+                        break;
+                    }
+                }
+            }
+            let wrong = session.stop_held_turn("other-turn").await.unwrap();
+            let matched = session.stop_held_turn("foreign-turn").await.unwrap();
+            loop {
+                let event = tokio::time::timeout(Duration::from_secs(10), events.recv())
+                    .await
+                    .expect("TurnStarted after stop_held_turn in time")
+                    .expect("events open");
+                match event {
+                    EngineEvent::StartHoldChanged { run_id, hold } => {
+                        seen_holds.push((run_id, hold));
+                    }
+                    EngineEvent::TurnStarted { .. } => break,
+                    _ => {}
+                }
+            }
+            (wrong, matched)
+        }
+    );
+    assert_eq!(wrong_outcome, goat2_contracts::StopHeldTurnOutcome::None);
+    assert_eq!(
+        match_outcome,
+        goat2_contracts::StopHeldTurnOutcome::Stopping
+    );
+    assert_eq!(accepted(result), "own-turn");
+    // Must stay UnownedTurn until cleared (never flipped to RestartSurvivor or declined).
+    assert_eq!(
+        seen_holds,
+        vec![
+            (
+                goat2_contracts::RunId::new("run-1"),
+                Some(goat2_contracts::RunStartHold {
+                    run_id: goat2_contracts::RunId::new("run-1"),
+                    reason: goat2_contracts::RunStartHoldReason::UnownedTurn,
+                    native_turn_id: Some("foreign-turn".into()),
+                })
+            ),
+            (goat2_contracts::RunId::new("run-1"), None),
+        ],
+        "expected unowned_turn hold then clear without restart_survivor transition: {seen_holds:#?}"
+    );
+    // Once GOAT owns `own-turn`, stop_held_turn must return None (never interrupts an owned turn).
+    assert_eq!(
+        h.session.stop_held_turn("own-turn").await.unwrap(),
+        goat2_contracts::StopHeldTurnOutcome::None
+    );
     finish(h).await;
 }
 

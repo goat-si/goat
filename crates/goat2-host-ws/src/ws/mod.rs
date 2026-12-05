@@ -4904,6 +4904,7 @@ async fn do_replay(
             return None;
         }
     };
+    let had_reset = replay.reset.is_some();
     if let Some(reason) = replay.reset {
         send(
             tx,
@@ -4969,6 +4970,17 @@ async fn do_replay(
         epoch: replay.epoch,
         seq: last,
     };
+    let card = match replay.snapshot_card {
+        Some(card) => Some(Box::new(host.serve_card(*card))),
+        None => host
+            .store()
+            .card(id)
+            .map(|raw| host.serve_card(raw))
+            .filter(|served| {
+                (!fresh && !had_reset) || served.start_hold.is_some() || served.run_stop.is_some()
+            })
+            .map(Box::new),
+    };
     send(
         tx,
         HostFrame::ThreadCaughtUp {
@@ -4981,7 +4993,7 @@ async fn do_replay(
             native_agents_truncated: replay.native.truncated,
             native_agents_from: replay.native.from,
             replay_rule: REPLAY_RULE,
-            card: replay.snapshot_card,
+            card,
             fold: replay.snapshot_fold,
         },
     );

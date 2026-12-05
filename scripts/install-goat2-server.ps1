@@ -214,7 +214,7 @@ try {
     [IO.File]::WriteAllText($new, "$marker`r`n@echo off`r`n`"%~dp0..\versions\$Version\$targetExeName`" %*`r`n", [Text.Encoding]::ASCII)
     try {
       Assert-OwnedShim $shim
-      if (Test-Path -LiteralPath $shim) { [IO.File]::Replace($new, $shim, $null) } else { [IO.File]::Move($new, $shim) }
+      if (Test-Path -LiteralPath $shim) { [IO.File]::Replace($new, $shim, [NullString]::Value) } else { [IO.File]::Move($new, $shim) }
     } finally { if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Force } }
   }
   $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
