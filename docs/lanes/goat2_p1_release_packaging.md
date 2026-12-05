@@ -19,3 +19,24 @@ GOAT 1 pins the same SDK in `packages/provider-cursor/package.json:52`. Its buil
 **Owner item.** Windows Authenticode signing requires the owner's certificate.
 
 The s1 SDK check passed all three tests. The independent review of s1 and s2 (`d49e10571d9c`) found no P0/P1 issues. The Windows workflow installs the exact NSIS artifact immediately before passing the installation directory to verification. A standalone caller remains responsible for supplying the corresponding installation. The existing host-only report cannot satisfy assembly’s desktop inventory.
+
+## Prepared branches — waiting for morning Nightly clearance
+
+| Branch | Changes and evidence |
+| --- | --- |
+| `goat2_p1_release_packaging_s1` | Cursor backlog closure and this lane record. All three SDK tests pass. The guard remains at `apps/engine-helper/src/engines/cursor/index.ts:67`. |
+| `goat2_p1_release_packaging_s2` at `d49e10571d9c` | Windows desktop verification rejects a missing staged installation. The host-only report still passes. The new negative test failed against the baseline. Release CLI and release-script tests passed 85 with one optional artifact smoke skipped. |
+| `goat2_p1_release_packaging_s3` at `03713a7453` | Adds Debian x64/arm64 packages alongside portable tarballs. The signed desktop feed selects the Debian package. The installed helper authenticates the staged package, checks its channel, architecture and version, and asks apt to upgrade. The release workflow installs the package in its Ubuntu 22.04 container. |
+
+Independent review of the s3 production changes at `115ade9825` reported zero P0/P1 findings. The final commit documents portable migration and package-manager recovery and removes two trailing blank lines in tests. GOAT 1 also ships an AppImage; this slice uses the existing tarball for portable installs and a Debian package for package-managed updates.
+
+At the s3 code head, the release and desktop updater suites passed 214 tests and skipped the optional published-binary smoke. Six privileged-helper tests passed. The isolated real apt/dpkg upgrade installed a signed 2.0 over 1.0 and kept 2.0 after each refusal (wrong signature, equal version, lower version and unsatisfied dependency). The package-to-verifier test builds real tar and Debian archives using fixture binaries. Workspace typecheck, focused strict release-script typecheck and ratchets passed.
+
+```sh
+node --test scripts/goat2-release.test.ts scripts/release/*.test.ts apps/desktop/src/updates/*.test.ts
+python3 -B -m unittest discover -s scripts/release -p test_linux_install_update.py
+pnpm -r typecheck
+pnpm check:ratchets
+```
+
+NOT RUN: live polkit GUI authorization, Windows installer execution, the Ubuntu 22.04 release workflow, a production release, or full CI. The coordinator owns the Nightly timing decision. The three branches are pushed. Landing and the final worktree sweep are pending.
