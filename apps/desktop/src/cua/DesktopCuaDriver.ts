@@ -13,12 +13,12 @@ import {
   cuaDriverHostOptions,
   cuaDriverRelease,
 } from "@goat/shared/cuaDriverRelease";
-import type { EmbeddedDriverConnection } from "@trycua/cua-driver/embedded";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
@@ -55,6 +55,7 @@ import { makeHelperFollowers } from "./helperFollowers.ts";
 import { refreshDesktopManifest, listenBrowserManifestRequests } from "./DesktopCuaManifest.ts";
 import { retireOwnedHost, settleOwnedHost, type OwnedHost } from "./DesktopCuaOwnedHost.ts";
 import { agentRouteFailure } from "./agentRouteProbe.ts";
+import { verifyRestart, type RestartStage } from "./verificationRestart.ts";
 import {
   captureCheckFailure,
   PROOF_RESET_DETAIL,
@@ -344,7 +345,11 @@ export const make = Effect.fn("desktop.cua.make")(function* (
     hostBundleIds,
     helperListing,
   });
-  const spawn = Effect.fn("desktop.cua.spawn")(function* (engine: Engine, scope: CuaManifestScope) {
+  const spawn = Effect.fn("desktop.cua.spawn")(function* (
+    engine: Engine,
+    scope: CuaManifestScope,
+    onStage?: (stage: RestartStage) => void,
+  ) {
     // Which app macOS charges the grants to, so a log shows who held them.
     yield* Effect.logInfo("Starting Cua Driver", {
       scope,
@@ -369,6 +374,7 @@ export const make = Effect.fn("desktop.cua.make")(function* (
     };
     const manifestPath = yield* Effect.tryPromise(() => native.prepareManifest(manifestInput));
     if (closed) return undefined;
+    onStage?.("helper_start");
     const generation = nextDesktopCuaGeneration();
     if (generation === undefined) return yield* new DesktopCuaGenerationExhausted();
     let host: NativeHost;
@@ -394,6 +400,7 @@ export const make = Effect.fn("desktop.cua.make")(function* (
         capabilityManifestPath: manifestPath,
         environment: driverEnvironment,
         platform: environment.platform,
+        ...(onStage ? { onStartStage: onStage } : {}),
         // macOS always uses a direct helper MCP pair; readiness owns its own stdio peer.
         direct: environment.platform === "darwin",
         verify: scope === "verify" && environment.platform === "darwin",
@@ -536,27 +543,24 @@ export const make = Effect.fn("desktop.cua.make")(function* (
       yield* stopped
         ? report(request.requestId, "stopped", undefined, undefined, generation)
         : unavailable(request.requestId);
-    const connection: Option.Option<EmbeddedDriverConnection> =
-      selected && stopped
-        ? yield* spawn(selected, "verify").pipe(
-            Effect.tap((entry) =>
-              Effect.sync(() => {
-                checkHost = entry;
-              }),
-            ),
-            Effect.flatMap((entry) =>
-              Effect.tryPromise(() => entry?.started ?? Promise.reject(new Error("closed"))),
-            ),
-            Effect.timeout("20 seconds"),
-            Effect.option,
-          )
-        : Option.none();
-    if (Option.isNone(connection) || !selected) {
+    if (!selected) {
+      record("restart", "Set GOAT_CUA_DRIVER_PATH for development computer use.");
+      return done();
+    }
+    const connection = yield* verifyRestart(
+      stopped,
+      (onStage) =>
+        spawn(selected, "verify", environment.platform === "win32" ? onStage : undefined),
+      (host) => {
+        checkHost = host;
+      },
+    );
+    if (Result.isFailure(connection)) {
+      const windows = environment.platform === "win32";
+      if (windows && checkRead) checkRead = { ...checkRead, ...connection.failure.trace };
       record(
         "restart",
-        selected
-          ? "Computer use could not restart. Try again."
-          : "Set GOAT_CUA_DRIVER_PATH for development computer use.",
+        windows ? connection.failure.detail : "Computer use could not restart. Try again.",
       );
       return done();
     }
@@ -566,7 +570,9 @@ export const make = Effect.fn("desktop.cua.make")(function* (
     const agentRoute =
       selected.kind === "helper" && environment.platform === "darwin"
         ? agentRouteFailure(
-            yield* Effect.promise(() => native.agentRoute(connection.value.mcp, requests.signal())),
+            yield* Effect.promise(() =>
+              native.agentRoute(connection.success.mcp, requests.signal()),
+            ),
             COMPUTER_USE_HELPER_NAME,
           )
         : undefined;
@@ -579,7 +585,7 @@ export const make = Effect.fn("desktop.cua.make")(function* (
           const peer = checkHost?.host.readinessPeer?.();
           return peer ? Promise.resolve(peer) : Promise.reject(new Error("MCP helper unavailable"));
         }
-        return native.connect(connection.value.socketPath);
+        return native.connect(connection.success.socketPath);
       }).pipe(Effect.option),
       (client) =>
         Effect.sync(() => {

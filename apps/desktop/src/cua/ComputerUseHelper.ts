@@ -641,6 +641,7 @@ export function daemonMismatch(
  * desktop driver owns either engine the same way. One helper process per generation.
  */
 export interface HelperHostOptions {
+  readonly onStartStage?: (stage: "driver_start" | "pipe_connect" | "metadata_verify") => void;
   readonly bundle: HelperBundle;
   readonly driverVersion: string;
   readonly capabilityManifestPath: string;
@@ -749,6 +750,7 @@ export function makeHelperHost(options: HelperHostOptions) {
       throw new ComputerUseHelperError("missing_pipe", "The Windows helper needs a named pipe.");
     const socket = await unlessAborted(options.socket(), signal);
     current.releaseSocket = socket.release;
+    options.onStartStage?.("driver_start");
     const started = await unlessAborted(
       opened.start({
         socketPath: socket.path,
@@ -758,6 +760,7 @@ export function makeHelperHost(options: HelperHostOptions) {
       }),
       signal,
     );
+    options.onStartStage?.("pipe_connect");
     const metadata = await unlessAborted(options.readMetadata(started.socketPath), signal);
     const mismatch = daemonMismatch(metadata, {
       pid: started.driverPid,

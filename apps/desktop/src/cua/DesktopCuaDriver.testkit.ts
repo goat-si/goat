@@ -114,6 +114,7 @@ export const fixture = Effect.fn(function* (
     development?: { readonly appUserModelId: string };
     denyPermissions?: boolean;
     failFirstStart?: boolean;
+    helperStartFailure?: Error;
     failStop?: boolean;
     failStopOnce?: boolean;
     /**
@@ -411,6 +412,7 @@ export const fixture = Effect.fn(function* (
         start: async () => {
           starts++;
           running = true;
+          if (options.helperStartFailure) throw options.helperStartFailure;
           if (helper.verify) {
             const peer = createClient();
             let closed = false;
@@ -477,6 +479,7 @@ export const fixture = Effect.fn(function* (
             await gate.promise;
           }
           stopped.resolve(true);
+          if (options.failStop) throw new Error("fake stop failure");
           readinessClient?.uniffiDestroy?.();
           readinessClient = undefined;
           exit.resolve();

@@ -279,6 +279,7 @@ export const dependencies: DesktopCuaDriverDependencies = {
               await import("@trycua/cua-driver")
             ).CuaDriver.connect(socketPath);
             try {
+              options.onStartStage?.("metadata_verify");
               return await driver.metadata();
             } finally {
               driver.uniffiDestroy?.();
