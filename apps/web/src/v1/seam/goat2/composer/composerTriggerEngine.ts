@@ -4,6 +4,7 @@
 // apps/web/src/components/chat/useComposerTriggerState.ts (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
 import { useCallback, useRef, useState } from "react";
 import type { EditorState } from "@tiptap/pm/state";
+import { isCursorInMarkdownCodeContext } from "./composerMarkdownCodeContext.ts";
 import {
   composerFileLinkPath,
   detectComposerTrigger,
@@ -154,6 +155,26 @@ function isSelectionInCodeBlock(state: EditorState): boolean {
   return false;
 }
 
+// Exclude already parsed code; its literal contents must not affect later prose.
+function typedMarkdownBeforeCursor(state: EditorState): string {
+  const end = state.selection.from;
+  let text = "";
+  state.doc.nodesBetween(0, end, (node, pos) => {
+    if (node.type.name === "codeBlock") {
+      text += "\n\n";
+      return false;
+    }
+    if (node.isTextblock && text.length > 0) text += "\n\n";
+    if (node.type.name === "hardBreak") text += "\n";
+    if (node.isText) {
+      const part = (node.text ?? "").slice(0, Math.max(0, end - pos));
+      text += node.marks.some((mark) => mark.type.name === "code") ? " ".repeat(part.length) : part;
+    }
+    return true;
+  });
+  return text;
+}
+
 /**
  * Inspects a ProseMirror `EditorState` at a collapsed caret and detects an active `@`, `#`, `$`, or `/` trigger.
  * Scans only the contiguous text run around the caret within the current textblock so inline atom chips and
@@ -221,6 +242,8 @@ export function detectTriggerInEditorState(state: EditorState): EditorTriggerMat
 
   const detected = detectComposerTriggerAtCursor(runText, localCursor);
   if (!detected) return null;
+  const precedingText = typedMarkdownBeforeCursor(state);
+  if (isCursorInMarkdownCodeContext(precedingText, precedingText.length)) return null;
 
   const pmFrom = parentStart + runStartOffset + detected.rangeStart;
   const pmTo = parentStart + runStartOffset + detected.rangeEnd;

@@ -238,6 +238,21 @@ describe("composerTriggerEngine — detection, guards, Escape-dismiss, and keybo
     expect(detectTriggerInEditorState(inlineCodeEditor.state)).toBeNull();
     inlineCodeEditor.destroy();
   });
+
+  it("ignores literal backticks in already formatted code before prose", () => {
+    const editor = new Editor({ extensions: [StarterKit], content: {
+      type: "doc", content: [
+        { type: "codeBlock", content: [{ type: "text", text: "`" }] },
+        { type: "paragraph", content: [
+          { type: "text", text: "`", marks: [{ type: "code" }] },
+          { type: "text", text: " @" },
+        ] },
+      ],
+    } });
+    editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+    expect(detectTriggerInEditorState(editor.state)?.kind).toBe("path");
+    editor.destroy();
+  });
 });
 
 describe("composerChipNodes + composerMarkdown — round-trip, serialization guardrail & Backspace deletion", () => {
