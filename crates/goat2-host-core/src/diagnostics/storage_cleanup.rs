@@ -35,6 +35,41 @@ fn limits(deadline: Instant) -> ScanLimits {
     }
 }
 
+async fn snapshot_plan(
+    host: &Host,
+    row: &crate::worktree::snapshot::SnapshotRow,
+    deadline: Instant,
+) -> Option<PlanItem> {
+    let id = super::storage_snapshot::candidate_id(row);
+    let exact = super::storage_snapshot::resolve(
+        &host.inner.worktree_snapshots,
+        chrono::Utc::now().timestamp_millis(),
+        &id,
+        &row.thread_id,
+    )
+    .ok()??;
+    if &exact != row {
+        return None;
+    }
+    let owner = ThreadId::new(&row.thread_id);
+    let card = host.inner.store.card_checked(&owner).ok()??;
+    if card.kind != goat2_contracts::ThreadKind::User {
+        return None;
+    }
+    let plan = super::storage_snapshot::project(row).ok()?;
+    let remaining = deadline.checked_duration_since(Instant::now())?;
+    let valid = tokio::time::timeout(
+        remaining,
+        host.inner
+            .worktree_snapshots
+            .validate_exact(&crate::worktree::git::Git::default(), row),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    valid.then_some(plan)
+}
+
 /// Return only the host inventory. Unknown or unverified rows are report-only.
 pub async fn candidates(host: &Host) -> Result<StorageCleanupCandidates, InventoryError> {
     let deadline = Instant::now() + SCAN_TIME;
@@ -72,31 +107,30 @@ pub async fn candidates(host: &Host) -> Result<StorageCleanupCandidates, Invento
         deadline,
         MAX_ENTRIES,
     ));
-    let snapshots = host
+    let mut snapshots = host
         .inner
         .worktree_snapshots
-        .storage_rows(
-            chrono::Utc::now().timestamp_millis(),
-            MAX_ITEMS.saturating_sub(items.len()),
-        )
+        .rows()
         .map_err(|_| InventoryError::Unavailable("Snapshot inventory is unavailable".into()))?;
-    use sha2::{Digest, Sha256};
+    snapshots.sort_by_key(|row| std::cmp::Reverse(row.created_at));
+    snapshots.truncate(MAX_ITEMS.saturating_sub(items.len()));
     for row in snapshots {
-        let mut hash = Sha256::new();
-        hash.update(b"goat2-storage-snapshot-v1\0");
-        for value in [&row.thread_id, &row.snapshot_ref, &row.snapshot_sha] {
-            hash.update((value.len() as u64).to_be_bytes());
-            hash.update(value.as_bytes());
-        }
+        let id = super::storage_snapshot::candidate_id(&row);
+        let eligible = snapshot_plan(host, &row, deadline).await.is_some();
         items.push(StorageCleanupCandidate {
-            item_id: format!("{:x}", hash.finalize()),
+            item_id: id,
             kind: "snapshot".into(),
             path: row.worktree_path.to_string_lossy().into_owned(),
             bytes: row
                 .accounted_object_bytes
                 .filter(|n| *n <= goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER),
-            eligible: false,
-            reason: "Snapshot deletion is not available".into(),
+            eligible,
+            reason: if eligible {
+                "Exact snapshot ref verified; reclaimed bytes are unknown"
+            } else {
+                "Snapshot ownership, size or exact ref could not be verified"
+            }
+            .into(),
             thread_id: Some(ThreadId::new(row.thread_id)),
             snapshot_ref: Some(row.snapshot_ref),
         });
@@ -110,7 +144,7 @@ pub async fn candidates(host: &Host) -> Result<StorageCleanupCandidates, Invento
         items,
         partial: result.partial,
         omissions: vec![
-            "ACP package inventory requires Linux openat2 and safe same-mount access; it is bounded and excludes binary installs and packages without matching receipts or regular executables. Exclusive sizes and consumer state are unavailable.".into(),
+            "ACP package inventory requires safe same-mount access (Linux openat2 or macOS); it is bounded and excludes binary installs and packages without matching receipts or regular executables, including symlinks. Exclusive sizes and consumer state are unavailable.".into(),
             "Installed GOAT versions outside the data directory have no trusted local inventory."
                 .into(),
         ],
@@ -148,6 +182,38 @@ async fn resolve_owned_selection(
     let mut items = Vec::with_capacity(ids.len());
     let mut owner: Option<ThreadId> = None;
     for id in ids {
+        if let Some((snapshot_owner, _)) = super::storage_snapshot::resolve_unscoped_plan(
+            &host.inner.worktree_snapshots,
+            chrono::Utc::now().timestamp_millis(),
+            id,
+        )
+        .map_err(|_| invalid())?
+        {
+            let row = super::storage_snapshot::resolve(
+                &host.inner.worktree_snapshots,
+                chrono::Utc::now().timestamp_millis(),
+                id,
+                &snapshot_owner,
+            )
+            .map_err(|_| invalid())?
+            .ok_or_else(invalid)?;
+            let selected = snapshot_plan(host, &row, deadline)
+                .await
+                .ok_or_else(invalid)?;
+            let row_owner = ThreadId::new(snapshot_owner);
+            if owner
+                .as_ref()
+                .is_some_and(|existing| existing != &row_owner)
+            {
+                return Err(InventoryError::InvalidRequest(
+                    "Storage selection has more than one owner thread; request approval separately"
+                        .into(),
+                ));
+            }
+            owner = Some(row_owner);
+            items.push(selected);
+            continue;
+        }
         let remaining = deadline
             .checked_duration_since(Instant::now())
             .ok_or_else(invalid)?;
@@ -187,6 +253,8 @@ async fn resolve_owned_selection(
             target: goat2_host_diagnostics::storage_approval::PlanTarget::Worktree,
         });
     }
+    goat2_host_diagnostics::storage_approval::plan_hash("selection-validation", &items)
+        .map_err(|_| invalid())?;
     Ok((owner.ok_or_else(invalid)?, items))
 }
 
@@ -242,7 +310,7 @@ async fn request_inner(
     })
     .map_err(|_| command_error(Reason::NotAvailable, "Storage identity is unavailable"))?;
     let now = u64::try_from(chrono::Utc::now().timestamp_millis()).map_err(|_| invalid())?;
-    let saved = goat2_host_diagnostics::storage_approval::file_store::transact::<
+    let saved = goat2_host_diagnostics::storage_approval::file_store::inspect::<
         goat2_host_diagnostics::storage_approval::ConsentLedger,
         _,
         _,
@@ -329,13 +397,22 @@ async fn request_inner(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::{collections::BTreeMap, sync::Arc};
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn request_uses_host_selection_and_replays_same_ticket() {
+    pub(crate) struct StorageFixture {
+        _dir: tempfile::TempDir,
+        pub root: std::path::PathBuf,
+        pub data: std::path::PathBuf,
+        pub worktree: std::path::PathBuf,
+        pub owner: ThreadId,
+        pub host: Host,
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn storage_fixture() -> StorageFixture {
         use crate::store::ThreadStore;
         use goat2_contracts::{
             FollowUpMode, LogEvent, ProjectId, ProjectText, ThreadChanged, ThreadCreated,
@@ -461,11 +538,42 @@ mod tests {
             crate::stall::StallRecorder::open(&data).unwrap(),
         )
         .unwrap();
+        StorageFixture {
+            _dir: dir,
+            root,
+            data,
+            worktree: wt,
+            owner,
+            host,
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn request_uses_host_selection_and_replays_same_ticket() {
+        use goat2_contracts::LogEvent;
+        let fixture = storage_fixture();
+        let root = &fixture.root;
+        let wt = &fixture.worktree;
+        let owner = &fixture.owner;
+        let host = &fixture.host;
+        let git = |args: &[&str]| {
+            let result = goat2_host_testkit::git()
+                .args(args)
+                .current_dir(root)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "git fixture failed: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        };
         let rows = candidates(&host).await.unwrap();
         let row = rows
             .items
             .iter()
-            .find(|row| row.thread_id.as_ref() == Some(&owner))
+            .find(|row| row.thread_id.as_ref() == Some(owner))
             .unwrap();
         assert!(row.eligible, "{}", row.reason);
         let ids = vec![row.item_id.clone()];
@@ -479,7 +587,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(first, retry);
-        assert_eq!(first.thread_id, owner);
+        assert_eq!(&first.thread_id, owner);
         host.inner
             .store
             .append(
@@ -528,7 +636,7 @@ mod tests {
         let worktree = inventory
             .items
             .iter()
-            .find(|item| item.kind == "worktree" && item.thread_id.as_ref() == Some(&owner))
+            .find(|item| item.kind == "worktree" && item.thread_id.as_ref() == Some(owner))
             .unwrap();
         assert!(!worktree.eligible);
         assert!(
@@ -554,6 +662,114 @@ mod tests {
             host.inner.store.fold(&owner).unwrap().open_requests.len(),
             0
         );
+        std::fs::write(wt.join("file"), "snapshot fixture change").unwrap();
+        let snapshot = host
+            .inner
+            .worktree_snapshots
+            .capture(
+                &crate::worktree::git::Git::default(),
+                &crate::worktree::snapshot::CaptureInput {
+                    thread_id: owner.to_string(),
+                    project_id: Some("proj".into()),
+                    workspace_root: root.clone(),
+                    worktree_path: wt.clone(),
+                    branch: Some("cleanup".into()),
+                    base_ref: None,
+                    reason: "fixture".into(),
+                },
+            )
+            .await
+            .unwrap();
+        let snapshot_id = crate::diagnostics::storage_snapshot::candidate_id(&snapshot);
+        let inventory = candidates(&host).await.unwrap();
+        let listed = inventory
+            .items
+            .iter()
+            .find(|item| item.item_id == snapshot_id)
+            .unwrap();
+        assert!(listed.eligible, "{}", listed.reason);
+        assert_eq!(listed.thread_id.as_ref(), Some(owner));
+        assert_eq!(
+            listed.snapshot_ref.as_deref(),
+            Some(snapshot.snapshot_ref.as_str())
+        );
+        assert!(
+            host.storage_cleanup_request(
+                "snapshot-wrong-owner".into(),
+                vec![snapshot_id.clone()],
+                Some(ThreadId::new("wrong"))
+            )
+            .await
+            .is_err()
+        );
+        git(&["update-ref", &snapshot.snapshot_ref, &snapshot.head_sha]);
+        assert!(
+            host.storage_cleanup_request(
+                "snapshot-changed".into(),
+                vec![snapshot_id.clone()],
+                None
+            )
+            .await
+            .is_err()
+        );
+        let stale = candidates(&host).await.unwrap();
+        assert!(
+            !stale
+                .items
+                .iter()
+                .find(|item| item.item_id == snapshot_id)
+                .unwrap()
+                .eligible
+        );
+        git(&["update-ref", &snapshot.snapshot_ref, &snapshot.snapshot_sha]);
+        let issued = host
+            .storage_cleanup_request("snapshot-request".into(), vec![snapshot_id], None)
+            .await
+            .unwrap();
+        let fold = host.inner.store.fold(&owner).unwrap();
+        let opened = fold
+            .open_requests
+            .iter()
+            .find(|request| request.request_id.as_str() == issued.request_id)
+            .unwrap();
+        let reason = opened.context.as_deref().unwrap();
+        assert!(reason.contains(&snapshot.snapshot_ref));
+        assert!(reason.contains(&snapshot.snapshot_sha));
+        assert!(reason.contains(root.to_str().unwrap()));
+        let environment =
+            goat2_fleet::identity::device_id(&fixture.data, || panic!("fixture identity exists"))
+                .unwrap();
+        goat2_host_diagnostics::storage_approval::file_store::inspect::<goat2_host_diagnostics::storage_approval::ConsentLedger, _, _>(&fixture.data, |ledger| {
+            let plan = ledger.lookup(&issued.approval_token, &environment, owner.as_str(), chrono::Utc::now().timestamp_millis() as u64).map_err(std::io::Error::other)?;
+            assert!(matches!(&plan.items[0].target, goat2_host_diagnostics::storage_approval::PlanTarget::Snapshot { ref_name, sha, owner_thread, .. } if ref_name == &snapshot.snapshot_ref && sha == &snapshot.snapshot_sha && owner_thread == owner.as_str()));
+            Ok(())
+        }).unwrap();
+        host.inner
+            .store
+            .append(
+                &owner,
+                vec![LogEvent::RequestResolved(
+                    goat2_contracts::RequestResolved {
+                        request_id: goat2_contracts::RequestId::new(&issued.request_id),
+                        outcome: goat2_contracts::RequestOutcome::Accept,
+                        option_id: None,
+                        text: None,
+                        answers: None,
+                    },
+                )],
+            )
+            .unwrap();
+        let approved = host
+            .storage_cleanup_request(
+                "snapshot-request".into(),
+                vec![crate::diagnostics::storage_snapshot::candidate_id(
+                    &snapshot,
+                )],
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(approved.status, StorageCleanupApprovalStatus::Approved);
         host.shutdown().await;
     }
 
