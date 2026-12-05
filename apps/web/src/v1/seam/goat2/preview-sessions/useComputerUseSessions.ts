@@ -218,7 +218,68 @@ export function hasActiveDesktopControl(state: SessionState, cursors: readonly C
   return false;
 }
 
-export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly trackPreviewExpiry?: boolean } = {}) {
+/** Collects masked-until-open preview cards for one active remote-machine thread (S5 Rule 5). */
+export function collectRemoteThreadPreviewCards(
+  card: Card | null | undefined,
+  view: HostState["threads"][string] | null | undefined,
+  threadKeyId: string,
+  now: number,
+): PreviewCard[] {
+  if (!card || !card.machine || !card.activeRunId || card.archivedAt !== null || card.fenced || !view) {
+    return [];
+  }
+  const machine = card.machine;
+  const runId = card.activeRunId;
+  const result = new Map<string, PreviewCard>();
+  const images = screenCellImagesByToolItem(view.lines);
+  const latestImages = new Map<string, ScreenCellImageRef>();
+  const add = (target: ScreenTargetLabel, image?: ScreenCellImageRef) => {
+    if ((target.kind !== "app" && target.kind !== "tab") || !target.label) return;
+    const id = JSON.stringify([threadKeyId, runId, target.kind, target.bundleId ?? target.label, ""]);
+    const previous = result.get(id);
+    result.set(id, {
+      id,
+      threadId: threadKeyId,
+      machine,
+      target: target.label,
+      thread: card.title,
+      status: "working",
+      kind: target.kind === "tab" ? "browser" : "desktop",
+      runId,
+      ...(target.bundleId ? { bundleId: target.bundleId } : {}),
+      ...(image ? { imageRef: image } : previous?.imageRef ? { imageRef: previous.imageRef } : {}),
+    });
+  };
+  for (const line of view.lines) {
+    if (line.type !== "item.completed" || line.runId !== runId || !isKnownTurnItem(line.item)) continue;
+    const item = line.item;
+    if (item.type !== "dynamic_tool" || !item.toolName || !SCREEN_TOOL.test(item.toolName)) continue;
+    const age = now - Date.parse(item.completedAt ?? line.at);
+    const targetList = item.outputMeta?.screenRun?.targets ?? [];
+    const image = targetList.length === 1 ? images.get(item.id)?.images.at(-1) : undefined;
+    for (const target of targetList) {
+      const key = JSON.stringify([target.kind, target.bundleId ?? target.label]);
+      if (image) latestImages.set(key, image);
+      if (Number.isFinite(age) && age >= 0 && age <= RECENT_MS) add(target, image);
+    }
+  }
+  for (const item of Object.values(view.running)) {
+    if (!isKnownTurnItem(item) || item.type !== "dynamic_tool" || !item.toolName || !SCREEN_TOOL.test(item.toolName)) continue;
+    const running = item.outputMeta?.screenRun?.targets ?? [];
+    const identified = running.filter((target) => (target.kind === "app" || target.kind === "tab") && target.label);
+    for (const target of identified) add(target, latestImages.get(JSON.stringify([target.kind, target.bundleId ?? target.label])));
+    if (!identified.length) {
+      const id = JSON.stringify([threadKeyId, runId, "unresolved", item.id]);
+      result.set(id, { id, threadId: threadKeyId, machine, target: "", thread: card.title, status: "working", kind: "unresolved", runId });
+    }
+  }
+  return [...result.values()];
+}
+
+export function useComputerUseSessions({
+  trackPreviewExpiry = true,
+  threadId,
+}: { readonly trackPreviewExpiry?: boolean; readonly threadId?: string | undefined } = {}) {
   const client = useOptionalHostClient();
   const subscribe = client?.subscribe ?? noopSubscribe;
   const read: () => HostSnapshotLike = client?.getSnapshot ?? readEmptySnapshot;
@@ -230,6 +291,18 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
   const project = projection.current;
   const readActive = () => project(read());
   const active = useSyncExternalStore(subscribe, trackPreviewExpiry ? readActive : readNoActive);
+  const remoteCard = useSyncExternalStore(subscribe, () => {
+    if (!trackPreviewExpiry || !threadId) return null;
+    const card = read().state.cards[threadId];
+    return card?.machine ? card : null;
+  });
+  const remoteView = useSyncExternalStore(subscribe, () => {
+    if (!trackPreviewExpiry || !threadId) return null;
+    const st = read().state;
+    const card = st.cards[threadId];
+    if (!card?.machine) return null;
+    return st.threads[threadId] ?? st.threads[card.id] ?? null;
+  });
   const [cursors, setCursors] = useState<readonly Cursor[]>([]);
   const sessions = useAgentBrowserSessions((state) => (trackPreviewExpiry ? state.sessions : EMPTY_SESSIONS));
   const [, tick] = useReducer((n: number) => n + 1, 0);
@@ -243,6 +316,19 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
     if (!card.activeRunId || card.archivedAt !== null || card.fenced || card.machine) continue;
     for (const line of active.state.threads[card.id]?.lines ?? []) {
       if (line.type !== "item.completed" || line.runId !== card.activeRunId || !isKnownTurnItem(line.item)) continue;
+      const item = line.item;
+      if (item.type !== "dynamic_tool" || !item.toolName || !SCREEN_TOOL.test(item.toolName)) continue;
+      if (!item.outputMeta?.screenRun?.targets?.some((target) => (target.kind === "app" || target.kind === "tab") && target.label)) continue;
+      const at = Date.parse(item.completedAt ?? line.at);
+      if (Number.isFinite(at)) {
+        if (at > now && at - now <= RECENT_MS) expiry = Math.min(expiry, at);
+        else if (at <= now && at + RECENT_MS >= now) expiry = Math.min(expiry, at + RECENT_MS + 1);
+      }
+    }
+  }
+  if (trackPreviewExpiry && remoteCard?.activeRunId && remoteCard.archivedAt === null && !remoteCard.fenced && remoteView) {
+    for (const line of remoteView.lines) {
+      if (line.type !== "item.completed" || line.runId !== remoteCard.activeRunId || !isKnownTurnItem(line.item)) continue;
       const item = line.item;
       if (item.type !== "dynamic_tool" || !item.toolName || !SCREEN_TOOL.test(item.toolName)) continue;
       if (!item.outputMeta?.screenRun?.targets?.some((target) => (target.kind === "app" || target.kind === "tab") && target.label)) continue;
@@ -280,6 +366,9 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
     return () => { if (timer !== null) window.clearTimeout(timer); };
   }, [client, activeRuns, expiry]);
   const cards = trackPreviewExpiry ? collectComputerUseSessions(active.state, cursors, now) : [];
+  if (trackPreviewExpiry && threadId && remoteCard) {
+    cards.push(...collectRemoteThreadPreviewCards(remoteCard, remoteView, threadId, now));
+  }
   if (trackPreviewExpiry) {
     for (const session of Object.values(sessions)) {
       if (session.environmentId !== GOAT2_ENVIRONMENT_ID || threadKeyParts(session.threadId)) continue;

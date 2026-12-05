@@ -5,6 +5,7 @@ import {
   PREVIEW_FRAME_STALE_MS,
   type PreviewFrameEvent,
   type PreviewFrameNoPicture,
+  type PreviewFrameSurface,
 } from "@goat2/contracts-rs";
 import { GlobeIcon, LockIcon, MonitorIcon, MousePointerClickIcon } from "../../../components/solar/index.tsx";
 import { useWebT } from "../../../../i18n/index.ts";
@@ -24,6 +25,11 @@ import {
   wasPreviewCardDisconnected,
   wasPreviewCardPrivate,
 } from "./livePictureSource.ts";
+import {
+  LiveViewControlBar,
+  LiveViewInteractiveSurface,
+  useWebLiveViewControl,
+} from "./LiveViewInteractiveOverlay.tsx";
 import type { PreviewCard } from "./PreviewSessionStack.tsx";
 
 const DEFAULT_ASPECT = 16 / 10;
@@ -100,14 +106,36 @@ export function Placeholder({ icon, text, dimmed }: { readonly icon: keyof typeo
  * host's app cursor names a window, not the card's app, so the stack asks for it only on a thread's one live app card;
  * a card without its run draws none.
  */
-export function PreviewSessionPicture({ card, stopped = false, agentCursor = false }: { readonly card: PreviewCard; readonly stopped?: boolean; readonly agentCursor?: boolean }) {
+export function PreviewSessionPicture({
+  card,
+  stopped = false,
+  agentCursor = false,
+  allowLive = true,
+  interactive = false,
+}: {
+  readonly card: PreviewCard;
+  readonly stopped?: boolean;
+  readonly agentCursor?: boolean;
+  readonly allowLive?: boolean;
+  readonly interactive?: boolean;
+}) {
   const t = useWebT();
   const client = useOptionalHostClient();
   const visible = useDocumentVisible();
   const isStopped = stopped || card.status === "stopped";
-  const watching = card.kind === "desktop" && Boolean(card.threadId) && visible && !isStopped;
-  const liveTarget = card.kind === "desktop" && card.threadId
-    ? { cardId: card.id, threadId: card.threadId, ...(card.bundleId ? { bundleId: card.bundleId } : {}), target: card.target }
+  const surface: PreviewFrameSurface = card.kind === "browser" ? "browser" : "desktop";
+  const streamableKind = card.kind === "desktop" || card.kind === "browser";
+  const watching = streamableKind && allowLive && Boolean(card.threadId) && visible && !isStopped;
+  const liveTarget = streamableKind && card.threadId
+    ? {
+        cardId: card.id,
+        threadId: card.threadId,
+        ...(card.machine ? { machine: card.machine } : {}),
+        surface,
+        ...(card.tabId ? { tabId: card.tabId } : {}),
+        ...(card.bundleId ? { bundleId: card.bundleId } : {}),
+        target: card.target,
+      }
     : null;
   const event = useLiveDesktopFrame(client, liveTarget, watching);
 
@@ -170,6 +198,26 @@ export function PreviewSessionPicture({ card, stopped = false, agentCursor = fal
   }
 
   const stale = useFrameStale(watching && liveNow ? liveFrame : null);
+  const interactiveActive = Boolean(
+    interactive &&
+      watching &&
+      liveNow !== null &&
+      reason !== "private" &&
+      !isStopped &&
+      connected &&
+      card.threadId,
+  );
+  const liveControl = useWebLiveViewControl({
+    client,
+    threadId: card.threadId ?? "",
+    machine: card.machine,
+    surface,
+    tabId: card.tabId,
+    active: interactiveActive,
+    disconnectEpoch,
+    viewportWidth: liveFrame?.viewportWidth ?? liveFrame?.width ?? 1280,
+    viewportHeight: liveFrame?.viewportHeight ?? liveFrame?.height ?? 800,
+  });
 
   const resources: AssetResource[] = card.imageRef
     ? [{ _tag: "attachment", attachmentId: card.imageRef.attachmentId, fileName: "screen.png", mimeType: card.imageRef.mimeType } as AssetResource]
@@ -184,19 +232,49 @@ export function PreviewSessionPicture({ card, stopped = false, agentCursor = fal
 
   const shownLive = liveNow ?? (isStopped ? nextLastLive : null);
   if (shownLive) {
+    const imageNode = (
+      <img
+        src={shownLive.src}
+        alt={card.target}
+        data-live-frame="true"
+        className={`size-full object-contain ${isStopped ? "opacity-50 grayscale" : ""}`}
+      />
+    );
+    const screenNode = (
+      <FittedScreen aspect={shownLive.aspect}>
+        {interactiveActive ? (
+          <LiveViewInteractiveSurface control={liveControl}>
+            {imageNode}
+          </LiveViewInteractiveSurface>
+        ) : (
+          imageNode
+        )}
+        {agentCursor && liveNow !== null && !isStopped && !liveControl.controlling && card.kind === "desktop" && card.threadId && card.runId ? (
+          <AppPictureAgentCursor threadId={card.threadId} runId={card.runId} />
+        ) : null}
+      </FittedScreen>
+    );
+    if (interactiveActive) {
+      return (
+        <div className="flex size-full flex-col gap-1">
+          <LiveViewControlBar control={liveControl} canOperate={interactiveActive} />
+          <div className="relative min-h-0 flex-1">
+            {screenNode}
+            {stale ? (
+              <span
+                data-live-frame-stale="true"
+                className="pointer-events-none absolute top-1.5 right-1.5 rounded bg-background/85 px-2 py-0.5 text-muted-foreground text-xs"
+              >
+                {t("previewSessions.notUpdating")}
+              </span>
+            ) : null}
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="relative size-full">
-        <FittedScreen aspect={shownLive.aspect}>
-          <img
-            src={shownLive.src}
-            alt={card.target}
-            data-live-frame="true"
-            className={`size-full object-contain ${isStopped ? "opacity-50 grayscale" : ""}`}
-          />
-          {agentCursor && liveNow !== null && !isStopped && card.kind === "desktop" && card.threadId && card.runId ? (
-            <AppPictureAgentCursor threadId={card.threadId} runId={card.runId} />
-          ) : null}
-        </FittedScreen>
+        {screenNode}
         {stale ? (
           <span
             data-live-frame-stale="true"
@@ -211,12 +289,13 @@ export function PreviewSessionPicture({ card, stopped = false, agentCursor = fal
 
   // Actionable live-capture refusals replace the placeholder with v1's exact explanation.
   if (reason !== undefined && reason !== "unsupported" && reason !== "windowUnknown") {
-    return <Placeholder icon="monitor" text={isStopped ? undefined : t(REASON_KEY[reason])} dimmed={isStopped} />;
+    return <Placeholder icon={card.kind === "browser" ? "globe" : "monitor"} text={isStopped ? undefined : t(REASON_KEY[reason])} dimmed={isStopped} />;
   }
 
   // Once a card has been private or its live WebSocket tore down, never fall back to a stale
-  // screen-cell image until a fresh non-private live frame arrives.
-  if (!nextHadPrivate && !nextDisconnected && fallbackSrc) {
+  // screen-cell image until a fresh non-private live frame arrives. Browser cards never fall back
+  // to an unverified static screenshot (CardPicture rule).
+  if (card.kind !== "browser" && !nextHadPrivate && !nextDisconnected && fallbackSrc) {
     return <img src={fallbackSrc} alt={card.target} className="h-full w-full object-contain" />;
   }
 

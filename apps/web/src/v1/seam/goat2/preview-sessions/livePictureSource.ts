@@ -4,7 +4,9 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   PREVIEW_FRAME_MAX_WIDTH,
   PREVIEW_FRAME_MIN_INTERVAL_MS,
+  type MachineRef,
   type PreviewFrameEvent,
+  type PreviewFrameSurface,
 } from "@goat2/contracts-rs";
 import type { PreviewSessionFrameEvent } from "@goat/contracts";
 import type { HostClient } from "../../../../host/client.ts";
@@ -87,6 +89,9 @@ export function useDocumentVisible(doc: Document | undefined = typeof document =
 export interface LivePreviewTarget {
   readonly cardId?: string | undefined;
   readonly threadId: string;
+  readonly machine?: MachineRef | null | undefined;
+  readonly surface?: PreviewFrameSurface | undefined;
+  readonly tabId?: string | undefined;
   readonly bundleId?: string | undefined;
   readonly target?: string | undefined;
 }
@@ -116,11 +121,17 @@ export function useLiveDesktopFrame(
   const [state, setState] = useState(EMPTY_FRAME_STATE);
   const cardId = target?.cardId;
   const threadId = target?.threadId ?? null;
+  const machine = target?.machine ?? null;
+  const machineNodeId = machine?.nodeId ?? "";
+  const surface = target?.surface;
+  const tabId = target?.tabId;
   const bundleId = target?.bundleId;
   const label = target?.target;
   const maxWidth = options.maxWidth ?? PREVIEW_FRAME_MAX_WIDTH;
   const frameIntervalMs = options.frameIntervalMs ?? PREVIEW_FRAME_MIN_INTERVAL_MS;
-  const key = target ? `${cardId ?? ""}\0${target.threadId}\0${bundleId ?? ""}\0${label ?? ""}\0${maxWidth}\0${frameIntervalMs}` : null;
+  const key = target
+    ? `${cardId ?? ""}\0${target.threadId}\0${machineNodeId}\0${surface ?? ""}\0${tabId ?? ""}\0${bundleId ?? ""}\0${label ?? ""}\0${maxWidth}\0${frameIntervalMs}`
+    : null;
   const subKey = watching && client && threadId && typeof client.subscribePreviewFrames === "function" ? key : null;
 
   // oxlint-disable-next-line goat/react-effect-budget -- subscribes to external host preview_frame WebSocket stream while visible
@@ -130,6 +141,9 @@ export function useLiveDesktopFrame(
     const unsubscribe = client.subscribePreviewFrames(
       {
         threadId,
+        ...(machine ? { machine } : {}),
+        ...(surface ? { surface } : {}),
+        ...(tabId ? { tabId } : {}),
         ...(bundleId ? { bundleId } : {}),
         ...(label ? { target: label } : {}),
         maxWidth,
@@ -150,7 +164,7 @@ export function useLiveDesktopFrame(
       unsubscribe();
       setState((prev) => (prev.client === client && prev.subKey === subKey ? EMPTY_FRAME_STATE : prev));
     };
-  }, [client, subKey, cardId, threadId, bundleId, label, maxWidth, frameIntervalMs]);
+  }, [client, subKey, cardId, threadId, machine, surface, tabId, bundleId, label, maxWidth, frameIntervalMs]);
 
   return subKey !== null && state.subKey === subKey && state.client === client ? state.event : null;
 }

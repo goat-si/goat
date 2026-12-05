@@ -377,6 +377,8 @@ export type PreviewFrameSubscribeInput = {
   readonly threadId: ThreadId;
   /** The thread's machine when the caller knows it (a remote card); otherwise resolved from the thread. */
   readonly machine?: MachineRef | null;
+  readonly surface?: import("@goat2/contracts-rs").PreviewFrameSurface;
+  readonly tabId?: string;
   readonly bundleId?: string;
   readonly target?: string;
   readonly maxWidth?: number;
@@ -550,6 +552,7 @@ export class HostClient {
   private readonly vcsBranchSubs = new Map<string, VcsBranchWatch>();
   private readonly previewFrameWatches = new Set<PreviewFrameWatch>();
   private readonly previewFrameSubs = new Map<string, PreviewFrameWatch>();
+  private readonly liveViewControlListeners = new Set<(control: import("@goat2/contracts-rs").LiveViewControlState) => void>();
   private previewDisconnectEpoch = 0;
   /** Paired phones (lane R-E, phones.ts): subscribed only while host_status says the host serves phones. */
   private readonly phonesFeed = new PhonesFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed);
@@ -1576,6 +1579,13 @@ export class HostClient {
     }
     if (frame.type === "preview_frame") {
       this.previewFrameSubs.get(frame.subId)?.cb(frame.event);
+      return;
+    }
+    if (frame.type === "live_view_control_changed") {
+      for (const cb of this.liveViewControlListeners) {
+        try { cb(frame.control); }
+        catch (error) { console.error("Live view control listener failed", error); }
+      }
       return;
     }
     if (frame.type === "git_action_progress") {
@@ -3453,7 +3463,99 @@ export class HostClient {
   getPreviewDisconnectEpoch(): number {
     return this.previewDisconnectEpoch;
   }
-  /** Live `subscribe_preview_frames` / `preview_frame` subscription for desktop computer-use cards. */
+  /** True when the paired/local host advertises remote preview relay (`host_status.remotePreview`). */
+  supportsRemotePreview(): boolean | null {
+    return this.remotePreviewSupported;
+  }
+  /** Subscribes to host-pushed `live_view_control_changed` revocations/updates (Rule 4). */
+  subscribeLiveViewControlChanged(
+    cb: (control: import("@goat2/contracts-rs").LiveViewControlState) => void,
+  ): () => void {
+    this.liveViewControlListeners.add(cb);
+    return () => {
+      this.liveViewControlListeners.delete(cb);
+    };
+  }
+  /** Claims exclusive paired-person live-view takeover for a browser or admitted desktop surface. */
+  takeLiveViewControl(input: {
+    readonly threadId: ThreadId;
+    readonly machine?: MachineRef | null;
+    readonly surface: import("@goat2/contracts-rs").PreviewFrameSurface;
+    readonly tabId?: string;
+  }): Promise<CommandResult> {
+    const target = this.resolveThreadTarget(input.threadId, input.machine ?? undefined);
+    return this.command({
+      type: "live_view_take_control",
+      threadId: target.threadId,
+      ...(target.machine ? { machine: target.machine } : {}),
+      surface: input.surface,
+      ...(input.tabId !== undefined ? { tabId: input.tabId } : {}),
+    });
+  }
+  /** Releases paired-person live-view control for a browser or admitted desktop surface. */
+  releaseLiveViewControl(input: {
+    readonly threadId: ThreadId;
+    readonly machine?: MachineRef | null;
+    readonly surface: import("@goat2/contracts-rs").PreviewFrameSurface;
+    readonly tabId?: string;
+  }): Promise<CommandResult> {
+    const target = this.resolveThreadTarget(input.threadId, input.machine ?? undefined);
+    return this.command({
+      type: "live_view_release_control",
+      threadId: target.threadId,
+      ...(target.machine ? { machine: target.machine } : {}),
+      surface: input.surface,
+      ...(input.tabId !== undefined ? { tabId: input.tabId } : {}),
+    });
+  }
+  /** Dispatches one paired-person live-view input event (mouse/wheel/key/text/probe/history/reload). */
+  sendLiveViewInput(input: {
+    readonly threadId: ThreadId;
+    readonly machine?: MachineRef | null;
+    readonly surface: import("@goat2/contracts-rs").PreviewFrameSurface;
+    readonly tabId?: string;
+    readonly event: import("@goat2/contracts-rs").LiveViewInputEvent;
+  }): Promise<CommandResult> {
+    const reqId = newId();
+    if (this.snapshot.connection !== "open") {
+      return Promise.resolve({
+        type: "command_result",
+        reqId,
+        ok: false,
+        error: { code: "unavailable", reason: "disconnected", message: "Not connected to the host.", retryable: true },
+      });
+    }
+    const target = this.resolveThreadTarget(input.threadId, input.machine ?? undefined);
+    const body = {
+      type: "live_view_input" as const,
+      threadId: target.threadId,
+      ...(target.machine ? { machine: target.machine } : {}),
+      surface: input.surface,
+      ...(input.tabId !== undefined ? { tabId: input.tabId } : {}),
+      event: input.event,
+    };
+    const remoteBlock = this.remoteThreadOpBlock(body as unknown as CommandBody);
+    if (remoteBlock) {
+      return Promise.resolve({ type: "command_result", reqId, ok: false, error: remoteBlock });
+    }
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (!this.pending.delete(reqId)) return;
+        resolve({
+          type: "command_result",
+          reqId,
+          ok: false,
+          error: { code: "timeout", reason: "no_answer", message: "Timed out waiting for live-view input.", retryable: false },
+        });
+      }, 10_000);
+      this.pending.set(reqId, (result) => {
+        clearTimeout(timer);
+        resolve(result);
+      });
+      this.send({ ...body, reqId } as ClientFrame);
+    });
+  }
+  /** Live `subscribe_preview_frames` / `preview_frame` subscription for desktop & browser live-view cards. */
   subscribePreviewFrames(
     input: PreviewFrameSubscribeInput,
     cb: (event: import("@goat2/contracts-rs").PreviewFrameEvent) => void,
@@ -3465,6 +3567,8 @@ export class HostClient {
     const watch: PreviewFrameWatch = {
       threadId: target.threadId,
       remoteMachine: target.machine ?? null,
+      ...(input.surface !== undefined ? { surface: input.surface } : {}),
+      ...(input.tabId !== undefined ? { tabId: input.tabId } : {}),
       ...(input.bundleId !== undefined ? { bundleId: input.bundleId } : {}),
       ...(input.target !== undefined ? { target: input.target } : {}),
       ...(input.maxWidth !== undefined ? { maxWidth: input.maxWidth } : {}),
@@ -3494,6 +3598,8 @@ export class HostClient {
       subId,
       threadId: watch.threadId,
       ...(watch.remoteMachine ? { machine: watch.remoteMachine } : {}),
+      ...(watch.surface !== undefined ? { surface: watch.surface } : {}),
+      ...(watch.tabId !== undefined ? { tabId: watch.tabId } : {}),
       ...(watch.bundleId !== undefined ? { bundleId: watch.bundleId } : {}),
       ...(watch.target !== undefined ? { target: watch.target } : {}),
       ...(watch.maxWidth !== undefined ? { maxWidth: watch.maxWidth } : {}),

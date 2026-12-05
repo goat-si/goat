@@ -6,7 +6,8 @@ import { AgentStackLayoutContext, PreviewSessionStackSurface } from "./PreviewSe
 import { usePreviewSessionStack } from "./previewSessionStackStore.ts";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { ThreadId } from "@goat/contracts";
-import type { ScreenCellImageRef } from "@goat2/contracts-rs";
+import type { MachineRef, ScreenCellImageRef } from "@goat2/contracts-rs";
+import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useWebT } from "../../../../i18n/index.ts";
 import { useRightPanelStore } from "../../../rightPanelStore.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -16,13 +17,15 @@ import { Placeholder, PreviewSessionPicture } from "./PreviewSessionPicture.tsx"
 import { useGoat2HostedBrowserTab } from "../browser/Goat2BrowserHost.tsx";
 import { useThreadHold } from "../browser/personHold.ts";
 import { AGENT_CARDS_SCROLL_ATTRIBUTE, NativeBrowserPicture } from "./NativeBrowserPicture.tsx";
-import { useDocumentVisible } from "./livePictureSource.ts";
+import { useDocumentVisible, useHostConnectionEpoch } from "./livePictureSource.ts";
 import { BrowserEnginePill } from "../browser/BrowserEnginePill.tsx";
 import { useLocalMachineName } from "../browser/localMachineName.ts";
 
 export interface PreviewCard {
   readonly id: string;
   readonly threadId?: string | undefined;
+  /** Present when this preview belongs to a thread owned by a remote machine (Privacy Rule 5). */
+  readonly machine?: MachineRef | undefined;
   readonly target: string;
   readonly thread: string;
   readonly status: "working" | "waiting" | "paused" | "stopped";
@@ -58,16 +61,73 @@ interface CardsProps {
  */
 function CardPicture({ card, stopped, large, controls, agentCursor }: { readonly card: PreviewCard; readonly stopped: boolean; readonly large: boolean; readonly controls: (layer: { readonly overWebview: boolean }) => ReactNode; readonly agentCursor: boolean }) {
   const t = useWebT();
+  const client = useOptionalHostClient();
+  const isRemote = card.machine != null;
   const browser = card.kind === "browser";
-  const hosted = useGoat2HostedBrowserTab(browser ? card.threadId : undefined, browser ? card.tabId : undefined);
-  const threadHold = useThreadHold(browser ? card.threadId : undefined);
+  const hosted = useGoat2HostedBrowserTab(browser && !isRemote ? card.threadId : undefined, browser && !isRemote ? card.tabId : undefined);
+  const threadHold = useThreadHold(browser && !isRemote ? card.threadId : undefined);
   const visible = useDocumentVisible();
+  const connectionEpoch = useHostConnectionEpoch(client);
+  const colon = connectionEpoch.indexOf(":");
+  const connected = connectionEpoch.slice(0, colon) === "1";
   const layoutVersion = useContext(AgentStackLayoutContext);
-  const picture = <div className="flex size-full items-center justify-center overflow-hidden text-muted-foreground">{browser ? <Placeholder icon="globe" text={stopped || card.status === "stopped" ? undefined : t("previewSessions.noPreview")} dimmed={stopped || card.status === "stopped"} /> : <TimelineThreadContext.Provider value={card.threadId ?? null}><PreviewSessionPicture card={card} stopped={stopped} agentCursor={agentCursor} /></TimelineThreadContext.Provider>}</div>;
-  const mask = !browser ? null : hosted ? (hosted.overlay?.controller === "human" ? "person" : hosted.hold) : card.threadId === undefined ? "unknown" : threadHold;
+  // Privacy Rule 5: remote-machine cards stay masked with 0 preview subscriptions until explicitly
+  // opened, and re-mask + wipe + release on hide, blur, disconnect, stop, or thread/card switch.
+  const [remoteOpenedFor, setRemoteOpenedFor] = useState<string | null>(null);
+  const remoteOpenKey = isRemote ? `${card.id}\0${card.threadId ?? ""}\0${connectionEpoch}` : null;
+  const remoteOpened = isRemote && visible && connected && !stopped && remoteOpenedFor === remoteOpenKey;
+  // oxlint-disable-next-line goat/react-effect-budget -- re-masks open remote live view on window blur (Privacy Rule 5)
+  useEffect(() => {
+    if (!remoteOpened) return;
+    const onBlur = () => setRemoteOpenedFor(null);
+    window.addEventListener("blur", onBlur);
+    return () => window.removeEventListener("blur", onBlur);
+  }, [remoteOpened]);
+
+  if (isRemote && !remoteOpened) {
+    const remoteUnsupported = typeof client?.supportsRemotePreview === "function" && client.supportsRemotePreview() === false;
+    const remoteName = card.machine?.name || card.machine?.nodeId || "";
+    return (
+      <>
+        <div
+          data-remote-preview-mask="true"
+          className="flex size-full flex-col items-center justify-center gap-2 px-3 text-center text-muted-foreground text-xs"
+        >
+          {browser ? <GlobeIcon className="size-4" /> : <MonitorIcon className="size-4" />}
+          <span>{remoteUnsupported ? t("previewSessions.remoteUnsupported") : t("previewSessions.remoteMasked", { machine: remoteName })}</span>
+          {!stopped && !remoteUnsupported && (
+            <button
+              type="button"
+              data-remote-preview-open="true"
+              onClick={() => setRemoteOpenedFor(remoteOpenKey)}
+              className="pointer-events-auto rounded-md border border-border bg-background px-2.5 py-1 font-medium text-foreground text-xs hover:bg-muted focus-visible:outline focus-visible:outline-2"
+            >
+              {t("previewSessions.openLiveView")}
+            </button>
+          )}
+        </div>
+        {controls({ overWebview: false })}
+      </>
+    );
+  }
+
+  const mask = !browser || isRemote ? null : hosted ? (hosted.overlay?.controller === "human" ? "person" : hosted.hold) : card.threadId === undefined ? "unknown" : threadHold;
   if (mask) {
     return <><div data-browser-card-mask={mask} className="flex size-full items-center justify-center overflow-hidden"><Placeholder icon={mask === "person" ? "person" : "lock"} text={t(mask === "person" ? "previewSessions.personInControl" : "previewSessions.ownershipUnknown")} /></div>{controls({ overWebview: false })}</>;
   }
+  const picture = (
+    <div className="flex size-full items-center justify-center overflow-hidden text-muted-foreground">
+      <TimelineThreadContext.Provider value={card.threadId ?? null}>
+        <PreviewSessionPicture
+          card={card}
+          stopped={stopped}
+          agentCursor={agentCursor && !isRemote}
+          allowLive={!isRemote || remoteOpened}
+          interactive={!hosted && (large || remoteOpened)}
+        />
+      </TimelineThreadContext.Provider>
+    </div>
+  );
   if (hosted && card.status !== "stopped") {
     return <NativeBrowserPicture hosted={hosted} live={visible} layoutVersion={`${layoutVersion}|${large ? "large" : "card"}`} controls={controls} fallback={picture} />;
   }
@@ -88,11 +148,12 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
   const expanded = threadId ? storedExpanded : localExpanded;
   const setExpanded = (id: string | null) => { if (threadId) setStoredExpanded(threadId, id); else setLocalExpanded(id); };
   const [pinned, setPinned] = useState<ReadonlyMap<string, PreviewCard>>(new Map());
-  const hasActiveDesktop = !stopped && (desktopActive ?? cards.some((item) => item.kind === "desktop" && item.status !== "stopped"));
+  const hasActiveDesktop = !stopped && (desktopActive ?? cards.some((item) => !item.machine && item.kind === "desktop" && item.status !== "stopped"));
   useEffect(() => {
     if (!expanded || dockedHidden) return;
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (document.querySelector('[data-live-view-controlling="true"]')) return;
       if (!hasActiveDesktop) {
         event.preventDefault();
         event.stopPropagation();
@@ -117,17 +178,18 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
       const target = card.kind === "unresolved" ? t("previewSessions.unresolvedTarget") : card.target;
       const large = expanded === card.id;
       const isPinned = pinned.has(card.id);
-      const desktopStopped = stopped && card.kind === "desktop";
+      const desktopStopped = stopped && !card.machine && card.kind === "desktop";
       const status = desktopStopped ? "paused" : card.status;
       // pointer-events-auto: over a hosted webview the controls sit in a layer that lets the pointer through.
       const buttonClass = "pointer-events-auto absolute flex size-7 items-center justify-center rounded-lg bg-black/65 text-white shadow-sm outline-none hover:bg-black/85 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600";
       const controls = () => <>
         {card.status !== "stopped" && <button className={`${buttonClass} right-2 top-2`} type="button" aria-label={t("previewSessions.stop")} onClick={() => onStop(card)}><SquareIcon className="size-3.5 fill-current" /></button>}
-        {desktopStopped ? <button className={`${buttonClass} bottom-2 left-2`} type="button" aria-label={t("previewSessions.resume")} onClick={onResume}>↩</button> : card.kind === "desktop" && card.status !== "stopped" ? <button className={`${buttonClass} bottom-2 left-2`} type="button" aria-label={t("handoff.action.takeOver")} onClick={() => onTakeOver(card)}><MousePointerClickIcon className="size-3.5" /></button> : null}
+        {!card.machine && (desktopStopped ? <button className={`${buttonClass} bottom-2 left-2`} type="button" aria-label={t("previewSessions.resume")} onClick={onResume}>↩</button> : card.kind === "desktop" && card.status !== "stopped" ? <button className={`${buttonClass} bottom-2 left-2`} type="button" aria-label={t("handoff.action.takeOver")} onClick={() => onTakeOver(card)}><MousePointerClickIcon className="size-3.5" /></button> : null)}
         <button className={`${buttonClass} bottom-2 right-2`} type="button" aria-label={t(large ? "previewSessions.collapse" : "previewSessions.expand")} aria-expanded={large} onClick={() => setExpanded(large ? null : card.id)}>{large ? <MinimizeIcon className="size-3.5" /> : <MaximizeIcon className="size-3.5" />}</button>
       </>;
       return <article key={card.id} tabIndex={-1} data-expanded={large} data-size={large ? "large" : "card"} data-stack-interactive="" aria-label={`${target}: ${t(`previewSessions.${status}`)}`} onKeyDown={(event) => {
         if (event.key !== "Escape" || event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        if (document.querySelector('[data-live-view-controlling="true"]')) return;
         if (large) {
           if (!hasActiveDesktop) {
             event.preventDefault();
@@ -151,9 +213,9 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
           {threadId && <button type="button" className="rounded focus-visible:outline focus-visible:outline-2" aria-label={t("previewSessions.close")} onClick={() => dismiss(threadId, card.id)}><XIcon className="size-4" /></button>}
         </div>
         <div className={`relative aspect-[16/10] overflow-hidden rounded-xl bg-muted/70 ring-1 ring-inset ring-border ${large ? "p-4" : "p-2"}`}>
-          <CardPicture card={card} stopped={stopped || card.status === "stopped"} large={large} controls={controls} agentCursor={card.kind === "desktop" && card.threadId !== undefined && cards.filter((other) => other.kind === "desktop" && other.threadId === card.threadId && other.status !== "stopped").length === 1} />
+          <CardPicture card={card} stopped={(!card.machine && stopped) || card.status === "stopped"} large={large} controls={controls} agentCursor={card.kind === "desktop" && card.threadId !== undefined && cards.filter((other) => other.kind === "desktop" && other.threadId === card.threadId && other.status !== "stopped").length === 1} />
         </div>
-        {card.kind === "browser" && <div className="mt-2 flex min-w-0"><BrowserEnginePill engine="builtin" device={machineName} /></div>}
+        {card.kind === "browser" && <div className="mt-2 flex min-w-0"><BrowserEnginePill engine="builtin" device={card.machine?.name ?? card.machine?.nodeId ?? machineName} /></div>}
         {card.kind !== "desktop" && card.status !== "stopped" && <p className="mt-2 text-xs text-muted-foreground">{t("previewSessions.browserStopHint")}</p>}
       </article>;
     })}
@@ -163,7 +225,7 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
 const EMPTY: readonly string[] = [];
 
 export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (threadId: string) => void; readonly threadId?: string }) {
-  const { cards, desktopActive: hostDesktopActive, stopped, client } = useComputerUseSessions();
+  const { cards, desktopActive: hostDesktopActive, stopped, client } = useComputerUseSessions({ threadId });
   const ref = threadId ? scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)) : null;
   const panelOpen = useRightPanelStore((state) => ref ? selectThreadRightPanelState(state.byThreadKey, ref).isOpen : false);
   const shown = usePreviewSessionStack((state) => threadId ? state.shown[threadId] !== false : true);
@@ -171,7 +233,7 @@ export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (thre
     if (!client) return;
     void client.stopComputerUse("Taken over by you");
   };
-  const desktopActive = hostDesktopActive ?? (!stopped && cards.some((card) => card.kind === "desktop" && card.status !== "stopped"));
+  const desktopActive = hostDesktopActive ?? (!stopped && cards.some((card) => !card.machine && card.kind === "desktop" && card.status !== "stopped"));
   const selectedCards = threadId ? cards.filter((card) => card.threadId === threadId) : cards;
   const dockedHidden = panelOpen || !shown;
   return <PreviewSessionStackSurface anchorKey={threadId} dockedHidden={dockedHidden}><PreviewSessionCards threadId={threadId} cards={selectedCards} desktopActive={desktopActive} dockedHidden={dockedHidden} stopped={stopped} onStop={(card) => { if (client && card.threadId) void client.command({ type: "stop_thread", threadId: card.threadId }); }} onTakeOver={takeOver} onResume={() => { void client?.resumeComputerUse(); }} /></PreviewSessionStackSurface>;
