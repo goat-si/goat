@@ -13,7 +13,7 @@
 //! as in v1, so a snapshot ref cannot carry a credential file that git ignores.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use serde::{Deserialize, Serialize};
 
@@ -545,7 +545,75 @@ struct LedgerFile {
 /// v1 `WorktreeSnapshotStore` over a JSON ledger.
 pub struct SnapshotStore {
     file: PathBuf,
-    lock: Mutex<()>,
+    lock: Arc<Mutex<Vec<SnapshotRow>>>,
+}
+
+/// Pins an exact row while its ref transaction is in progress. Dropping a cancelled removal
+/// releases the pin; all ledger mutations in this store respect it.
+struct RemovalReservation {
+    lock: Arc<Mutex<Vec<SnapshotRow>>>,
+    row: SnapshotRow,
+}
+
+// Host components may independently open the same data home. Share its ledger lock and pins
+// across handles in this process, including before the last data-home directory exists.
+fn ledger_lock(data_dir: &Path) -> Arc<Mutex<Vec<SnapshotRow>>> {
+    static LOCKS: OnceLock<
+        Mutex<std::collections::HashMap<PathBuf, Weak<Mutex<Vec<SnapshotRow>>>>>,
+    > = OnceLock::new();
+    let absolute = if data_dir.is_absolute() {
+        data_dir.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(data_dir)
+    };
+    let mut ancestor = absolute.as_path();
+    let mut missing = Vec::new();
+    let key = loop {
+        if let Ok(mut canonical) = ancestor.canonicalize() {
+            for component in missing.iter().rev() {
+                canonical.push(component);
+            }
+            break canonical;
+        }
+        let Some(name) = ancestor.file_name() else {
+            break absolute.clone();
+        };
+        missing.push(name.to_os_string());
+        let Some(parent) = ancestor.parent() else {
+            break absolute.clone();
+        };
+        ancestor = parent;
+    };
+    let mut locks = LOCKS
+        .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .unwrap();
+    locks.retain(|_, lock| lock.strong_count() != 0);
+    if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {
+        return lock;
+    }
+    let lock = Arc::new(Mutex::new(Vec::new()));
+    locks.insert(key, Arc::downgrade(&lock));
+    lock
+}
+
+fn valid_identity(snapshot_ref: &str, snapshot_sha: &str) -> bool {
+    snapshot_ref.starts_with("refs/goat/snapshots/")
+        && !snapshot_ref
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+        && (snapshot_sha.len() == 40 || snapshot_sha.len() == 64)
+        && snapshot_sha.bytes().all(|b| b.is_ascii_hexdigit())
+        && !snapshot_sha.bytes().all(|b| b == b'0')
+}
+
+impl Drop for RemovalReservation {
+    fn drop(&mut self) {
+        let mut pins = self.lock.lock().unwrap();
+        if let Some(index) = pins.iter().position(|r| r == &self.row) {
+            pins.remove(index);
+        }
+    }
 }
 
 /// The row's ref no longer exists in its repository (deleted outside GOAT), so its
@@ -672,7 +740,7 @@ impl SnapshotStore {
     pub fn new(data_dir: &Path) -> Self {
         Self {
             file: data_dir.join("worktree-snapshots.json"),
-            lock: Mutex::new(()),
+            lock: ledger_lock(data_dir),
         }
     }
 
@@ -718,9 +786,20 @@ impl SnapshotStore {
     /// Read, change and write the ledger under its lock; an unreadable ledger is never
     /// overwritten.
     fn update<R>(&self, f: impl FnOnce(&mut Vec<SnapshotRow>) -> R) -> Result<R, String> {
-        let _g = self.lock.lock().unwrap();
+        let pins = self.lock.lock().unwrap();
         let mut rows = self.read()?;
         let out = f(&mut rows);
+        for pinned in pins.iter() {
+            let mut matching = rows.iter().filter(|r| {
+                r.thread_id == pinned.thread_id
+                    && r.snapshot_ref == pinned.snapshot_ref
+                    && r.snapshot_sha == pinned.snapshot_sha
+                    && r.workspace_root == pinned.workspace_root
+            });
+            if matching.next() != Some(pinned) || matching.next().is_some() {
+                return Err("snapshot is being removed".into());
+            }
+        }
         self.write(rows)?;
         Ok(out)
     }
@@ -843,38 +922,92 @@ impl SnapshotStore {
         })
     }
 
+    /// Read-only preflight for an approved ledger row. The ref can change after this returns;
+    /// removal must still reserve the row and validate the ref inside Git's transaction.
+    pub async fn validate_exact(
+        &self,
+        git: &Git,
+        expected_row: &SnapshotRow,
+    ) -> Result<bool, String> {
+        if !valid_identity(&expected_row.snapshot_ref, &expected_row.snapshot_sha) {
+            return Ok(false);
+        }
+        let rows = self.rows()?;
+        let matches: Vec<_> = rows
+            .iter()
+            .filter(|r| {
+                r.workspace_root == expected_row.workspace_root
+                    && r.thread_id == expected_row.thread_id
+                    && r.snapshot_ref == expected_row.snapshot_ref
+                    && r.snapshot_sha == expected_row.snapshot_sha
+            })
+            .collect();
+        if matches.len() != 1 || matches[0] != expected_row {
+            return Ok(false);
+        }
+        git.run(
+            "worktree.snapshot",
+            &expected_row.workspace_root,
+            &["check-ref-format", &expected_row.snapshot_ref],
+            GitOptions::default(),
+        )
+        .await
+        .map_err(|_| "invalid snapshot ref")?;
+        git.direct_ref_matches(
+            &expected_row.workspace_root,
+            &expected_row.snapshot_ref,
+            &expected_row.snapshot_sha,
+        )
+        .await
+    }
+
     /// Remove a single ledger-owned snapshot after the caller has authorized it. An error after
-    /// Git commits can leave a stale ledger row; callers must report the failure and rescan.
+    /// Git commits can leave a stale ledger row; callers must report the failure and rescan. A
+    /// retry is safe but refuses a missing ref and never silently clears its ledger row. The host
+    /// must hold its data-home store lock; standalone callers must ensure equivalent exclusivity.
     pub async fn remove_exact(
         &self,
         git: &Git,
+        repository_root: &Path,
         thread_id: &str,
         snapshot_ref: &str,
         snapshot_sha: &str,
+        expected_row: &SnapshotRow,
     ) -> Result<bool, String> {
-        if !snapshot_ref.starts_with("refs/goat/snapshots/")
-            || snapshot_ref
-                .bytes()
-                .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
-            || !(snapshot_sha.len() == 40 || snapshot_sha.len() == 64)
-            || !snapshot_sha.bytes().all(|b| b.is_ascii_hexdigit())
-            || snapshot_sha.bytes().all(|b| b == b'0')
-        {
+        if !valid_identity(snapshot_ref, snapshot_sha) {
             return Ok(false);
         }
-        let matches: Vec<_> = self
-            .rows()?
-            .into_iter()
-            .filter(|row| {
-                row.thread_id == thread_id
-                    && row.snapshot_ref == snapshot_ref
-                    && row.snapshot_sha == snapshot_sha
-            })
-            .collect();
-        if matches.len() != 1 {
-            return Ok(false);
-        }
-        let row = &matches[0];
+        let reservation = {
+            let mut pins = self.lock.lock().unwrap();
+            let matches: Vec<_> = self
+                .read()?
+                .into_iter()
+                .filter(|row| {
+                    row.workspace_root == repository_root
+                        && row.thread_id == thread_id
+                        && row.snapshot_ref == snapshot_ref
+                        && row.snapshot_sha == snapshot_sha
+                })
+                .collect();
+            if matches.len() != 1
+                || &matches[0] != expected_row
+                || pins.iter().any(|r| {
+                    r.workspace_root == repository_root
+                        && r.thread_id == thread_id
+                        && r.snapshot_ref == snapshot_ref
+                        && r.snapshot_sha == snapshot_sha
+                })
+            {
+                return Ok(false);
+            }
+            let row = matches.into_iter().next().unwrap();
+            pins.push(row.clone());
+            RemovalReservation {
+                lock: Arc::clone(&self.lock),
+                row,
+            }
+        };
+        let row = &reservation.row;
         git.run(
             "worktree.snapshot",
             &row.workspace_root,
@@ -884,17 +1017,21 @@ impl SnapshotStore {
         .await
         .map_err(|_| "invalid snapshot ref")?;
         git.delete_direct_ref(&row.workspace_root, snapshot_ref, snapshot_sha)
-            .await?;
-        let removed = self.update(|rows| {
-            if let Some(index) = rows.iter().position(|r| r == row) {
-                rows.remove(index);
-                true
-            } else {
-                false
-            }
-        })?;
-        if !removed {
-            return Err("snapshot ledger changed during ref deletion".into());
+            .await
+            .map_err(|e| format!("{e}; snapshot ref may have changed or deletion may have committed; keep the ledger row and rescan"))?;
+        {
+            let _pins = self.lock.lock().unwrap();
+            let mut rows = self.read().map_err(|e| {
+                format!("snapshot ref deleted but ledger could not be read; rescan: {e}")
+            })?;
+            let index = rows
+                .iter()
+                .position(|r| r == row)
+                .ok_or("snapshot ref deleted but ledger changed; rescan")?;
+            rows.remove(index);
+            self.write(rows).map_err(|e| {
+                format!("snapshot ref deleted but ledger update failed; rescan: {e}")
+            })?;
         }
         Ok(true)
     }
@@ -902,11 +1039,35 @@ impl SnapshotStore {
     /// Deletes each picked row's ref (compare-and-swap on its commit), then the row; a ref git
     /// would not delete keeps its row, as v1 `remove`.
     async fn remove(&self, git: &Git, pick: impl Fn(&SnapshotRow) -> bool) -> usize {
-        let Ok(rows) = self.rows() else {
-            return 0;
+        let reservations = {
+            let mut pins = self.lock.lock().unwrap();
+            let Ok(rows) = self.read() else {
+                return 0;
+            };
+            let mut reservations = Vec::new();
+            for row in rows.iter().filter(|r| pick(r)) {
+                let same = |r: &&SnapshotRow| {
+                    r.workspace_root == row.workspace_root
+                        && r.thread_id == row.thread_id
+                        && r.snapshot_ref == row.snapshot_ref
+                        && r.snapshot_sha == row.snapshot_sha
+                };
+                if rows.iter().filter(same).count() != 1
+                    || pins.iter().filter(same).next().is_some()
+                {
+                    continue;
+                }
+                pins.push(row.clone());
+                reservations.push(RemovalReservation {
+                    lock: Arc::clone(&self.lock),
+                    row: row.clone(),
+                });
+            }
+            reservations
         };
         let mut gone = Vec::new();
-        for row in rows.iter().filter(|r| pick(r)) {
+        for reservation in &reservations {
+            let row = &reservation.row;
             let deleted = git
                 .run(
                     "worktree.snapshot",
@@ -916,19 +1077,20 @@ impl SnapshotStore {
                 )
                 .await;
             if deleted.is_ok() || ref_is_gone(git, row).await {
-                gone.push((row.snapshot_ref.clone(), row.snapshot_sha.clone()));
+                gone.push(row.clone());
             }
         }
-        self.update(|rows| {
-            let before = rows.len();
-            rows.retain(|r| {
-                !gone
-                    .iter()
-                    .any(|(rf, sha)| *rf == r.snapshot_ref && *sha == r.snapshot_sha)
-            });
-            before - rows.len()
-        })
-        .unwrap_or(0)
+        let _pins = self.lock.lock().unwrap();
+        let Ok(mut rows) = self.read() else {
+            return 0;
+        };
+        let before = rows.len();
+        rows.retain(|r| !gone.contains(r));
+        let removed = before - rows.len();
+        if self.write(rows).is_err() {
+            return 0;
+        }
+        removed
     }
 
     /// v1 purgeDeletedThreads: snapshots of deleted threads, once a day old.
@@ -1075,24 +1237,95 @@ mod storage_tests {
         };
         let row = store.capture(&runner, &input).await.unwrap();
         let other = store.capture(&runner, &input).await.unwrap();
+        let mut stale_row = row.clone();
+        stale_row.reason = "changed approved metadata".into();
+        assert!(store.validate_exact(&runner, &row).await.unwrap());
+        assert!(!store.validate_exact(&runner, &stale_row).await.unwrap());
         assert!(
             !store
-                .remove_exact(&runner, "wrong", &row.snapshot_ref, &row.snapshot_sha)
+                .remove_exact(
+                    &runner,
+                    &root,
+                    "thread",
+                    &row.snapshot_ref,
+                    &row.snapshot_sha,
+                    &stale_row
+                )
                 .await
                 .unwrap()
         );
         assert!(
             !store
-                .remove_exact(&runner, "thread", &row.snapshot_ref, &other.head_sha)
+                .remove_exact(
+                    &runner,
+                    dir.path(),
+                    "thread",
+                    &row.snapshot_ref,
+                    &row.snapshot_sha,
+                    &row
+                )
+                .await
+                .unwrap()
+        );
+        let second = SnapshotStore::new(&dir.path().join("data"));
+        {
+            store.lock.lock().unwrap().push(row.clone());
+            let reservation = RemovalReservation {
+                lock: Arc::clone(&store.lock),
+                row: row.clone(),
+            };
+            assert!(second.mark_restored(&row.snapshot_ref).is_err());
+            second.mark_restored(&other.snapshot_ref).unwrap();
+            assert_eq!(second.rows().unwrap().len(), 2);
+            assert_eq!(second.delete_for_thread(&runner, "thread").await, 1);
+            assert_eq!(
+                git(&root, &["rev-parse", &row.snapshot_ref]),
+                row.snapshot_sha
+            );
+            assert_eq!(second.rows().unwrap(), vec![row.clone()]);
+            drop(reservation);
+        }
+        let other = store.capture(&runner, &input).await.unwrap();
+        assert!(
+            !store
+                .remove_exact(
+                    &runner,
+                    &root,
+                    "wrong",
+                    &row.snapshot_ref,
+                    &row.snapshot_sha,
+                    &row
+                )
+                .await
+                .unwrap()
+        );
+        assert!(
+            !store
+                .remove_exact(
+                    &runner,
+                    &root,
+                    "thread",
+                    &row.snapshot_ref,
+                    &other.head_sha,
+                    &row
+                )
                 .await
                 .unwrap()
         );
         let symbolic_target = "refs/goat/snapshots/keep/ref";
         git(&root, &["update-ref", symbolic_target, &row.snapshot_sha]);
         git(&root, &["symbolic-ref", &row.snapshot_ref, symbolic_target]);
+        assert!(!store.validate_exact(&runner, &row).await.unwrap());
         assert!(
             store
-                .remove_exact(&runner, "thread", &row.snapshot_ref, &row.snapshot_sha)
+                .remove_exact(
+                    &runner,
+                    &root,
+                    "thread",
+                    &row.snapshot_ref,
+                    &row.snapshot_sha,
+                    &row
+                )
                 .await
                 .is_err()
         );
@@ -1102,9 +1335,17 @@ mod storage_tests {
         );
         git(&root, &["symbolic-ref", "--delete", &row.snapshot_ref]);
         git(&root, &["update-ref", &row.snapshot_ref, &row.head_sha]);
+        assert!(!store.validate_exact(&runner, &row).await.unwrap());
         assert!(
             store
-                .remove_exact(&runner, "thread", &row.snapshot_ref, &row.snapshot_sha)
+                .remove_exact(
+                    &runner,
+                    &root,
+                    "thread",
+                    &row.snapshot_ref,
+                    &row.snapshot_sha,
+                    &row
+                )
                 .await
                 .is_err()
         );
@@ -1112,7 +1353,14 @@ mod storage_tests {
         git(&root, &["update-ref", &row.snapshot_ref, &row.snapshot_sha]);
         assert!(
             store
-                .remove_exact(&runner, "thread", &row.snapshot_ref, &row.snapshot_sha)
+                .remove_exact(
+                    &runner,
+                    &root,
+                    "thread",
+                    &row.snapshot_ref,
+                    &row.snapshot_sha,
+                    &row
+                )
                 .await
                 .unwrap()
         );
@@ -1123,10 +1371,38 @@ mod storage_tests {
         git(&root, &["pack-refs", "--all"]);
         assert!(
             store
-                .remove_exact(&runner, "thread", &other.snapshot_ref, &other.snapshot_sha)
+                .remove_exact(
+                    &runner,
+                    &root,
+                    "thread",
+                    &other.snapshot_ref,
+                    &other.snapshot_sha,
+                    &other
+                )
                 .await
                 .unwrap()
         );
         assert!(store.rows().unwrap().is_empty());
+        let stale = store.capture(&runner, &input).await.unwrap();
+        git(
+            &root,
+            &["update-ref", "-d", &stale.snapshot_ref, &stale.snapshot_sha],
+        );
+        assert!(!store.validate_exact(&runner, &stale).await.unwrap());
+        for _ in 0..2 {
+            let error = store
+                .remove_exact(
+                    &runner,
+                    &root,
+                    "thread",
+                    &stale.snapshot_ref,
+                    &stale.snapshot_sha,
+                    &stale,
+                )
+                .await
+                .unwrap_err();
+            assert!(error.contains("rescan"));
+            assert_eq!(store.rows().unwrap(), vec![stale.clone()]);
+        }
     }
 }

@@ -286,15 +286,7 @@ impl Git {
         }
     }
 
-    /// Delete a direct ref while holding Git's prepared transaction lock during the type check.
-    /// Restricted to the files ref backend: other backends are not covered by this proof.
-    pub(crate) async fn delete_direct_ref(
-        &self,
-        cwd: &Path,
-        reference: &str,
-        oid: &str,
-    ) -> Result<(), String> {
-        use tokio::io::AsyncBufReadExt;
+    async fn require_files_backend(&self, cwd: &Path) -> Result<(), String> {
         let backend = self
             .run(
                 "worktree.snapshot",
@@ -312,6 +304,65 @@ impl Git {
         {
             return Err("unsupported Git ref backend".into());
         }
+        Ok(())
+    }
+
+    /// Read-only preflight; a later removal must still check the ref under its transaction lock.
+    pub(crate) async fn direct_ref_matches(
+        &self,
+        cwd: &Path,
+        reference: &str,
+        oid: &str,
+    ) -> Result<bool, String> {
+        self.require_files_backend(cwd).await?;
+        let kind = self
+            .run(
+                "worktree.snapshot",
+                cwd,
+                &["symbolic-ref", "--quiet", "--no-recurse", reference],
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|_| "cannot inspect snapshot ref")?;
+        if kind.exit_code == Some(0) {
+            return Ok(false);
+        }
+        if kind.exit_code != Some(1) || !kind.stdout.is_empty() {
+            return Err("cannot inspect snapshot ref".into());
+        }
+        let resolved = self
+            .run(
+                "worktree.snapshot",
+                cwd,
+                &["rev-parse", "--verify", "--quiet", reference],
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    max_stdout: Some(256),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|_| "cannot resolve snapshot ref")?;
+        match resolved.exit_code {
+            Some(0) if !resolved.stdout_truncated => Ok(resolved.stdout.trim() == oid),
+            Some(1) if resolved.stdout.is_empty() => Ok(false),
+            _ => Err("cannot resolve snapshot ref".into()),
+        }
+    }
+
+    /// Delete a direct ref while holding Git's prepared transaction lock during the type check.
+    /// Restricted to the files ref backend: other backends are not covered by this proof.
+    pub(crate) async fn delete_direct_ref(
+        &self,
+        cwd: &Path,
+        reference: &str,
+        oid: &str,
+    ) -> Result<(), String> {
+        use tokio::io::AsyncBufReadExt;
+        self.require_files_backend(cwd).await?;
         let operation = async {
             let mut cmd = Command::new(&self.program);
             cmd.args(["update-ref", "--stdin"]).current_dir(cwd);
