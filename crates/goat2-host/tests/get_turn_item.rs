@@ -257,6 +257,7 @@ async fn kept_output_is_read_from_its_blob_and_not_from_the_engine() {
             mode: goat2_contracts::InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -349,6 +350,7 @@ async fn omitted_output_is_read_from_the_live_session() {
             mode: goat2_contracts::InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -408,6 +410,7 @@ async fn the_engines_full_input_replaces_the_logged_target() {
             mode: goat2_contracts::InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -466,6 +469,7 @@ async fn goat_call_read(engine_body: serde_json::Value) -> TurnItemBody {
             mode: goat2_contracts::InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -585,6 +589,7 @@ async fn a_run_addressed_read_asks_the_engine_with_that_runs_locator() {
             mode: goat2_contracts::InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -676,6 +681,7 @@ async fn a_subagent_item_carries_its_runs_activity_from_the_live_session() {
             mode: goat2_contracts::InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -750,6 +756,7 @@ impl Fixture {
                 mode: goat2_contracts::InputMode::Followup,
                 attachments: None,
                 workspace_strategy: None,
+                model_override: None,
             })
             .await
             .unwrap();

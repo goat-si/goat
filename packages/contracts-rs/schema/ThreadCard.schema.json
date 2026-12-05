@@ -18,6 +18,16 @@
         }
       ]
     },
+    "CardCheckout": {
+      "description": "Checkout placement read in memory by the owning host, never stored.",
+      "properties": {
+        "mainRoot": {
+          "description": "Main checkout root, absent when the folder is outside a git work tree.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "ChildCounts": {
       "description": "Derived by the store from local child cards (goat2 9f5e8d8), policy derived from v1: all five\ncounts are wire-only, rebuilt from the index at open and recomputed when a child card is\npublished; the parent is republished only when its counts change, and all five are stripped\nfrom persisted cards, checkpoints and the index. Remote children are excluded; archived children remain in total\nand in done/failed for recorded terminal outcomes, but not running or needs_you.\nRunning means an active run; needs_you means open asks plus resends > 0 (not usage limits),\nand can overlap running. Done requires no active run or queued inputs and a completed\nlatest outcome; failed requires no active run and a failed latest outcome. Interrupted,\nstopped by person, unknown and absent outcomes contribute only to total.\nThe parent log's child.started/reported lines remain the bot's record, used by the host for\nunreported children (Fold.runningChildIds), including restart reporting; they do not count here.",
       "properties": {
@@ -1398,6 +1408,10 @@
       "maximum": 9007199254740991,
       "minimum": 0,
       "type": "integer"
+    },
+    "checkout": {
+      "$ref": "#/$defs/CardCheckout",
+      "description": "Checkout read by the owning host and served in memory; never stored.\nAn empty object means the folder exists outside a git work tree."
     },
     "children": {
       "$ref": "#/$defs/ChildCounts"

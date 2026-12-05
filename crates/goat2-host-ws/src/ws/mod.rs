@@ -9,6 +9,7 @@ mod push_fold;
 pub mod remote_panel;
 pub mod remote_settings;
 mod remote_thread;
+mod storage_measure;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_ping;
 mod warm_thread;
@@ -1866,6 +1867,20 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     }
                                 });
                             }
+                            ClientFrame::MeasureStorage { req_id, .. } => {
+                                let host = app.host.clone();
+                                let tx = tx.clone();
+                                tokio::spawn(async move {
+                                    let reply = match storage_measure::measure(host.storage_measure_dir()).await {
+                                        Ok(measurement) => HostFrame::command_ok(req_id, goat2_contracts::CommandValue {
+                                            storage_measurement: Some(measurement),
+                                            ..Default::default()
+                                        }),
+                                        Err(error) => HostFrame::command_err(req_id, error),
+                                    };
+                                    send(&tx, reply);
+                                });
+                            }
                             ClientFrame::KeybindingsGet { req_id, .. } => {
                                 let reply = match (app.host.watch_keybindings(), app.host.keybindings_config_path()) {
                                     (Some(rx), path) => HostFrame::command_ok(
@@ -1938,7 +1953,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 match app.host.watch_host_status() {
                                     Some(rx) => {
                                         let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone();
-                                        let policy=push_policy.clone(); let push=app.options.push; let handle=tokio::spawn(async move { host_status(host,rx,tx,id,push,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
+                                        let policy=push_policy.clone(); let push=app.options.push; let local = phone.is_none(); let handle=tokio::spawn(async move { host_status(host,rx,tx,id,push,local,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                                     }
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
                                 }
@@ -2926,6 +2941,7 @@ async fn host_status(
     tx: Tx,
     sub_id: String,
     push: bool,
+    local: bool,
     policy: Arc<push::PushPolicy>,
 ) {
     let mut providers = host.watch_providers();
@@ -2969,6 +2985,9 @@ async fn host_status(
                         remote_settings: true,
                         // P6-K: keybindings_get / keybindings_save / keybindings_updated (Settings > Shortcuts).
                         keybindings: host.watch_keybindings().is_some(),
+                        storage_measure: local
+                            && cfg!(any(target_os = "linux", target_os = "macos"))
+                            && host.storage_measure_dir().is_some(),
                         remote_secret_answers: true,
                         // lane goat2_decision_free_text: a typed answer to a durable decision.
                         // The actor takes resolve_request answered + text on a decision, and
@@ -3057,6 +3076,7 @@ async fn host_status(
                         } else {
                             Vec::new()
                         },
+                        bot_model_policy: host.bot_model_policy(),
                     },
                 );
                 last = Some(current);
@@ -7162,6 +7182,7 @@ mod tests {
             instructions: None,
             archived_at: None,
             exclude_shared_memory: false,
+            approved_fallbacks: Vec::new(),
         };
         host.cards
             .send(CardUpdate::BotChanged(Arc::new(bot)))
@@ -9053,6 +9074,7 @@ mod tests {
                     attachments: Vec::new(),
                     client_request_id: "large".into(),
                     starts_run: false,
+                    model_override: None,
                 })],
             )
             .unwrap();
@@ -9214,6 +9236,7 @@ mod tests {
                     outcome: goat2_contracts::RunOutcome::Completed,
                     reason: None,
                     token_usage: None,
+                    model_unavailable: None,
                 })],
             )
             .unwrap();
@@ -9238,6 +9261,7 @@ mod tests {
                             outcome: goat2_contracts::RunOutcome::Completed,
                             reason: None,
                             token_usage: None,
+                            model_unavailable: None,
                         }),
                     ],
                 )
@@ -9342,6 +9366,7 @@ mod tests {
             outcome: goat2_contracts::RunOutcome::Interrupted,
             reason: None,
             token_usage: None,
+            model_unavailable: None,
         }));
         store.append(&id, events).unwrap().lines
     }
@@ -11145,6 +11170,7 @@ mod tests {
             instructions,
             archived_at: None,
             exclude_shared_memory: false,
+            approved_fallbacks: Vec::new(),
         }
     }
 
@@ -14151,6 +14177,7 @@ mod tests {
                     name: name.into(),
                 },
                 state: goat2_contracts::MachineState::Online,
+                enabled: None,
                 path: Some(goat2_contracts::MachinePath::Direct),
                 direct_route: None,
                 last_seen_at: Some("2026-12-01T12:00:00Z".into()),

@@ -560,6 +560,7 @@ async fn silent_run_on_a_bot_thread_posts_nothing_in_the_bot_chat() {
                 model: "gpt-6-astra".into(),
                 options: None,
             },
+            approved_fallbacks: None,
         })
         .await
         .unwrap();
@@ -623,6 +624,7 @@ async fn create_bot_thread(host: &Host, key: &str) -> ThreadId {
                 model: "gpt-6-astra".into(),
                 options: None,
             },
+            approved_fallbacks: None,
         })
         .await
         .unwrap();
@@ -640,6 +642,7 @@ async fn person_says(host: &Host, thread: &ThreadId, key: &str, text: &str, mode
         mode,
         attachments: None,
         workspace_strategy: None,
+        model_override: None,
     })
     .await
     .unwrap();

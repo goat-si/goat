@@ -233,6 +233,7 @@ async fn b3_durable_receipts_replay_and_conflict_across_host_restart() {
             attachments: None,
             context_records: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -347,6 +348,7 @@ async fn b3_durable_receipts_replay_and_conflict_across_host_restart() {
         attachments: None,
         context_records: None,
         workspace_strategy: None,
+        model_override: None,
     })
     .await
     .unwrap();
@@ -456,6 +458,7 @@ async fn b6_merge_back_receipt_recovers_after_crash_across_restart() {
             attachments: None,
             context_records: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -664,6 +667,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
             attachments: None,
             context_records: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap()
@@ -680,6 +684,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
             attachments: None,
             context_records: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap()
@@ -860,6 +865,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
             attachments: None,
             context_records: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap()
@@ -947,6 +953,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
             attachments: None,
             context_records: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap()
@@ -1051,6 +1058,7 @@ async fn c2_promote_to_steer_fails_closed_after_stop_and_non_steerable_with_zero
             attachments: None,
             context_records: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap()
@@ -1162,6 +1170,7 @@ async fn c2_promote_to_steer_fails_closed_after_stop_and_non_steerable_with_zero
             attachments: None,
             context_records: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap()
