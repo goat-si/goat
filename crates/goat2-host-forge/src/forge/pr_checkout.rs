@@ -832,7 +832,14 @@ async fn checkout_worktree(
         ));
     }
     let path = if let Some(r) = record {
-        r.path.clone()
+        let allocated = expected_parent.join(r.path.file_name().ok_or_else(|| {
+            ForgeHostError::Precondition("The worktree allocation is unavailable.".into())
+        })?);
+        if crate::worktree::directory::same_real_path(&r.path, &allocated) {
+            allocated
+        } else {
+            r.path.clone()
+        }
     } else {
         crate::worktree::names::available_worktree_path(&expected_parent.join(&expected_name))
             .map_err(|e| ForgeHostError::Failed(e.to_string()))?
@@ -849,11 +856,11 @@ async fn checkout_worktree(
             "The worktree became unavailable.".into(),
         ));
     }
-    if let Some(r) = record {
+    if record.is_some() {
         let check = crate::worktree::attach::check_worktree_path(
             git,
             cwd,
-            &r.path,
+            &path,
             &[default_dir.to_path_buf()],
         )
         .await
@@ -919,7 +926,7 @@ async fn checkout_worktree(
             let created = match create_worktree(git, &input, &|_| {}).await {
                 Ok(created) => created,
                 Err(error) => {
-                    if path.exists() || list_worktrees(git, "prCheckout.worktrees", cwd).await.ok().is_some_and(|rows| rows.iter().any(|row| row.path == path)) {
+                    if path.exists() || list_worktrees(git, "prCheckout.worktrees", cwd).await.ok().is_some_and(|rows| rows.iter().any(|row| crate::worktree::directory::same_real_path(&row.path, &path))) {
                         return Err(ForgeHostError::Partial { message: "Could not confirm who owns a worktree left at the requested allocation.".into(), recovery: vec![format!("Inspect the worktree at {} and remove it only if it belongs to this checkout.", path.display())] });
                     }
                     return Err(ForgeHostError::Failed(error.to_string()));

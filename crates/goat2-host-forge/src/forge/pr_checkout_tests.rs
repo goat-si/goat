@@ -1023,6 +1023,44 @@ async fn provenance_unmarked_matching_upstream_local_is_not_reused() {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn checkout_reuses_allocated_path_through_symlink() {
+    let (root, info) = unpublished_head("checkout_symlinked_managed");
+    publish_upstream(&root);
+    let real = root.join("managed-real");
+    let managed = root.join("managed-link");
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &managed).unwrap();
+    let common = git(
+        &root,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    );
+    let allocated = managed.join(root.file_name().unwrap()).join(
+        crate::worktree::names::generated_worktree_name("pr-head", common.trim()),
+    );
+    let (_, first, _) = checkout_worktree(
+        &Git::default(),
+        &root,
+        &info,
+        &managed,
+        std::sync::Arc::new(|_| true),
+    )
+    .await
+    .unwrap();
+    let (_, again, _) = checkout_worktree(
+        &Git::default(),
+        &root,
+        &info,
+        &managed,
+        std::sync::Arc::new(|_| true),
+    )
+    .await
+    .unwrap();
+    assert_eq!(first, allocated);
+    assert_eq!(again, first);
+}
+
 #[tokio::test]
 async fn provenance_unmarked_matching_upstream_worktree_is_not_reused() {
     let (root, info) = unpublished_head("provenance_unmarked_worktree");
