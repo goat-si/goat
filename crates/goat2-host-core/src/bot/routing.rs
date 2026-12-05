@@ -556,6 +556,7 @@ mod tests {
             &parent_caller,
             super::super::decisions::DecisionReadArgs {
                 id: launch_item_id.clone(),
+                host: None,
             },
         )
         .await;
@@ -664,7 +665,10 @@ mod tests {
         let remote_read = super::super::decisions::read(
             &host,
             &parent_caller,
-            super::super::decisions::DecisionReadArgs { id: remote_item_id },
+            super::super::decisions::DecisionReadArgs {
+                id: remote_item_id,
+                host: None,
+            },
         )
         .await;
         assert!(

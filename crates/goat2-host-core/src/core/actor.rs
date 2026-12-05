@@ -9545,7 +9545,12 @@ impl Actor {
                     matches!(r.outcome, RequestOutcome::Resend | RequestOutcome::Dropped)
                 }
                 RequestKind::Decision => {
-                    matches!(r.outcome, RequestOutcome::Decided | RequestOutcome::Cancel)
+                    // `answered`: the answer in the answerer's own words (lane
+                    // goat2_decision_free_text), checked below.
+                    matches!(
+                        r.outcome,
+                        RequestOutcome::Decided | RequestOutcome::Answered | RequestOutcome::Cancel
+                    )
                 }
                 RequestKind::Approval => {
                     if request.code_cell_approval.is_some() {
@@ -9598,6 +9603,31 @@ impl Actor {
                     r.outcome, request.kind
                 ),
             ));
+        }
+        // A typed answer to a decision: words in `text` (trimmed, 1 to DECISION_ANSWER_MAX_CHARS
+        // characters, as `decision.answer`'s `text`), never with an option or structured answers,
+        // so the log and the asking thread read one answer.
+        let mut r = r;
+        if request.kind == RequestKind::Decision && r.outcome == RequestOutcome::Answered {
+            let words = r
+                .text
+                .as_deref()
+                .map(|t| t.trim_matches(goat2_contracts::serde_util::is_ecmascript_whitespace))
+                .unwrap_or_default();
+            let max = goat2_contracts::limits::DECISION_ANSWER_MAX_CHARS;
+            if r.option_id.is_some()
+                || r.answers.is_some()
+                || words.is_empty()
+                || words.chars().nth(max).is_some()
+            {
+                return Err(Refusal::new(
+                    Reason::InvalidRequest,
+                    format!(
+                        "a typed answer to a decision is text of 1 to {max} characters, without optionId or answers"
+                    ),
+                ));
+            }
+            r.text = Some(words.to_owned());
         }
         let chosen =
             if request.kind == RequestKind::Decision && r.outcome == RequestOutcome::Decided {

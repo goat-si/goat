@@ -6116,3 +6116,371 @@ async fn peer_launch_and_send_text_is_never_authored_for_native_skills() {
     assert!(steer.text.contains("also $review"), "{}", steer.text);
     assert!(steer.authored_text.is_none() && steer.authored_range.is_none());
 }
+
+/// Lane goat2_decision_free_text: a coordinator lists, reads and answers (in its own words) the
+/// decision of a worker it launched on another machine, as a local parent would its worker's;
+/// another thread of the coordinator's machine sees and answers nothing there, and the item stays
+/// in the worker machine's inbox for the person until it is answered.
+#[tokio::test]
+async fn a_launcher_lists_reads_and_answers_its_remote_workers_decision() {
+    use goat2_host::api::{AskKind, RequestAskArgs};
+    use goat2_host::bot::decisions::{DecisionListArgs, DecisionReadArgs};
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
+    dialer.register("peer-b", "peer-b", b.streams.clone());
+    a.host.set_peer_dialer(dialer);
+    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
+    dialer_b.register("peer-a", "peer-a", a.streams.clone());
+    b.host.set_peer_dialer(dialer_b);
+    let (_, coord) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "dec-coord",
+        "Coordinator",
+        RuntimeMode::Auto,
+    )
+    .await;
+    let (_, other) =
+        create_active_thread(&a.host, &a.fake, "dec-other", "Other", RuntimeMode::Auto).await;
+    let (tid, _) = remote_launch_running(&a, &b, &coord, "remote-dec-1").await;
+    let worker = wait_for_active_caller(&b.host, &b.fake, &tid).await;
+    let opt = |id: &str, label: &str| goat2_contracts::DecisionOption {
+        id: id.into(),
+        label: label.into(),
+        consequence: format!("{label} it is"),
+    };
+    let asked = b
+        .host
+        .request_ask(
+            &worker,
+            RequestAskArgs {
+                kind: AskKind::Decision,
+                summary: "Pick a database".into(),
+                detail: None,
+                options: vec![opt("pg", "Postgres"), opt("sqlite", "SQLite")],
+                recommended: Some("sqlite".into()),
+                questions: Vec::new(),
+                expires_at: None,
+                client_request_id: Some("dec-ask-1".into()),
+            },
+        )
+        .await;
+    assert!(
+        matches!(asked, SurfaceResult::NeedsHuman { .. }),
+        "{asked:?}"
+    );
+    // The person's inbox on the worker's machine has it.
+    let inbox = goat2_host::bot::decisions::inbox(&b.host).unwrap();
+    let id = inbox
+        .items
+        .iter()
+        .find(|i| i.id.starts_with(&format!("decision:{tid}:")))
+        .map(|i| i.id.clone())
+        .expect("the decision is in the person's inbox on peer-b");
+
+    // The launcher lists it, with the machine it is on and itself as the parent.
+    let listed = unwrap_ok(
+        a.host
+            .decision_list(&coord, DecisionListArgs::default())
+            .await,
+    );
+    let items = listed["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{listed}");
+    assert_eq!(items[0]["id"], id.as_str(), "{listed}");
+    assert_eq!(items[0]["machine"]["nodeId"], "peer-b", "{listed}");
+    assert_eq!(
+        items[0]["from"]["parentThreadId"],
+        coord.thread_id.as_str(),
+        "{listed}"
+    );
+    assert!(listed.get("unavailableHosts").is_none(), "{listed}");
+    // Another thread of the launcher's machine lists nothing and reads nothing there.
+    let theirs = unwrap_ok(
+        a.host
+            .decision_list(&other, DecisionListArgs::default())
+            .await,
+    );
+    assert_eq!(theirs["items"].as_array().unwrap().len(), 0, "{theirs}");
+    let read_args = |host: Option<&str>| DecisionReadArgs {
+        id: id.clone(),
+        host: host.map(Into::into),
+    };
+    let refused = surface_error(
+        a.host
+            .decision_read(&other, read_args(Some("peer-b")))
+            .await,
+    );
+    assert_eq!(refused.reason, "decision_not_found", "{refused:?}");
+    // The launcher reads it by id alone (its launch names the machine) or with host.
+    let read = unwrap_ok(a.host.decision_read(&coord, read_args(None)).await);
+    assert_eq!(read["item"]["title"], "Pick a database", "{read}");
+    assert_eq!(read["host"], "peer-b", "{read}");
+    unwrap_ok(
+        a.host
+            .decision_read(&coord, read_args(Some("peer-b")))
+            .await,
+    );
+
+    let answer = |text: &str| goat2_contracts::DecisionAnswerInput {
+        id: id.clone(),
+        host: None,
+        option_id: None,
+        text: Some(text.into()),
+        answers: None,
+        decision: None,
+        reason: "The plan says embedded only".into(),
+    };
+    let refused = surface_error(
+        a.host
+            .decision_answer(
+                &other,
+                goat2_contracts::DecisionAnswerInput {
+                    host: Some("peer-b".into()),
+                    ..answer("Postgres")
+                },
+            )
+            .await,
+    );
+    assert_eq!(refused.reason, "decision_not_found", "{refused:?}");
+    let done = unwrap_ok(
+        a.host
+            .decision_answer(&coord, answer("Use DuckDB, it is embedded"))
+            .await,
+    );
+    assert_eq!(done["status"], "answered", "{done}");
+    assert_eq!(done["host"], "peer-b", "{done}");
+    b.fake.finish_turn(&tid, "asked");
+    let start = Instant::now();
+    while !b.fake.turn_texts(&tid).iter().any(|x| {
+        x.contains("Answer: Use DuckDB, it is embedded\nAnswered by: Coordinator on peer-a")
+    }) {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the worker never got the answer: {:?}",
+            b.fake.turn_texts(&tid)
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    // Answered: no longer open anywhere.
+    let inbox = goat2_host::bot::decisions::inbox(&b.host).unwrap();
+    assert!(!inbox.items.iter().any(|i| i.id == id));
+    let again = surface_error(a.host.decision_answer(&coord, answer("again")).await);
+    assert_eq!(again.reason, "decision_not_found", "{again:?}");
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+/// Lane goat2_decision_free_text: a machine before remote_dispatch.decisions/1 takes neither a
+/// person's typed decision answer nor an agent's decision.read / decision.answer, and its
+/// decisions are listed as unavailable: refused here, nothing sent.
+#[tokio::test]
+async fn decisions_on_an_older_peer_are_refused_before_sending() {
+    use futures_util::{SinkExt, StreamExt};
+    use goat2_contracts::{HostFrame, MeshHello};
+    use goat2_host::bot::decisions::{DecisionListArgs, DecisionReadArgs};
+    use goat2_host::ws::peer::{
+        MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_STOP, MESH_CAP_UI_THREAD_COMMANDS,
+        MESH_CAP_UI_THREAD_CONTROL,
+    };
+    use tokio_tungstenite::tungstenite::Message;
+    struct OlderPeer(Arc<std::sync::atomic::AtomicUsize>);
+    #[async_trait]
+    impl PeerDialer for OlderPeer {
+        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+            let (client, server) = tokio::io::duplex(1 << 16);
+            let frames = self.0.clone();
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+                // Controls and stops threads, but predates typed and remote decision answers.
+                let hello = HostFrame::MeshHello {
+                    hello: MeshHello {
+                        protocol_version: 1,
+                        min_protocol_version: 1,
+                        capabilities: vec![
+                            MESH_CAP_REMOTE_DISPATCH.into(),
+                            MESH_CAP_REMOTE_STOP.into(),
+                            MESH_CAP_UI_THREAD_CONTROL.into(),
+                            MESH_CAP_UI_THREAD_COMMANDS.into(),
+                        ],
+                        host_version: "test".into(),
+                    },
+                    machine: serde_json::from_value(
+                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
+                    )
+                    .unwrap(),
+                };
+                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                    .await
+                    .unwrap();
+                while let Some(Ok(message)) = ws.next().await {
+                    if matches!(message, Message::Text(_)) {
+                        frames.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+            });
+            Ok(OpenedPeerStream {
+                stream: peer_io(Vec::new(), client),
+                peer_node_id: "peer-b".into(),
+                peer_name: "peer-b".into(),
+                expect_device: Some("peer-b".into()),
+            })
+        }
+    }
+    let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    a.host.set_peer_dialer(Arc::new(OlderPeer(frames.clone())));
+    // The person's typed answer to a decision of a thread on that machine.
+    let typed: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "resolve_request", "reqId": "r", "clientRequestId": "older-typed", "threadId": "t",
+        "machine": {"nodeId": "peer-b", "name": "peer-b"}, "requestId": "dec-1",
+        "outcome": "answered", "text": "Merge after the release",
+    }))
+    .unwrap();
+    let error = a.host.command(typed).await.unwrap_err();
+    assert_eq!(error.reason, "remote_outdated", "{error:?}");
+    assert!(error.message.contains("own words"), "{}", error.message);
+    // An agent's read and answer naming that machine.
+    let (_, coord) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "old-dec",
+        "Coordinator",
+        RuntimeMode::Auto,
+    )
+    .await;
+    let read = surface_error(
+        a.host
+            .decision_read(
+                &coord,
+                DecisionReadArgs {
+                    id: "decision:t:dec-1".into(),
+                    host: Some("peer-b".into()),
+                },
+            )
+            .await,
+    );
+    assert_eq!(read.reason, "remote_outdated", "{read:?}");
+    let answer = surface_error(
+        a.host
+            .decision_answer(
+                &coord,
+                goat2_contracts::DecisionAnswerInput {
+                    id: "decision:t:dec-1".into(),
+                    host: Some("peer-b".into()),
+                    option_id: Some("merge".into()),
+                    text: None,
+                    answers: None,
+                    decision: None,
+                    reason: "r".into(),
+                },
+            )
+            .await,
+    );
+    assert_eq!(answer.reason, "remote_outdated", "{answer:?}");
+    let listed = unwrap_ok(
+        a.host
+            .decision_list(
+                &coord,
+                DecisionListArgs {
+                    host: Some("peer-b".into()),
+                    ..Default::default()
+                },
+            )
+            .await,
+    );
+    assert_eq!(listed["items"].as_array().unwrap().len(), 0, "{listed}");
+    assert_eq!(listed["unavailableHosts"][0]["host"], "peer-b", "{listed}");
+    assert_eq!(
+        listed["unavailableHosts"][0]["code"], "remote_outdated",
+        "{listed}"
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        frames.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "nothing was sent to the older peer"
+    );
+    a.host.shutdown().await;
+}
+
+/// Lane goat2_decision_free_text: a launcher pages through more of its remote workers' open
+/// decisions than one page holds; none is lost between pages and the first page says it is not
+/// the last.
+#[tokio::test]
+async fn a_launcher_pages_through_more_remote_decisions_than_a_page_holds() {
+    use goat2_host::api::{AskKind, RequestAskArgs};
+    use goat2_host::bot::decisions::DecisionListArgs;
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
+    dialer.register("peer-b", "peer-b", b.streams.clone());
+    a.host.set_peer_dialer(dialer);
+    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
+    dialer_b.register("peer-a", "peer-a", a.streams.clone());
+    b.host.set_peer_dialer(dialer_b);
+    let (_, coord) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "page-coord",
+        "Coordinator",
+        RuntimeMode::Auto,
+    )
+    .await;
+    let (tid, _) = remote_launch_running(&a, &b, &coord, "remote-page-1").await;
+    let worker = wait_for_active_caller(&b.host, &b.fake, &tid).await;
+    let option = |id: &str| goat2_contracts::DecisionOption {
+        id: id.into(),
+        label: id.into(),
+        consequence: id.into(),
+    };
+    for n in 0..101 {
+        let asked = b
+            .host
+            .request_ask(
+                &worker,
+                RequestAskArgs {
+                    kind: AskKind::Decision,
+                    summary: format!("Decision {n}"),
+                    detail: None,
+                    options: vec![option("yes"), option("no")],
+                    recommended: None,
+                    questions: Vec::new(),
+                    expires_at: None,
+                    client_request_id: Some(format!("page-ask-{n}")),
+                },
+            )
+            .await;
+        assert!(
+            matches!(asked, SurfaceResult::NeedsHuman { .. }),
+            "{asked:?}"
+        );
+    }
+    let page = |cursor: Option<String>| DecisionListArgs {
+        limit: Some(100),
+        cursor,
+        ..Default::default()
+    };
+    let first = unwrap_ok(a.host.decision_list(&coord, page(None)).await);
+    assert_eq!(first["items"].as_array().unwrap().len(), 100);
+    assert_eq!(first["truncated"], true, "the first page is not the last");
+    let cursor = first["nextCursor"]
+        .as_str()
+        .expect("a next page")
+        .to_owned();
+    let second = unwrap_ok(a.host.decision_list(&coord, page(Some(cursor))).await);
+    assert_eq!(second["items"].as_array().unwrap().len(), 1, "{second}");
+    assert_eq!(second["truncated"], false);
+    let mut ids: Vec<String> = first["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(second["items"].as_array().unwrap())
+        .map(|i| i["id"].as_str().unwrap().to_owned())
+        .collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 101, "every decision once");
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}

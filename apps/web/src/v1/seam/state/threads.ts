@@ -63,7 +63,9 @@ export const threadEnvironment: {
   respondToUserInput: respond("environment-data:commands:thread:respond-to-user-input", (input) => {
     const thread = currentGoat2InboxSource().threads[input.threadId];
     if (!thread) return openTheThread;
-    const body = resolveBody(input.requestId, { ...input.answers }, dockRequests(thread.open, thread.items));
+    // A decision takes typed words only when the host does (host_status decisionFreeText).
+    const decisionFreeText = appAtomRegistry.get(timelineHostAtom)?.decisionFreeText() === true;
+    const body = resolveBody(input.requestId, { ...input.answers }, dockRequests(thread.open, thread.items, { decisionFreeText }));
     return body ? { threadId: input.threadId, requestId: input.requestId, ...body } : openTheThread;
   }),
   stopSession: {
