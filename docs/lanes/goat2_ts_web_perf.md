@@ -498,3 +498,22 @@ The 120-turn timing series used identical fixtures without CPU sampling and kept
 The separate real mesh run reported 1.2/0.1 ms first interaction, 1/0/1/0/4 visible long tasks, and a 827.1 ms reset (731.6 ms to caught-up, then 95.5 ms to paint).
 
 Three additional active-stream runs used a real Chromium wheel event during assistant text delivery and kept the user more than 20,000 pixels from the bottom through completion. At three sampled chunks after the wheel, each run had four, three and two off-viewport CSS transitions respectively. No off-viewport live-tool shimmer or spin animation appeared in those snapshots. A wheel delivered before the new turn or during its initial tool burst did not reliably leave the view away from the tail, so those early probes could not measure offscreen activity.
+
+Slice 14 landed as `44026a5508d`. A subsequent three-run scroll control quantified a remaining source of parent updates. The fixture moved the viewport by identical increments for 120 frames and observed 121 scroll events. Holding the minimap's current-item and at-end state fixed in the measurement reduced ConversationTimeline renders from 71 to three and React commits from 218 to 146. Both revisions mounted or recycled 180 row contents and recorded zero updates to an existing TimelineRowContent with the same row ID. Script time fell from 273 to 249 ms but total Chromium task time rose from 659 to 680 ms; frame p50/p95 were 17.6/21.6 and 17.7/21.6 ms. The held control deliberately displayed stale minimap state and was never part of a production change.
+
+A separate instrumented build timed full sidebar functions during actual mesh epoch delivery and stopped at the frame for the first complete sidebar commit after caught-up. Across three runs the median interval through caught-up was 732.3 ms and from caught-up through paint was 104.3 ms. The largest inclusive function times were 111.5 ms for partitioning and 95.3 ms for shell derivation across the partial lists during replay; the corresponding final-window costs were 25.6 and 18.0 ms. Card shell construction was inside shell derivation. Inbox projection, visible-list rebuilding and project sorting measured 5.3, 6.2 and 3.9 ms in the final window. Timers add overhead, and each reported value is its own median.
+
+### Q21 slice 15 — ordering settled sidebar rows
+
+The full settled sort computes each row's timestamp once. For direct card replacements, the partition removes the changed settled rows and reinserts them into the sorted section. Equal sort values retain the original root order. A non-finite timestamp in the old or new ordering triggers the full sort. The original GOAT 2 updated-at/created-at and ID rules remain intact, including its treatment of invalid dates.
+
+A single settled-row change in a section of 10,000 triggered 239,700 parses of unchanged timestamps on the parent and three on the candidate. Sorting 5,000 rows went from 81,912 parses in the original regression to 5,000. The focused run passed 27 cases. A 400-step comparison against the actual parent partition implementation matched the full ordered result, holds and releases. GC released prior partitions and maps. The independent Terra review approved 7701358244. A follow-up test covered stable local/remote same-ID ties in a nonempty scope and retained the prior snapshot's ordering. Both project-scope browser flows passed.
+
+| Production median of three, main-thread ms / commits | 44026a5508d | 7701358244 |
+|---|---:|---:|
+| Q5 churn | 2,310 / 147 | 2,280 / 147 |
+| Q5 reset | 172 / 12 | 174 / 12 |
+| Predominantly settled fixture, churn | 3,154 / 151 | 2,195 / 148 |
+| Predominantly settled fixture, reset | 193 / 12 | 172 / 12 |
+
+The supplemental fixture retained all needs-you cards and approximately one other active row per hundred so the full startup, churn and reset checks could run. At the median it processed 216 → 300 publications. The default reset's 2 ms increase was within its baseline range of 171–174 ms. With the same real-epoch instrumentation on each revision, median partition time fell from 111.5 to 77.1 ms across partial lists during replay and from 25.6 to 23.6 ms after caught-up. The instrumented full reset fell from 820.8 to 724.6 ms; the complete caught-up-to-paint interval rose from 104.3 to 123.7 ms. The independent normal mesh run took 689.8 ms, with return/focus interactions 3.0/0.1 ms and visible long tasks 1/0/1/0/4.

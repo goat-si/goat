@@ -45,11 +45,6 @@ export function environmentProjectsOf(projects: ReadonlyArray<WireProject>): Rea
   return out;
 }
 
-type CardWithTimestamps = Goat2SidebarCard & {
-  readonly createdAt?: string | null | undefined;
-  readonly latestUserMessageAt?: string | null | undefined;
-};
-
 export interface SidebarProjectGroupsOptions {
   readonly grouping?: ProjectGroupingSettings;
   readonly sortOrder?: SidebarProjectSortOrder;
@@ -233,34 +228,39 @@ export function sidebarProjectGroupsOf(
   return groups;
 }
 
-/** Sorts settled sidebar threads honoring Settings > General `sidebarThreadSortOrder` ("updated_at" | "created_at"). */
-export function sortSettledSidebarThreads<T extends { readonly id: string; readonly createdAt: string; readonly updatedAt: string }>(
-  threads: T[],
-  cardByKey: ReadonlyMap<string, Goat2SidebarCard>,
-  keyOf: (thread: T) => string,
-  sortOrder: SidebarThreadSortOrder,
+type SettledSortThread = { readonly id: string; readonly createdAt: string; readonly updatedAt: string };
+
+/** The same fallbacks as the settled list; a missing timestamp remains negative infinity. */
+export function settledSidebarTimestamp<T extends SettledSortThread>(
+  thread: T, card: Goat2SidebarCard | undefined, sortOrder: SidebarThreadSortOrder,
+): number {
+  if (sortOrder === "created_at") {
+    return toSortableTimestamp(card?.createdAt ?? undefined) ?? toSortableTimestamp(thread.createdAt) ??
+      toSortableTimestamp(thread.updatedAt) ?? Number.NEGATIVE_INFINITY;
+  }
+  return toSortableTimestamp(card?.updatedAt ?? thread.updatedAt) ?? toSortableTimestamp(thread.updatedAt) ?? Number.NEGATIVE_INFINITY;
+}
+
+/** Deliberately return NaN for two missing timestamps, as the original comparator did. */
+export function compareSettledSidebarThreads<T extends SettledSortThread>(a: T, at: number, b: T, bt: number): number {
+  const diff = bt - at;
+  if (diff !== 0) return diff;
+  return b.updatedAt.localeCompare(a.updatedAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
+/** Sorts settled rows, evaluating each timestamp only once. Optionally records keys for an incremental pass. */
+export function sortSettledSidebarThreads<T extends SettledSortThread>(
+  threads: T[], cardByKey: ReadonlyMap<string, Goat2SidebarCard>, keyOf: (thread: T) => string,
+  sortOrder: SidebarThreadSortOrder, timestamps?: Map<string, number>,
 ): void {
-  const timestampOf = (thread: T): number => {
-    const card = cardByKey.get(keyOf(thread)) as CardWithTimestamps | undefined;
-    if (sortOrder === "created_at") {
-      return (
-        toSortableTimestamp(card?.createdAt ?? undefined) ??
-        toSortableTimestamp(thread.createdAt) ??
-        toSortableTimestamp(thread.updatedAt) ??
-        Number.NEGATIVE_INFINITY
-      );
-    }
-    return (
-      toSortableTimestamp(card?.updatedAt ?? thread.updatedAt) ??
-      toSortableTimestamp(thread.updatedAt) ??
-      Number.NEGATIVE_INFINITY
-    );
-  };
-  threads.sort((a, b) => {
-    const diff = timestampOf(b) - timestampOf(a);
-    if (diff !== 0) return diff;
-    return b.updatedAt.localeCompare(a.updatedAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  const decorated = threads.map((thread) => {
+    const key = keyOf(thread);
+    const timestamp = settledSidebarTimestamp(thread, cardByKey.get(key), sortOrder);
+    timestamps?.set(key, timestamp);
+    return { thread, timestamp };
   });
+  decorated.sort((a, b) => compareSettledSidebarThreads(a.thread, a.timestamp, b.thread, b.timestamp));
+  for (const [i, entry] of decorated.entries()) threads[i] = entry.thread;
 }
 
 /** The physical project keys (environment:project) a chosen scope covers; null = every project (v1 isInSidebarProjectScope). */

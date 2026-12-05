@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
@@ -140,4 +140,181 @@ describe("shells deltas hold no history (light check P1s on 3939c6caf and 6faecb
     expect(alive).toBe(0);
     expect(data.delta).toBeDefined();
   });
+});
+
+
+describe("settled section sorting", () => {
+  it("does not repeatedly parse unchanged timestamps on a 10,000-row delta", () => {
+    const world10k = withMeshLoad(demoWorld(), { cards: 10_000, machines: 1, now: Date.parse("2026-01-01T00:00:00.000Z") });
+    const cards = Object.fromEntries(Object.values(world10k.threads).filter((t) => t.card.id.startsWith("mesh30-"))
+      .map((t, i) => [threadKey(t.card.id, t.card.machine), { ...t.card, status: "idle", needsYou: null,
+        settledOverride: "settled", updatedAt: new Date(Date.parse("2026-01-01T00:00:00.000Z") + ((i * 7919) % 10000) * 1000).toISOString(),
+      } as unknown as Goat2SidebarCard]));
+    const refs = { holds: { current: new Map<string, EnvironmentThreadShell["settledOverride"]>() }, releasedKeys: { current: new Set<string>() }, releasingKeys: { current: new Map<string, number>() } };
+    const base = { scopedKeys: null, projectScopeKey: null, sidebarThreadSortOrder: "updated_at", releaseVersion: 0, keyOf, ownRank } as const;
+    const shellsData = deriveSidebarShells(cards, keyOf);
+    const first = deriveSidebarPartition({ ...base, previous: null, shellsData, ...refs });
+    expect(first.threads.length).toBe(10_000);
+    const oldOrder = keysOf(first.threads);
+    const key = Object.keys(cards)[5000]!;
+    const nextCards = { ...cards, [key]: { ...cards[key]!, updatedAt: "2026-01-02T00:00:00.000Z" } };
+    const nextShells = deriveSidebarShells(nextCards, keyOf);
+    const oldParse = Date.parse;
+    const dateSpy = vi.spyOn(Date, "parse");
+    let unchangedParses = 0;
+    dateSpy.mockImplementation((value) => { if (value.startsWith("2026-01-01T")) unchangedParses++; return oldParse(value); });
+    let actual: SidebarPartitionResult;
+    try { actual = deriveSidebarPartition({ ...base, previous: first, shellsData: nextShells, ...refs }); }
+    finally { dateSpy.mockRestore(); }
+    expect(unchangedParses).toBeLessThan(1000);
+    expect(keysOf(first.threads)).toEqual(oldOrder);
+    const full = deriveSidebarPartition({ ...base, previous: null, shellsData: deriveSidebarShells(nextCards, keyOf, { incremental: false }),
+      holds: { current: new Map() }, releasedKeys: { current: new Set() }, releasingKeys: { current: new Map() } });
+    expect(summary(actual)).toEqual(summary(full));
+  });
+});
+
+describe("settled sort fallbacks", () => {
+  it("parses each full-sort row once and retains the original invalid and tie semantics", async () => {
+    const { sortSettledSidebarThreads } = await import("./sidebarProjects.ts");
+    const { toSortableTimestamp } = await import("@goat/client-runtime/state/thread-sort");
+    const rows = Array.from({ length: 5000 }, (_, i) => ({
+      id: "id-" + String(i).padStart(5, "0"),
+      createdAt: new Date(1_700_000_000_000 + ((i * 3571) % 5000) * 1000).toISOString(),
+      updatedAt: new Date(1_700_000_000_000 + ((i * 3571) % 5000) * 1000).toISOString(),
+    }));
+    for (const sortOrder of ["created_at", "updated_at"] as const) {
+      const actual = [...rows];
+      const parse = Date.parse;
+      const spy = vi.spyOn(Date, "parse");
+      spy.mockImplementation((value) => parse(value));
+      try {
+        sortSettledSidebarThreads(actual, new Map(), (row) => row.id, sortOrder);
+        expect(spy.mock.calls.length).toBeLessThanOrEqual(rows.length);
+      } finally { spy.mockRestore(); }
+      const expected = [...rows].sort((a, b) => {
+        const at = toSortableTimestamp(sortOrder === "created_at" ? a.createdAt : a.updatedAt) ?? Number.NEGATIVE_INFINITY;
+        const bt = toSortableTimestamp(sortOrder === "created_at" ? b.createdAt : b.updatedAt) ?? Number.NEGATIVE_INFINITY;
+        const diff = bt - at;
+        if (diff !== 0) return diff;
+        return b.updatedAt.localeCompare(a.updatedAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+      });
+      expect(actual).toEqual(expected);
+    }
+    const invalid = [
+      { id: "z", createdAt: "bad", updatedAt: "bad" },
+      { id: "a", createdAt: "bad", updatedAt: "bad" },
+      { id: "t", createdAt: "2026-01-01T00:00:00Z", updatedAt: "bad" },
+      { id: "b", createdAt: "bad", updatedAt: "bad" },
+    ];
+    for (const order of ["created_at", "updated_at"] as const) {
+      const expected = [...invalid].sort((a, b) => {
+        const timestamp = (r: typeof a) => order === "created_at"
+          ? toSortableTimestamp(r.createdAt) ?? toSortableTimestamp(r.updatedAt) ?? Number.NEGATIVE_INFINITY
+          : toSortableTimestamp(r.updatedAt) ?? Number.NEGATIVE_INFINITY;
+        const diff = timestamp(b) - timestamp(a);
+        return diff !== 0 ? diff : b.updatedAt.localeCompare(a.updatedAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+      });
+      const actual = [...invalid];
+      sortSettledSidebarThreads(actual, new Map(), (row) => row.id, order);
+      expect(actual).toEqual(expected);
+    }
+  });
+});
+
+describe("settled delta ordering and lifetime", () => {
+  it("matches full rebuilds through ties, multi-row moves, removal, scope, sort mode and clock changes", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-06T00:00:00Z"));
+    try {
+      let cards = world();
+      const keys = Object.keys(cards).filter((k) => plain(cards[k]!, cards)).slice(0, 45);
+      const random = rng(981);
+      const refs = { holds: { current: new Map<string, EnvironmentThreadShell["settledOverride"]>() }, releasedKeys: { current: new Set<string>() }, releasingKeys: { current: new Map<string, number>() } };
+      let previous: SidebarPartitionResult | null = null;
+      for (let step = 0; step < 40; step++) {
+        const next = { ...cards };
+        for (let j = 0; j < 5; j++) {
+          const key = keys[Math.floor(random() * keys.length)]!;
+          const card = next[key];
+          if (!card) continue;
+          const at = new Date(Date.parse("2026-12-05T00:00:00Z") + Math.floor(random() * 3) * 1000).toISOString();
+          next[key] = { ...card, createdAt: step % 7 === 0 ? null : at, updatedAt: at,
+            settledOverride: (["active", "settled", null] as const)[Math.floor(random() * 3)],
+            snoozedUntil: step % 8 === 0 ? new Date(Date.now() + 1000).toISOString() : null,
+            status: step % 5 === 0 ? "running" : "idle" };
+        }
+        if (step === 20) delete next[keys[0]!];
+        cards = next;
+        const order = step % 4 < 2 ? "created_at" : "updated_at";
+        const scopedKeys = step % 9 === 0 ? new Set<string>() : null;
+        const base = { scopedKeys, projectScopeKey: scopedKeys ? "empty" : null, sidebarThreadSortOrder: order, releaseVersion: Math.floor(step / 13), keyOf, ownRank } as const;
+        const oracleRefs = { holds: { current: new Map(refs.holds.current) }, releasedKeys: { current: new Set(refs.releasedKeys.current) }, releasingKeys: { current: new Map(refs.releasingKeys.current) } };
+        const priorSummary = previous && summary(previous);
+        const actual = deriveSidebarPartition({ ...base, previous, shellsData: deriveSidebarShells(cards, keyOf), ...refs });
+        const full = deriveSidebarPartition({ ...base, previous: null, shellsData: deriveSidebarShells(cards, keyOf, { incremental: false }), ...oracleRefs });
+        expect(summary(actual), `step ${step}`).toEqual(summary(full));
+        expect([...refs.holds.current].sort()).toEqual([...oracleRefs.holds.current].sort());
+        expect([...refs.releasedKeys.current].sort()).toEqual([...oracleRefs.releasedKeys.current].sort());
+        if (previous) expect(summary(previous)).toEqual(priorSummary);
+        previous = actual;
+        vi.advanceTimersByTime(1500);
+      }
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("does not retain old partitions or replaced card maps", async () => {
+    setFlagsFromString("--expose_gc");
+    const gc = runInNewContext("gc") as () => void;
+    let cards = world();
+    const key = Object.keys(cards).find((k) => plain(cards[k]!, cards))!;
+    const refs = { holds: { current: new Map<string, EnvironmentThreadShell["settledOverride"]>() }, releasedKeys: { current: new Set<string>() }, releasingKeys: { current: new Map<string, number>() } };
+    const base = { scopedKeys: null, projectScopeKey: null, sidebarThreadSortOrder: "updated_at", releaseVersion: 0, keyOf, ownRank } as const;
+    let previous = deriveSidebarPartition({ ...base, previous: null, shellsData: deriveSidebarShells(cards, keyOf), ...refs });
+    const earlier: Array<{ partition: WeakRef<object>; cards: WeakRef<object> }> = [];
+    for (let i = 0; i < 30; i++) {
+      cards = { ...cards, [key]: { ...cards[key]!, settledOverride: "settled", updatedAt: new Date(Date.parse("2026-12-05T12:00:00Z") + i * 1000).toISOString() } };
+      previous = deriveSidebarPartition({ ...base, previous, shellsData: deriveSidebarShells(cards, keyOf), ...refs });
+      earlier.push({ partition: new WeakRef(previous), cards: new WeakRef(cards) });
+    }
+    for (let i = 0; i < 3; i++) { await new Promise((resolve) => setTimeout(resolve, 0)); gc(); }
+    expect(earlier.slice(0, 25).filter((v) => v.partition.deref() || v.cards.deref())).toHaveLength(0);
+    expect(previous.threads.length).toBeGreaterThan(0);
+  });
+});
+
+it("keeps the full root order for equal local and remote IDs in a nonempty project scope", () => {
+  const example = demoWorld().threads["t-copy"]?.card;
+  if (!example) throw new Error("Missing ordinary card fixture");
+  const at = "2026-01-01T00:00:00Z";
+  const make = (id: string, nodeId: string | null, projectId = "in-scope"): Goat2SidebarCard => ({
+    ...example, id, projectId, createdAt: at, updatedAt: at,
+    machine: nodeId ? { nodeId, name: nodeId } : null, parent: null, launchedBy: null,
+    status: "idle", settledOverride: "settled", needsYou: null, activeRunId: null,
+  });
+  const ordered = [make("twin", "peer-b"), make("twin", null), make("skip", null, "other"), make("twin", "peer-a")];
+  let cards = Object.fromEntries(ordered.map(c => [threadKey(c.id, c.machine), c]));
+  const first = deriveSidebarShells(cards, keyOf);
+  const scopedKeys = new Set(first.shells.filter(row => row.id === "twin").map(row => `${row.environmentId}:${row.projectId}`));
+  const base = { projectScopeKey: "three physical projects", scopedKeys, sidebarThreadSortOrder: "updated_at", releaseVersion: 0, keyOf,
+    ownRank: () => null } as const;
+  const marks = () => ({ holds: { current: new Map<string, EnvironmentThreadShell["settledOverride"]>() }, releasedKeys: { current: new Set<string>() }, releasingKeys: { current: new Map<string, number>() } });
+  const refs = marks();
+  let result = deriveSidebarPartition({ ...base, ...refs, previous: null, shellsData: first });
+  const initialOrder = keysOf(result.threads);
+  expect(initialOrder).toHaveLength(3);
+  expect(new Set(initialOrder).size).toBe(3);
+  const local = threadKey("twin", null);
+  for (const updatedAt of ["2025-10-01T00:00:00Z", at, "2027-01-01T00:00:00Z", at]) {
+    const oldResult = result;
+    const oldOrder = keysOf(oldResult.threads);
+    cards = { ...cards, [local]: { ...cards[local]!, updatedAt } };
+    const shellsData = deriveSidebarShells(cards, keyOf);
+    expect(shellsData.delta?.previousGeneration).toBe(oldResult.inputsKey.shellsData.generation);
+    result = deriveSidebarPartition({ ...base, ...refs, previous: oldResult, shellsData });
+    const rebuilt = deriveSidebarPartition({ ...base, ...marks(), previous: null, shellsData: deriveSidebarShells(cards, keyOf, { incremental: false }) });
+    expect(keysOf(result.threads)).toEqual(keysOf(rebuilt.threads));
+    expect(keysOf(oldResult.threads)).toEqual(oldOrder);
+    if (updatedAt === at) expect(keysOf(result.threads)).toEqual(initialOrder);
+  }
 });
