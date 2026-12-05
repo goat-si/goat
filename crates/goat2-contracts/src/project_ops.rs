@@ -460,6 +460,15 @@ pub struct ProjectOpened {
     pub project: Project,
     /// True when no live project had the folder and this command added one.
     pub created: bool,
+    /// The authenticated owner for a remotely opened project; absent for local opens.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::MachineRef")]
+    pub machine: Option<crate::MachineRef>,
 }
 
 /// v1 `SourceControlCloneProtocol` (sourceControl.ts:51), a tool input, so closed.

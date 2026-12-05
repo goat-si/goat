@@ -263,7 +263,11 @@ impl ProjectFrame {
                     .open_folder(&workspace_root, project_id, Some(key))
                     .map_err(|e| Box::new(project_error(e)))?;
                 Ok((
-                    FrameAnswer::Opened(ProjectOpened { project, created }),
+                    FrameAnswer::Opened(ProjectOpened {
+                        project,
+                        created,
+                        machine: None,
+                    }),
                     !created,
                 ))
             }

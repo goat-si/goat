@@ -22,3 +22,18 @@ fn browse_and_open_accept_only_closed_machine_refs() {
         assert!(serde_json::from_value::<ClientFrame>(frame).is_err());
     }
 }
+
+#[test]
+fn project_opened_preserves_remote_owner_and_omits_local_owner() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "fixtures/host_frame/command_result_project_opened.json"
+    ))
+    .unwrap();
+    let local = fixture["value"]["projectOpened"].clone();
+    let decoded: goat2_contracts::ProjectOpened = serde_json::from_value(local.clone()).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), local);
+    let mut remote = local;
+    remote["machine"] = json!({"nodeId":"remote","name":"Remote"});
+    let decoded: goat2_contracts::ProjectOpened = serde_json::from_value(remote.clone()).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), remote);
+}
