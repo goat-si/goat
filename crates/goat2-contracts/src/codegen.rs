@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 226] = [
+pub const ROOTS: [&str; 227] = [
     "OwnerProfile",
     "AccountState",
     "EntitlementSnapshot",
@@ -97,6 +97,7 @@ pub const ROOTS: [&str; 226] = [
     "GoatProjectFile",
     "HostFrame",
     "HostPressureReason",
+    "ProviderRouteHealth",
     "HostPressure",
     "HostDiskPressure",
     "HostAdmission",
@@ -406,6 +407,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ProjectUpdateInput>(&cfg)?;
         export::<HostFrame>(&cfg)?;
         export::<HostPressureReason>(&cfg)?;
+        export::<ProviderRouteHealth>(&cfg)?;
         export::<HostPressure>(&cfg)?;
         export::<HostDiskPressure>(&cfg)?;
         export::<HostAdmission>(&cfg)?;
@@ -878,6 +880,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<HostEngineGroup>(&mut files, "HostEngineGroup");
     schema_file::<DirectRoute>(&mut files, "DirectRoute");
     schema_file::<HostPressureReason>(&mut files, "HostPressureReason");
+    schema_file::<ProviderRouteHealth>(&mut files, "ProviderRouteHealth");
     schema_file::<HostPressure>(&mut files, "HostPressure");
     schema_file::<HostDiskPressure>(&mut files, "HostDiskPressure");
     schema_file::<HostAdmission>(&mut files, "HostAdmission");
@@ -1130,6 +1133,7 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "client_frame",
         "host_frame",
         "host_pressure_reason",
+        "provider_route_health",
         "host_pressure",
         "host_disk_pressure",
         "host_admission",

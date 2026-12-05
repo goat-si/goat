@@ -1,0 +1,615 @@
+//! Windows OpenSSH targets of [prepare_host_with_config], against an injected transport (nothing connects).
+
+use std::collections::VecDeque;
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use base64::Engine as _;
+use goat2_contracts::{SshHostPrepareStage, SshHostPrepareStatus};
+
+use super::super::{
+    PROVIDER_CLIS, SERVICE_RUNNING_CONFIRMATION, SshExecOutput, SshHostPrepareConfig,
+    SshHostPrepareRequest, SshTransport, SshTransportError, compute_file_sha256,
+    prepare_host_with_config,
+};
+
+const PS1: &str = include_str!("../../../../scripts/install-goat2-server.ps1");
+const PS_PREFIX: &str =
+    "powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ";
+/// What cmd.exe (Windows OpenSSH's default DefaultShell) answers to the POSIX probe.
+const CMD_ERROR: &str = "'OS' is not recognized as an internal or external command,\r\noperable program or batch file.\r\n";
+/// What PowerShell as DefaultShell answers to it.
+const PWSH_ERROR: &str = "OS=$(uname : The term 'OS=$(uname' is not recognized as the name of a cmdlet, function, script file, or operable program.\r\n";
+const SHIM: &str = r"C:\Users\jun\AppData\Local\goat2-host\bin\goat2-host.cmd";
+const BASE_URL: &str = "https://releases.example.com/goat2";
+
+type Responder = Box<dyn Fn(&str) -> SshExecOutput + Send>;
+
+/// A scripted remote: answers exec calls in order and records uploads.
+#[derive(Default)]
+struct Remote {
+    calls: Mutex<Vec<String>>,
+    uploads: Mutex<Vec<(String, Vec<u8>)>>,
+    queue: Mutex<VecDeque<Responder>>,
+}
+
+impl Remote {
+    fn answer(&self, exit_code: i32, stdout: &str, stderr: &str) {
+        let (stdout, stderr) = (stdout.to_owned(), stderr.to_owned());
+        self.with(move |_| SshExecOutput {
+            exit_code,
+            stdout: stdout.clone(),
+            stderr: stderr.clone(),
+        });
+    }
+    fn ok(&self, stdout: &str) {
+        self.answer(0, stdout, "");
+    }
+    fn with(&self, f: impl Fn(&str) -> SshExecOutput + Send + 'static) {
+        self.queue.lock().unwrap().push_back(Box::new(f));
+    }
+    /// Answers the staging-folder step with the folder name the command creates.
+    fn stage(&self) {
+        self.with(|cmd| SshExecOutput {
+            exit_code: 0,
+            stdout: format!("{}\r\n", stage_name(&script(cmd))),
+            stderr: String::new(),
+        });
+    }
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+    fn uploads(&self) -> Vec<(String, Vec<u8>)> {
+        self.uploads.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl SshTransport for Remote {
+    async fn exec(
+        &self,
+        _host: &str,
+        cmd: &str,
+        _t: Duration,
+    ) -> Result<SshExecOutput, SshTransportError> {
+        self.calls.lock().unwrap().push(cmd.to_owned());
+        let next = self.queue.lock().unwrap().pop_front();
+        let responder = next.unwrap_or_else(|| panic!("unexpected exec call: {cmd}"));
+        Ok(responder(cmd))
+    }
+    async fn upload_file(
+        &self,
+        _host: &str,
+        local: &Path,
+        remote: &str,
+        _t: Duration,
+    ) -> Result<(), SshTransportError> {
+        let bytes = std::fs::read(local).unwrap();
+        self.uploads
+            .lock()
+            .unwrap()
+            .push((remote.to_owned(), bytes));
+        Ok(())
+    }
+}
+
+/// The PowerShell script inside a Windows command. Asserts the shape: only base64 after the fixed prefix (nothing
+/// cmd.exe or PowerShell as DefaultShell parses), inside cmd.exe's 8191-character limit.
+fn script(cmd: &str) -> String {
+    let b64 = cmd
+        .strip_prefix(PS_PREFIX)
+        .unwrap_or_else(|| panic!("not an encoded PowerShell command: {cmd}"));
+    assert!(
+        b64.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+    );
+    assert!(cmd.len() < 8191, "{} characters", cmd.len());
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .unwrap();
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    String::from_utf16(&units).unwrap()
+}
+
+fn stage_name(script: &str) -> String {
+    let at = script.find(".goat2-prepare-").expect("staging folder name");
+    script[at..]
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+        .collect()
+}
+
+fn windows_probe(arch: &str, bin: &str, version: &str, healthy: &str) -> String {
+    format!(
+        "OS=windows\r\nARCH={arch}\r\nBIN={bin}\r\nVERSION={version}\r\nHEALTHY={healthy}\r\nWRITABLE=yes\r\nLANGUAGE=FullLanguage\r\n"
+    )
+}
+
+fn diag() -> String {
+    let mut out = String::from(
+        "PROVIDER\tcodex\t1\tC:\\Users\\jun\\AppData\\Roaming\\npm\\codex.ps1\t1\tcodex-cli 0.12.0\r\n",
+    );
+    for cli in &PROVIDER_CLIS[1..] {
+        out.push_str(&format!("PROVIDER\t{cli}\t0\t\t0\tnot installed\r\n"));
+    }
+    out
+}
+
+fn config() -> SshHostPrepareConfig {
+    SshHostPrepareConfig {
+        command_timeout: Duration::from_secs(5),
+        transfer_timeout: Duration::from_secs(5),
+        install_timeout: Duration::from_secs(5),
+        health_wait_timeout: Duration::from_millis(200),
+        health_poll_interval: Duration::from_millis(10),
+        install_script_source: Some("#!/bin/sh\necho posix-installer\n".into()),
+    }
+}
+
+fn request() -> SshHostPrepareRequest {
+    SshHostPrepareRequest {
+        host: "winbox".into(),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn a_windows_host_answering_the_posix_probe_from_cmd_gets_the_powershell_probe() {
+    let remote = Remote::default();
+    remote.answer(1, "", CMD_ERROR);
+    remote.ok(&windows_probe(
+        "ARM64",
+        SHIM,
+        "{\"version\":\"0.4.0\"}",
+        "yes",
+    ));
+    remote.ok(&diag());
+    let req = SshHostPrepareRequest {
+        version: Some("0.4.0".into()),
+        ..request()
+    };
+    let res = prepare_host_with_config(&remote, &req, &config()).await;
+
+    assert_eq!(res.status, SshHostPrepareStatus::Ready, "{res:?}");
+    assert_eq!(res.stage, SshHostPrepareStage::Complete);
+    assert_eq!(res.os.as_deref(), Some("windows"));
+    assert_eq!(res.arch.as_deref(), Some("arm64"));
+    assert_eq!(res.version.as_deref(), Some("0.4.0"));
+    assert!(res.server_healthy);
+    assert_eq!(res.providers_diagnosed.len(), PROVIDER_CLIS.len());
+    assert!(res.providers_diagnosed[0].installed && res.providers_diagnosed[0].healthy);
+    assert_eq!(
+        res.providers_diagnosed[0].version.as_deref(),
+        Some("codex-cli 0.12.0")
+    );
+
+    // Installed and healthy: probe, PowerShell probe, provider diagnosis; nothing uploaded or installed.
+    let calls = remote.calls();
+    assert_eq!(calls.len(), 3, "{calls:#?}");
+    assert!(
+        calls[0].starts_with("OS=$(uname -s"),
+        "the POSIX probe runs first"
+    );
+    let probe = script(&calls[1]);
+    for needle in [
+        "LanguageMode",
+        "LOCALAPPDATA",
+        "goat2-host.cmd",
+        "Invoke-WebRequest",
+        "http://127.0.0.1:3773/health",
+        "OS=windows",
+    ] {
+        assert!(probe.contains(needle), "probe lacks {needle}: {probe}");
+    }
+    let diagnosis = script(&calls[2]);
+    assert!(diagnosis.contains("Get-Command"));
+    for cli in PROVIDER_CLIS {
+        assert!(
+            diagnosis.contains(&format!("'{cli}'")),
+            "diagnosis lacks {cli}"
+        );
+    }
+    assert!(remote.uploads().is_empty());
+}
+
+#[tokio::test]
+async fn powershell_and_git_bash_default_shells_and_x64_are_detected() {
+    let posix_answers = [
+        (1, String::new(), PWSH_ERROR.to_owned()),
+        (9009, String::new(), CMD_ERROR.to_owned()),
+        (
+            0,
+            "OS=MINGW64_NT-10.0-19045\nARCH=x86_64\nBIN=\nVERSION=\nHEALTHY=no\nWRITABLE=yes\n"
+                .to_owned(),
+            String::new(),
+        ),
+    ];
+    // The ARM64 answers start with a UTF-8 byte order mark, as Windows PowerShell may write one.
+    for (arch_in, arch_out, bom) in [("AMD64", "x64", ""), ("ARM64", "arm64", "\u{feff}")] {
+        for (exit, stdout, stderr) in &posix_answers {
+            let remote = Remote::default();
+            remote.answer(*exit, stdout, stderr);
+            remote.ok(&format!(
+                "{bom}{}",
+                windows_probe(arch_in, SHIM, "0.4.0", "yes")
+            ));
+            remote.ok(&diag());
+            let res = prepare_host_with_config(&remote, &request(), &config()).await;
+            assert_eq!(res.status, SshHostPrepareStatus::Ready, "{exit}: {res:?}");
+            assert_eq!(res.os.as_deref(), Some("windows"));
+            assert_eq!(res.arch.as_deref(), Some(arch_out));
+            assert_eq!(remote.calls().len(), 3);
+        }
+    }
+}
+
+#[tokio::test]
+async fn fresh_windows_install_uploads_the_ps1_and_runs_it_with_join_and_base_url() {
+    let secret = "pen-join-win-secret-4242";
+    let remote = Remote::default();
+    remote.answer(1, "", CMD_ERROR);
+    remote.ok(&windows_probe("AMD64", "", "", "no"));
+    remote.stage();
+    remote.ok(&format!(
+        "Installed 0.6.0 at C:\\Users\\jun\\AppData\\Local\\goat2-host\\versions\\0.6.0\r\n{SERVICE_RUNNING_CONFIRMATION}\r\n"
+    ));
+    remote.ok(""); // cleanup
+    remote.ok("HTTP_STATUS=0\r\n");
+    remote.ok("HTTP_STATUS=200\r\nVERSION=0.6.0\r\n");
+    remote.ok(&diag());
+    let req = SshHostPrepareRequest {
+        base_url: Some(BASE_URL.into()),
+        version: Some("0.6.0".into()),
+        join_code: Some(secret.into()),
+        ..request()
+    };
+    let res = prepare_host_with_config(&remote, &req, &config()).await;
+    assert_eq!(res.status, SshHostPrepareStatus::Ready, "{res:?}");
+    assert_eq!(res.os.as_deref(), Some("windows"));
+    assert_eq!(res.arch.as_deref(), Some("x64"));
+    assert_eq!(res.version.as_deref(), Some("0.6.0"));
+
+    let calls = remote.calls();
+    assert_eq!(calls.len(), 8, "{calls:#?}");
+    let stage = stage_name(&script(&calls[2]));
+    // The PowerShell installer (never the POSIX one) lands in the user's home: scp resolves a relative path there.
+    let uploads = remote.uploads();
+    assert_eq!(uploads.len(), 1);
+    assert_eq!(uploads[0].0, format!("{stage}/install-goat2-server.ps1"));
+    assert!(!uploads[0].0.starts_with('/') && !uploads[0].0.contains(':'));
+    assert_eq!(uploads[0].1, PS1.as_bytes());
+
+    let install = script(&calls[3]);
+    for needle in [
+        "install-goat2-server.ps1".to_owned(),
+        stage.clone(),
+        format!("-BaseUrl '{BASE_URL}'"),
+        "-Version '0.6.0'".to_owned(),
+        "-DataDir (Join-Path $HOME '.goat2')".to_owned(),
+        format!("-Join '{secret}'"),
+        "-Yes".to_owned(),
+    ] {
+        assert!(
+            install.contains(&needle),
+            "install lacks {needle}: {install}"
+        );
+    }
+    let cleanup = script(&calls[4]);
+    assert!(cleanup.contains("Remove-Item") && cleanup.contains(&stage));
+    assert!(script(&calls[5]).contains("http://127.0.0.1:3773/health"));
+    script(&calls[7]);
+
+    // The join code travels only inside the encoded script, and no result text keeps it.
+    assert!(calls.iter().all(|c| !c.contains(secret)));
+    let json = serde_json::to_string(&res).unwrap();
+    assert!(!json.contains(secret), "{json}");
+}
+
+#[tokio::test]
+async fn a_failed_windows_install_redacts_the_join_code_and_cleans_up() {
+    let secret = "pen-join-win-secret-7777";
+    let remote = Remote::default();
+    remote.answer(1, "", CMD_ERROR);
+    remote.ok(&windows_probe("AMD64", "", "", "no"));
+    remote.stage();
+    // PowerShell echoes the failing line of the script, join code included.
+    remote.answer(
+        1,
+        "",
+        &format!(
+            "goat2 install: checksum mismatch or invalid SHA256\r\nAt line:3 char:5\r\n+ try{{& (Join-Path $HOME 'x\\install-goat2-server.ps1') -BaseUrl '{BASE_URL}' -Join '{secret}' -Yes\r\n"
+        ),
+    );
+    remote.ok(""); // cleanup
+    let req = SshHostPrepareRequest {
+        base_url: Some(BASE_URL.into()),
+        join_code: Some(secret.into()),
+        ..request()
+    };
+    let res = prepare_host_with_config(&remote, &req, &config()).await;
+    assert_eq!(res.status, SshHostPrepareStatus::Failed);
+    assert_eq!(res.stage, SshHostPrepareStage::Install);
+    let err = res.error.clone().unwrap();
+    assert!(err.contains("checksum mismatch"), "{err}");
+    assert!(!err.contains(secret), "join code leaked: {err}");
+    assert!(err.contains("[REDACTED]"), "{err}");
+    let calls = remote.calls();
+    assert_eq!(calls.len(), 5);
+    assert!(script(&calls[4]).contains("Remove-Item"));
+    assert!(!serde_json::to_string(&res).unwrap().contains(secret));
+}
+
+#[tokio::test]
+async fn windows_archive_install_verifies_the_remote_sha256_before_installing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = tmp.path().join("goat2-host-windows-x64.zip");
+    std::fs::write(&archive, b"fake-zip").unwrap();
+    let sha = compute_file_sha256(&archive).unwrap();
+
+    let remote = Remote::default();
+    remote.answer(1, "", CMD_ERROR);
+    remote.ok(&windows_probe("AMD64", "", "", "no"));
+    remote.stage();
+    let upper = sha.to_ascii_uppercase();
+    remote.ok(&format!("{upper}\r\n"));
+    remote.ok("Installed 0.7.0\r\n"); // no running-service confirmation: GOAT starts the service
+    remote.ok("");
+    remote.ok("{\"installed\":true}\r\n");
+    remote.ok("HTTP_STATUS=200\r\n");
+    remote.ok(&diag());
+    let req = SshHostPrepareRequest {
+        archive: Some(archive),
+        sha256: Some(sha.clone()),
+        version: Some("0.7.0".into()),
+        ..request()
+    };
+    let res = prepare_host_with_config(&remote, &req, &config()).await;
+    assert_eq!(res.status, SshHostPrepareStatus::Ready, "{res:?}");
+    assert_eq!(res.version.as_deref(), Some("0.7.0"));
+
+    let calls = remote.calls();
+    assert_eq!(calls.len(), 9, "{calls:#?}");
+    let stage = stage_name(&script(&calls[2]));
+    let uploads = remote.uploads();
+    assert_eq!(uploads.len(), 2);
+    assert_eq!(uploads[1].0, format!("{stage}/goat2-host.zip"));
+    assert_eq!(uploads[1].1, b"fake-zip");
+    let verify = script(&calls[3]);
+    assert!(verify.contains("Get-FileHash") && verify.contains("goat2-host.zip"));
+    let install = script(&calls[4]);
+    assert!(install.contains("-Archive") && install.contains("goat2-host.zip"));
+    assert!(install.contains(&format!("-Sha256 '{sha}'")));
+    assert!(!install.contains("-BaseUrl"));
+    let service = script(&calls[6]);
+    assert!(service.contains("service install --data-dir"), "{service}");
+}
+
+#[tokio::test]
+async fn a_windows_remote_sha256_mismatch_fails_closed_before_install() {
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = tmp.path().join("goat2-host-windows-x64.zip");
+    std::fs::write(&archive, b"fake-zip").unwrap();
+    let remote = Remote::default();
+    remote.answer(1, "", CMD_ERROR);
+    remote.ok(&windows_probe("AMD64", "", "", "no"));
+    remote.stage();
+    remote.ok(&format!("{}\r\n", "AB".repeat(32)));
+    remote.ok(""); // cleanup
+    let req = SshHostPrepareRequest {
+        archive: Some(archive),
+        ..request()
+    };
+    let res = prepare_host_with_config(&remote, &req, &config()).await;
+    assert_eq!(res.status, SshHostPrepareStatus::Failed);
+    assert_eq!(res.stage, SshHostPrepareStage::Verify);
+    assert!(res.error.unwrap().contains("mismatch"));
+    let calls = remote.calls();
+    assert_eq!(calls.len(), 5);
+    assert!(script(&calls[4]).contains("Remove-Item"));
+}
+
+#[tokio::test]
+async fn a_windows_upgrade_restarts_the_service() {
+    let remote = Remote::default();
+    remote.answer(1, "", CMD_ERROR);
+    remote.ok(&windows_probe("AMD64", SHIM, "0.4.0", "yes"));
+    remote.stage();
+    remote.ok(&format!(
+        "Installed 0.5.0\r\n{SERVICE_RUNNING_CONFIRMATION}\r\n"
+    ));
+    remote.ok("");
+    remote.ok("{}\r\n");
+    remote.ok("HTTP_STATUS=200\r\nVERSION=0.5.0\r\n");
+    remote.ok(&diag());
+    let req = SshHostPrepareRequest {
+        base_url: Some(BASE_URL.into()),
+        version: Some("0.5.0".into()),
+        data_dir: Some(r"D:\goat2 data".into()),
+        ..request()
+    };
+    let res = prepare_host_with_config(&remote, &req, &config()).await;
+    assert_eq!(res.status, SshHostPrepareStatus::Ready, "{res:?}");
+    assert_eq!(res.version.as_deref(), Some("0.5.0"));
+    let calls = remote.calls();
+    assert!(script(&calls[3]).contains(r"-DataDir 'D:\goat2 data'"));
+    let service = script(&calls[5]);
+    assert!(
+        service.contains(r"service restart --data-dir 'D:\goat2 data'"),
+        "{service}"
+    );
+}
+
+#[tokio::test]
+async fn an_installed_healthy_windows_host_with_a_join_code_joins_through_goat2_pen() {
+    let secret = "pen-join-ready-win-1234";
+    let remote = Remote::default();
+    remote.answer(1, "", CMD_ERROR);
+    remote.ok(&windows_probe("AMD64", SHIM, "0.4.0", "yes"));
+    remote.ok("joined\r\n");
+    remote.ok(&diag());
+    let req = SshHostPrepareRequest {
+        join_code: Some(secret.into()),
+        ..request()
+    };
+    let res = prepare_host_with_config(&remote, &req, &config()).await;
+    assert_eq!(res.status, SshHostPrepareStatus::Ready, "{res:?}");
+    let calls = remote.calls();
+    assert_eq!(calls.len(), 4);
+    let join = script(&calls[2]);
+    for needle in [
+        "goat2-pen.exe".to_owned(),
+        "identity --json goat2-installer-probe".to_owned(),
+        "GOAT2_PEN_HOME".to_owned(),
+        format!("join '{secret}'"),
+    ] {
+        assert!(join.contains(&needle), "join lacks {needle}: {join}");
+    }
+    assert!(remote.uploads().is_empty());
+
+    // A refused join fails closed with the code redacted.
+    let remote = Remote::default();
+    remote.answer(1, "", CMD_ERROR);
+    remote.ok(&windows_probe("AMD64", SHIM, "0.4.0", "yes"));
+    remote.answer(1, "", &format!("join rejected for {secret}"));
+    let res = prepare_host_with_config(&remote, &req, &config()).await;
+    assert_eq!(res.status, SshHostPrepareStatus::Failed);
+    assert_eq!(res.stage, SshHostPrepareStage::Install);
+    assert!(!res.error.unwrap().contains(secret));
+}
+
+#[tokio::test]
+async fn unsupported_hosts_still_fail_closed() {
+    // A POSIX host with an unsupported OS: no PowerShell probe.
+    let remote = Remote::default();
+    remote.ok("OS=FreeBSD\nARCH=amd64\nBIN=\nVERSION=\nHEALTHY=no\nWRITABLE=yes\n");
+    let res = prepare_host_with_config(&remote, &request(), &config()).await;
+    assert_eq!(res.status, SshHostPrepareStatus::Failed);
+    assert_eq!(res.stage, SshHostPrepareStage::Probe);
+    assert!(
+        res.error
+            .unwrap()
+            .contains("unsupported remote OS: FreeBSD")
+    );
+    assert_eq!(remote.calls().len(), 1);
+
+    // Neither sh nor PowerShell answers: the POSIX failure stands.
+    let remote = Remote::default();
+    remote.answer(2, "", "sh: syntax error: broken shell\n");
+    remote.answer(127, "", "sh: 1: powershell.exe: not found\n");
+    let res = prepare_host_with_config(&remote, &request(), &config()).await;
+    assert_eq!(res.stage, SshHostPrepareStage::Probe);
+    let err = res.error.unwrap();
+    assert!(
+        err.contains("broken shell") && !err.contains("powershell"),
+        "{err}"
+    );
+    assert_eq!(res.os, None);
+
+    // A constrained PowerShell, an unsupported CPU, and an unwritable install folder are refused before any upload.
+    for (probe, want) in [
+        (
+            windows_probe("AMD64", "", "", "no").replace("FullLanguage", "ConstrainedLanguage"),
+            "Constrained Language",
+        ),
+        (
+            windows_probe("x86", "", "", "no"),
+            "unsupported remote architecture: x86",
+        ),
+        (
+            windows_probe("AMD64", "", "", "no").replace("WRITABLE=yes", "WRITABLE=no"),
+            "goat2-host",
+        ),
+    ] {
+        let remote = Remote::default();
+        remote.answer(1, "", CMD_ERROR);
+        remote.ok(&probe);
+        let req = SshHostPrepareRequest {
+            base_url: Some(BASE_URL.into()),
+            ..request()
+        };
+        let res = prepare_host_with_config(&remote, &req, &config()).await;
+        assert_eq!(res.status, SshHostPrepareStatus::Failed);
+        assert_eq!(res.stage, SshHostPrepareStage::Probe);
+        let err = res.error.unwrap();
+        assert!(err.contains(want), "{want}: {err}");
+        assert_eq!(remote.calls().len(), 2);
+        assert!(remote.uploads().is_empty());
+    }
+}
+
+/// Windows PowerShell 5.1 reads a script file without a byte order mark in the ANSI code page: the uploaded
+/// installer must stay ASCII to mean the same on every Windows host.
+#[test]
+fn the_embedded_windows_installer_is_ascii() {
+    assert!(super::DEFAULT_WINDOWS_INSTALL_SCRIPT.is_ascii());
+    assert_eq!(super::DEFAULT_WINDOWS_INSTALL_SCRIPT, PS1);
+}
+
+/// A wrapper on the Windows host that echoes the command it ran puts the whole EncodedCommand in the error; the
+/// payload decodes to the join code, so no part of it may reach the result (review of the Windows slice, P1).
+#[tokio::test]
+async fn an_echoed_encoded_install_command_never_carries_the_join_code_out() {
+    let secret = "pen-join-win-secret-8888";
+    let remote = Remote::default();
+    remote.answer(1, "", CMD_ERROR);
+    remote.ok(&windows_probe("AMD64", "", "", "no"));
+    remote.stage();
+    remote.with(|cmd| SshExecOutput {
+        exit_code: 1,
+        stdout: String::new(),
+        stderr: format!("wrapper: command failed: {cmd}\r\n"),
+    });
+    remote.ok(""); // cleanup
+    let req = SshHostPrepareRequest {
+        base_url: Some(BASE_URL.into()),
+        join_code: Some(secret.into()),
+        ..request()
+    };
+    let res = prepare_host_with_config(&remote, &req, &config()).await;
+    assert_eq!(res.status, SshHostPrepareStatus::Failed);
+    let text = serde_json::to_string(&res).unwrap();
+    assert!(!text.contains(secret), "plain join code: {text}");
+    // Decode every base64-looking run that is left and check none holds the code.
+    for run in text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))) {
+        if run.len() < 16 {
+            continue;
+        }
+        for start in 0..4 {
+            let Some(slice) = run.get(start..) else {
+                continue;
+            };
+            let usable = slice.len() / 4 * 4;
+            if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&slice[..usable]) {
+                for offset in 0..2 {
+                    let units: Vec<u16> = bytes
+                        .get(offset..)
+                        .unwrap_or_default()
+                        .chunks_exact(2)
+                        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                        .collect();
+                    let decoded = String::from_utf16_lossy(&units);
+                    assert!(
+                        !decoded.contains(secret),
+                        "join code decodable from the result: {run}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The Pen identity read names the node goat2-host supervises, not an inherited GOAT2_PEN_HOME (Windows slice P2).
+#[test]
+fn the_windows_identity_read_sets_the_data_dirs_pen_home() {
+    let cmd = super::pen_identity_command("~/.goat2").unwrap();
+    let s = script(&cmd);
+    let set = s
+        .find("$env:GOAT2_PEN_HOME=Join-Path (Join-Path $HOME '.goat2') 'pen'")
+        .expect(&s);
+    assert!(set < s.find("identity --json").unwrap(), "{s}");
+}

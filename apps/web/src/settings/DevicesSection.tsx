@@ -38,12 +38,13 @@ function remaining(expiresAt: string, now: number): string | null {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-const agoByLocale: Record<WebLocale, Intl.RelativeTimeFormat> = {
-  en: new Intl.RelativeTimeFormat("en", { numeric: "auto" }),
-  ko: new Intl.RelativeTimeFormat("ko", { numeric: "auto" }),
-};
+const agoByLocale = new Map<WebLocale, Intl.RelativeTimeFormat>();
 function since(at: string, now: number, locale: WebLocale): string {
-  const ago = agoByLocale[locale];
+  let ago = agoByLocale.get(locale);
+  if (!ago) {
+    ago = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
+    agoByLocale.set(locale, ago);
+  }
   const minutes = Math.round((Date.parse(at) - now) / 60_000);
   if (Math.abs(minutes) < 60) return ago.format(minutes, "minute");
   const hours = Math.round(minutes / 60);

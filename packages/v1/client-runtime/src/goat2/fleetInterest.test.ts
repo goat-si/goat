@@ -8,9 +8,12 @@ import { makeGoat2RpcSession } from "./session.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 import {
   FleetInterestSession,
+  holdMobileMachineInterest,
   selectMobileFleetMachine,
   setMobileFleetHidden,
+  visibleFleetMachines,
 } from "./fleetInterest.ts";
+import type { FleetMachine } from "@goat2/contracts-rs";
 
 it("subscribes to fleet and elevates online remote machines", async () => {
   const target = new Goat2PenConnectionTarget({
@@ -159,3 +162,63 @@ it("keeps a remote machine visible while its fleet state flaps online/offline", 
   expect(sent.slice(before)).toEqual([]);
   session.close();
 });
+
+it("holds a screen's machine through its environment's socket, again after a reconnect, and releases it", () => {
+  const frames: string[] = [];
+  const sink = (tag: string) => ({
+    openMachine: (machine: { nodeId: string }) => void frames.push(`${tag} open ${machine.nodeId}`),
+    setMachineInterest: (machine: { nodeId: string }, level: string) =>
+      void frames.push(`${tag} ${level} ${machine.nodeId}`),
+  });
+  setMobileFleetHidden(false);
+  const first = new FleetInterestSession("env-hub", "node-hub", sink("first"));
+  const other = new FleetInterestSession("env-other", "node-other", sink("other"));
+  const release = holdMobileMachineInterest("env-hub", { nodeId: "peer-c3", name: "cc-03" }, "visible", { open: true });
+  expect(frames).toEqual(["first open peer-c3", "first visible peer-c3"]);
+  // The socket closes and a new one opens while the card is still shown: the hold comes back on it.
+  first.close();
+  const second = new FleetInterestSession("env-hub", "node-hub", sink("second"));
+  expect(frames.slice(2)).toEqual(["second open peer-c3", "second visible peer-c3"]);
+  release();
+  expect(frames.slice(4)).toEqual(["second summary peer-c3"]);
+  release();
+  expect(frames).toHaveLength(5);
+  second.close();
+  other.close();
+});
+
+// Fleet of 100 (owner 2026-12-05, docs/lanes/goat2_fleet_scale_100.md, phone row): the phone held "visible" only the
+// first 8 machines by fleet order, so a machine with running or waiting threads past the 8th never had its cards relayed.
+it("holds every machine with work visible in a fleet of 100, then fills idle ones up to 8", () => {
+  const levels = new Map<string, string>();
+  const sink = {
+    openMachine: () => {},
+    setMachineInterest: (machine: { nodeId: string }, level: string) => {
+      levels.set(machine.nodeId, level);
+    },
+  };
+  const fleetOf = (busy: ReadonlySet<number>) => [
+    { status: { machine: { nodeId: "local", name: "Local" }, state: "online" } },
+    ...Array.from({ length: 100 }, (_, n) => ({
+      status: { machine: { nodeId: "m" + String(n).padStart(3, "0"), name: "Worker " + n }, state: "online" },
+      work: { running: busy.has(n) ? 1 : 0, attention: 0, agents: [] },
+    })),
+  ] as unknown as ReadonlyArray<FleetMachine>;
+  const visibleIds = () => [...levels].filter(([, level]) => level === "visible").map(([id]) => id).sort();
+  const session = new FleetInterestSession("env-100", "local", sink);
+  try {
+    // 12 busy machines, all past the first 8: every one of them is visible, no idle filler is needed.
+    const busy = new Set([20, 31, 42, 53, 64, 75, 86, 90, 95, 97, 98, 99]);
+    session.update(fleetOf(busy));
+    expect(visibleIds()).toEqual([...busy].map((n) => "m" + String(n).padStart(3, "0")).sort());
+    expect(visibleFleetMachines(fleetOf(busy), "local")).toHaveLength(12);
+
+    // Work moves: only m050 is busy now (a counts-only change still re-ranks), so m050 plus the first 7 idle machines.
+    session.update(fleetOf(new Set([50])));
+    expect(visibleIds()).toEqual(["m000", "m001", "m002", "m003", "m004", "m005", "m006", "m050"]);
+    expect(levels.get("m099")).toBe("summary");
+  } finally {
+    session.close();
+  }
+});
+

@@ -10,6 +10,7 @@ const en = {
   peekLoading: "Loading task…",
   peekMissing: "This task is no longer available.",
   peekBack: "Back to Overview",
+  peekOpenInThreads: "Open in Threads",
   peekLoadingActivity: "Loading activity…",
   peekOfflineMissing: "Can't reach your host. This task shows here when it reconnects.",
   peekOfflineActivity: "Offline · showing saved activity",
@@ -103,6 +104,7 @@ const ko: BotHomeCopy = {
   peekLoading: "작업을 불러오는 중…",
   peekMissing: "이 작업을 더 이상 찾을 수 없어요.",
   peekBack: "개요로 돌아가기",
+  peekOpenInThreads: "스레드에서 열기",
   peekLoadingActivity: "활동 기록을 불러오는 중…",
   peekOfflineMissing: "호스트에 연결할 수 없어요. 다시 연결되면 이 작업이 여기에 표시돼요.",
   peekOfflineActivity: "오프라인 · 저장된 활동 기록을 보여주고 있어요",
@@ -186,10 +188,11 @@ const ko: BotHomeCopy = {
   routineToggleFailed: "{title}을(를) 바꾸지 못했어요: {reason}",
 };
 
-const COPY: Readonly<Record<WebLocale, BotHomeCopy>> = { en, ko };
+// The other 7 languages still show English here; goat2_p6_i18n_web cycle 2 moves this copy into the web catalogs.
+const COPY: Readonly<Partial<Record<WebLocale, BotHomeCopy>>> = { en, ko };
 
 export function botHomeCopy(locale: WebLocale): BotHomeCopy {
-  return COPY[locale];
+  return COPY[locale] ?? en;
 }
 
 export function useBotHomeCopy(): BotHomeCopy {

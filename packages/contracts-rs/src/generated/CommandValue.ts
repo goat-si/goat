@@ -67,8 +67,12 @@ import type { RunId } from "./RunId.ts";
 import type { ScheduledTaskRunResult } from "./ScheduledTaskRunResult.ts";
 import type { ScheduledTaskView } from "./ScheduledTaskView.ts";
 import type { SlackChannelResult } from "./SlackChannelResult.ts";
+import type { SshConnectResult } from "./SshConnectResult.ts";
+import type { SshForgetResult } from "./SshForgetResult.ts";
+import type { SshHostList } from "./SshHostList.ts";
 import type { SshHostPrepareResult } from "./SshHostPrepareResult.ts";
 import type { StopAgentResult } from "./StopAgentResult.ts";
+import type { StopHeldTurnOutcome } from "./StopHeldTurnOutcome.ts";
 import type { StorageCleanupReport } from "./StorageCleanupReport.ts";
 import type { SubagentActivity } from "./SubagentActivity.ts";
 import type { TerminalSummary } from "./TerminalSummary.ts";
@@ -268,6 +272,10 @@ projectOpened?: ProjectOpened,
  */
 stopAgents?: Array<StopAgentResult>,
 /**
+ * Result of `stop_held_turn` (GOAT 1 `OrchestrationV2StopHeldTurnResult.outcome`).
+ */
+stopHeldTurnOutcome?: StopHeldTurnOutcome,
+/**
  * Result of `memory_list_files`.
  */
 memoryFiles?: Array<MemoryFileEntry>,
@@ -383,6 +391,18 @@ slackChannel?: SlackChannelResult,
  * Result of `ssh_host_prepare`.
  */
 sshHostPrepare?: SshHostPrepareResult,
+/**
+ * Result of `ssh_hosts_list`.
+ */
+sshHosts?: SshHostList,
+/**
+ * Result of `ssh_connect`.
+ */
+sshConnect?: SshConnectResult,
+/**
+ * Result of `ssh_forget`.
+ */
+sshForget?: SshForgetResult,
 /**
  * Result of `fleet_update_check`.
  */

@@ -848,6 +848,17 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         sub_id: String,
         thread_id: ThreadId,
+        /// The thread's machine when it runs on another one: this host subscribes there and relays
+        /// its frames (host status `remotePreview`), latest-only, with that machine's Pause,
+        /// Private and Stop applied before any queued picture. A host before it refuses the field.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -3838,6 +3849,24 @@ pub enum ClientFrame {
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
     },
+    /// Stop a specific unowned native Codex turn that holds this thread's next start (GOAT 1
+    /// `orchestration.stopHeldTurn`, `CodexHeldTurnStop.ts`). Names the exact `nativeTurnId`
+    /// shown in `ThreadCard.startHold`, so an owned turn or replacement turn is never stopped;
+    /// the pending start waits for that foreign turn to end and then starts automatically.
+    #[serde(deserialize_with = "closed_stop_held_turn")]
+    #[schemars(extend("additionalProperties" = false))]
+    StopHeldTurn {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        native_turn_id: String,
+    },
     /// Stop chosen agents of `threadId` (the parent): app-owned child threads and provider-native
     /// subagents, each fenced by the run the client saw (P3-A agents view). Closed like the other
     /// closed frames, with 1..=256 `targets`, each agent named once (a repeat refuses the frame).
@@ -5350,6 +5379,78 @@ pub enum ClientFrame {
         #[ts(optional)]
         force_upgrade: Option<bool>,
     },
+    /// The SSH hosts a person can pick in Add a machine: literal `Host` names from `~/.ssh/config` and the files it
+    /// includes (Pen's aliases among them), GOAT's own aliases and `known_hosts` entries no config names. Names
+    /// only: never a host name, user, port or identity file. Local UI socket only.
+    #[serde(deserialize_with = "closed_ssh_hosts_list")]
+    #[schemars(extend("additionalProperties" = false))]
+    SshHostsList {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+    },
+    /// Connect a machine over SSH (Add a machine): check the host and its key, install GOAT there and join it to
+    /// this fleet. `target` is a ssh alias or an address (`user@host`, `host:port`, `[v6]:port`); `user` and
+    /// `port` are for an address only. A key nobody approved answers `needs_trust` with its fingerprint and a
+    /// single-use `trustToken` the host bound to the resolved endpoint and that key; the person connects again
+    /// with the same target and the token, and the host pins the key only when it re-resolves the same endpoint
+    /// and re-collects the same key. Each call takes a fresh `clientRequestId`. Local UI socket only.
+    #[serde(deserialize_with = "closed_ssh_connect")]
+    #[schemars(extend("additionalProperties" = false))]
+    SshConnect {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[schemars(
+            length(min = 1, max = 256),
+            regex(pattern = r"^[^\x00-\x1f\x7f-\x9f]+$")
+        )]
+        target: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(
+            with = "String",
+            length(min = 1, max = 64),
+            regex(pattern = r"^[^\x00-\x1f\x7f-\x9f]+$")
+        )]
+        user: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "u16", range(min = 1, max = 65535))]
+        port: Option<u16>,
+        /// The `trustToken` of the `needs_trust` result whose key the person approved.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(
+            with = "String",
+            length(min = 16, max = 128),
+            regex(pattern = r"^[A-Za-z0-9_-]+$")
+        )]
+        trust_token: Option<String>,
+    },
+    /// Forget an SSH host GOAT added for an address: remove its alias and pinned key (`~/.ssh/goat2-hosts`). The
+    /// machine stays in the fleet until it is forgotten there. Local UI socket only.
+    #[serde(deserialize_with = "closed_ssh_forget")]
+    #[schemars(extend("additionalProperties" = false))]
+    SshForget {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[schemars(
+            length(min = 1, max = 256),
+            regex(pattern = r"^[^\x00-\x1f\x7f-\x9f]+$")
+        )]
+        alias: String,
+    },
     /// Check local and remote fleet machines for `goat2-host`, provider CLI, and OpenCodex updates.
     #[serde(deserialize_with = "closed_fleet_update_check")]
     #[schemars(extend("additionalProperties" = false))]
@@ -5533,6 +5634,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::StopThread {
+                client_request_id, ..
+            }
+            | Self::StopHeldTurn {
                 client_request_id, ..
             }
             | Self::StopAgents {
@@ -5892,6 +5996,15 @@ impl ClientFrame {
             | Self::SshHostPrepare {
                 client_request_id, ..
             }
+            | Self::SshHostsList {
+                client_request_id, ..
+            }
+            | Self::SshConnect {
+                client_request_id, ..
+            }
+            | Self::SshForget {
+                client_request_id, ..
+            }
             | Self::FleetUpdateCheck {
                 client_request_id, ..
             }
@@ -5928,6 +6041,15 @@ pub struct MachineNewThreadOptions {
     pub providers: Vec<ServerProviderEntry>,
     /// Projects whose folders are inside a Git working tree.
     pub worktree_project_ids: Vec<crate::ProjectId>,
+}
+
+/// Outcome of `stop_held_turn` (GOAT 1 `OrchestrationV2StopHeldTurnResult.outcome`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StopHeldTurnOutcome {
+    Stopped,
+    Stopping,
+    None,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
@@ -6372,6 +6494,15 @@ pub struct CommandValue {
     #[ts(optional, as = "Option<Vec<crate::StopAgentResult>>")]
     #[schemars(with = "Vec<crate::StopAgentResult>", length(max = 256))]
     pub stop_agents: Option<Vec<crate::StopAgentResult>>,
+    /// Result of `stop_held_turn` (GOAT 1 `OrchestrationV2StopHeldTurnResult.outcome`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "StopHeldTurnOutcome")]
+    pub stop_held_turn_outcome: Option<StopHeldTurnOutcome>,
     /// Result of `memory_list_files`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -6522,6 +6653,33 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::SshHostPrepareResult")]
     pub ssh_host_prepare: Option<Box<crate::SshHostPrepareResult>>,
+    /// Result of `ssh_hosts_list`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::SshHostList")]
+    pub ssh_hosts: Option<Box<crate::SshHostList>>,
+    /// Result of `ssh_connect`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::SshConnectResult")]
+    pub ssh_connect: Option<Box<crate::SshConnectResult>>,
+    /// Result of `ssh_forget`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::SshForgetResult")]
+    pub ssh_forget: Option<Box<crate::SshForgetResult>>,
     /// Result of `fleet_update_check`.
     #[serde(
         default,
@@ -6882,6 +7040,12 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         checkpoint_revert_markers: bool,
+        /// This host relays the live preview frames of a thread on another machine
+        /// (`subscribe_preview_frames` with `machine`). Clients send `machine` on it only when
+        /// this is true. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_preview: bool,
         /// True when this host can keep the machine awake while agents work (C5-35; v1 environment
         /// capability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and
         /// Windows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when
@@ -6947,6 +7111,11 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_thread_context: bool,
+        /// True when this host answers `ssh_hosts_list`, `ssh_connect` and `ssh_forget` (Add a machine over SSH).
+        /// The UI draws Add a machine only then. Omitted when false, as a host before this field sends.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        ssh_connect: bool,
         /// Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
         /// importable state. Absent on Dev hosts or when no Dev data dir exists.
         #[serde(
@@ -6957,6 +7126,18 @@ pub enum HostFrame {
         #[ts(optional)]
         #[schemars(with = "crate::DevImportStatus")]
         dev_import: Option<crate::DevImportStatus>,
+        /// Route health of this host's provider instances: whether each reaches the model endpoint it routes
+        /// through (P1 backlog 2026-12-03). At most 64, one per instance, never empty: omitted when the host has
+        /// nothing to say, which is also what a host before this field sends.
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "crate::host_status::provider_routes",
+            serialize_with = "crate::host_status::serialize_provider_routes"
+        )]
+        #[ts(as = "Option<Vec<crate::ProviderRouteHealth>>", optional)]
+        #[schemars(length(min = 1, max = 64))]
+        provider_routes: Vec<crate::ProviderRouteHealth>,
     },
     /// This machine's paired phones, whole, on subscribe_phones and on every change (R-D); at most 8, sorted by id.
     /// Local UI socket only. Closed: an unknown member is refused.
@@ -8296,6 +8477,28 @@ closed_frame!(
     },
     |r: Raw| (r.req_id, r.client_request_id, r.hosts)
 );
+closed_frame!(closed_ssh_hosts_list, (String, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+}, |r: Raw| (r.req_id, r.client_request_id));
+closed_frame!(
+    closed_ssh_connect,
+    (String, String, String, Option<String>, Option<u16>, Option<String>),
+    {
+        #[serde(deserialize_with = "client_frame_id")] req_id: String,
+        #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+        #[serde(deserialize_with = "crate::ssh_connect::ssh_target")] target: String,
+        #[serde(default, deserialize_with = "crate::ssh_connect::ssh_user_opt")] user: Option<String>,
+        #[serde(default, deserialize_with = "crate::ssh_connect::ssh_port_opt")] port: Option<u16>,
+        #[serde(default, deserialize_with = "crate::ssh_connect::ssh_trust_token_opt")] trust_token: Option<String>,
+    },
+    |r: Raw| (r.req_id, r.client_request_id, r.target, r.user, r.port, r.trust_token)
+);
+closed_frame!(closed_ssh_forget, (String, String, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(deserialize_with = "crate::ssh_connect::ssh_target")] alias: String,
+}, |r: Raw| (r.req_id, r.client_request_id, r.alias));
 closed_frame!(
     closed_import_from_dev,
     (String, String),
@@ -8668,6 +8871,9 @@ closed_frame!(closed_restore_bot, (String, String, BotId), {
 closed_frame!(closed_delete_bot, (String, String, BotId), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, bot_id: BotId
 }, |r: Raw| (r.req_id, r.client_request_id, r.bot_id));
+closed_frame!(closed_stop_held_turn, (String, String, ThreadId, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(deserialize_with = "client_frame_id")] native_turn_id: String
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.native_turn_id));
 closed_frame!(closed_stop_agents, (String, String, ThreadId, Option<crate::MachineRef>, Vec<crate::StopAgentTarget>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
     #[serde(deserialize_with = "crate::stop_agents::targets")] targets: Vec<crate::StopAgentTarget>

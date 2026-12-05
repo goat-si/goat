@@ -5,6 +5,7 @@ import "vite-plus/test/config";
 
 const reactTests = [
   "src/features/threads/DraftThreadHeader.test.tsx",
+  "src/features/threads/TurnThreadCards.test.tsx",
   "src/features/threads/ThreadGitControls.draft.test.tsx",
   "src/features/threads/ThreadGitControls.terminalClose.test.tsx",
   "src/features/terminal/TerminalHeader.close.test.tsx",
@@ -65,6 +66,7 @@ const reactTests = [
   "src/features/threads/ThreadQueueControl.goat2.test.tsx",
   "src/features/threads/thread-work-log.answer.test.tsx",
   "src/features/threads/ThreadFeed.setup-handoff.test.tsx",
+  "src/features/threads/ThreadFeed.return-landing.test.tsx",
   "src/features/threads/ThreadFeed.streaming-memo.test.tsx",
   "src/features/threads/use-setup-details.test.tsx",
   "src/components/ProjectFavicon.test.tsx",
@@ -215,6 +217,7 @@ const reactTests = [
   "src/features/pull-requests/guide/useReviewGuide.test.tsx",
   "src/features/settings/SettingsServerControlsRouteScreen.test.tsx",
   "src/features/settings/SettingsAboutRouteScreen.test.tsx",
+  "src/features/settings/SettingsThreadsRouteScreen.planMode.test.tsx",
   "src/features/settings/computerUse/AllowedApps.test.tsx",
   "src/features/settings/components/BranchNamingSettings.test.tsx",
   "src/features/settings/components/SettingsDragHandle.test.tsx",

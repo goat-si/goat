@@ -3,11 +3,43 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
 use ts_rs::TS;
 
-use crate::ThreadId;
+use crate::{ProviderInstanceId, ThreadId};
 
 crate::open_enum! { pub enum HostPressureLevel { Ok => "ok", Elevated => "elevated", Critical => "critical", } }
 crate::open_enum! { pub enum HostPressureSignal { Load => "load", Cpu => "cpu", Memory => "memory", Disk => "disk", EventLoop => "event_loop", } }
 crate::open_enum! { pub enum HostPressureReasonLevel { Elevated => "elevated", Critical => "critical", } }
+// "unknown" on the wire: the host could not tell (no route it knows how to check, or the check itself failed).
+crate::open_enum! { pub enum ProviderRouteState { Ok => "ok", Unreachable => "unreachable", Undetermined => "unknown", } }
+
+/// Whether a provider instance on this host reaches the model endpoint it routes through (P1 backlog 2026-12-03:
+/// a worker's local model proxy did not come back after a reboot while its provider still looked ready, because the
+/// provider probe checks the CLI and sign-in, never the route). Live, never persisted. `reason` says why a route is
+/// unreachable or unknown, one line.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderRouteHealth {
+    pub provider_instance_id: ProviderInstanceId,
+    pub state: ProviderRouteState,
+    #[serde(deserialize_with = "timestamp", serialize_with = "serialize_timestamp")]
+    #[schemars(regex(pattern = crate::serde_util::RFC3339_PATTERN))]
+    pub checked_at: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_message",
+        serialize_with = "serialize_optional_message"
+    )]
+    #[ts(optional)]
+    #[schemars(
+        with = "String",
+        length(min = 1, max = 500),
+        regex(pattern = r"^[^\r\n\u0085\u2028\u2029]*\S[^\r\n\u0085\u2028\u2029]*$")
+    )]
+    pub reason: Option<String>,
+}
+
+/// At most this many provider routes in one host status (one per provider instance).
+pub const MAX_PROVIDER_ROUTES: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -97,6 +129,42 @@ fn timestamp<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     }
     Ok(value)
 }
+fn optional_message<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    message(d).map(Some)
+}
+/// `providerRoutes` on host_status: at most [`MAX_PROVIDER_ROUTES`], one per provider instance.
+pub(crate) fn provider_routes<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<ProviderRouteHealth>, D::Error> {
+    let value = Vec::<ProviderRouteHealth>::deserialize(d)?;
+    if value.is_empty() {
+        return Err(de::Error::custom("providerRoutes is omitted when empty"));
+    }
+    if value.len() > MAX_PROVIDER_ROUTES {
+        return Err(de::Error::custom("too many provider routes"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    if !value
+        .iter()
+        .all(|r| seen.insert(r.provider_instance_id.clone()))
+    {
+        return Err(de::Error::custom("duplicate provider route"));
+    }
+    Ok(value)
+}
+pub(crate) fn serialize_provider_routes<S: Serializer>(
+    value: &[ProviderRouteHealth],
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    if value.len() > MAX_PROVIDER_ROUTES {
+        return Err(ser::Error::custom("too many provider routes"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    if !value.iter().all(|r| seen.insert(&r.provider_instance_id)) {
+        return Err(ser::Error::custom("duplicate provider route"));
+    }
+    value.serialize(s)
+}
 fn reasons<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<HostPressureReason>, D::Error> {
     let value = Vec::<HostPressureReason>::deserialize(d)?;
     if value.len() > 16 {
@@ -134,6 +202,15 @@ fn serialize_timestamp<S: Serializer>(value: &str, s: S) -> Result<S::Ok, S::Err
         return Err(ser::Error::custom("invalid timestamp"));
     }
     s.serialize_str(value)
+}
+fn serialize_optional_message<S: Serializer>(
+    value: &Option<String>,
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    match value {
+        Some(value) => serialize_message(value, s),
+        None => s.serialize_none(),
+    }
 }
 fn serialize_reasons<S: Serializer>(value: &[HostPressureReason], s: S) -> Result<S::Ok, S::Error> {
     if value.len() > 16 {

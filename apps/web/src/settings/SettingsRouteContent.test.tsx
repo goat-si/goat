@@ -15,6 +15,7 @@ vi.mock("./AccountSettingsPage.tsx", () => ({ SETTINGS_ACCOUNT_PATH: "/settings/
 vi.mock("./AppearanceSettingsPage.tsx", () => ({ SETTINGS_APPEARANCE_PATH: "/settings/appearance", AppearanceSettingsMain: () => { if (pending) throw pending; if (shouldFail) throw new Error("pane failed"); return <div>Appearance pane</div>; } }));
 vi.mock("./PermissionsPage.tsx", () => ({ SETTINGS_PERMISSIONS_PATH: "/settings/permissions", permissionsAvailable: () => true, PermissionsSettingsMain: () => null }));
 vi.mock("./ComputerUseSettingsPage.tsx", () => ({ SETTINGS_COMPUTER_USE_PATH: "/settings/computer-use", ComputerUseSettingsMain: () => null }));
+vi.mock("./DevicesSettingsPage.tsx", () => ({ DevicesSettingsMain: () => <div>Devices pane</div> }));
 vi.mock("./DeveloperSettingsPage.tsx", () => ({ SETTINGS_DEVELOPER_PATH: "/settings/developer", DeveloperSettingsMain: () => null }));
 vi.mock("./NotificationsPage.tsx", () => ({ SETTINGS_NOTIFICATIONS_PATH: "/settings/notifications", NotificationsSettingsMain: () => null }));
 vi.mock("./VoiceSettingsPage.tsx", () => ({ SETTINGS_VOICE_PATH: "/settings/voice", VoiceSettingsMain: () => null, VoiceMicIcon: () => null }));
@@ -36,6 +37,15 @@ vi.mock("./PlannedSettingsPage.tsx", () => ({ PlannedSettingsPage: () => null })
 let shouldFail = false;
 let pending: Promise<void> | null = null;
 afterEach(() => { shouldFail = false; pending = null; vi.restoreAllMocks(); });
+
+it("opens Settings › Devices at /settings/devices", () => {
+  const container = document.createElement("div"); document.body.appendChild(container);
+  const root = createRoot(container);
+  act(() => root.render(<SettingsRouteContent ui={{ ...DEFAULT_UI, mode: "settings", settingsPath: "/settings/devices" }} setUi={() => {}} rail={null} renderTopBar={() => null} responsiveSidebar={{ effectiveOpen: true, overlayOpen: false, closeOverlay: () => {} }} wrapFrameSidebar={(content) => content} settingsHash="" setSettingsHash={() => {}} railCustomized={false} rows={[]} cards={{}} settingsBot={null} memoryReviewPending={false} recoveryRoute="/settings/devices" />));
+  expect(container.textContent).toContain("Devices pane");
+  expect(container.querySelector('[data-settings-section="/settings/devices"]')?.getAttribute("aria-current")).toBe("page");
+  act(() => root.unmount()); container.remove();
+});
 
 it("keeps the Settings navigation node, focus, and scroll through page changes, loading, and pane recovery", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});

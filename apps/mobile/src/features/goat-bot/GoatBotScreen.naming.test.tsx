@@ -4,7 +4,7 @@ import type { BotProfile } from "@goat/contracts";
 import type { GoatBotRow } from "@goat/client-runtime/goatBot";
 import { expect, it, vi } from "vite-plus/test";
 
-import { bot, botEditing, render, screenSession } from "./goatBotScreenTestHarness";
+import { bot, botEditing, navigation, render, screenSession } from "./goatBotScreenTestHarness";
 import { GoatBotScreen } from "./GoatBotScreen";
 
 const memberNamed = (botId: string, name: string, extra: object = {}) =>
@@ -135,6 +135,24 @@ it("offers Edit bot in the home sheet for a member that can be edited, opening i
     expect(screenSession.editBot).toBeNull();
     await other.view.unmount();
   }
+});
+
+it("opens a Settings page from the home sheet over this chat once the sheet has gone, so Back returns here", async () => {
+  navigation.dispatch.mockReset();
+  const row = await open(undefined);
+  expect(screenSession.openSettings).not.toBeNull();
+  await act(async () => screenSession.openSettings?.("SettingsEnvironmentNew"));
+  // The sheet closes first; nothing moves while it is still on screen.
+  expect(screenSession.homeOpen).toBe(false);
+  expect(navigation.dispatch).not.toHaveBeenCalled();
+  await act(async () => screenSession.homeGone?.());
+  // Pushed over the chat, never a reset to the Settings tab: Back lands on this bot again.
+  expect(navigation.dispatch).toHaveBeenCalledTimes(1);
+  expect(navigation.dispatch).toHaveBeenCalledWith({ name: "SettingsEnvironmentNew" });
+  // A dismissal reported again goes nowhere.
+  await act(async () => screenSession.homeGone?.());
+  expect(navigation.dispatch).toHaveBeenCalledTimes(1);
+  await row.view.unmount();
 });
 
 it("shows the name row and the answering chip together, the name row first", async () => {
