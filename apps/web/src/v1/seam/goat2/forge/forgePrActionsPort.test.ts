@@ -40,6 +40,19 @@ function harness(options: { throwDuringAction?: boolean } = {}) {
 }
 const scope = { cwd: "/repo", pullRequest: pr, threadId: "t1", machine: { nodeId: "peer", name: "Peer" } };
 describe("PR actions transport", () => {
+  it.each(["remote_outdated", "unsupported", "not_available"])("reports %s from the owner as unavailable without a local retry", async (reason) => {
+    const h = harness();
+    await h.loadCapabilities(scope, 0);
+    const action = h.port.runPrAction?.({ ...scope, input: { action: "close" } }, "attempt-owner");
+    h.answerProvider(2, "alice"); await h.flush();
+    const frame = h.sent.find((item) => item.type === "pull_request_run_action");
+    if (frame?.type !== "pull_request_run_action") throw new Error("missing action frame");
+    expect(frame).toMatchObject({ threadId: scope.threadId, machine: scope.machine });
+    h.emit({ type: "command_result", reqId: frame.reqId, ok: false, error: { code: "failed_precondition", reason, message: "owner does not support this method", retryable: false } });
+    await expect(action).rejects.toMatchObject({ message: "Pull request actions unavailable on Peer.", retryable: false });
+    expect(h.sent.filter((item) => item.type === "pull_request_run_action")).toHaveLength(1);
+    h.stop();
+  });
   it("routes to the owner and never retries an unknown outcome", async () => {
     const h = harness();
     await h.loadCapabilities(scope, 0);

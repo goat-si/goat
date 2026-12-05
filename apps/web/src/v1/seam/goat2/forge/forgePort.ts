@@ -62,7 +62,7 @@ function normalizeWorkspaceKey(cwd: string, machineNodeId?: string | null): stri
   return machineNodeId ? `remote:${machineNodeId}:${normalized}` : normalized;
 }
 
-function resolveScopeMachineNodeId(
+export function resolveScopeMachineNodeId(
   client: HostClient | null | undefined,
   scope?: string | WorkspaceFileScope | null,
 ): { readonly scopeObj?: WorkspaceFileScope; readonly machineNodeId?: string } {
@@ -604,6 +604,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     scopeKey: actionScopeKey,
     workspaceKey: (scope) => JSON.stringify([resolveScopeMachineNodeId(client, scope).machineNodeId ?? "local", scope.cwd ?? null]),
     machineKey: (scope) => resolveScopeMachineNodeId(client, scope).machineNodeId ?? "local",
+    machineLabel: (scope) => { const resolved = resolveScopeMachineNodeId(client, scope); return resolved.scopeObj?.machine?.name || resolved.machineNodeId; },
     generation: (scope) => timelineGeneration.get(actionPrKey(scope)) ?? 0,
     invalidate: (scope) => {
       const key = actionPrKey(scope), machine = resolveScopeMachineNodeId(client, scope).machineNodeId;

@@ -6,13 +6,14 @@ import { HostProvider } from "../../../../host/HostProvider";
 import { HostClient } from "../../../../host/client";
 import { memoryStorage } from "../../../../host/outbox";
 import { FakeHost } from "../../../../host/fakeHost";
-import { demoWorld } from "../../../../host/demoWorld";
+import { demoWorld, withWorktreeRestore } from "../../../../host/demoWorld";
 import { ThreadMode } from "../../../../threads/ThreadMode";
 import { DEFAULT_UI } from "../../../../ui-state/uiState";
 import { useRightPanelStore } from "../../../rightPanelStore";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
 import { installForgePort } from "./forgePort";
 import { createTestForgePort, PR_DETAIL, PR_OPEN } from "./forgeUi.fixtures";
+import { V1PullRequestDetailSurface } from "./V1PullRequestDetailSurface";
 
 const permissions = { capabilities: { diff: true, comment: true, actions: ["merge", "ready", "draft", "close", "reopen", "update-branch", "delete-branch", "revert"], mergeMethods: ["merge", "squash"], updateMethods: ["merge", "rebase"], deleteBranch: true, search: false, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false }, edit: { changeRequest: true, comment: false } }, viewerPermissions: { actions: ["merge", "ready", "draft", "close", "reopen", "update-branch", "delete-branch", "revert"], updateMethods: ["merge", "rebase"], comment: true, resolve: false, verdicts: [], requestReviewers: false, editChangeRequest: true } };
 let root: Root | undefined, mount: HTMLDivElement | undefined, client: HostClient | undefined;
@@ -31,6 +32,66 @@ function show(options: { detail?: typeof PR_DETAIL; caps?: typeof permissions; m
   useRightPanelStore.getState().openPullRequest(rightPanelThreadRef("t-billing"), { projectId: "forge", host: PR_OPEN.host, repository: PR_OPEN.repository, number: PR_OPEN.number, url: PR_OPEN.url });
   return { action, update };
 }
+it("clears detail immediately when a mounted PR surface changes workspace", async () => {
+  const oldDetail = { ...PR_DETAIL, summary: { ...PR_OPEN, title: "Previous workspace PR", state: "closed" as const, headBranch: "old-branch" } };
+  const base = createTestForgePort({ enabled: true, detail: oldDetail });
+  let finish: ((value: { summary: typeof PR_OPEN; detail: typeof PR_DETAIL }) => void) | undefined;
+  installForgePort({ ...base, supportsPrMethod: () => true, getPrCapabilities: async () => permissions,
+    getPullRequest: async ({ cwd }) => cwd === "/new-workspace" ? new Promise((resolve) => { finish = resolve; }) : { summary: oldDetail.summary, detail: oldDetail },
+  });
+  client = new HostClient(new FakeHost(demoWorld()), { outbox: memoryStorage(), cache: null, demo: "integration" });
+  mount = document.createElement("div"); mount.style.cssText = "width:1440px;height:900px"; document.body.append(mount); root = createRoot(mount);
+  const render = (cwd: string) => root?.render(<HostProvider value={{ client: client as HostClient, now: () => new Date(), desktop: false, build: null }}><V1PullRequestDetailSurface threadId="t-billing" cwd={cwd} reference={PR_OPEN} detailTab="summary" visible onChangeDetailTab={() => {}} onBackToList={() => {}} /></HostProvider>);
+  render("/old-workspace");
+  await expect.element(page.getByText("Previous workspace PR")).toBeVisible();
+  await page.getByRole("button", { name: "More pull request actions" }).click();
+  await page.getByRole("menuitem", { name: "Delete branch" }).click();
+  await expect.element(page.getByRole("alertdialog")).toBeVisible();
+  render("/new-workspace");
+  await expect.poll(() => Boolean(finish)).toBe(true);
+  expect(document.body.textContent).not.toContain("Previous workspace PR");
+  expect(document.body.textContent).not.toContain("old-branch");
+  expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+  expect(document.querySelector('[aria-label="More pull request actions"]')).toBeNull();
+  finish?.({ summary: PR_OPEN, detail: PR_DETAIL });
+  await expect.element(page.getByText(PR_OPEN.title)).toBeVisible();
+});
+it("does not retain a previous workspace's branch or actions while the new detail loads", async () => {
+  const world = withWorktreeRestore(demoWorld());
+  const thread = world.threads["t-billing"];
+  if (!thread) throw new Error("missing thread");
+  const oldDetail = { ...PR_DETAIL, summary: { ...PR_OPEN, state: "closed" as const, headBranch: "old-branch" } };
+  const base = createTestForgePort({ enabled: true, detail: oldDetail });
+  let finish: ((value: { summary: typeof PR_OPEN; detail: typeof PR_DETAIL }) => void) | undefined;
+  installForgePort({ ...base, supportsPrMethod: () => true, getPrCapabilities: async () => permissions,
+    getPullRequest: async ({ cwd }) => cwd === "/new-workspace" ? new Promise((resolve) => { finish = resolve; }) : { summary: oldDetail.summary, detail: oldDetail },
+  });
+  const fake = new FakeHost(world);
+  let deliver: ((frame: import("../../../../host/wire.ts").HostFrame) => void) | undefined;
+  let cardSub: string | undefined;
+  const transport: import("../../../../host/transport.ts").Transport = {
+    get state() { return fake.state; }, onState: (cb) => fake.onState(cb),
+    onFrame: (cb) => { deliver = cb; return fake.onFrame(cb); }, close: () => fake.close(),
+    send(frame) { if (frame.type === "subscribe_cards") cardSub = frame.subId; fake.send(frame); },
+  };
+  client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "integration" });
+  mount = document.createElement("div"); mount.style.cssText = "width:1440px;height:900px"; document.body.append(mount); root = createRoot(mount);
+  root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: "threads", threadId: "t-billing" }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>);
+  useRightPanelStore.getState().openPullRequest(rightPanelThreadRef("t-billing"), { projectId: "forge", host: PR_OPEN.host, repository: PR_OPEN.repository, number: PR_OPEN.number, url: PR_OPEN.url });
+  await page.getByRole("button", { name: "More pull request actions" }).click();
+  await expect.element(page.getByRole("menuitem", { name: "Delete branch" })).toBeVisible();
+  await page.getByRole("menuitem", { name: "Delete branch" }).click();
+  await expect.element(page.getByRole("alertdialog")).toBeVisible();
+  expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("old-branch");
+  if (!cardSub) throw new Error("missing card subscription");
+  deliver?.({ type: "card_changed", subId: cardSub, card: { ...thread.card, cardSeq: thread.card.cardSeq + 1, effectiveCwd: "/new-workspace", workspace: { ...thread.card.workspace, worktreePath: "/new-workspace" } } });
+  await expect.poll(() => Boolean(finish)).toBe(true);
+  expect(document.body.textContent).not.toContain("old-branch");
+  expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+  expect(document.querySelector('[aria-label="More pull request actions"]')).toBeNull();
+  finish?.({ summary: PR_OPEN, detail: PR_DETAIL });
+  await expect.element(page.getByText(PR_OPEN.title)).toBeVisible();
+});
 it("merges with the selected supported method and expected head", async () => {
   const { action } = show();
   await expect.element(page.getByRole("button", { name: "Merge pull request" }), { timeout: 2500 }).toBeVisible();
@@ -50,6 +111,16 @@ it("shows unavailable when the method is not advertised", async () => {
   show({ methods: ["pull_request_capabilities"] });
   await expect.element(page.getByText("Pull request actions unavailable on this host."), { timeout: 2500 }).toBeVisible();
   expect(document.querySelector('[aria-label="Merge pull request"]')).toBeNull();
+});
+it("disables the refused owner action and shows its machine without retrying", async () => {
+  const action = vi.fn(async () => { throw Object.assign(new Error("Pull request actions unavailable on Peer."), { reason: "owner_unavailable" }); });
+  show({ action });
+  await page.getByRole("button", { name: "More pull request actions" }).click();
+  await page.getByRole("menuitem", { name: "Close pull request" }).click();
+  await page.getByRole("menuitem", { name: "Confirm close?" }).click();
+  await expect.element(page.getByText("Pull request actions unavailable on Peer.")).toBeVisible();
+  expect(document.querySelector('[aria-label="Merge pull request"]')).toBeNull();
+  expect(action).toHaveBeenCalledTimes(1);
 });
 it("preserves title draft and error for failed precondition", async () => {
   const update = vi.fn(async () => { throw Object.assign(new Error("Head changed"), { code: "failed_precondition", reason: "stale" }); });

@@ -31,15 +31,23 @@ export function createPrActionsPort(client: HostClient, hooks: {
   scopeKey: (input: PrActionScope) => string;
   workspaceKey: (input: { cwd?: string; threadId?: ThreadId; machine?: MachineRef }) => string;
   machineKey: (input: { cwd?: string; threadId?: ThreadId; machine?: MachineRef }) => string;
+  machineLabel: (input: { cwd?: string; threadId?: ThreadId; machine?: MachineRef }) => string | undefined;
   generation: (scope: PrActionScope) => number;
   invalidate: (scope: PrActionScope) => void;
 }): PrActionsPort {
   const capabilityAccounts = new Map<string, { fingerprint: string; generation: number; epoch: number; scope: PrActionScope }>();
   const supports = (method: PrActionMethod) => hooks.enabled() && hooks.supports(method);
   const unavailable = () => new PrActionError(undefined, "Pull request actions unavailable on this host.");
+  function ownerError(scope: PrActionScope, error: CommandError | undefined, fallback: string): PrActionError {
+    const machine = hooks.machineLabel(scope);
+    if (machine && error && ["remote_outdated", "remote_unsupported", "unsupported", "not_available"].some((reason) => error.reason === reason || error.code === reason)) {
+      return new PrActionError({ ...error, reason: "owner_unavailable", message: `Pull request actions unavailable on ${machine}.`, retryable: false }, fallback);
+    }
+    return new PrActionError(error, fallback);
+  }
   async function fingerprint(scope: PrActionScope): Promise<string> {
     const result = await client.forgeProviders({ cwd: scope.cwd, ...(scope.threadId ? { threadId: scope.threadId } : {}), ...(scope.machine ? { machine: scope.machine } : {}) });
-    if (!result.ok) throw new PrActionError(result.error, "Could not check the forge account.");
+    if (!result.ok) throw ownerError(scope, result.error, "Could not check the forge account.");
     if (!result.value?.forgeProviders) throw new Error("Invalid forge provider response from host.");
     return providerFingerprint(result.value.forgeProviders);
   }
@@ -80,7 +88,7 @@ export function createPrActionsPort(client: HostClient, hooks: {
       capabilityAccounts.delete(hooks.scopeKey(scope));
       hooks.invalidate(scope);
     }
-    if (!result.ok) throw new PrActionError(result.error, "Pull request action failed.");
+    if (!result.ok) throw ownerError(scope, result.error, "Pull request action failed.");
   }
   return {
     supportsPrMethod: supports,
@@ -97,7 +105,7 @@ export function createPrActionsPort(client: HostClient, hooks: {
         throw new PrActionError({ code: "failed_precondition", reason: "account_changed", message: "Forge account changed. Refresh permissions and try again.", retryable: false }, "");
       }
       const result = await client.pullRequestCapabilities(scope);
-      if (!result.ok) throw new PrActionError(result.error, "Could not load pull request permissions.");
+      if (!result.ok) throw ownerError(scope, result.error, "Could not load pull request permissions.");
       if (!result.value?.pullRequestCapabilities) throw new Error("Invalid pull request permissions response from host.");
       const after = await fingerprint(scope);
       if (before !== after || generation !== hooks.generation(scope) || epoch !== hooks.epoch() || !supports("pull_request_capabilities")) {

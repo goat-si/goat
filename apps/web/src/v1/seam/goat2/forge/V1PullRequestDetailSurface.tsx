@@ -29,7 +29,7 @@ import { actionPolicy, PrActionMenu, PrDeleteConfirmation, PrDescriptionEditor, 
 import { V1PullRequestDescriptionReactions } from "./V1PullRequestDescriptionReactions.tsx";
 import { V1PullRequestCode } from "./V1PullRequestCode.tsx";
 import { V1PullRequestTimeline } from "./V1PullRequestTimeline.tsx";
-import { pullRequestKey, summaryToRef, useForgePort } from "./forgePort.ts";
+import { pullRequestKey, resolveScopeMachineNodeId, summaryToRef, useForgePort } from "./forgePort.ts";
 import {
   V1PullRequestDetailMenu,
   V1PullRequestDetailMeta,
@@ -81,16 +81,17 @@ export function V1PullRequestDetailSurface({
   const webT = useWebT();
   const client = useOptionalHostClient();
   const { port, enabled, version } = useForgePort(client);
-  const [detail, setDetail] = useState<PullRequestDetail | null>(null);
+  const [detail, setDetail] = useState<{ scope: string; value: PullRequestDetail } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [selectedCommit, setSelectedCommit] = useState<string | null>(null);
   const [deleteScope, setDeleteScope] = useState<string | null>(null);
   const [descriptionDraft, setDescriptionDraft] = useState<{ key: string; text: string } | null>(null);
-  const prActions = usePrActions({ port, enabled, visible, version, refreshTick, cwd, threadId, reference });
   const refKey = pullRequestKey(reference);
-  const actionScopeKey = JSON.stringify([threadId, cwd, refKey]);
+  const machineNodeId = resolveScopeMachineNodeId(client, threadId).machineNodeId ?? null;
+  const actionScopeKey = JSON.stringify([machineNodeId, threadId, cwd, refKey]);
+  const prActions = usePrActions({ port, enabled, visible, version, refreshTick, cwd, threadId, reference, machineNodeId });
   const confirmScopeKey = `${actionScopeKey}:${version}`;
   const lastRefKeyRef = useRef(refKey);
   const lastForcedRefreshRef = useRef(0);
@@ -132,7 +133,7 @@ export function V1PullRequestDetailSurface({
         if (cancelled) return;
         const resolvedDetail: PullRequestDetail = loaded.detail ?? { summary: loaded.summary };
         if (pullRequestKey(summaryToRef(resolvedDetail.summary)) !== refKey) return;
-        setDetail(resolvedDetail);
+        setDetail({ scope: actionScopeKey, value: resolvedDetail });
       })
       .catch((err: unknown) => {
         if (cancelled) return;
@@ -150,6 +151,7 @@ export function V1PullRequestDetailSurface({
     cwd,
     threadId,
     refKey,
+    actionScopeKey,
     reference.host,
     reference.repository,
     reference.number,
@@ -169,13 +171,13 @@ export function V1PullRequestDetailSurface({
       },
       (nextDetail) => {
         if (pullRequestKey(summaryToRef(nextDetail.summary)) !== refKey) return;
-        setDetail(nextDetail);
+        setDetail({ scope: actionScopeKey, value: nextDetail });
       },
     );
-  }, [enabled, visible, cwd, threadId, refKey, reference.host, reference.repository, reference.number, port]);
+  }, [enabled, visible, cwd, threadId, refKey, actionScopeKey, reference.host, reference.repository, reference.number, port]);
 
   const activeDetail =
-    detail !== null && pullRequestKey(summaryToRef(detail.summary)) === refKey ? detail : null;
+    detail?.scope === actionScopeKey ? detail.value : null;
   const summary = activeDetail?.summary ?? null;
   const statePresentation = summary
     ? resolvePrStatePresentation({ state: summary.state, isDraft: summary.isDraft })
@@ -294,7 +296,7 @@ export function V1PullRequestDetailSurface({
 
         {prActions.uncertain ? <p role="alert" className="text-xs text-warning-foreground">{prActions.uncertain}</p> : null}
         {prActions.message ? <p role="alert" className="text-xs text-destructive">{prActions.message}</p> : null}
-        {prActions.permissionError ? <div role="alert" className="text-xs text-destructive">{prActions.permissionError} <Button size="xs" variant="outline" onClick={prActions.retryPermissions}>Retry permissions</Button></div> : null}
+        {prActions.permissionError ? <div role="alert" className="text-xs text-destructive">{prActions.permissionError} {prActions.ownerUnavailable !== "permissions" ? <Button size="xs" variant="outline" onClick={prActions.retryPermissions}>Retry permissions</Button> : null}</div> : null}
         {activeDetail && !port.supportsPrMethod?.("pull_request_capabilities") ? <p className="text-xs text-muted-foreground">Pull request permissions unavailable on this host.</p> : null}
         {activeDetail && !port.supportsPrMethod?.("pull_request_run_action") ? <p className="text-xs text-muted-foreground">Pull request actions unavailable on this host.</p> : null}
         {activeDetail && !port.supportsPrMethod?.("pull_request_update") ? <p className="text-xs text-muted-foreground">Pull request editing unavailable on this host.</p> : null}

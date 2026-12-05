@@ -12,8 +12,8 @@ const MERGE_METHODS: PullRequestMergeMethod[] = ["merge", "squash", "rebase", "f
 const MERGE_LABEL: Record<PullRequestMergeMethod, string> = { merge: "Merge", squash: "Squash and merge", rebase: "Rebase and merge", "fast-forward": "Fast-forward merge" };
 export function actionPolicy(detail: PullRequestDetail, state: State, port: ForgePort) {
   const capabilities = state.permissions?.capabilities, viewer = state.permissions?.viewerPermissions;
-  const action = (name: PullRequestAction) => port.supportsPrMethod?.("pull_request_run_action") === true && capabilities?.actions.includes(name) === true && viewer?.actions.includes(name) === true;
-  const edit = port.supportsPrMethod?.("pull_request_update") === true && capabilities?.edit?.changeRequest === true && viewer?.editChangeRequest === true;
+  const action = (name: PullRequestAction) => state.ownerUnavailable !== "action" && port.supportsPrMethod?.("pull_request_run_action") === true && capabilities?.actions.includes(name) === true && viewer?.actions.includes(name) === true;
+  const edit = state.ownerUnavailable !== "update" && port.supportsPrMethod?.("pull_request_update") === true && capabilities?.edit?.changeRequest === true && viewer?.editChangeRequest === true;
   const methods = MERGE_METHODS.filter((method) => capabilities?.mergeMethods.includes(method) && detail.mergeCapabilities?.[method] === true);
   const updates: PullRequestUpdateMethod[] = (["merge", "rebase"] as const).filter((method) => capabilities?.updateMethods?.includes(method) && viewer?.updateMethods?.includes(method));
   const checksKnown = detail.summary.checksState === "passing" && detail.checks !== undefined && detail.checks.every((check) => ["success", "skipped", "neutral"].includes(check.status));
