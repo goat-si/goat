@@ -390,6 +390,7 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
     };
     if is_ws {
         let mut revocations = service.subscribe_revocations();
+        let agent_epoch = service.agent_revocation_epoch();
         if matches!(principal, PhysicalIosPrincipal::Agent { .. })
             && !matches!(authenticate(&state, &headers, parts.uri.query(), true), Ok((ref current, _)) if current == &principal)
         {
@@ -444,6 +445,7 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
                     service,
                     id,
                     owner,
+                    agent_epoch,
                     &mut revocations,
                     &mut media_revocations,
                 )
@@ -481,6 +483,7 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
         Ok(b) => b,
         Err(_) => return error_response(&state.http_guard, &headers, invalid()),
     };
+    let agent_epoch = service.agent_revocation_epoch();
     if !matches!(authenticate(&state, &headers, parts.uri.query(), false), Ok((ref current, _)) if current == &principal)
     {
         return error_response(&state.http_guard, &headers, PhysicalIosError::Unauthorized);
@@ -494,12 +497,12 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
     }
     let result: Result<Value, PhysicalIosError> = match action {
         "observe" => match parse(&bytes) { Ok(v) => service.observe(&id, v).await.map(|x| json!(x)), Err(e) => Err(e) },
-        "act" => match parse(&bytes) { Ok(v) => service.execute_action(&id, &owner, v).await.map(|x| json!(x)), Err(e) => Err(e) },
+        "act" => match parse(&bytes) { Ok(v) => service.execute_action_with_agent_epoch(&id, &owner, v, agent_epoch).await.map(|x| json!(x)), Err(e) => Err(e) },
         "wait-stable" => match parse(&bytes) { Ok(v) => service.wait_stable(&id, v).await.map(|x| json!(x)), Err(e) => Err(e) },
         "wait-auth" => match parse(&bytes) { Ok(v) => service.wait_auth(&id, v).await.map(|x| json!(x)), Err(e) => Err(e) },
         "apps" => service.list_apps(&id).await.map(|x| json!({"ok":true,"apps":x})),
         "icons" => service.springboard_icons(&id).await.map(|x| json!({"ok":true,"icons":x})),
-        "control-lock" if method == axum::http::Method::POST => parse::<LockInput>(&bytes).and_then(|v| service.acquire_control_lock(&id, &owner, v.ttl_secs)).map(|x| json!({"ok":true,"lease":x})),
+        "control-lock" if method == axum::http::Method::POST => service.ensure_agent_not_revoked(&owner, agent_epoch).and_then(|_| parse::<LockInput>(&bytes)).and_then(|v| service.acquire_control_lock(&id, &owner, v.ttl_secs)).map(|x| json!({"ok":true,"lease":x})),
         "control-lock" => parse::<ReleaseInput>(&bytes).and_then(|v| service.release_control_lock(&id, &owner, &v.lease_id)).map(|_| json!({"ok":true})),
         "pair-wifi" => {
             let input: PairWifiInput = if bytes.is_empty() {
@@ -593,6 +596,7 @@ async fn input_socket(
     service: Arc<PhysicalIosService>,
     id: String,
     owner: String,
+    agent_epoch: u64,
     revocations: &mut watch::Receiver<u64>,
     media_revocations: &mut Option<watch::Receiver<u64>>,
 ) {
@@ -605,7 +609,7 @@ async fn input_socket(
                 let policy = service.device_policy(&id);
                 if policy.paused || !policy.allow_control { break; }
                 let req = serde_json::from_str::<PhysicalActionRequest>(&text).or_else(|_| serde_json::from_str::<PhysicalInputCommand>(&text).map(|command| PhysicalActionRequest { command, expected_observation_id: None, control_lease_id: None, call_guard: true, banner_guard: true, observe_after: false, settle_before_observe: true, observe_options: None }));
-                let result = match req { Ok(req) => tokio::select! { _ = revocations.changed() => break, _ = media_revoked(media_revocations) => break, r = service.execute_action(&id, &owner, req) => r }, Err(_) => Err(invalid()) };
+                let result = match req { Ok(req) => tokio::select! { _ = revocations.changed() => break, _ = media_revoked(media_revocations) => break, r = service.execute_action_with_agent_epoch(&id, &owner, req, agent_epoch) => r }, Err(_) => Err(invalid()) };
                 let response = match result { Ok(value) => json!({"ok":true,"result":value}), Err(e) => json!({"ok":false,"code":e.code(),"message":e.public_message()}) };
                 tokio::select! { _ = revocations.changed() => break, _ = media_revoked(media_revocations) => break, result = socket.send(Message::Text(response.to_string().into())) => if result.is_err() { break; } }
             }

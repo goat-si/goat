@@ -185,6 +185,7 @@ pub trait PhysicalIosBackend: Send + Sync {
     async fn release_hid(&self, udid: &str) -> Result<(), PhysicalIosError>;
     async fn stop_media_stream(&self, udid: &str, stop_all: bool) -> Result<(), PhysicalIosError>;
     async fn close_tunnel(&self, udid: &str) -> Result<(), PhysicalIosError>;
+    fn seal_shutdown(&self) {}
     async fn stop_sidecar(&self) -> Result<(), PhysicalIosError>;
     async fn stream_ws_endpoint(&self, udid: &str) -> Result<SidecarWsEndpoint, PhysicalIosError>;
     async fn input_ws_endpoint(&self, udid: &str) -> Result<SidecarWsEndpoint, PhysicalIosError>;
@@ -283,11 +284,30 @@ impl PhysicalIosService {
     pub(crate) fn revoke_sessions(&self) {
         self.revoke();
     }
-    pub(crate) fn revoke_agent_sessions(&self) {
+    pub(crate) fn agent_revocation_epoch(&self) -> u64 {
+        self.agent_revocation_epoch.load(Ordering::Acquire)
+    }
+    pub(crate) async fn revoke_agent_sessions_and_fence(&self) {
         self.agent_revocation_epoch.fetch_add(1, Ordering::AcqRel);
         self.revoke();
+        let udids: std::collections::BTreeSet<String> = {
+            let mut ids = std::collections::BTreeSet::new();
+            ids.extend(self.policies.lock().unwrap().keys().cloned());
+            ids.extend(self.control_epochs.lock().unwrap().keys().cloned());
+            ids.extend(self.locks.lock().unwrap().keys().cloned());
+            ids
+        };
+        for udid in udids {
+            let epoch = self.bump_control_epoch(&udid);
+            self.leases.lock().unwrap().revoke_udid(&udid);
+            let _ = self.backend.revoke_control(&udid, epoch).await;
+        }
     }
-    fn ensure_agent_not_revoked(&self, owner: &str, epoch: u64) -> Result<(), PhysicalIosError> {
+    pub(crate) fn ensure_agent_not_revoked(
+        &self,
+        owner: &str,
+        epoch: u64,
+    ) -> Result<(), PhysicalIosError> {
         if owner != "operator" && self.agent_revocation_epoch.load(Ordering::Acquire) != epoch {
             return Err(PhysicalIosError::Unauthorized);
         }
@@ -479,6 +499,16 @@ impl PhysicalIosService {
         self.execute_action_at(id, owner, request, Instant::now())
             .await
     }
+    pub(crate) async fn execute_action_with_agent_epoch(
+        &self,
+        id: &str,
+        owner: &str,
+        request: PhysicalActionRequest,
+        agent_epoch: u64,
+    ) -> Result<PhysicalActionResult, PhysicalIosError> {
+        self.execute_action_at_epoch(id, owner, request, Instant::now(), agent_epoch)
+            .await
+    }
     /// The device can change foreground after the check and before the HID event; the device-side race cannot be eliminated here.
     pub async fn execute_action_at(
         &self,
@@ -488,6 +518,17 @@ impl PhysicalIosService {
         now: Instant,
     ) -> Result<PhysicalActionResult, PhysicalIosError> {
         let start_agent_epoch = self.agent_revocation_epoch.load(Ordering::Acquire);
+        self.execute_action_at_epoch(id, owner, request, now, start_agent_epoch)
+            .await
+    }
+    async fn execute_action_at_epoch(
+        &self,
+        id: &str,
+        owner: &str,
+        request: PhysicalActionRequest,
+        now: Instant,
+        start_agent_epoch: u64,
+    ) -> Result<PhysicalActionResult, PhysicalIosError> {
         self.ensure_agent_not_revoked(owner, start_agent_epoch)?;
         let _activity = self.activity_gate.read().await;
         let id = validate_udid(id)?;
@@ -709,8 +750,10 @@ impl PhysicalIosService {
         // so any already-accepted in-flight sidecar request aborts before final HID injection.
         // If sidecar fails to acknowledge, SidecarBackend fences/terminates the sidecar fail-closed.
         let revoke_res = self.backend.revoke_control(&id, epoch).await;
+        self.ensure_running()?;
         let lock = self.lock(&id);
         let _guard = lock.lock().await;
+        self.ensure_running()?;
         let outcome = self
             .idle
             .sleep_device_now(&id, self.backend.as_ref(), Instant::now())
@@ -766,6 +809,7 @@ impl PhysicalIosService {
             .or_default()
             .allow_control = enabled;
         if !enabled {
+            self.ensure_running()?;
             let _ = self.backend.release_hid(&id).await;
         }
         Ok(())
@@ -854,14 +898,15 @@ impl PhysicalIosService {
     pub async fn shutdown(&self) -> IdleStepReport {
         self.shutting_down.store(true, Ordering::Release);
         self.revoke();
+        self.backend.seal_shutdown();
         *self.last_list_activity.lock().unwrap() = None;
         let timeout = self
             .idle
             .stop_media_timeout()
             .saturating_mul(3)
             .max(Duration::from_secs(10));
-        // If an in-flight call holds activity_gate (e.g. slow install/startup), give brief grace
-        // then cancel sidecar startup so shutdown does not stall behind a blocked startup.
+        // seal_shutdown() permanently prevents cold-starting any new sidecar and cancels any
+        // in-flight install/startup immediately; wait briefly for active RPCs, then force stop.
         let gate_guard = match tokio::time::timeout(
             Duration::from_millis(250),
             self.activity_gate.write(),

@@ -1252,6 +1252,41 @@ async fn physical_ios_agent_token_route_and_inflight_revocation() {
             .iter()
             .any(|c| matches!(c, BackendCall::SendInput { .. }))
     );
+    // Revoking agent access must ALSO fence the sidecar with revoke_control(udid, epoch > 0).
+    assert!(
+        f.backend
+            .calls()
+            .iter()
+            .any(|c| matches!(c, BackendCall::RevokeControl { udid, epoch } if udid == UDID && *epoch > 0)),
+        "revoking agent access must send revoke_control to fence in-flight sidecar HID"
+    );
+    // Pre-revocation agent_epoch snapshot cannot execute after revocation (closes post-body TOCTOU).
+    let phys = f.service.resolve_physical_ios().unwrap();
+    let stale_err = phys
+        .execute_action_with_agent_epoch(
+            UDID,
+            "agent:proj-a",
+            PhysicalActionRequest {
+                command: PhysicalInputCommand::Tap { x: 0.5, y: 0.5 },
+                expected_observation_id: None,
+                control_lease_id: None,
+                call_guard: true,
+                banner_guard: true,
+                observe_after: false,
+                settle_before_observe: false,
+                observe_options: None,
+            },
+            0,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(stale_err, PhysicalIosError::Unauthorized);
+    assert!(
+        !f.backend
+            .calls()
+            .iter()
+            .any(|c| matches!(c, BackendCall::SendInput { .. }))
+    );
     expect_code(
         f.post(&f.physical("control-lock"), &token, json!({"ttlSecs":10}))
             .await,
@@ -1347,6 +1382,7 @@ time.sleep(60)
         })
         .unwrap(),
     );
+    let backend_for_post = backend.clone();
     let service = Arc::new(PhysicalIosService::new(backend));
     let svc_for_list = service.clone();
     let list_task = tokio::spawn(async move { svc_for_list.list_devices().await });
@@ -1395,4 +1431,15 @@ time.sleep(60)
     }
     #[cfg(not(unix))]
     let _ = child_pid;
+
+    // After permanent shutdown, even a direct straggler backend call must never cold-start a fresh orphan.
+    let _ = std::fs::remove_file(&started_marker);
+    assert!(matches!(
+        backend_for_post.stop_media_stream(UDID, true).await,
+        Err(PhysicalIosError::SidecarUnavailable(_))
+    ));
+    assert!(
+        !started_marker.exists(),
+        "sealed SidecarBackend must never spawn a new child after shutdown"
+    );
 }

@@ -3,6 +3,7 @@ use super::*;
 use async_trait::async_trait;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rand::RngCore;
+use reqwest::Method;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 use std::{
@@ -10,6 +11,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::Duration,
 };
 use tokio::{
@@ -207,7 +209,8 @@ pub struct SidecarBackend {
     config: SidecarConfig,
     client: reqwest::Client,
     running: Mutex<Option<Running>>,
-    stop_epoch: std::sync::atomic::AtomicU64,
+    permanently_closed: AtomicBool,
+    stop_epoch: AtomicU64,
     stop_tx: tokio::sync::watch::Sender<u64>,
     wifi_hosts: std::sync::Mutex<std::collections::HashMap<String, String>>,
 }
@@ -245,6 +248,10 @@ impl Drop for InstallLock {
         let _ = fs::remove_file(&self.0);
     }
 }
+async fn kill_and_reap(child: &mut Child) {
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+}
 async fn run_cancellable(
     cmd: &mut Command,
     rx: &mut tokio::sync::watch::Receiver<u64>,
@@ -261,7 +268,7 @@ async fn run_cancellable(
         .map_err(|_| unavailable("Sidecar installer could not start"))?;
     tokio::select! {
         biased;
-        _ = rx.changed() => { let _ = child.kill().await; let _ = child.wait().await; Err(unavailable("Sidecar stopped during startup")) }
+        _ = rx.changed() => { kill_and_reap(&mut child).await; Err(unavailable("Sidecar stopped during startup")) }
         status = child.wait() => status.map_err(|_| unavailable("Sidecar installer failed")),
     }
 }
@@ -288,7 +295,8 @@ impl SidecarBackend {
             config,
             client,
             running: Mutex::new(None),
-            stop_epoch: std::sync::atomic::AtomicU64::new(0),
+            permanently_closed: AtomicBool::new(false),
+            stop_epoch: AtomicU64::new(0),
             stop_tx: tokio::sync::watch::channel(0).0,
             wifi_hosts: std::sync::Mutex::new(std::collections::HashMap::new()),
         })
@@ -493,11 +501,16 @@ impl SidecarBackend {
         }
         *guard = None;
         drop(guard);
+        if self.permanently_closed.load(Ordering::Acquire) {
+            return Err(unavailable("Sidecar shut down"));
+        }
         let python = match &self.config.python_override {
             Some(p) => p.clone(),
             None => self.ensure_installed_cancellable(&mut rx).await?,
         };
-        if self.stop_epoch.load(std::sync::atomic::Ordering::Acquire) != start_epoch {
+        if self.permanently_closed.load(Ordering::Acquire)
+            || self.stop_epoch.load(Ordering::Acquire) != start_epoch
+        {
             return Err(unavailable("Sidecar stopped during startup"));
         }
         let script = self
@@ -535,7 +548,7 @@ impl SidecarBackend {
         let mut line = Vec::new();
         let read = tokio::select! {
             biased;
-            _ = rx.changed() => { let _ = child.kill().await; let _ = child.wait().await; return Err(unavailable("Sidecar stopped during startup")); }
+            _ = rx.changed() => { kill_and_reap(&mut child).await; return Err(unavailable("Sidecar stopped during startup")); }
             read = tokio::time::timeout(SIDECAR_READY_TIMEOUT, async {
             (&mut reader)
                 .take((SIDECAR_READY_MAX_BYTES + 1) as u64)
@@ -544,8 +557,7 @@ impl SidecarBackend {
         }) => read,
         };
         if !matches!(read, Ok(Ok(n)) if n > 0) || line.last() != Some(&b'\n') {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+            kill_and_reap(&mut child).await;
             return Err(unavailable("Sidecar readiness timed out or was invalid"));
         }
         let port = match std::str::from_utf8(&line)
@@ -554,8 +566,7 @@ impl SidecarBackend {
         {
             Some(p) => p,
             None => {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
+                kill_and_reap(&mut child).await;
                 return Err(unavailable("Invalid sidecar ready message"));
             }
         };
@@ -564,7 +575,7 @@ impl SidecarBackend {
         });
         let healthy = tokio::select! {
             biased;
-            _ = rx.changed() => { let _ = child.kill().await; let _ = child.wait().await; return Err(unavailable("Sidecar stopped during startup")); }
+            _ = rx.changed() => { kill_and_reap(&mut child).await; return Err(unavailable("Sidecar stopped during startup")); }
             result = self
             .client
             .get(format!("http://127.0.0.1:{port}/healthz"))
@@ -574,14 +585,14 @@ impl SidecarBackend {
             => result.is_ok_and(|r| r.status().is_success()),
         };
         if !healthy {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+            kill_and_reap(&mut child).await;
             return Err(unavailable("Sidecar health check failed"));
         }
         let mut guard = self.running.lock().await;
-        if self.stop_epoch.load(std::sync::atomic::Ordering::Acquire) != start_epoch {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+        if self.permanently_closed.load(Ordering::Acquire)
+            || self.stop_epoch.load(Ordering::Acquire) != start_epoch
+        {
+            kill_and_reap(&mut child).await;
             return Err(unavailable("Sidecar stopped during startup"));
         }
         if let Some(r) = guard.as_mut()
@@ -591,8 +602,7 @@ impl SidecarBackend {
                 .is_none()
         {
             let result = (r.port, r.token.token.clone());
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+            kill_and_reap(&mut child).await;
             return Ok(result);
         }
         let result = (port, token.token.clone());
@@ -676,6 +686,29 @@ impl SidecarBackend {
     fn device_path(udid: &str, action: &str) -> Result<String, PhysicalIosError> {
         Ok(format!("/devices/{}/{action}", validate_udid(udid)?))
     }
+    fn bump_stop_epoch(&self) {
+        let next = self
+            .stop_epoch
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
+        self.stop_tx.send_replace(next);
+    }
+    async fn post_options<I: serde::Serialize, O: DeserializeOwned>(
+        &self,
+        udid: &str,
+        action: &str,
+        options: I,
+    ) -> Result<O, PhysicalIosError> {
+        let body = serde_json::to_value(options)
+            .map_err(|_| PhysicalIosError::InvalidInput("Invalid options".into()))?;
+        self.json(Method::POST, &Self::device_path(udid, action)?, Some(body))
+            .await
+    }
+    async fn post_empty(&self, udid: &str, action: &str) -> Result<(), PhysicalIosError> {
+        self.request(Method::POST, &Self::device_path(udid, action)?, None)
+            .await?;
+        Ok(())
+    }
     async fn ws(&self, udid: &str, action: &str) -> Result<SidecarWsEndpoint, PhysicalIosError> {
         let canonical = validate_udid(udid)?;
         let path = Self::device_path(&canonical, action)?;
@@ -728,45 +761,21 @@ impl PhysicalIosBackend for SidecarBackend {
         udid: &str,
         options: ObserveOptions,
     ) -> Result<ObserveResult, PhysicalIosError> {
-        self.json(
-            reqwest::Method::POST,
-            &Self::device_path(udid, "observe")?,
-            Some(
-                serde_json::to_value(options)
-                    .map_err(|_| PhysicalIosError::InvalidInput("Invalid options".into()))?,
-            ),
-        )
-        .await
+        self.post_options(udid, "observe", options).await
     }
     async fn wait_stable(
         &self,
         udid: &str,
         options: WaitStableOptions,
     ) -> Result<WaitStableResult, PhysicalIosError> {
-        self.json(
-            reqwest::Method::POST,
-            &Self::device_path(udid, "wait-stable")?,
-            Some(
-                serde_json::to_value(options)
-                    .map_err(|_| PhysicalIosError::InvalidInput("Invalid options".into()))?,
-            ),
-        )
-        .await
+        self.post_options(udid, "wait-stable", options).await
     }
     async fn wait_auth(
         &self,
         udid: &str,
         options: WaitAuthOptions,
     ) -> Result<WaitAuthResult, PhysicalIosError> {
-        self.json(
-            reqwest::Method::POST,
-            &Self::device_path(udid, "wait-auth")?,
-            Some(
-                serde_json::to_value(options)
-                    .map_err(|_| PhysicalIosError::InvalidInput("Invalid options".into()))?,
-            ),
-        )
-        .await
+        self.post_options(udid, "wait-auth", options).await
     }
     async fn pair_wifi(
         &self,
@@ -893,21 +902,15 @@ impl PhysicalIosBackend for SidecarBackend {
         Ok(())
     }
     async fn ax_elements(&self, udid: &str) -> Result<serde_json::Value, PhysicalIosError> {
-        self.json(reqwest::Method::GET, &Self::device_path(udid, "ax")?, None)
+        self.json(Method::GET, &Self::device_path(udid, "ax")?, None)
             .await
     }
     async fn release_hid(&self, udid: &str) -> Result<(), PhysicalIosError> {
-        self.request(
-            reqwest::Method::POST,
-            &Self::device_path(udid, "release-hid")?,
-            None,
-        )
-        .await?;
-        Ok(())
+        self.post_empty(udid, "release-hid").await
     }
     async fn stop_media_stream(&self, udid: &str, stop_all: bool) -> Result<(), PhysicalIosError> {
         self.request(
-            reqwest::Method::POST,
+            Method::POST,
             &Self::device_path(udid, "stop-media-stream")?,
             Some(serde_json::json!({"stopAll":stop_all})),
         )
@@ -915,20 +918,14 @@ impl PhysicalIosBackend for SidecarBackend {
         Ok(())
     }
     async fn close_tunnel(&self, udid: &str) -> Result<(), PhysicalIosError> {
-        self.request(
-            reqwest::Method::POST,
-            &Self::device_path(udid, "close-tunnel")?,
-            None,
-        )
-        .await?;
-        Ok(())
+        self.post_empty(udid, "close-tunnel").await
+    }
+    fn seal_shutdown(&self) {
+        self.permanently_closed.store(true, Ordering::Release);
+        self.bump_stop_epoch();
     }
     async fn stop_sidecar(&self) -> Result<(), PhysicalIosError> {
-        let next = self
-            .stop_epoch
-            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
-            .wrapping_add(1);
-        self.stop_tx.send_replace(next);
+        self.bump_stop_epoch();
         let mut guard = self.running.lock().await;
         if let Some(mut running) = guard.take() {
             let _ = self

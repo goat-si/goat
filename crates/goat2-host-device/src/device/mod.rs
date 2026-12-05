@@ -1173,7 +1173,7 @@ impl DeviceService {
                 }
             };
             if let Some(phys) = revoke_phys {
-                phys.revoke_agent_sessions();
+                phys.revoke_agent_sessions_and_fence().await;
             }
             if !next_cfg.enable_device_support {
                 self.stop_media();
