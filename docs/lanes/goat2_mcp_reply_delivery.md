@@ -146,20 +146,39 @@ updates; `listens_have_their_own_bound_close_on_cancel_and_do_not_hold_eof`); th
 ## S3: per-caller reply inbox
 
 Who: outside MCP clients (client tokens). Every local `thread.send` from one registers its input (the send result says
-`inbox: "watching"`, `"full"` past the bound, or `"unavailable"` without a `baselineSeq`). A watch is S1's reply
+`inbox: "watching"`, `"full"` past the bound, or `"unavailable"` without a `baselineSeq`). A keyed retry (same
+`clientRequestId`) is answered by the MCP edge from its key store (in memory during the call, durable after it), so
+it never reaches `thread_send`: the edge passes every answer of a keyed `thread.send` (fresh or replayed) through
+`McpHost::refresh_send_inbox`, which watches the input again when nothing does (a host restart dropped the watch; the
+watch replays the log from `baselineSeq`, so a reply that came meanwhile is filed) and sets `inbox` to where the reply
+stands (`"delivered"` when it is already in the inbox), after checking the thread is still readable. `thread_send`'s own
+keyed lookup (a store without the edge's record) does the same. Watching is idempotent per (client, thread, input): a
+retry never files a second delivery while the first is kept. A watch is S1's reply
 wait in a settle-only mode (`wait_reply_until`: it waits through open requests and an idle thread and ends only on the
 run that consumes the input, a dropped input, the thread's deletion or the time to live). On a run end it files
 `ThreadReplyDelivery {deliveryId, threadId, inReplyToInputId, outcome replied|failed, runId?, replySeq?, summary}`
-(summary: the start of the final answer, 500 characters, or the reason) in that client's inbox.
+(summary: the start of the final answer, 500 characters, or the reason) in that client's inbox. A watch never ends
+silently while the client could still read it: a deleted thread files `failed` without `runId` ("the thread was
+deleted ..."), and a log read that fails is retried (5 tries, backing off 2-16 s) before it files `failed` with the
+error; only the time to live ends a watch without a delivery (the inbox has dropped it by then).
 
 Identity: the caller identity the host derives from the token, `client:<tokenId>` (`Caller.thread_id` of an outside
 client, as `attachment.pending_list` uses), never a string the caller chooses; one client never reads another's.
 
 Reading: `thread.replies_inbox {afterDeliveryId?, limit?}` (effect `read`, scope `orchestration:read`) returns
 `ThreadRepliesInbox {deliveries, nextAfterDeliveryId, pending, missed?}`. Reading changes nothing: the client passes its
-last `nextAfterDeliveryId`, so a response lost on the way can be read again; `missed: true` says an entry after the
-cursor was evicted by the bound. Threads are refused (`not_allowed`): they get their children's results as wakes and use
-`thread.wait`.
+last `nextAfterDeliveryId`, so a response lost on the way can be read again. Threads are refused (`not_allowed`): they
+get their children's results as wakes and use `thread.wait`.
+
+Cursor (review round 1 P1): a delivery id is the string `<epoch>-<n>`. `epoch` is 16 random hex characters chosen
+when the host starts; `n` comes from one counter shared by every client, so an id is never given twice in a host run,
+also when a client's inbox empties, is dropped and comes back (per-client numbers restarted at 1 there and hid new
+replies behind an old cursor). A cursor with another epoch is from before a restart: the read starts from the beginning
+and says `missed: true` (the old run's deliveries are gone). `missed: true` also says a delivery after the cursor was
+dropped unread, by the 200-entry bound or by expiry: an emptied inbox stays remembered (its highest dropped number) for
+one more time to live; when 1024 clients are reached such a remembered inbox makes room and its number joins a host-wide
+floor, so a cursor behind it is told `missed` conservatively. A cursor that is not `<epoch>-<n>` is refused
+(`invalid_params`).
 
 Bounds (`goat2-host-api/src/api/reply_inbox.rs`, pure, unit-tested): time to live 1 h for watches and deliveries; 64
 pending watches and 200 deliveries per client (the oldest is evicted); 1024 clients; at most 100 per read. In memory:
@@ -167,6 +186,17 @@ a host restart drops pending watches and deliveries.
 
 Not in S3: sends with `host` (remote threads), and agent threads.
 
-Tests: `reply_inbox` unit tests (own caller only, cursor reads change nothing, every bound, expiry);
+Tests: `reply_inbox` unit tests (own caller only, cursor reads change nothing, every bound, expiry; round 1:
+`delivery_ids_never_restart_after_an_inbox_empties` failed on the per-client counter, then passes, with
+`a_cursor_from_before_a_restart_starts_over_and_says_missed`, `an_unread_expired_delivery_is_missed` and
+`watching_the_same_input_again_changes_nothing`);
 `mcp_client_tokens` `outside_client_fetches_missed_replies_from_its_inbox` (real HTTP: send, run end, a later read
-finds the delivery, cursor, other clients see nothing, a thread grant is refused).
+finds the delivery, cursor, other clients see nothing, a thread grant is refused) and
+`outside_client_inbox_recovers_after_a_host_restart` (real host restart on the same data dir: the old cursor says
+missed, the keyed retry watches again and refiles the reply once, a later retry says delivered, a malformed cursor is
+refused, a deleted thread files a failed delivery).
+
+Review round 1 (fresh gpt-6.1-terra xhigh, CHANGES): P1 cursor reuse after an emptied inbox or a restart (fixed above);
+P2 a keyed retry neither re-registered nor reported the watch (fixed: retry path above); P2 a log read error forgot the
+watch silently (fixed: retries, then a `failed` delivery). Noted, not changed: a revoked token's watches live until
+their time to live (its credential can no longer read them); the worst case stays bounded by 1024 clients x 64 watches.

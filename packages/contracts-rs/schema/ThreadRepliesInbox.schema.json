@@ -17,18 +17,15 @@
       "description": "One reply filed in an outside MCP client's inbox (`thread.replies_inbox`, S3): the run that took\na message the client sent ended.",
       "properties": {
         "deliveryId": {
-          "description": "Increases per caller; pass the last one read as `afterDeliveryId`.",
-          "format": "uint64",
-          "maximum": 9007199254740991,
-          "minimum": 0,
-          "type": "integer"
+          "description": "`<epoch>-<n>`: `epoch` names the host run and `n` only grows within it, so an id is never\ngiven twice; pass the last one read as `afterDeliveryId`. Opaque to the client.",
+          "type": "string"
         },
         "inReplyToInputId": {
           "$ref": "#/$defs/InputId"
         },
         "outcome": {
           "$ref": "#/$defs/ThreadReplyOutcome",
-          "description": "`replied` or `failed`."
+          "description": "`replied` or `failed` (`failed` without `runId`: the reply could not be followed, the summary\nsays why)."
         },
         "replySeq": {
           "description": "Log sequence of the run's final assistant message; read it whole with `thread.read`.",
@@ -109,18 +106,15 @@
       "type": "array"
     },
     "missed": {
-      "description": "A delivery after the cursor was dropped by the inbox bound before it was read.",
+      "description": "A delivery after the cursor was dropped before it was read (by the inbox bound or after its\nhour), or the cursor is from before the host restarted (its deliveries are gone; the read\nstarted over).",
       "type": [
         "boolean",
         "null"
       ]
     },
     "nextAfterDeliveryId": {
-      "description": "Pass as `afterDeliveryId` next time (unchanged when nothing new arrived).",
-      "format": "uint64",
-      "maximum": 9007199254740991,
-      "minimum": 0,
-      "type": "integer"
+      "description": "Pass as `afterDeliveryId` next time (the same position when nothing new arrived).",
+      "type": "string"
     },
     "pending": {
       "description": "Sent messages still waiting for their reply.",

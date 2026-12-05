@@ -3216,19 +3216,202 @@ impl Service {
         if e["idempotency"] == "key"
             && let Some(id) = args.get("clientRequestId").and_then(Value::as_str)
         {
+            // S3: every answer to a keyed send, a replayed one included, passes the reply inbox (a
+            // replay never reaches thread_send, so the watch a restart dropped is made again there).
+            let inbox_caller = (path == "thread.send").then(|| caller.clone());
             let key = keys::key_for(caller.thread_id.as_str(), path, id);
-            let mut map = self.reservations.lock().await;
-            if let Some((old, rx)) = map.get(&key) {
-                if old != &args {
-                    return SurfaceResult::err(
-                        ErrorCode::Conflict,
-                        "idempotency_mismatch",
-                        "Key already used with different arguments",
-                        false,
-                    );
+            let result: SurfaceResult = async {
+                let mut map = self.reservations.lock().await;
+                if let Some((old, rx)) = map.get(&key) {
+                    if old != &args {
+                        return SurfaceResult::err(
+                            ErrorCode::Conflict,
+                            "idempotency_mismatch",
+                            "Key already used with different arguments",
+                            false,
+                        );
+                    }
+                    let mut rx = rx.clone();
+                    drop(map);
+                    loop {
+                        if let Some(result) = rx.borrow().clone() {
+                            return result;
+                        }
+                        if rx.changed().await.is_err() {
+                            return SurfaceResult::err(
+                                ErrorCode::UnknownOutcome,
+                                "outcome_unknown",
+                                "The original call did not complete",
+                                false,
+                            );
+                        }
+                    }
                 }
-                let mut rx = rx.clone();
+                // Not running in this start. The map entry goes in first (callers with this key now
+                // wait on it); the store lookup, the reservation, the call and its settlement all run
+                // in one detached task, so a caller that goes away can never leave a reserved key
+                // behind without its call (review r3 P2).
+                let (tx, mut rx) = watch::channel(None);
+                map.insert(key.clone(), (args.clone(), rx.clone()));
                 drop(map);
+                let svc = self.clone();
+                let breaker = breaker.clone();
+                let path = path.to_owned();
+                let active_code_cell = code_run::current_active_code_cell();
+                let run_keyed = async move {
+                    // An earlier start may have kept this key's outcome.
+                    // One store for the whole call: the reservation and the settlement.
+                    let keys = svc.keys();
+                    let early = match &keys {
+                        Keys::Memory => None,
+                        Keys::Unavailable => Some(storage_failed()),
+                        Keys::Durable(store) => {
+                            let (reserve_store, k, a) = (store.clone(), key.clone(), args.clone());
+                            match tokio::task::spawn_blocking(move || {
+                                reserve_store.reserve(&k, &a, now_ms())
+                            })
+                            .await
+                            {
+                                Ok(Ok(keys::Found::Reserved)) => None,
+                                Ok(Ok(keys::Found::Replay(result))) => Some(*result),
+                                Ok(Ok(keys::Found::Mismatch)) => Some(idempotency_mismatch()),
+                                Ok(Ok(keys::Found::Unknown)) => Some(outcome_unknown()),
+                                // v1 storage_failed: the key could not be recorded, so nothing ran.
+                                Ok(Err(_)) | Err(_) => Some(storage_failed()),
+                            }
+                        }
+                    };
+                    if let Some(answer) = early {
+                        // Nothing ran in this start: the answer is the store's (or a refusal).
+                        svc.reservations.lock().await.remove(&key);
+                        tx.send_replace(Some(answer));
+                        return;
+                    }
+                    let held_args = args.clone();
+                    let settled = Arc::new(tokio::sync::Notify::new());
+                    let (mut result, operation) = svc
+                        .execute(
+                            &breaker,
+                            caller,
+                            screen_capable,
+                            code_mode_exposed,
+                            &path,
+                            args,
+                            e,
+                            Some(settled.clone()),
+                        )
+                        .await;
+                    redact_surface_result_client_tokens(&mut result);
+                    let settle = if let Some(mut operation) = operation {
+                        // Publish the accepted handle immediately; keep the durable reservation and
+                        // the in-process replay until the work supplies a final observation.
+                        tx.send_replace(Some(result.clone()));
+                        loop {
+                            if let Some(settle) = operation.borrow_and_update().settle {
+                                break settle;
+                            }
+                            if operation.changed().await.is_err() {
+                                break Settle::Unknown;
+                            }
+                        }
+                    } else {
+                        if path == "worktree.remove"
+                            && matches!(&result, SurfaceResult::Error { error } if matches!(error.reason.as_str(), "busy" | "main_checkout" | "project_folder" | "unsaved_work" | "default_branch" | "in_use" | "not_a_worktree" | "not_available" | "no_active_run" | "not_allowed" | "thread_not_found"))
+                        {
+                            Settle::Release
+                        } else {
+                            settlement(&result)
+                        }
+                    };
+                    let release = settle == Settle::Release;
+                    // A domain that settles its own key does so in its own transaction with its
+                    // record: it admitted its accepted answer (replayed by the store while this start
+                    // runs), completed, released or marked it unknown. The router writes nothing and
+                    // keeps nothing in memory: a retry reads the store, so a later settlement is never
+                    // shadowed by an answer held here (P5-M review).
+                    if let (true, Keys::Durable(store)) = (svc.host.settles_own_key(&path), &keys) {
+                        // A call refused before the domain took the key (bad arguments, an early
+                        // error) leaves this start's row running: the router settles that one as
+                        // any other call; a row the domain admitted or settled is left alone
+                        // (review P2).
+                        let (store, k, r) = (store.clone(), key.clone(), result.clone());
+                        let written = tokio::task::spawn_blocking(move || {
+                            store.with_db(|db| {
+                                let tx = db.transaction()?;
+                                let untouched = store
+                                    .state_in(&tx, &k)?
+                                    .is_some_and(|row| row.this_boot && row.state == "running");
+                                if untouched {
+                                    match settle {
+                                        Settle::Release => store.release_in(&tx, &k)?,
+                                        Settle::Complete => store.complete_in(&tx, &k, &r, now_ms())?,
+                                        Settle::Unknown => store.unknown_in(&tx, &k)?,
+                                    }
+                                }
+                                tx.commit()
+                            })
+                        })
+                        .await;
+                        // Unconfirmed (the store could not be read or written): nobody hears an
+                        // answer the store may not back, every waiter gets outcome_unknown, and the
+                        // key keeps whatever row it has, so nothing reruns (P5-M review).
+                        let answer = if matches!(written, Ok(Ok(()))) {
+                            result
+                        } else {
+                            tracing::warn!(%path, "a keyed MCP outcome could not be confirmed");
+                            outcome_unknown()
+                        };
+                        svc.reservations.lock().await.remove(&key);
+                        tx.send_replace(Some(answer));
+                        return;
+                    }
+                    // Settled durably before anyone hears the outcome, so a retry after a restart
+                    // replays what this call did. If that write fails, the caller still gets the
+                    // outcome (as v1, ToolAdmission.ts settle: logged, receipt abandoned) and the
+                    // row stays running, which a later start reads as outcome_unknown.
+                    let kept = match &keys {
+                        Keys::Durable(store) => {
+                            let (store, k, r) = (store.clone(), key.clone(), result.clone());
+                            let written = tokio::task::spawn_blocking(move || match settle {
+                                Settle::Release => store.release(&k),
+                                Settle::Complete => store.complete(&k, &r, now_ms()),
+                                Settle::Unknown => store.unknown(&k),
+                            })
+                            .await;
+                            let written = matches!(written, Ok(Ok(())));
+                            if !written {
+                                tracing::warn!(%path, "a keyed MCP outcome was not recorded");
+                            }
+                            written
+                        }
+                        Keys::Memory | Keys::Unavailable => false,
+                    };
+                    // Released keys go; a kept outcome is served by the store from now on (memory
+                    // stays bounded); otherwise the map keeps replaying it for this start.
+                    if release || kept {
+                        svc.reservations.lock().await.remove(&key);
+                    } else if settle == Settle::Unknown {
+                        // Not kept durably (memory-only, or the write failed): later retries in this
+                        // start read outcome_unknown as a durable store would answer, while the
+                        // callers waiting now hear the outcome (review P2).
+                        let (_, unknown) = watch::channel(Some(outcome_unknown()));
+                        svc.reservations
+                            .lock()
+                            .await
+                            .insert(key.clone(), (held_args, unknown));
+                    }
+                    settled.notify_one();
+                    if tx.borrow().is_none() {
+                        tx.send_replace(Some(result));
+                    }
+                };
+                let outside_client = crate::auth::active_outside_client();
+                let run_keyed = crate::auth::ACTIVE_OUTSIDE_CLIENT.scope(outside_client, run_keyed);
+                if let Some(ctx) = active_code_cell {
+                    tokio::spawn(code_run::ACTIVE_CODE_CELL_CALL.scope(ctx, run_keyed));
+                } else {
+                    tokio::spawn(run_keyed);
+                }
                 loop {
                     if let Some(result) = rx.borrow().clone() {
                         return result;
@@ -3243,184 +3426,11 @@ impl Service {
                     }
                 }
             }
-            // Not running in this start. The map entry goes in first (callers with this key now
-            // wait on it); the store lookup, the reservation, the call and its settlement all run
-            // in one detached task, so a caller that goes away can never leave a reserved key
-            // behind without its call (review r3 P2).
-            let (tx, mut rx) = watch::channel(None);
-            map.insert(key.clone(), (args.clone(), rx.clone()));
-            drop(map);
-            let svc = self.clone();
-            let breaker = breaker.clone();
-            let path = path.to_owned();
-            let active_code_cell = code_run::current_active_code_cell();
-            let run_keyed = async move {
-                // An earlier start may have kept this key's outcome.
-                // One store for the whole call: the reservation and the settlement.
-                let keys = svc.keys();
-                let early = match &keys {
-                    Keys::Memory => None,
-                    Keys::Unavailable => Some(storage_failed()),
-                    Keys::Durable(store) => {
-                        let (reserve_store, k, a) = (store.clone(), key.clone(), args.clone());
-                        match tokio::task::spawn_blocking(move || {
-                            reserve_store.reserve(&k, &a, now_ms())
-                        })
-                        .await
-                        {
-                            Ok(Ok(keys::Found::Reserved)) => None,
-                            Ok(Ok(keys::Found::Replay(result))) => Some(*result),
-                            Ok(Ok(keys::Found::Mismatch)) => Some(idempotency_mismatch()),
-                            Ok(Ok(keys::Found::Unknown)) => Some(outcome_unknown()),
-                            // v1 storage_failed: the key could not be recorded, so nothing ran.
-                            Ok(Err(_)) | Err(_) => Some(storage_failed()),
-                        }
-                    }
-                };
-                if let Some(answer) = early {
-                    // Nothing ran in this start: the answer is the store's (or a refusal).
-                    svc.reservations.lock().await.remove(&key);
-                    tx.send_replace(Some(answer));
-                    return;
-                }
-                let held_args = args.clone();
-                let settled = Arc::new(tokio::sync::Notify::new());
-                let (mut result, operation) = svc
-                    .execute(
-                        &breaker,
-                        caller,
-                        screen_capable,
-                        code_mode_exposed,
-                        &path,
-                        args,
-                        e,
-                        Some(settled.clone()),
-                    )
-                    .await;
-                redact_surface_result_client_tokens(&mut result);
-                let settle = if let Some(mut operation) = operation {
-                    // Publish the accepted handle immediately; keep the durable reservation and
-                    // the in-process replay until the work supplies a final observation.
-                    tx.send_replace(Some(result.clone()));
-                    loop {
-                        if let Some(settle) = operation.borrow_and_update().settle {
-                            break settle;
-                        }
-                        if operation.changed().await.is_err() {
-                            break Settle::Unknown;
-                        }
-                    }
-                } else {
-                    if path == "worktree.remove"
-                        && matches!(&result, SurfaceResult::Error { error } if matches!(error.reason.as_str(), "busy" | "main_checkout" | "project_folder" | "unsaved_work" | "default_branch" | "in_use" | "not_a_worktree" | "not_available" | "no_active_run" | "not_allowed" | "thread_not_found"))
-                    {
-                        Settle::Release
-                    } else {
-                        settlement(&result)
-                    }
-                };
-                let release = settle == Settle::Release;
-                // A domain that settles its own key does so in its own transaction with its
-                // record: it admitted its accepted answer (replayed by the store while this start
-                // runs), completed, released or marked it unknown. The router writes nothing and
-                // keeps nothing in memory: a retry reads the store, so a later settlement is never
-                // shadowed by an answer held here (P5-M review).
-                if let (true, Keys::Durable(store)) = (svc.host.settles_own_key(&path), &keys) {
-                    // A call refused before the domain took the key (bad arguments, an early
-                    // error) leaves this start's row running: the router settles that one as
-                    // any other call; a row the domain admitted or settled is left alone
-                    // (review P2).
-                    let (store, k, r) = (store.clone(), key.clone(), result.clone());
-                    let written = tokio::task::spawn_blocking(move || {
-                        store.with_db(|db| {
-                            let tx = db.transaction()?;
-                            let untouched = store
-                                .state_in(&tx, &k)?
-                                .is_some_and(|row| row.this_boot && row.state == "running");
-                            if untouched {
-                                match settle {
-                                    Settle::Release => store.release_in(&tx, &k)?,
-                                    Settle::Complete => store.complete_in(&tx, &k, &r, now_ms())?,
-                                    Settle::Unknown => store.unknown_in(&tx, &k)?,
-                                }
-                            }
-                            tx.commit()
-                        })
-                    })
-                    .await;
-                    // Unconfirmed (the store could not be read or written): nobody hears an
-                    // answer the store may not back, every waiter gets outcome_unknown, and the
-                    // key keeps whatever row it has, so nothing reruns (P5-M review).
-                    let answer = if matches!(written, Ok(Ok(()))) {
-                        result
-                    } else {
-                        tracing::warn!(%path, "a keyed MCP outcome could not be confirmed");
-                        outcome_unknown()
-                    };
-                    svc.reservations.lock().await.remove(&key);
-                    tx.send_replace(Some(answer));
-                    return;
-                }
-                // Settled durably before anyone hears the outcome, so a retry after a restart
-                // replays what this call did. If that write fails, the caller still gets the
-                // outcome (as v1, ToolAdmission.ts settle: logged, receipt abandoned) and the
-                // row stays running, which a later start reads as outcome_unknown.
-                let kept = match &keys {
-                    Keys::Durable(store) => {
-                        let (store, k, r) = (store.clone(), key.clone(), result.clone());
-                        let written = tokio::task::spawn_blocking(move || match settle {
-                            Settle::Release => store.release(&k),
-                            Settle::Complete => store.complete(&k, &r, now_ms()),
-                            Settle::Unknown => store.unknown(&k),
-                        })
-                        .await;
-                        let written = matches!(written, Ok(Ok(())));
-                        if !written {
-                            tracing::warn!(%path, "a keyed MCP outcome was not recorded");
-                        }
-                        written
-                    }
-                    Keys::Memory | Keys::Unavailable => false,
-                };
-                // Released keys go; a kept outcome is served by the store from now on (memory
-                // stays bounded); otherwise the map keeps replaying it for this start.
-                if release || kept {
-                    svc.reservations.lock().await.remove(&key);
-                } else if settle == Settle::Unknown {
-                    // Not kept durably (memory-only, or the write failed): later retries in this
-                    // start read outcome_unknown as a durable store would answer, while the
-                    // callers waiting now hear the outcome (review P2).
-                    let (_, unknown) = watch::channel(Some(outcome_unknown()));
-                    svc.reservations
-                        .lock()
-                        .await
-                        .insert(key.clone(), (held_args, unknown));
-                }
-                settled.notify_one();
-                if tx.borrow().is_none() {
-                    tx.send_replace(Some(result));
-                }
+            .await;
+            return match inbox_caller {
+                Some(caller) => self.host.refresh_send_inbox(&caller, result).await,
+                None => result,
             };
-            let outside_client = crate::auth::active_outside_client();
-            let run_keyed = crate::auth::ACTIVE_OUTSIDE_CLIENT.scope(outside_client, run_keyed);
-            if let Some(ctx) = active_code_cell {
-                tokio::spawn(code_run::ACTIVE_CODE_CELL_CALL.scope(ctx, run_keyed));
-            } else {
-                tokio::spawn(run_keyed);
-            }
-            loop {
-                if let Some(result) = rx.borrow().clone() {
-                    return result;
-                }
-                if rx.changed().await.is_err() {
-                    return SurfaceResult::err(
-                        ErrorCode::UnknownOutcome,
-                        "outcome_unknown",
-                        "The original call did not complete",
-                        false,
-                    );
-                }
-            }
         }
         self.execute(
             breaker,

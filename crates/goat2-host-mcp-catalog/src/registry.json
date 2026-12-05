@@ -760,7 +760,7 @@
     ],
     "idempotency": "key",
     "reconcile": "thread.read",
-    "guide": "Use clientRequestId for idempotent retries. Any thread can message any other thread, on this machine or with host on another machine: your children and launches, and every thread you did not start. The target's runtime mode must not be above yours (runtime_mode_escalation_denied otherwise), and a thread in Plan mode cannot send. The message shows your thread as its sender. Archived threads and your own thread are refused, and a thread a person stopped takes a message only from its parent or launcher (whose message resumes it) or from the person; on another machine, a worker member of the mesh reaches only the threads it launched there (not_authorized). Without mode, a message to another thread steers once its turn is ready. Messaging another thread does not make it your child: its result does not wake you. The result has inputId and baselineSeq (the thread's log position just before this message). waitForReply waits, at most waitTimeoutMs (60000), for the run that carries this message and adds reply: outcome (replied, still_running, needs_human, failed or idle), replyText (that run's final answer, cut at 16000 characters) and nextAfterSeq; the message stays sent whatever the wait does (replyUnavailable says why there is no reply). To keep waiting, call goat_thread_wait with afterSeq: nextAfterSeq and the same inputId. From an outside MCP client a send to a thread on this machine is also watched for its reply (inbox: watching): read the replies you missed later with goat_thread_replies_inbox.",
+    "guide": "Use clientRequestId for idempotent retries. Any thread can message any other thread, on this machine or with host on another machine: your children and launches, and every thread you did not start. The target's runtime mode must not be above yours (runtime_mode_escalation_denied otherwise), and a thread in Plan mode cannot send. The message shows your thread as its sender. Archived threads and your own thread are refused, and a thread a person stopped takes a message only from its parent or launcher (whose message resumes it) or from the person; on another machine, a worker member of the mesh reaches only the threads it launched there (not_authorized). Without mode, a message to another thread steers once its turn is ready. Messaging another thread does not make it your child: its result does not wake you. The result has inputId and baselineSeq (the thread's log position just before this message). waitForReply waits, at most waitTimeoutMs (60000), for the run that carries this message and adds reply: outcome (replied, still_running, needs_human, failed or idle), replyText (that run's final answer, cut at 16000 characters) and nextAfterSeq; the message stays sent whatever the wait does (replyUnavailable says why there is no reply). To keep waiting, call goat_thread_wait with afterSeq: nextAfterSeq and the same inputId. From an outside MCP client a send to a thread on this machine is also watched for its reply (inbox: watching): read the replies you missed later with goat_thread_replies_inbox. A retry with the same clientRequestId watches the message again if nothing does (after a host restart) and says inbox: delivered when its reply is already there.",
     "annotations": {
       "title": "Send to a GOAT thread",
       "idempotentHint": false,
@@ -1082,8 +1082,9 @@
       "type": "object",
       "properties": {
         "afterDeliveryId": {
-          "type": "integer",
-          "minimum": 0
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
         },
         "limit": {
           "type": "integer",
@@ -1097,19 +1098,19 @@
       {
         "title": "Read replies after the last one you saw",
         "args": {
-          "afterDeliveryId": 12,
+          "afterDeliveryId": "6f1c2a9e4b7d0835-12",
           "limit": 50
         }
       }
     ],
-    "guide": "Each thread.send from an outside MCP client to a thread on this machine is watched (the send result says inbox: watching, or full past 64 pending messages): when the run that took the message ends, a delivery {deliveryId, threadId, inReplyToInputId, outcome replied or failed, runId, replySeq, summary (the start of the answer)} is filed for that client's token. Pass the last nextAfterDeliveryId as afterDeliveryId to get only newer ones; missed: true means some were dropped by the 200-entry bound before you read them. Deliveries and watches last an hour and are kept in memory (a host restart drops them). Read the whole answer with goat_thread_read at replySeq. Threads get their children's results as wakes and use goat_thread_wait instead.",
+    "guide": "Each thread.send from an outside MCP client to a thread on this machine is watched (the send result says inbox: watching, delivered when a retried send's reply is already here, or full past 64 pending messages): when the run that took the message ends, a delivery {deliveryId, threadId, inReplyToInputId, outcome replied or failed, runId, replySeq, summary (the start of the answer)} is filed for that client's token. failed without runId means GOAT could not follow the reply (the thread was deleted, or its log stayed unreadable); the summary says why. Pass the last nextAfterDeliveryId as afterDeliveryId, exactly as returned, to get only newer ones; missed: true means a delivery after it was dropped before you read it (the 200-entry bound or its hour), or the host restarted since you got that cursor and the read started over. Deliveries and watches last an hour and are kept in memory (a host restart drops them; retry the send with the same clientRequestId to watch it again). Read the whole answer with goat_thread_read at replySeq. Threads get their children's results as wakes and use goat_thread_wait instead.",
     "annotations": {
       "title": "Read the replies to messages you sent",
       "idempotentHint": true,
       "openWorldHint": false
     },
     "parameters": {
-      "afterDeliveryId": "Return deliveries after this one (the last nextAfterDeliveryId); 0 or absent from the start.",
+      "afterDeliveryId": "Return deliveries after this one (the last nextAfterDeliveryId, as returned); absent from the start.",
       "limit": "At most this many, 1 to 100 (default 50)."
     }
   },

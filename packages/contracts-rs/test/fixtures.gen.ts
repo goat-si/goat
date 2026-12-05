@@ -15333,7 +15333,7 @@ export const thread_organize_result__canonical = {
 export const thread_replies_inbox__delivered = {
   "deliveries": [
     {
-      "deliveryId": 3,
+      "deliveryId": "6f1c2a9e4b7d0835-3",
       "inReplyToInputId": "input",
       "outcome": "replied",
       "replySeq": 41,
@@ -15342,14 +15342,14 @@ export const thread_replies_inbox__delivered = {
       "threadId": "thread"
     }
   ],
-  "nextAfterDeliveryId": 3,
+  "nextAfterDeliveryId": "6f1c2a9e4b7d0835-3",
   "pending": 1
 } satisfies ThreadRepliesInbox;
 
 export const thread_replies_inbox__missed = {
   "deliveries": [],
   "missed": true,
-  "nextAfterDeliveryId": 0,
+  "nextAfterDeliveryId": "6f1c2a9e4b7d0835-0",
   "pending": 0
 } satisfies ThreadRepliesInbox;
 

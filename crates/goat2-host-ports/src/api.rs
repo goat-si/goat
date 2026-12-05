@@ -907,8 +907,6 @@ pub trait McpHost: Send + Sync + 'static {
     async fn thread_turn_diff(&self, caller: &Caller, args: ThreadTurnDiffArgs) -> SurfaceResult;
     async fn thread_list(&self, caller: &Caller, args: ThreadListArgs) -> SurfaceResult;
     async fn thread_wait(&self, caller: &Caller, args: ThreadWaitArgs) -> SurfaceResult;
-    /// `resources/read goat://threads/<id>/replies` (lane goat2_mcp_reply_delivery S2): the thread's
-    /// [goat2_contracts::ThreadRepliesSnapshot], under `thread.read`'s authorization.
     /// `thread.replies_inbox` (lane goat2_mcp_reply_delivery S3): the outside MCP client's replies after
     /// its cursor.
     async fn thread_replies_inbox(
@@ -923,6 +921,15 @@ pub trait McpHost: Send + Sync + 'static {
             false,
         )
     }
+    /// S3: an outside MCP client's keyed `thread.send` answer as the edge hands it out, a replayed one
+    /// included (a retry after a lost answer or a host restart never reaches `thread_send`): watches the
+    /// message for the client's reply inbox again when nothing does and sets `inbox` to where its
+    /// reply stands. Hosts without an inbox return the answer as it is.
+    async fn refresh_send_inbox(&self, _caller: &Caller, result: SurfaceResult) -> SurfaceResult {
+        result
+    }
+    /// `resources/read goat://threads/<id>/replies` (lane goat2_mcp_reply_delivery S2): the thread's
+    /// [goat2_contracts::ThreadRepliesSnapshot], under `thread.read`'s authorization.
     async fn thread_replies_read(&self, _caller: &Caller, _thread_id: ThreadId) -> SurfaceResult {
         SurfaceResult::err(
             ErrorCode::Unavailable,

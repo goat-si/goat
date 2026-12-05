@@ -398,9 +398,9 @@ pub struct ThreadWaitArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ThreadRepliesInboxArgs {
-    /// Return deliveries after this one (the last `nextAfterDeliveryId`); 0 or absent from the start.
+    /// Return deliveries after this one (the last `nextAfterDeliveryId`); absent from the start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub after_delivery_id: Option<u64>,
+    pub after_delivery_id: Option<String>,
     /// At most this many (1 to 100, default 50).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,

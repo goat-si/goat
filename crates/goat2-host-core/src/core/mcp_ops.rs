@@ -221,6 +221,9 @@ fn attachment_target(
 }
 
 const SUMMARY_LINE_MAX_CHARS: usize = 160;
+/// Tries a reply inbox watch makes to read a thread log that fails (backing off 2, 4, 8 and 16 s)
+/// before it files a `failed` delivery saying the reply could not be followed.
+const INBOX_WATCH_ATTEMPTS: u32 = 5;
 const SUMMARY_MODEL_MAX_CHARS: usize = 80;
 const SUMMARY_BRANCH_MAX_CHARS: usize = 120;
 /// Room a `child.started` or `input.accepted` line needs besides its task text (ids, keys,
@@ -1148,52 +1151,97 @@ impl Host {
 
     /// The reply inbox's clock: milliseconds since this host started.
     fn inbox_now(&self) -> u64 {
-        self.inner.reply_inbox_epoch.elapsed().as_millis() as u64
+        self.inner.reply_inbox_clock.elapsed().as_millis() as u64
     }
 
     /// S3: watches for the reply to an outside client's message (the run that consumes `input`,
     /// by [crate::api::ReplyWatch]'s rules) and files it in that client's inbox, keyed by the
     /// caller identity its token gives (`client:<tokenId>`). Waits through open requests, at most
-    /// the inbox's time to live.
-    fn watch_for_inbox(
+    /// the inbox's time to live. A message already watched or delivered (a retried send) is left
+    /// as it is and only reported. The watch never ends silently while the client could still read
+    /// it: a deleted thread, or a log that stays unreadable after [INBOX_WATCH_ATTEMPTS] tries,
+    /// files a `failed` delivery saying why.
+    pub(crate) fn watch_for_inbox(
         &self,
         owner: &ThreadId,
         thread: &ThreadId,
         input: &goat2_contracts::InputId,
         after: u64,
-    ) -> Result<(), crate::api::InboxFull> {
+    ) -> Result<crate::api::InboxWatch, crate::api::InboxFull> {
+        use goat2_contracts::ThreadReplyOutcome;
         let owner = owner.as_str().to_owned();
-        self.inner
+        let state = self
+            .inner
             .reply_inbox
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .watch(&owner, thread, input, self.inbox_now())?;
+        if state != crate::api::InboxWatch::Started {
+            return Ok(state);
+        }
         let host = self.clone();
         let (thread, input) = (thread.clone(), input.clone());
         tokio::spawn(async move {
             let ttl = Duration::from_millis(crate::api::REPLY_INBOX_TTL_MS);
-            let got = host
-                .wait_reply_until(&thread, after, Some(input.clone()), true, ttl, true)
-                .await;
+            let started = tokio::time::Instant::now();
+            let deleted = || {
+                (
+                    ThreadReplyOutcome::Failed,
+                    None,
+                    None,
+                    "The thread was deleted before the run that took this message ended."
+                        .to_owned(),
+                )
+            };
+            let mut failures = 0u32;
+            // (outcome, run, reply seq, summary text), or None when the inbox's hour passed.
+            let filed = loop {
+                let left = ttl.saturating_sub(started.elapsed());
+                if left.is_zero() {
+                    break None;
+                }
+                match host
+                    .wait_reply_until(&thread, after, Some(input.clone()), true, left, true)
+                    .await
+                {
+                    Ok(reply) => match reply.outcome {
+                        ThreadReplyOutcome::Replied | ThreadReplyOutcome::Failed => {
+                            let text = reply.reply_text.or(reply.reason).unwrap_or_default();
+                            break Some((reply.outcome, reply.run_id, reply.reply_seq, text));
+                        }
+                        // A settle-only wait is idle only when the thread's feed closed: deleted.
+                        ThreadReplyOutcome::Idle => break Some(deleted()),
+                        _ => break None,
+                    },
+                    Err(_) if host.inner.store.card(&thread).is_none() => break Some(deleted()),
+                    Err(e) => {
+                        failures += 1;
+                        if failures >= INBOX_WATCH_ATTEMPTS {
+                            let why = match *e {
+                                SurfaceResult::Error { error } => error.message,
+                                _ => "the thread log could not be read".to_owned(),
+                            };
+                            break Some((
+                                ThreadReplyOutcome::Failed,
+                                None,
+                                None,
+                                format!(
+                                    "GOAT could not follow the thread to find this reply ({why}); read the thread with thread.read."
+                                ),
+                            ));
+                        }
+                        tokio::time::sleep(Duration::from_secs(1 << failures)).await;
+                    }
+                }
+            };
             let now = host.inbox_now();
             let mut inbox = host
                 .inner
                 .reply_inbox
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            match got {
-                Ok(reply)
-                    if matches!(
-                        reply.outcome,
-                        goat2_contracts::ThreadReplyOutcome::Replied
-                            | goat2_contracts::ThreadReplyOutcome::Failed
-                    ) =>
-                {
-                    let text = reply
-                        .reply_text
-                        .clone()
-                        .or(reply.reason.clone())
-                        .unwrap_or_default();
+            match filed {
+                Some((outcome, run_id, reply_seq, text)) => {
                     let summary: String = text
                         .chars()
                         .take(goat2_contracts::THREAD_REPLY_SUMMARY_MAX_CHARS)
@@ -1201,22 +1249,41 @@ impl Host {
                     inbox.deliver(
                         &owner,
                         goat2_contracts::ThreadReplyDelivery {
-                            delivery_id: 0,
+                            delivery_id: String::new(),
                             thread_id: thread.clone(),
                             in_reply_to_input_id: input.clone(),
-                            outcome: reply.outcome,
-                            run_id: reply.run_id,
-                            reply_seq: reply.reply_seq,
+                            outcome,
+                            run_id,
+                            reply_seq,
                             summary,
                         },
                         now,
                     );
                 }
-                // Timed out, the thread was deleted, or its log could not be read.
-                _ => inbox.forget(&owner, &thread, &input),
+                // The inbox's hour passed: the watch has expired there already.
+                None => inbox.forget(&owner, &thread, &input),
             }
         });
-        Ok(())
+        Ok(state)
+    }
+
+    /// S3: the `inbox` field of an outside client's `thread.send` result: watches the message
+    /// (once, also when a retried send finds it) from its `baselineSeq`.
+    fn inbox_state(
+        &self,
+        caller: &Caller,
+        thread: &ThreadId,
+        input: &goat2_contracts::InputId,
+        value: &serde_json::Value,
+    ) -> &'static str {
+        let Some(after) = value["baselineSeq"].as_u64() else {
+            return "unavailable";
+        };
+        match self.watch_for_inbox(&caller.thread_id, thread, input, after) {
+            Ok(crate::api::InboxWatch::Started | crate::api::InboxWatch::Watching) => "watching",
+            Ok(crate::api::InboxWatch::Delivered) => "delivered",
+            Err(_) => "full",
+        }
     }
 
     /// `thread.send {waitForReply}`: the send's result plus `reply` for its own input, or
@@ -5647,6 +5714,12 @@ impl McpHost for Host {
                 "deduplicated": true,
             });
             self.add_baseline(&mut value, &child.id, &input_id, 0).await;
+            // S3: a retry (after a lost answer or a restart that dropped the watch) watches the
+            // message if nothing does, and says where its reply stands.
+            if outside_client.is_some() {
+                let state = self.inbox_state(caller, &child.id, &input_id, &value);
+                value["inbox"] = json!(state);
+            }
             return SurfaceResult::ok(value);
         }
         let child_busy = self.runtime_of(&child.id).is_some_and(|rt| rt.busy);
@@ -5846,20 +5919,7 @@ impl McpHost for Host {
                     .await;
                 // S3: an outside client's message gets its reply filed in that client's inbox.
                 if outside_client.is_some() {
-                    let state = match value["baselineSeq"].as_u64() {
-                        Some(after) => {
-                            match self.watch_for_inbox(
-                                &caller.thread_id,
-                                &child.id,
-                                &input_id,
-                                after,
-                            ) {
-                                Ok(()) => "watching",
-                                Err(_) => "full",
-                            }
-                        }
-                        None => "unavailable",
-                    };
+                    let state = self.inbox_state(caller, &child.id, &input_id, &value);
                     value["inbox"] = json!(state);
                 }
                 SurfaceResult::ok(value)
@@ -5976,14 +6036,53 @@ impl McpHost for Host {
             .unwrap_or_else(|p| p.into_inner())
             .read(
                 caller.thread_id.as_str(),
-                args.after_delivery_id.unwrap_or(0),
+                args.after_delivery_id.as_deref(),
                 args.limit.map_or(50, |n| n as usize),
                 now,
             );
+        let read = match read {
+            Ok(read) => read,
+            Err(crate::api::BadCursor) => {
+                return err(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    "afterDeliveryId is not a delivery id this host gave out: pass a nextAfterDeliveryId or deliveryId as it was returned, or leave it out to read from the start",
+                );
+            }
+        };
         match serde_json::to_value(read) {
             Ok(value) => SurfaceResult::ok(value),
             Err(e) => internal(e),
         }
+    }
+
+    async fn refresh_send_inbox(
+        &self,
+        caller: &Caller,
+        mut result: SurfaceResult,
+    ) -> SurfaceResult {
+        if outside_client_for_caller(caller).is_none() {
+            return result;
+        }
+        let SurfaceResult::Ok { value, .. } = &mut result else {
+            return result;
+        };
+        // Only a local send's answer has `inbox` (a send with `host` has none).
+        if value.get("inbox").is_none() {
+            return result;
+        }
+        let thread = value["threadId"].as_str().map(ThreadId::new);
+        let input = value["inputId"].as_str().map(goat2_contracts::InputId::new);
+        let (Some(thread), Some(input)) = (thread, input) else {
+            return result;
+        };
+        let state = if self.readable_local_thread(&thread).is_ok() {
+            self.inbox_state(caller, &thread, &input, value)
+        } else {
+            "unavailable"
+        };
+        value["inbox"] = json!(state);
+        result
     }
 
     // v1 `ThreadDiffMcpService.ts:38-56`: authorize before checking the range.
