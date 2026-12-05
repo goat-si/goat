@@ -1217,6 +1217,15 @@ impl Host {
                     "pid": std::process::id(),
                 })),
             );
+            // Windows: the thread store trusts file ids only on a local NTFS or ReFS drive and
+            // refuses thread writes elsewhere; say so once at start (host.diagnostics
+            // dataDirVolume, one host log error) instead of only failing each write.
+            if let Some(problem) = goat2_thread_store::data_dir_volume_problem(&opts.data_dir) {
+                diag.report_data_dir_volume(crate::diagnostics::DataDirVolumeProblem {
+                    kind: problem.kind,
+                    message: problem.message,
+                });
+            }
         }
         let assets = Arc::new(crate::assets::AssetService::new(
             opts.data_dir.join("threads"),

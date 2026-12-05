@@ -152,3 +152,43 @@ fn a_failed_identity_lookup_refuses_the_reopened_handle_and_keeps_the_identity()
         }
     }
 }
+
+/// Review R2 P1: the first writer of a slot (after open, or after the store's own compaction swap)
+/// must read an identity before it may append; an unreadable one refuses (nothing written, the
+/// thread stays usable) until a lookup works, and a file swapped in meanwhile is never appended to
+/// while the identity stays unreadable.
+#[test]
+fn a_first_writer_without_an_identity_refuses_until_one_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = tid("t");
+    {
+        let store = open_capped(dir.path(), 1);
+        store
+            .create_thread(Some(t.clone()), created("t", "/w"))
+            .unwrap();
+    }
+    let store = open_capped(dir.path(), 1);
+    let path = log_path(dir.path(), "t");
+    let bytes = std::fs::read(&path).unwrap();
+    fail_file_id(&store, true);
+    let err = store.append(&t, vec![input("i1", "one")]).unwrap_err();
+    assert!(
+        matches!(&err, StoreError::CorruptLog { detail, .. } if detail.contains("NTFS or ReFS")),
+        "{err:?}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), bytes, "nothing appended");
+    assert_eq!(goat2_thread_store::testing::log_identity(&store, &t), None);
+    // A same-length file swapped in while the identity stays unreadable is never appended to.
+    let copy = path.with_extension("copy");
+    std::fs::write(&copy, &bytes).unwrap();
+    std::fs::rename(&copy, &path).unwrap();
+    assert!(store.append(&t, vec![input("i2", "two")]).is_err());
+    assert!(store.recovery_boundary(&t).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes, "nothing appended");
+    assert_eq!(goat2_thread_store::testing::log_identity(&store, &t), None);
+    // Once a lookup works the thread appends again and records the identity.
+    fail_file_id(&store, false);
+    store.append(&t, vec![input("i3", "three")]).unwrap();
+    assert!(goat2_thread_store::testing::log_identity(&store, &t).is_some());
+    store.recovery_boundary(&t).unwrap();
+}

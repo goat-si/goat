@@ -620,15 +620,16 @@ enum FileIdInfoError {
     Failed,
 }
 
-/// Identity of the open handle `file`; `meta` must come from `file.metadata()`.
+/// Identity of the open handle `file` at `path`; `meta` must come from `file.metadata()`.
 /// Unix reads device and inode from `meta` (fstat of the same handle). Windows asks the handle
-/// itself (see [windows_identity]). None when the identity cannot be read with certainty: the
-/// store then fails closed (see [Store::writer] and `check_recovery_head`).
-fn file_id(file: &File, meta: &std::fs::Metadata) -> Option<FileId> {
+/// itself (see [windows_identity]) and trusts it only on a local NTFS or ReFS drive. None when the
+/// identity cannot be read with certainty: the store then refuses to append and the recovery check
+/// refuses (see [Store::writer] and `check_recovery_head`).
+fn file_id(file: &File, meta: &std::fs::Metadata, path: &Path) -> Option<FileId> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let _ = file;
+        let _ = (file, path);
         Some(FileId::Unix {
             dev: meta.dev(),
             ino: meta.ino(),
@@ -637,39 +638,157 @@ fn file_id(file: &File, meta: &std::fs::Metadata) -> Option<FileId> {
     #[cfg(windows)]
     {
         let _ = meta;
-        windows_file_id(file)
+        windows_file_id(file, path)
     }
     #[cfg(not(any(unix, windows)))]
     {
-        let _ = (file, meta);
+        let _ = (file, meta, path);
         None
     }
 }
 
-/// The Windows identity from the handle's answers (pure, so tests can inject them):
-/// `FileIdInfo` when it answers; the 64-bit file index only when `FileIdInfo` is unsupported
-/// AND the volume is NTFS; otherwise None. A failure of `FileIdInfo` on a volume that supports
-/// it never switches to the index. FAT/exFAT volumes and network shares may give no stable id;
-/// there the identity is None and the store fails closed: recovery-checked operations
-/// (merge-back, fork, recovery) refuse, and a reopened append handle is checked by length only
-/// until an identity was recorded (never on such a volume).
+/// The Windows identity from the handle's answers (pure, so tests can inject them). `fs_name` is
+/// the file system of a LOCAL volume (None for a network drive, or when it cannot be read).
+/// Trusted only on NTFS and ReFS: `FileIdInfo` there; the 64-bit file index only on NTFS when
+/// `FileIdInfo` is unsupported. Everything else is None: FAT/exFAT and network shares (where
+/// Microsoft documents that file ids may change), unknown file systems, and a failed
+/// `FileIdInfo` lookup on a volume that has it (never a silent switch to the index). With None
+/// the store fails closed: thread writes on such a volume are refused with a message that names
+/// the volume and asks to move the data folder (GOAT2_DATA_DIR / --data-dir) to an NTFS or ReFS
+/// drive, instead of risking a write to a file it cannot prove is its own.
 #[allow(dead_code)]
 fn windows_identity(
     file_id_info: std::result::Result<(u64, u128), FileIdInfoError>,
     fs_name: impl FnOnce() -> Option<String>,
     file_index: impl FnOnce() -> Option<(u32, u64)>,
 ) -> Option<FileId> {
-    match file_id_info {
-        Ok((serial, id)) => Some(FileId::WinIdInfo { serial, id }),
-        Err(FileIdInfoError::Unsupported) if fs_name().as_deref() == Some("NTFS") => {
+    let fs = fs_name();
+    match (fs.as_deref(), file_id_info) {
+        (Some("NTFS" | "ReFS"), Ok((serial, id))) => Some(FileId::WinIdInfo { serial, id }),
+        (Some("NTFS"), Err(FileIdInfoError::Unsupported)) => {
             file_index().map(|(serial, index)| FileId::WinNtfsIndex { serial, index })
         }
-        Err(_) => None,
+        _ => None,
     }
 }
 
+/// What about a Windows data folder's volume keeps the store from trusting file ids, in words for
+/// the person; None for a local NTFS or ReFS drive. `remote`: the drive is a network drive (None:
+/// its type could not be read); `fs`: the file system name the volume reports.
+#[allow(dead_code)]
+fn unsupported_volume_kind(remote: Option<bool>, fs: Option<&str>) -> Option<String> {
+    match (remote, fs) {
+        (Some(true), _) => Some("a network share".into()),
+        (None, _) => Some("a drive whose type could not be read".into()),
+        (Some(false), Some("NTFS" | "ReFS")) => None,
+        (Some(false), None | Some("")) => {
+            Some("a volume whose file system could not be read".into())
+        }
+        (Some(false), Some(fs)) => {
+            let article = if fs.starts_with(['a', 'e', 'i', 'o', 'u', 'A', 'E', 'I', 'O', 'U']) {
+                "an"
+            } else {
+                "a"
+            };
+            Some(format!("{article} {fs} volume"))
+        }
+    }
+}
+
+/// The person-facing text for a data folder on `kind` (see [unsupported_volume_kind]).
+fn volume_problem_message(kind: &str) -> String {
+    format!(
+        "the GOAT 2 data folder is on {kind}, and on Windows it must be on a local NTFS or ReFS \
+         drive (this volume gives no file identity the store can trust): move the data folder to \
+         an NTFS or ReFS drive and point GOAT2_DATA_DIR (or goat2-host --data-dir) at it"
+    )
+}
+
+/// A data folder the store cannot keep safely (Windows: not on a local NTFS or ReFS drive).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VolumeProblem {
+    /// The volume in words, e.g. "an exFAT volume", "a network share".
+    pub kind: String,
+    /// What the person should do, naming GOAT2_DATA_DIR / --data-dir.
+    pub message: String,
+}
+
+/// Checks the volume of an existing folder (the data dir). Always None off Windows.
+pub fn data_dir_volume_problem(dir: &Path) -> Option<VolumeProblem> {
+    #[cfg(windows)]
+    {
+        let (remote, fs) = windows_volume_of_path(dir);
+        unsupported_volume_kind(remote, fs.as_deref()).map(|kind| VolumeProblem {
+            message: volume_problem_message(&kind),
+            kind,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        None
+    }
+}
+
+/// Why an identity could not be read under `dir`: the volume problem, or a failed lookup.
+fn identity_hint(dir: &Path) -> String {
+    match data_dir_volume_problem(dir) {
+        Some(problem) => problem.message,
+        None => "the identity lookup failed; the next write tries again (on Windows the GOAT 2 \
+                 data folder must be on a local NTFS or ReFS drive)"
+            .into(),
+    }
+}
+
+/// (is a network drive, file system name) of the volume holding `path`; None where unreadable.
 #[cfg(windows)]
-fn windows_file_id(file: &File) -> Option<FileId> {
+fn windows_volume_of_path(path: &Path) -> (Option<bool>, Option<String>) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetDriveTypeW, GetVolumeInformationW, GetVolumePathNameW,
+    };
+    // GetDriveTypeW results (WindowsProgramming): unknown, no root dir, remote.
+    const DRIVE_UNKNOWN: u32 = 0;
+    const DRIVE_NO_ROOT_DIR: u32 = 1;
+    const DRIVE_REMOTE: u32 = 4;
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut root = vec![0u16; wide.len().max(261) + 1];
+    // SAFETY: `wide` is NUL-terminated; `root` is writable for the length passed.
+    let ok = unsafe { GetVolumePathNameW(wide.as_ptr(), root.as_mut_ptr(), root.len() as u32) };
+    if ok == 0 {
+        return (None, None);
+    }
+    // SAFETY: `root` holds a NUL-terminated volume path written above.
+    let remote = match unsafe { GetDriveTypeW(root.as_ptr()) } {
+        DRIVE_UNKNOWN | DRIVE_NO_ROOT_DIR => None,
+        DRIVE_REMOTE => Some(true),
+        _ => Some(false),
+    };
+    let mut name = [0u16; 261];
+    // SAFETY: `root` is NUL-terminated; every optional out pointer is null (not wanted) and
+    // `name` is writable for the length passed.
+    let ok = unsafe {
+        GetVolumeInformationW(
+            root.as_ptr(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            name.as_mut_ptr(),
+            name.len() as u32,
+        )
+    };
+    let fs = (ok != 0).then(|| {
+        let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+        String::from_utf16_lossy(&name[..end])
+    });
+    (remote, fs)
+}
+
+#[cfg(windows)]
+fn windows_file_id(file: &File, path: &Path) -> Option<FileId> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::{
         ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
@@ -712,7 +831,13 @@ fn windows_file_id(file: &File) -> Option<FileId> {
             _ => Err(FileIdInfoError::Failed),
         }
     };
+    // The file system of the handle's volume, only when the path's drive is local: a network
+    // share reports its server's file system (often NTFS) but gives no stable ids.
     let fs_name = || {
+        let (remote, _) = windows_volume_of_path(path);
+        if remote != Some(false) {
+            return None;
+        }
         let mut name = [0u16; 261];
         // SAFETY: `handle` is open; every optional out pointer is null (not wanted) and `name`
         // is writable for the length passed.
@@ -751,11 +876,11 @@ fn windows_file_id(file: &File) -> Option<FileId> {
 const REPLACED_OUTSIDE: &str = "goat.jsonl is shorter than the store wrote or is not the file it \
      wrote: replaced or truncated outside the store";
 
-/// A reopened append handle whose identity could not be read after the store had recorded one:
-/// the store cannot prove it is still the file it wrote, so nothing is appended. Not a
-/// quarantine: the next append tries again.
+/// Start of the refusal for an append handle whose identity could not be read (the full detail
+/// adds [identity_hint]): the store cannot prove it is the file it wrote, so nothing is appended.
+/// Not a quarantine: the next append tries again.
 const LOG_IDENTITY_UNAVAILABLE: &str = "the identity of goat.jsonl could not be read, so the \
-     store cannot prove it is the file it wrote: nothing appended";
+     store cannot prove it is the file it wrote; nothing was appended";
 
 /// A read of the hot file that runs past its end: the store wrote more than the file now holds,
 /// so goat.jsonl was replaced or truncated outside the store (its append handle still points at
@@ -1356,12 +1481,12 @@ impl Store {
         *lock(&self.faults)
     }
 
-    /// Identity of an open log handle (honours the injected lookup fault).
-    fn file_identity(&self, file: &File, meta: &std::fs::Metadata) -> Option<FileId> {
+    /// Identity of an open log handle at `path` (honours the injected lookup fault).
+    fn file_identity(&self, file: &File, meta: &std::fs::Metadata, path: &Path) -> Option<FileId> {
         if self.faults().fail_file_id {
             return None;
         }
-        file_id(file, meta)
+        file_id(file, meta, path)
     }
 
     /// Open a log for reading (honours injected read faults).
@@ -2997,11 +3122,19 @@ impl Store {
         if metadata.len() != slot.len {
             return Err(corrupt("recovery log length changed"));
         }
-        match (slot.log_file_id, self.file_identity(&file, &metadata)) {
+        match (
+            slot.log_file_id,
+            self.file_identity(&file, &metadata, &slot.log_path()),
+        ) {
             (Some(before), Some(now)) if before == now => {}
             (Some(_), Some(_)) => return Err(corrupt("recovery log identity changed")),
             // Never recorded, or not readable now: fail closed.
-            _ => return Err(corrupt("recovery log identity unavailable")),
+            _ => {
+                return Err(corrupt(&format!(
+                    "recovery log identity unavailable: {}",
+                    identity_hint(&slot.dir)
+                )));
+            }
         }
         let (header, start) = log::read_header(&file, metadata.len())
             .map_err(|_| corrupt("invalid recovery header"))?;
@@ -3665,7 +3798,7 @@ impl Store {
             // A handle refused because its identity could not be read wrote nothing: the outcome
             // is certain (not written) and the next append tries again.
             if let StoreError::CorruptLog { detail, .. } = &e
-                && detail == LOG_IDENTITY_UNAVAILABLE
+                && detail.starts_with(LOG_IDENTITY_UNAVAILABLE)
             {
                 return Err(e);
             }
@@ -3728,35 +3861,32 @@ impl Store {
     /// The slot's append handle: the open one, or a new one checked against what the store wrote
     /// (length `slot.len`, and the same file as before by [file_id]). A file that does not match
     /// was replaced or truncated outside the store: CorruptLog, and nothing is appended to it.
-    /// Fails closed: once an identity is recorded, a handle whose identity cannot be read is
-    /// refused and the recorded identity is kept. Only a slot with no identity yet (a new slot,
-    /// or right after this store's own compaction swap created the file) takes the length check
-    /// alone and records what it reads.
+    /// Fails closed: a handle whose identity cannot be read is refused (nothing appended, the
+    /// recorded identity kept), also the first handle of a slot. A slot with no identity yet (a
+    /// new slot, or right after this store's own compaction swap created the file) records the
+    /// identity its first handle reads; later handles must match it.
     fn writer(&self, slot: &mut Slot) -> Result<Arc<File>> {
         let key = (slot.log_key, slot.log_gen);
         if let Some(file) = lock(&self.writers).get(key) {
             return Ok(file);
         }
-        let file = log::open_append(&slot.log_path())?;
+        let path = slot.log_path();
+        let file = log::open_append(&path)?;
         let meta = file.metadata()?;
-        let id = self.file_identity(&file, &meta);
-        let same_file = match (slot.log_file_id, id) {
-            (Some(before), Some(now)) => before == now,
-            (Some(_), None) => {
-                return Err(StoreError::CorruptLog {
-                    thread: slot.id.to_string(),
-                    detail: LOG_IDENTITY_UNAVAILABLE.into(),
-                });
-            }
-            (None, _) => true,
+        let Some(id) = self.file_identity(&file, &meta, &path) else {
+            return Err(StoreError::CorruptLog {
+                thread: slot.id.to_string(),
+                detail: format!("{LOG_IDENTITY_UNAVAILABLE}: {}", identity_hint(&slot.dir)),
+            });
         };
+        let same_file = slot.log_file_id.is_none_or(|before| before == id);
         if meta.len() != slot.len || !same_file {
             return Err(StoreError::CorruptLog {
                 thread: slot.id.to_string(),
                 detail: REPLACED_OUTSIDE.into(),
             });
         }
-        slot.log_file_id = id;
+        slot.log_file_id = Some(id);
         let file = Arc::new(file);
         lock(&self.writers).insert(key, file.clone());
         Ok(file)
@@ -4766,6 +4896,39 @@ fn needs_startup_check(fold: &Fold, card: &ThreadCard) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Coordinator rule: on Windows the data folder must be on a local NTFS or ReFS drive; any
+    /// other volume is named in the refusal.
+    #[test]
+    fn volume_kind_names_every_unsupported_volume() {
+        assert_eq!(unsupported_volume_kind(Some(false), Some("NTFS")), None);
+        assert_eq!(unsupported_volume_kind(Some(false), Some("ReFS")), None);
+        assert_eq!(
+            unsupported_volume_kind(Some(false), Some("exFAT")).as_deref(),
+            Some("an exFAT volume")
+        );
+        assert_eq!(
+            unsupported_volume_kind(Some(false), Some("FAT32")).as_deref(),
+            Some("a FAT32 volume")
+        );
+        assert_eq!(
+            unsupported_volume_kind(Some(true), Some("NTFS")).as_deref(),
+            Some("a network share")
+        );
+        assert_eq!(
+            unsupported_volume_kind(None, Some("NTFS")).as_deref(),
+            Some("a drive whose type could not be read")
+        );
+        assert_eq!(
+            unsupported_volume_kind(Some(false), None).as_deref(),
+            Some("a volume whose file system could not be read")
+        );
+        let message = volume_problem_message("an exFAT volume");
+        assert!(message.contains("an exFAT volume"), "{message}");
+        assert!(message.contains("NTFS or ReFS"), "{message}");
+        assert!(message.contains("GOAT2_DATA_DIR"), "{message}");
+        assert!(message.contains("--data-dir"), "{message}");
+    }
+
     /// Review R1 P1-b / P2: the Windows identity takes FileIdInfo; the 64-bit file index only on
     /// NTFS when FileIdInfo is unsupported; anything else (ReFS, FAT, shares, a failed lookup on a
     /// volume that has FileIdInfo) has no identity, so the store fails closed.
@@ -4777,6 +4940,32 @@ mod tests {
         assert_eq!(
             windows_identity(Ok((7, 42)), refs, index),
             Some(FileId::WinIdInfo { serial: 7, id: 42 })
+        );
+        assert_eq!(
+            windows_identity(Ok((7, 42)), ntfs, index),
+            Some(FileId::WinIdInfo { serial: 7, id: 42 })
+        );
+        // Review R2 P2: ids are trusted only on NTFS and ReFS, even when FileIdInfo answers.
+        for other in ["FAT32", "FAT", "exFAT", "CSVFS", "ntfs", ""] {
+            assert_eq!(
+                windows_identity(Ok((7, 42)), || Some(other.to_string()), index),
+                None,
+                "{other}"
+            );
+            assert_eq!(
+                windows_identity(
+                    Err(FileIdInfoError::Unsupported),
+                    || Some(other.to_string()),
+                    index
+                ),
+                None,
+                "{other}"
+            );
+        }
+        assert_eq!(windows_identity(Ok((7, 42)), || None, index), None);
+        assert_eq!(
+            windows_identity(Err(FileIdInfoError::Failed), refs, index),
+            None
         );
         assert_eq!(
             windows_identity(Err(FileIdInfoError::Unsupported), ntfs, index),

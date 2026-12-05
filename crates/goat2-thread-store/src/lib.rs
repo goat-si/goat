@@ -28,7 +28,7 @@ pub use error::{Result, StoreError};
 pub use store::{
     Appended, CardFilter, CardUpdate, CardsRead, Faults, IndexOutcome, LOCK_WAIT, Page, Problem,
     Repaired, Settled, SizedPage, Snapshot, StartupReport, StartupTimings, Store, StoreOptions,
-    ThreadRead, ThreadUpdate,
+    ThreadRead, ThreadUpdate, VolumeProblem, data_dir_volume_problem,
 };
 
 #[doc(hidden)]
