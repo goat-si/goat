@@ -133,11 +133,15 @@ pub fn write_record(data_dir: &Path, record: &RuntimeLocations) -> std::io::Resu
     if std::fs::read_to_string(&path).is_ok_and(|old| old == text) {
         return Ok(());
     }
-    let tmp = data_dir.join(format!(".{RECORD_FILE}.{}.tmp", std::process::id()));
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    let tmp = data_dir.join(format!(".{RECORD_FILE}.{}.{nanos}.tmp", std::process::id()));
     {
         use std::io::Write;
         let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
+        // O_CREAT|O_EXCL: never an existing file, never through a symlink; the mode applies.
+        options.write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -424,7 +428,12 @@ pub enum InstallKind {
         package: &'static str,
     },
     /// The CLI updates itself in place, like GOAT 1's native updaters.
-    SelfUpdating { args: &'static [&'static str] },
+    /// A standalone Codex updates the install its `CODEX_HOME` names, so `codex_home` is the home
+    /// owning this executable (GOAT 1 CodexDriver.ts:78-107), never an account home the host set.
+    SelfUpdating {
+        args: &'static [&'static str],
+        codex_home: Option<String>,
+    },
     /// An OpenCodex package install; OpenCodex's own `ocx update` updates it.
     OpenCodexPackage {
         installer: &'static str,
@@ -437,6 +446,15 @@ pub enum InstallKind {
 }
 
 impl InstallKind {
+    /// A CLI that updates itself with `args`.
+    #[must_use]
+    pub fn native(args: &'static [&'static str]) -> Self {
+        Self::SelfUpdating {
+            args,
+            codex_home: None,
+        }
+    }
+
     /// Why GOAT does not update this install, None when it does.
     #[must_use]
     pub fn refusal(&self) -> Option<&str> {
@@ -450,6 +468,22 @@ impl InstallKind {
 
 pub const DESKTOP_MANAGED: &str =
     "Managed by OpenCodex Desktop: update it with Check for Updates\u{2026} in the app.";
+/// An OpenCodex Child must land on exactly its Home's version; only ocx's orchestrated update of
+/// a bun install takes a version (OpenCodex 2.100.14 orchestrated-entry.ts runOrchestratedUpdate).
+pub const CHILD_UNPINNED: &str = "OpenCodex here is updated by `ocx update`, which always installs the newest release and cannot be held to the Home's version, so GOAT does not update this Child; run `ocx update` on it after its Home is updated.";
+
+/// Why an OpenCodex Child install cannot be updated in step with its Home, None when it can.
+#[must_use]
+pub fn child_refusal(kind: &InstallKind) -> Option<&'static str> {
+    match kind {
+        InstallKind::OpenCodexPackage { installer, .. } if *installer != "bun" => {
+            Some(CHILD_UNPINNED)
+        }
+        _ => None,
+    }
+}
+
+pub const GOAT1_MANAGED: &str = "Managed by GOAT 1: this OpenCodex is the release GOAT 1 installed under ~/.local/share/goat/opencodex, and GOAT 1 updates it.";
 
 fn app_bundle(real: &str) -> Option<&str> {
     if !real.contains(".app/Contents/") {
@@ -583,23 +617,25 @@ pub fn classify(runtime: &str, cand: &Candidate) -> InstallKind {
     let base = real.rsplit('/').next().unwrap_or("");
     match runtime {
         // codexStandaloneHome (CodexDriver.ts:96-108): the standalone installer's releases.
-        "codex" if real.contains("/.codex/packages/standalone/") => {
-            InstallKind::SelfUpdating { args: &["update"] }
-        }
+        "codex" if real.contains("/packages/standalone/") => InstallKind::SelfUpdating {
+            args: &["update"],
+            codex_home: real
+                .find("/packages/standalone/")
+                .map(|end| real[..end].to_owned())
+                .filter(|home| !home.is_empty()),
+        },
         // ClaudeMaintenance.ts:34-40: the native launcher links into .../claude/versions.
         "claude"
             if real.contains("/.local/share/claude/") || real.contains("/claude/versions/") =>
         {
-            InstallKind::SelfUpdating { args: &["update"] }
+            InstallKind::native(&["update"])
         }
         // provider-opencode driver.ts:133-140: the curl installer's own binary.
-        "opencode" if real.contains("/.opencode/bin/") => InstallKind::SelfUpdating {
-            args: &["upgrade", "--method", "curl"],
-        },
-        // Google's installer puts agy in ~/.local/bin and replaces it on `agy update`.
-        "agy" if base == "agy" && real.contains("/.local/bin/") => {
-            InstallKind::SelfUpdating { args: &["update"] }
+        "opencode" if real.contains("/.opencode/bin/") => {
+            InstallKind::native(&["upgrade", "--method", "curl"])
         }
+        // Google's installer puts agy in ~/.local/bin and replaces it on `agy update`.
+        "agy" if base == "agy" && real.contains("/.local/bin/") => InstallKind::native(&["update"]),
         "agy" if base != "agy" => InstallKind::Refused(format!(
             "agy is not installed as a CLI here: Antigravity runs {}.",
             cand.command
@@ -653,6 +689,11 @@ fn classify_opencodex(cand: &Candidate) -> InstallKind {
     if let Some(reason) = managed_elsewhere("OpenCodex", &cand.command, real) {
         return InstallKind::Refused(reason);
     }
+    // GOAT 1 installs its pinned OpenCodex release under ~/.local/share/goat/opencodex and updates
+    // it itself (apps/server/src/opencodex/OpenCodexInstallation.ts:220-221 @ 916b5ccc1b2).
+    if real.contains("/.local/share/goat/opencodex/") {
+        return InstallKind::Refused(GOAT1_MANAGED.into());
+    }
     if !real.contains("/node_modules/") && real.ends_with("/bin/ocx.mjs") {
         return InstallKind::Refused(
             "OpenCodex runs from a source checkout here; update it with git pull and bun install."
@@ -672,8 +713,19 @@ pub struct RuntimeInstall {
     pub row: String,
     pub runtime: String,
     pub command: String,
+    /// The command's resolved real path (empty for an app bundle row).
+    pub real: String,
     pub version_text: String,
     pub kind: InstallKind,
+}
+
+impl RuntimeInstall {
+    /// What makes this the same install between a check and an update: where its command is,
+    /// what it resolves to, and how it updates.
+    #[must_use]
+    pub fn identity(&self) -> String {
+        format!("{}\0{}\0{:?}", self.command, self.real, self.kind)
+    }
 }
 
 fn install_of(row: &str, cand: &Candidate) -> RuntimeInstall {
@@ -681,6 +733,7 @@ fn install_of(row: &str, cand: &Candidate) -> RuntimeInstall {
         row: row.to_owned(),
         runtime: cand.runtime.clone(),
         command: cand.command.clone(),
+        real: cand.real.clone(),
         version_text: cand.version_text.clone(),
         kind: classify(&cand.runtime, cand),
     }
@@ -691,6 +744,7 @@ fn app_install(row: &str, app: &DesktopApp) -> RuntimeInstall {
         row: row.to_owned(),
         runtime: OPENCODEX.to_owned(),
         command: app.path.clone(),
+        real: String::new(),
         version_text: app.version.clone().unwrap_or_default(),
         kind: InstallKind::OpenCodexDesktop,
     }
@@ -800,10 +854,14 @@ pub fn update_command(
                 ),
             })
         }
-        InstallKind::SelfUpdating { args } => Ok(UpdateCommand {
+        InstallKind::SelfUpdating { args, codex_home } => Ok(UpdateCommand {
             label: format!("{name} {}", args.join(" ")),
             script: format!(
-                "{path}exec {command} {}\n",
+                "{path}{}exec {command} {}\n",
+                codex_home
+                    .as_ref()
+                    .map(|home| format!("CODEX_HOME={}; export CODEX_HOME\n", sh_quote(home)))
+                    .unwrap_or_default(),
                 args.iter()
                     .map(|a| sh_quote(a))
                     .collect::<Vec<_>>()
@@ -823,10 +881,37 @@ pub fn update_command(
                 ),
             })
         }
-        InstallKind::OpenCodexPackage { installer, .. } => Ok(UpdateCommand {
-            label: format!("ocx update ({installer} install)"),
-            script: format!("{path}exec {command} update\n"),
-        }),
+        InstallKind::OpenCodexPackage {
+            installer,
+            npm_prefix,
+        } => {
+            // `ocx update` installs its channel's newest release (index.ts latestVersion: `npm view
+            // <pkg>@<tag> version`, tag preview for a prerelease). Ask the same question right
+            // before it runs, with the npm that owns the install, and refuse unless the answer is
+            // the offered version.
+            let tag = if install.version_text.contains('-') {
+                "preview"
+            } else {
+                "latest"
+            };
+            let npm = match npm_prefix {
+                Some(prefix) => sh_quote(&format!("{prefix}/bin/npm")),
+                None => "npm".to_owned(),
+            };
+            Ok(UpdateCommand {
+                label: format!("ocx update ({installer} install)"),
+                script: format!(
+                    "{path}newest=$({npm} view {} version </dev/null 2>/dev/null | tail -n 1)\n\
+                     if [ \"$newest\" != {v} ]; then\n\
+                     echo \"OpenCodex's {tag} release is now ${{newest:-unknown}}, not the offered \"{v}\"; GOAT did not run ocx update. Check again.\" >&2\n\
+                     exit 3\n\
+                     fi\n\
+                     exec {command} update\n",
+                    sh_quote(&format!("{OPENCODEX_PACKAGE}@{tag}")),
+                    v = sh_quote(version),
+                ),
+            })
+        }
         kind => Err(kind
             .refusal()
             .unwrap_or("GOAT does not update this install.")

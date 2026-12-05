@@ -2131,6 +2131,9 @@ pub fn pen_member_target(
     }
 }
 
+/// A runtime row on a machine: (target id, row runtime).
+type RowKey = (String, String);
+
 /// Real host-backed [`FleetBackend`]: this machine, Pen mesh members, and SSH hosts a caller names.
 pub struct LiveFleetBackend {
     local_host_label: String,
@@ -2147,6 +2150,14 @@ pub struct LiveFleetBackend {
     data_dir: Option<PathBuf>,
     /// HOME the runtime probe and updates see (tests only).
     runtime_home: Option<PathBuf>,
+    /// Each checked runtime row's install identity and version, by (target id, row): an update
+    /// runs only against the install that was checked (NEVER locked across `.await`).
+    checked_installs: Mutex<HashMap<RowKey, (Option<String>, String)>>,
+    /// Installs whose update command is still running after GOAT stopped waiting for it.
+    running_updates: Arc<Mutex<HashSet<RowKey>>>,
+    /// How long an update waits for its command before reporting it as still running; below the
+    /// coordinator's apply_timeout (300 s) so the result says so instead of a bare timeout.
+    update_wait: Duration,
     command_timeout: Duration,
     /// Short-held cache for resolved upstream latest versions (NEVER locked across `.await`).
     version_cache: Mutex<HashMap<String, (std::time::Instant, Option<String>)>>,
@@ -2174,6 +2185,9 @@ impl LiveFleetBackend {
             desktop_app_path: None,
             data_dir: None,
             runtime_home: None,
+            checked_installs: Mutex::new(HashMap::new()),
+            running_updates: Arc::new(Mutex::new(HashSet::new())),
+            update_wait: Duration::from_secs(240),
             // The coordinator's 30-second host deadline must fire first so an unanswered
             // probe is reported as a timeout and remains retryable in the update dialog.
             command_timeout: Duration::from_secs(45),
@@ -2209,6 +2223,14 @@ impl LiveFleetBackend {
     #[must_use]
     pub fn with_runtime_home(mut self, home: PathBuf) -> Self {
         self.runtime_home = Some(home);
+        self
+    }
+
+    /// Sets how long an update waits for its command (tests only).
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_update_wait(mut self, wait: Duration) -> Self {
+        self.update_wait = wait;
         self
     }
 
@@ -2397,74 +2419,123 @@ impl LiveFleetBackend {
         Ok((output.status.success(), stdout, stderr))
     }
 
-    /// Runs a runtime script with `sh -c` on this machine (HOME as configured) or over SSH.
+    /// The command running `script` with `sh -c` on this machine (HOME as configured) or over SSH
+    /// through the remote login shell.
+    fn runtime_command(&self, target: &FleetTarget, script: &str) -> Result<Command, String> {
+        let mut cmd = if target.is_local {
+            if cfg!(windows) {
+                return Err(WINDOWS_RUNTIMES.to_owned());
+            }
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script]);
+            if let Some(home) = &self.runtime_home {
+                cmd.env("HOME", home);
+            }
+            cmd
+        } else {
+            if !is_valid_ssh_host_alias(&target.host) {
+                return Err(format!("invalid SSH host alias: {}", target.host));
+            }
+            // The remote login shell runs `sh -c '<script>'`, whatever shell it is.
+            let remote = format!("sh -c {}", runtime_install::sh_quote(script));
+            let mut cmd = Command::new("ssh");
+            cmd.args([
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "PasswordAuthentication=no",
+                "-o",
+                "KbdInteractiveAuthentication=no",
+                "-o",
+                "ConnectTimeout=45",
+                "--",
+                &target.host,
+                &remote,
+            ]);
+            cmd
+        };
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(cmd)
+    }
+
+    /// Runs a read-only runtime script (probe, version, role), stopped at `timeout`.
     async fn run_runtime_script(
         &self,
         target: &FleetTarget,
         script: &str,
         timeout: Duration,
     ) -> Result<ScriptOutput, String> {
-        if !target.is_local {
-            return self.run_ssh_script(&target.host, script, timeout).await;
-        }
-        if cfg!(windows) {
-            return Err(WINDOWS_RUNTIMES.to_owned());
-        }
-        let mut cmd = Command::new("sh");
-        cmd.args(["-c", script])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        if let Some(home) = &self.runtime_home {
-            cmd.env("HOME", home);
-        }
+        let mut cmd = self.runtime_command(target, script)?;
+        cmd.kill_on_drop(true);
         let output = tokio::time::timeout(timeout, cmd.output())
             .await
             .map_err(|_| format!("the command timed out after {}s", timeout.as_secs()))?
-            .map_err(|e| format!("could not start sh: {e}"))?;
+            .map_err(|e| format!("could not start the command: {e}"))?;
         Ok(ScriptOutput::from(output))
     }
 
-    async fn run_ssh_script(
+    /// Runs an update script and never stops it: killing an installer midway leaves the runtime
+    /// half replaced (GOAT 1 providerMaintenanceRunner.ts:193-195 runs installers without a
+    /// timeout). After `wait` GOAT stops waiting and says so; the install stays marked as
+    /// updating, and no other update of it starts, until the command ends.
+    async fn run_update_script(
         &self,
-        host: &str,
+        target: &FleetTarget,
+        row: &str,
         script: &str,
-        timeout: Duration,
+        wait: Duration,
     ) -> Result<ScriptOutput, String> {
-        if !is_valid_ssh_host_alias(host) {
-            return Err(format!("invalid SSH host alias: {host}"));
+        let key = (target.id.clone(), row.to_owned());
+        {
+            let mut running = self
+                .running_updates
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if !running.insert(key.clone()) {
+                return Err(format!(
+                    "an update of {row} on {} is still running; check again when it ends",
+                    where_label(target)
+                ));
+            }
         }
-        // The remote login shell runs `sh -c '<script>'`, whatever shell it is.
-        let remote = format!("sh -c {}", runtime_install::sh_quote(script));
-        let mut cmd = Command::new("ssh");
-        cmd.args([
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "PasswordAuthentication=no",
-            "-o",
-            "KbdInteractiveAuthentication=no",
-            "-o",
-            "ConnectTimeout=45",
-            "--",
-            host,
-            &remote,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-        let output = tokio::time::timeout(timeout, cmd.output())
-            .await
-            .map_err(|_| {
-                format!(
-                    "SSH command to `{host}` timed out after {}s",
-                    timeout.as_secs()
-                )
-            })?
-            .map_err(|e| format!("failed to invoke ssh for `{host}`: {e}"))?;
-        Ok(ScriptOutput::from(output))
+        let release = {
+            let running = Arc::clone(&self.running_updates);
+            let key = key.clone();
+            move || {
+                running
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(&key);
+            }
+        };
+        let child = match self.runtime_command(target, script).and_then(|mut cmd| {
+            cmd.kill_on_drop(false)
+                .spawn()
+                .map_err(|e| format!("could not start the command: {e}"))
+        }) {
+            Ok(child) => child,
+            Err(err) => {
+                release();
+                return Err(err);
+            }
+        };
+        let (done, result) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let output = child.wait_with_output().await;
+            release();
+            let _ = done.send(output);
+        });
+        match tokio::time::timeout(wait, result).await {
+            Ok(Ok(Ok(output))) => Ok(ScriptOutput::from(output)),
+            Ok(Ok(Err(err))) => Err(format!("could not wait for the command: {err}")),
+            Ok(Err(_)) => Err("the command's waiter ended without a result".to_owned()),
+            Err(_) => Err(format!(
+                "is still running after {}s; GOAT leaves it to finish (stopping an installer midway can break the install) and will not start another update of {row} there until it ends. Check again in a few minutes",
+                wait.as_secs()
+            )),
+        }
     }
 
     /// What the probe script found on `target`, and the login PATH updates there run under
@@ -2579,7 +2650,11 @@ fn install_snapshot(
 ) -> RuntimeProbeSnapshot {
     let available = latest.as_ref().ok().cloned();
     let update_avail = runtime_update_available(current.as_deref(), available.as_deref());
-    let refusal = install.kind.refusal();
+    let refusal = install.kind.refusal().or_else(|| {
+        (install.row == OPENCODEX_RUNTIME && role == Some(OpenCodexRole::Child))
+            .then(|| runtime_install::child_refusal(&install.kind))
+            .flatten()
+    });
     let (selectable, reason) = if current.is_some() && available.is_some() && !update_avail {
         (false, Some("up_to_date".to_owned()))
     } else if let Some(why) = refusal {
@@ -2820,6 +2895,13 @@ impl FleetBackend for LiveFleetBackend {
             let current = (!install.version_text.is_empty())
                 .then(|| extract_version_token(&install.version_text))
                 .flatten();
+            self.checked_installs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(
+                    (target.id.clone(), install.row.clone()),
+                    (current.clone(), install.identity()),
+                );
             let latest = self
                 .fetch_latest_runtime_version(&install.runtime, platform)
                 .await;
@@ -2985,19 +3067,37 @@ impl FleetBackend for LiveFleetBackend {
                 current.as_deref().unwrap_or("unknown"),
             ));
         }
+        // The same install the check offered: same command, real path and update channel.
+        let checked = self
+            .checked_installs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&(target.id.clone(), entry.runtime.clone()))
+            .cloned();
+        if checked != Some((entry.current_version.clone(), install.identity())) {
+            return Err(format!(
+                "{} on {} is not the install that was checked (it is now {}); check again",
+                entry.runtime,
+                where_label(target),
+                install.command
+            ));
+        }
         if let Some(why) = install.kind.refusal() {
+            return Err(why.to_owned());
+        }
+        if entry.open_codex_role == Some(OpenCodexRole::Child)
+            && let Some(why) = runtime_install::child_refusal(&install.kind)
+        {
             return Err(why.to_owned());
         }
         let Some(login_path) = login_path else {
             return Err(NO_LOGIN_PATH.to_owned());
         };
         let command = runtime_install::update_command(&install, &login_path, version)?;
-        // Below the coordinator's apply_timeout (300 s), so this command's own timeout reports first.
-        let apply_timeout = Duration::from_secs(240);
         let out = self
-            .run_runtime_script(target, &command.script, apply_timeout)
+            .run_update_script(target, &entry.runtime, &command.script, self.update_wait)
             .await
-            .map_err(|e| format!("{} on {}: {e}", command.label, where_label(target)))?;
+            .map_err(|e| format!("{} on {} {e}", command.label, where_label(target)))?;
         if out.code != Some(0) {
             return Err(format!(
                 "{} on {} {}",

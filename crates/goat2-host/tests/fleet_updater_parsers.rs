@@ -81,8 +81,14 @@ PLATFORM\tLinux\tx86_64\t0\n";
     assert_eq!(
         kinds,
         vec![
-            ("codex", &InstallKind::SelfUpdating { args: &["update"] }),
-            ("agy", &InstallKind::SelfUpdating { args: &["update"] }),
+            (
+                "codex",
+                &InstallKind::SelfUpdating {
+                    args: &["update"],
+                    codex_home: Some("/home/u/.codex".into())
+                }
+            ),
+            ("agy", &InstallKind::native(&["update"])),
         ]
     );
 }

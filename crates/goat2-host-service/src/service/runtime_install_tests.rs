@@ -119,7 +119,8 @@ impl Machine {
     }
 
     /// A global npm prefix holding `package` with `bin` linked to its entry script, and the
-    /// prefix's own npm (`prefix -g` answers `reports`, `install` is logged).
+    /// prefix's own npm (`prefix -g` answers `reports`, `view` answers 2.100.14, `install` is
+    /// logged).
     fn npm_prefix(
         &self,
         name: &str,
@@ -149,6 +150,7 @@ impl Machine {
             &prefix.join("bin/npm"),
             &format!(
                 "#!/bin/sh\nif [ \"$1 $2\" = \"prefix -g\" ]; then echo '{reports}'; exit 0; fi\n\
+                 if [ \"$1\" = view ]; then echo 2.100.14; exit 0; fi\n\
                  echo \"{name}-npm $* PATH1=$(echo \"$PATH\" | cut -d: -f1)\" >> '{}'\n",
                 self.log.display()
             ),
@@ -285,7 +287,11 @@ fn a_symlinked_or_shimmed_binary_is_classified_by_its_real_path() {
         .join(".codex/packages/standalone/releases/0.167.2/bin/codex");
     exe(
         &standalone,
-        &cli("standalone-codex", "codex-cli 0.167.2", &m.log),
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'codex-cli 0.167.2'; exit 0; fi\n\
+             echo \"standalone-codex $* CODEX_HOME=$CODEX_HOME\" >> '{}'\n",
+            m.log.display()
+        ),
     );
     link(&standalone, &local_bin.join("codex"));
     // pi behind a Volta shim.
@@ -303,16 +309,25 @@ fn a_symlinked_or_shimmed_binary_is_classified_by_its_real_path() {
             npm_prefix: Some(prefix.display().to_string())
         }
     );
+    let codex_home = m.home.join(".codex").display().to_string();
     assert_eq!(
         row(&rows, "codex").kind,
-        InstallKind::SelfUpdating { args: &["update"] }
+        InstallKind::SelfUpdating {
+            args: &["update"],
+            codex_home: Some(codex_home.clone())
+        }
     );
+    // An account home the host set must not redirect the standalone updater (GOAT 1
+    // CodexDriver.ts:78-107).
     let codex = update_command(row(&rows, "codex"), &m.login_path(), "0.168.0").unwrap();
-    assert_eq!(m.run(&codex.script).0, 0);
-    assert!(
-        m.log().starts_with("standalone-codex update "),
-        "{}",
-        m.log()
+    let (code, _, _) = m.run(&format!(
+        "CODEX_HOME=/elsewhere/account; export CODEX_HOME\n{}",
+        codex.script
+    ));
+    assert_eq!(code, 0);
+    assert_eq!(
+        m.log(),
+        format!("standalone-codex update CODEX_HOME={codex_home}\n")
     );
     match &row(&rows, "pi").kind {
         InstallKind::Refused(why) => assert!(why.contains("Volta"), "{why}"),
@@ -372,6 +387,27 @@ fn an_npm_prefix_whose_npm_reports_another_prefix_is_refused() {
     }
 }
 
+/// cc-02 (live dry run 2026-12-05): ocx -> ~/.local/share/goat/opencodex/2.92.0-bun-linux-x64/ocx.
+#[cfg(unix)]
+#[test]
+fn goat_1s_pinned_opencodex_is_left_to_goat_1() {
+    let m = Machine::new();
+    let managed = m
+        .home
+        .join(".local/share/goat/opencodex/2.92.0-bun-linux-x64/ocx");
+    exe(&managed, &cli("goat1-ocx", "opencodex 2.92.0", &m.log));
+    let local_bin = m.home.join(".local/bin");
+    link(&managed, &local_bin.join("ocx"));
+    m.record(&[&local_bin], &[]);
+    let rows = installs(&m.probe());
+    let ocx = row(&rows, OPENCODEX);
+    assert_eq!(ocx.kind, InstallKind::Refused(GOAT1_MANAGED.into()));
+    assert_eq!(
+        update_command(ocx, &m.login_path(), "2.100.14"),
+        Err(GOAT1_MANAGED.to_owned())
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn agy_only_on_the_recorded_login_path_updates_by_its_absolute_path() {
@@ -381,7 +417,7 @@ fn agy_only_on_the_recorded_login_path_updates_by_its_absolute_path() {
     m.record(&[agy.parent().unwrap()], &[]);
     let rows = installs(&m.probe());
     let row = row(&rows, "agy");
-    assert_eq!(row.kind, InstallKind::SelfUpdating { args: &["update"] });
+    assert_eq!(row.kind, InstallKind::native(&["update"]));
     assert_eq!(row.version_text, "1.5.22");
     let update = update_command(row, &m.login_path(), "1.5.24").unwrap();
     assert!(

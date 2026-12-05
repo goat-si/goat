@@ -40,6 +40,8 @@ fn link(target: &Path, path: &Path) {
 enum OnUpdate {
     /// Moves to the new version.
     Bump(&'static str),
+    /// Waits until the file exists (at most 30 s), then moves to the new version.
+    BumpAfter(&'static str, &'static Path),
     /// Exits 0 and stays on its version.
     Nothing,
     /// What OpenCodex 2.100.14 does for an npm install asked `update --yes --json`: a refusal
@@ -79,6 +81,12 @@ impl Machine {
         std::fs::write(&state, format!("{version}\n")).unwrap();
         let update = match on_update {
             OnUpdate::Bump(to) => format!("printf '%s\\n' '{to}' > '{}'", state.display()),
+            OnUpdate::BumpAfter(to, gate) => format!(
+                "i=0; while [ ! -e '{}' ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done\n\
+                 printf '%s\\n' '{to}' > '{}'",
+                gate.display(),
+                state.display()
+            ),
             OnUpdate::Nothing => "exit 0".to_owned(),
             OnUpdate::RefuseOnStdout => "echo '{\"schema\":\"ocx.update.result/1\",\"applied\":false,\"error\":\"plan-unavailable\"}'; exit 10".to_owned(),
         };
@@ -93,8 +101,9 @@ impl Machine {
         );
     }
 
-    /// An npm global prefix with `ocx` from `@bitkyc08/opencodex` and its own npm.
-    fn npm_ocx(&self, version: &str, on_update: OnUpdate) -> PathBuf {
+    /// An npm global prefix with `ocx` from `@bitkyc08/opencodex` and its own npm, whose registry
+    /// says `newest` is the package's latest release.
+    fn npm_ocx(&self, version: &str, on_update: OnUpdate, newest: &str) -> PathBuf {
         let prefix = self.root.join("node");
         let package = prefix.join("lib/node_modules/@bitkyc08/opencodex");
         self.runtime(&package.join("bin/ocx.mjs"), "npm-ocx", version, on_update);
@@ -103,7 +112,9 @@ impl Machine {
         exe(
             &prefix.join("bin/npm"),
             &format!(
-                "#!/bin/sh\n[ \"$1 $2\" = \"prefix -g\" ] && echo '{}'\n",
+                "#!/bin/sh\n[ \"$1 $2\" = \"prefix -g\" ] && echo '{}'\n\
+                 [ \"$1 $2 $3\" = \"view @bitkyc08/opencodex@latest version\" ] && echo '{newest}'\n\
+                 exit 0\n",
                 prefix.display()
             ),
         );
@@ -226,7 +237,7 @@ fn entry<'a>(rows: &'a [FleetRuntimeUpdateEntry], runtime: &str) -> &'a FleetRun
 #[tokio::test]
 async fn a_failed_opencodex_update_carries_its_exit_code_and_what_it_printed() {
     let m = Machine::new();
-    let bin = m.npm_ocx("2.100.12", OnUpdate::RefuseOnStdout);
+    let bin = m.npm_ocx("2.100.12", OnUpdate::RefuseOnStdout, "2.100.14");
     m.record(&[&bin]);
     let live = backend(&m).await;
     let rows = rows(&live).await;
@@ -295,7 +306,7 @@ async fn desktop_only_opencodex_is_shown_but_never_offered_or_run() {
 #[tokio::test]
 async fn npm_and_desktop_opencodex_are_two_rows_and_only_the_npm_one_updates() {
     let m = Machine::new();
-    let npm_bin = m.npm_ocx("2.100.12", OnUpdate::Bump("2.100.14"));
+    let npm_bin = m.npm_ocx("2.100.12", OnUpdate::Bump("2.100.14"), "2.100.14");
     let desktop_bin = m.desktop("2.100.13");
     m.record(&[&npm_bin, &desktop_bin]);
     let live = backend(&m).await;
@@ -312,6 +323,130 @@ async fn npm_and_desktop_opencodex_are_two_rows_and_only_the_npm_one_updates() {
 
 fn home_and_children() -> Vec<MockTargetBehavior> {
     home_and_children_rows()
+}
+
+/// Review R1 P1: `ocx update` cannot be pinned, so right before it runs the owning npm is asked
+/// what it would install; a newer release than the offered one stops it before any change.
+#[cfg(unix)]
+#[tokio::test]
+async fn opencodex_is_not_updated_past_the_offered_version() {
+    let m = Machine::new();
+    let bin = m.npm_ocx("2.100.12", OnUpdate::Bump("2.100.15"), "2.100.15");
+    m.record(&[&bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let err = live
+        .apply_runtime_update(&local(), entry(&rows, OPENCODEX_RUNTIME))
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("exited with code 3") && err.contains("2.100.15"),
+        "{err}"
+    );
+    assert_eq!(m.changes(), "", "ocx update ran");
+}
+
+/// Review R1 P1: an OpenCodex Child whose only channel is unpinned `ocx update` is not offered.
+#[test]
+fn an_unpinned_opencodex_child_is_not_offered() {
+    use crate::service::runtime_install::{CHILD_UNPINNED, InstallKind, RuntimeInstall};
+    let install = |installer| RuntimeInstall {
+        row: OPENCODEX_RUNTIME.into(),
+        runtime: OPENCODEX_RUNTIME.into(),
+        command: "/n/bin/ocx".into(),
+        real: "/n/lib/node_modules/@bitkyc08/opencodex/bin/ocx.mjs".into(),
+        version_text: "2.100.12".into(),
+        kind: InstallKind::OpenCodexPackage {
+            installer,
+            npm_prefix: None,
+        },
+    };
+    let latest = || Ok("2.100.14".to_owned());
+    let child = install_snapshot(
+        &install("npm"),
+        Some("2.100.12".into()),
+        latest(),
+        true,
+        Some(OpenCodexRole::Child),
+    );
+    assert_eq!(
+        (child.selectable, child.reason.as_deref()),
+        (false, Some(CHILD_UNPINNED))
+    );
+    let home = install_snapshot(
+        &install("npm"),
+        Some("2.100.12".into()),
+        latest(),
+        true,
+        Some(OpenCodexRole::Home),
+    );
+    assert!(home.selectable, "{home:?}");
+    let bun_child = install_snapshot(
+        &install("bun"),
+        Some("2.100.12".into()),
+        latest(),
+        true,
+        Some(OpenCodexRole::Child),
+    );
+    assert!(bun_child.selectable, "{bun_child:?}");
+}
+
+/// Review R1 P1: the update runs only against the install that was checked; another install at
+/// the same version that took its place is refused.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_install_that_changed_since_the_check_is_not_updated() {
+    let m = Machine::new();
+    let checked = m.home.join(".local/bin/agy");
+    m.runtime(&checked, "checked-agy", "1.5.22", OnUpdate::Bump("1.5.24"));
+    m.record(&[checked.parent().unwrap()]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let other = m.root.join("other/.local/bin/agy");
+    m.runtime(&other, "other-agy", "1.5.22", OnUpdate::Bump("1.5.24"));
+    m.record(&[other.parent().unwrap(), checked.parent().unwrap()]);
+    let err = live
+        .apply_runtime_update(&local(), entry(&rows, "agy"))
+        .await
+        .unwrap_err();
+    assert!(err.contains("not the install that was checked"), "{err}");
+    assert_eq!(m.changes(), "");
+}
+
+/// Review R1 P1: an installer is never killed; one that outlives the wait is reported as still
+/// running, and no second update of that install starts until it ends.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_slow_update_is_left_running_and_blocks_a_second_one() {
+    let m = Machine::new();
+    let gate: &'static Path = Box::leak(m.root.join("let-it-finish").into_boxed_path());
+    let agy = m.home.join(".local/bin/agy");
+    m.runtime(&agy, "agy", "1.5.22", OnUpdate::BumpAfter("1.5.24", gate));
+    m.record(&[agy.parent().unwrap()]);
+    let live = backend(&m)
+        .await
+        .with_update_wait(Duration::from_millis(500));
+    let rows = rows(&live).await;
+    let row = entry(&rows, "agy");
+    let first = live.apply_runtime_update(&local(), row).await.unwrap_err();
+    assert!(first.contains("still running"), "{first}");
+    let second = live.apply_runtime_update(&local(), row).await.unwrap_err();
+    assert!(second.contains("still running"), "{second}");
+    std::fs::write(gate, "").unwrap();
+    // Bounded: the installer ends within its own 30 s loop once the gate exists.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::fs::read_to_string(agy.with_extension("version")).unwrap() != "1.5.24\n" {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the installer never finished"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        m.changes(),
+        "agy update\n",
+        "the installer ran once and was not killed"
+    );
 }
 
 /// Read-only live dry run (owner evidence, never in CI). With `GOAT2_RUNTIME_DRY_RUN_SCRIPT` set it
@@ -403,10 +538,11 @@ fn a_row_is_offered_only_with_a_channel_a_login_path_and_a_newer_version() {
         row: "agy".into(),
         runtime: "agy".into(),
         command: "/home/u/.local/bin/agy".into(),
+        real: "/home/u/.local/bin/agy".into(),
         version_text: "1.5.22".into(),
         kind,
     };
-    let native = install(InstallKind::SelfUpdating { args: &["update"] });
+    let native = install(InstallKind::native(&["update"]));
     let refused = install(InstallKind::Refused(
         "agy is not installed as a CLI here.".into(),
     ));
