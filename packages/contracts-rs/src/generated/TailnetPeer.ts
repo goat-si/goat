@@ -9,7 +9,9 @@ export type TailnetPeer = {
  */
 name: string,
 /**
- * Its tailnet address, IPv4 when it has one, in canonical form: what `ssh_connect.target` takes for it.
+ * Its tailnet address, IPv4 when it has one, in canonical form: what `ssh_connect.target` takes for it. Serde takes
+ * only an IP literal in Rust's canonical form; the schema checks only its length and characters (an IP grammar in a
+ * regex would be unreadable), so a non-IP like ":::" passes the schema and is refused on read.
  */
 address: string,
 /**

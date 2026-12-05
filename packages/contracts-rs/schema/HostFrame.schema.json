@@ -19210,7 +19210,7 @@
       "description": "One online tailnet device that is not a member of this fleet.",
       "properties": {
         "address": {
-          "description": "Its tailnet address, IPv4 when it has one, in canonical form: what `ssh_connect.target` takes for it.",
+          "description": "Its tailnet address, IPv4 when it has one, in canonical form: what `ssh_connect.target` takes for it. Serde takes\nonly an IP literal in Rust's canonical form; the schema checks only its length and characters (an IP grammar in a\nregex would be unreadable), so a non-IP like \":::\" passes the schema and is refused on read.",
           "maxLength": 45,
           "minLength": 2,
           "pattern": "^[0-9A-Fa-f:.]+$",
