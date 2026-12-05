@@ -20,6 +20,10 @@ the host can prove a complete desktop tab inventory. A host-lifetime owner epoch
 restarts; a local hold is released only after a newer person record and then a newer agent record received after input
 goes idle.
 
+Fresh review fix: browser cards use a globe whenever their live hosted webview cannot be shown or the card is stopped;
+they never use a screen-run image as a browser fallback. Relay sink failures fence owners to unknown, including cancel
+and permission-guide close writes. Closed tabs leave the live-owner capacity, while a live-tab overflow stays fenced.
+
 ## Open fix-forward
 
 - P2: after a reload or in a new window the cards stay masked until the agent's next action on the tab; a tab the agent
