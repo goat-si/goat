@@ -4536,3 +4536,11 @@ GOAT 1 had no equivalent: thread launch required a project (`apps/server/src/mcp
 |---|---|---|
 | `apps/mobile/src/state/{thread-detail-meta.ts,use-thread-detail.ts,entities.ts,threads.ts,use-thread-composer-state.ts,thread-provider-switching.ts}`, `apps/mobile/src/features/threads/{LiveAssistantMarkdownContent.tsx,ThreadRouteScreen.tsx,ThreadFeed.tsx,ThreadComposer.tsx,useThreadHistoryControls.ts}`, `apps/mobile/src/features/prompt-links/usePromptLinkResolver.ts` | GOAT 1 `origin/dev` @ `a48bf967b7e` (#4043) | lifted & adapted: `selectThreadDetailMeta` / `useSelectedThreadDetailMeta`, `quietThreadAtom`, `timelineVisibleTurnItemsAtom`, `useAssistantMessageText` + `LiveAssistantMarkdownContent`, quiet `threadTitlesAtom` / `useThreadReportedModelSelection` / `useQuietThreadShells` gating in composer & prompt links, gated `sequenceAtom` on `acknowledgedMessages.length > 0`, and `deriveThreadStructureRuntime`. GOAT 2 keeps its size-bucketed `resolveThreadFeedItemType` and additionally splits `listAppearanceData` vs `listExtraData` with per-row flags (`isUnsettledTurn`, `copiedRowId`, `isDispatchingPending`, `canEditPending`, `rowExpandedKey`) in `IsolatedFeedEntry` plus persistent `workGroupScrollPositions` Map. |
 | `packages/v1/client-runtime/src/state/{sameData.ts,threadDetail.ts,threadShell.ts}` | `pingdotgg/t3code` `main` @ `223dd1694c` (#46799, MIT) | adapted: replaces `Schema.toEquivalence(...)` on hot streaming paths (`sameTurnItemStructure`, `sameMessageStructure`, `sameThreadStructure`, `sameApartFromStreaming`) with fast plain-JS structural equality (`sameData`) and zero-allocation `sameObjectIgnoringKeys`. |
+## goat2_mcp_reply_delivery S2a replies resource (2026-12-05)
+
+Written new: GOAT 1 has no MCP resources and no server-pushed reply notification (checked at `916b5ccc1b2`: no
+`resources/subscribe`, `notifications/resources/updated` or `subscriptions/listen` under `apps/server` or
+`packages`). `crates/goat2-host-mcp/src/mcp/mod.rs` (replies resource template, `resources/read`,
+`subscriptions/listen`), `crates/goat2-host-api/src/api/run_watch.rs` (`replies_snapshot`, reusing S1's
+`ReplyWatch`), `crates/goat2-contracts/src/thread_reply.rs` (`ThreadRepliesSnapshot`, replies uri) and the
+`goat2-acp-mcp-bridge` listen bound follow the MCP 2026-07-28 subscription model as rmcp 3.12 implements it.

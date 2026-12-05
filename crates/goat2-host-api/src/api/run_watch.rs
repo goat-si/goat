@@ -7,7 +7,8 @@ use std::collections::{HashMap, HashSet};
 use goat2_contracts::{
     AssistantDelivery, AssistantMessagePhase, DeliveryOutcome, InputId, LogEvent, LogLine,
     RequestId, RequestKind, RequestOutcome, RunFinished, RunId, RunOutcome,
-    THREAD_REPLY_TEXT_MAX_CHARS, ThreadId, ThreadReplyOutcome, ThreadReplyWait, TurnItemBody,
+    THREAD_REPLY_TEXT_MAX_CHARS, ThreadId, ThreadRepliesNeedsHuman, ThreadRepliesSnapshot,
+    ThreadReplyOutcome, ThreadReplyWait, TurnItemBody,
 };
 use serde_json::{Value, json};
 
@@ -443,6 +444,43 @@ fn clamp_reply(text: &str) -> (String, bool) {
     }
 }
 
+/// Where a thread's replies stand, for `resources/read goat://threads/<id>/replies`
+/// (docs/lanes/goat2_mcp_reply_delivery.md S2), from its whole log: the latest run end with its final
+/// answer, and the request a reply waits on, by [ReplyWatch]'s rules.
+pub fn replies_snapshot(
+    thread_id: &ThreadId,
+    lines: &[LogLine],
+    running: bool,
+) -> ThreadRepliesSnapshot {
+    let last_seq = lines.last().map_or(0, |l| l.seq);
+    let last_reply = lines
+        .iter()
+        .rev()
+        .find(|l| matches!(l.event, LogEvent::RunFinished(_)))
+        .and_then(|finish| {
+            let mut watch = ReplyWatch::new(finish.seq.saturating_sub(1), None);
+            let end = lines.iter().find_map(|l| watch.feed(l))?;
+            Some(watch.result(thread_id, ReplyWaitState::End(end), true))
+        });
+    let mut watch = ReplyWatch::new(last_seq, None);
+    for line in lines {
+        watch.feed(line);
+    }
+    let needs_human = watch
+        .needs_human()
+        .map(|(request_id, run_id, _)| ThreadRepliesNeedsHuman {
+            request_id: request_id.clone(),
+            run_id: run_id.cloned(),
+        });
+    ThreadRepliesSnapshot {
+        thread_id: thread_id.clone(),
+        last_seq,
+        running,
+        last_reply,
+        needs_human,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -786,6 +824,42 @@ mod tests {
         );
         assert!(watch.needs_human().is_none());
         assert_eq!(watch.open.len(), 0);
+    }
+
+    #[test]
+    fn a_replies_snapshot_has_the_latest_answer_and_the_open_request() {
+        let thread = ThreadId::new("t");
+        let log = vec![
+            run_started(1, "r1", &[]),
+            said(2, "r1", "first answer", None),
+            run_finished(3, "r1", "completed"),
+            run_started(4, "r2", &[]),
+            said(5, "r2", "second answer", None),
+            run_finished(6, "r2", "failed"),
+            run_started(7, "r3", &[]),
+            opened(8, "q1", "r3"),
+        ];
+        let snapshot = replies_snapshot(&thread, &log, true);
+        assert_eq!(snapshot.last_seq, 8);
+        assert!(snapshot.running);
+        let reply = snapshot.last_reply.expect("latest run end");
+        assert_eq!(reply.run_id, Some(RunId::new("r2")));
+        assert_eq!(reply.outcome, ThreadReplyOutcome::Failed);
+        assert_eq!(reply.reply_text.as_deref(), Some("second answer"));
+        assert_eq!(reply.next_after_seq, 6);
+        let asks = snapshot.needs_human.expect("open request");
+        assert_eq!(
+            (
+                asks.request_id.as_str(),
+                asks.run_id.as_ref().map(RunId::as_str)
+            ),
+            ("q1", Some("r3"))
+        );
+        let empty = replies_snapshot(&thread, &[], false);
+        assert_eq!(
+            (empty.last_seq, empty.last_reply, empty.needs_human),
+            (0, None, None)
+        );
     }
 
     #[test]

@@ -821,6 +821,31 @@ pub trait McpHost: Send + Sync + 'static {
     async fn thread_turn_diff(&self, caller: &Caller, args: ThreadTurnDiffArgs) -> SurfaceResult;
     async fn thread_list(&self, caller: &Caller, args: ThreadListArgs) -> SurfaceResult;
     async fn thread_wait(&self, caller: &Caller, args: ThreadWaitArgs) -> SurfaceResult;
+    /// `resources/read goat://threads/<id>/replies` (lane goat2_mcp_reply_delivery S2): the thread's
+    /// [goat2_contracts::ThreadRepliesSnapshot], under `thread.read`'s authorization.
+    async fn thread_replies_read(&self, _caller: &Caller, _thread_id: ThreadId) -> SurfaceResult {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "thread replies are not available on this host",
+            false,
+        )
+    }
+    /// `subscriptions/listen` on a thread's replies resource: a receiver that yields once per change
+    /// (a run start or end, a request opened or answered; a burst coalesces into one), until the receiver is dropped.
+    /// Same authorization as [McpHost::thread_replies_read].
+    fn thread_replies_watch(
+        &self,
+        _caller: &Caller,
+        _thread_id: &ThreadId,
+    ) -> Result<tokio::sync::mpsc::Receiver<()>, Box<SurfaceError>> {
+        Err(Box::new(SurfaceError::new(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "thread replies are not available on this host",
+            false,
+        )))
+    }
     async fn thread_stop(&self, caller: &Caller, args: ThreadStopArgs) -> SurfaceResult;
     async fn authorize_thread_interrupt(
         &self,

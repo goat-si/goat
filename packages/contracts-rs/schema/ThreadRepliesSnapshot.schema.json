@@ -1,0 +1,244 @@
+{
+  "$defs": {
+    "InputId": {
+      "description": "An input accepted into a thread's mailbox.",
+      "type": "string"
+    },
+    "RequestId": {
+      "description": "A human-in-the-loop request (approval, question, sign-in).",
+      "type": "string"
+    },
+    "RunId": {
+      "description": "A run: one batch of inputs sent to the engine until the answer ends.",
+      "type": "string"
+    },
+    "RunOutcome": {
+      "anyOf": [
+        {
+          "enum": [
+            "completed",
+            "failed",
+            "interrupted",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    },
+    "ThreadRepliesNeedsHuman": {
+      "additionalProperties": false,
+      "description": "[ThreadRepliesSnapshot::needs_human].",
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "requestId"
+      ],
+      "type": "object"
+    },
+    "ThreadReplyOutcome": {
+      "description": "How a reply wait ended.",
+      "oneOf": [
+        {
+          "const": "replied",
+          "description": "The awaited run finished `completed`.",
+          "type": "string"
+        },
+        {
+          "const": "still_running",
+          "description": "The timeout passed while the run goes on; nothing was stopped.",
+          "type": "string"
+        },
+        {
+          "const": "needs_human",
+          "description": "A request is open on the awaited run (or on the run a still-queued input waits behind).",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "The awaited run finished otherwise, or the input was cancelled or refused before it ran.",
+          "type": "string"
+        },
+        {
+          "const": "idle",
+          "description": "Nothing runs or waits on the thread, and no run ended after `afterSeq`.",
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadReplyWait": {
+      "additionalProperties": false,
+      "description": "`thread.wait` in reply mode, and `thread.send {waitForReply}`'s `reply`.",
+      "properties": {
+        "host": {
+          "description": "The machine that answered, on a wait with `host`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "inputId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InputId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The input the wait followed, when the caller named one."
+        },
+        "nextAfterSeq": {
+          "description": "Pass as `afterSeq` to wait for what comes next (unchanged after `still_running`).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "outcome": {
+          "$ref": "#/$defs/ThreadReplyOutcome"
+        },
+        "reason": {
+          "description": "Why the wait ended this way, in words (a run's failure reason, a dropped input).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "replySeq": {
+          "description": "Log sequence of the run's final assistant message, when it wrote one.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "replyText": {
+          "description": "`returnReply: true`: that message's text, at most [THREAD_REPLY_TEXT_MAX_CHARS] characters.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "replyTruncated": {
+          "description": "Set when `replyText` is only the start of the message.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "requestId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`needs_human`: the open request."
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The awaited run, once one is known."
+        },
+        "runOutcome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How that run ended (`replied` and `failed` after a run end)."
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "outcome",
+        "nextAfterSeq"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`resources/read goat://threads/<threadId>/replies`: where the thread's replies stand. A\n`notifications/resources/updated` for that uri (`subscriptions/listen`) says it changed: a run\nstarted or ended, or a request opened or was answered.",
+  "properties": {
+    "lastReply": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ThreadReplyWait"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The latest run end with its final answer (`replyText` cut at\n[THREAD_REPLY_TEXT_MAX_CHARS] characters); absent before the first run ends."
+    },
+    "lastSeq": {
+      "description": "The last log line; pass it as `thread.wait` `afterSeq` to wait for the next reply.",
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "needsHuman": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ThreadRepliesNeedsHuman"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "An open request on the active run, or a resend request (which holds the queue)."
+    },
+    "running": {
+      "description": "A run is going.",
+      "type": "boolean"
+    },
+    "threadId": {
+      "$ref": "#/$defs/ThreadId"
+    }
+  },
+  "required": [
+    "threadId",
+    "lastSeq",
+    "running"
+  ],
+  "title": "ThreadRepliesSnapshot",
+  "type": "object"
+}

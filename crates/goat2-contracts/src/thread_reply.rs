@@ -80,3 +80,82 @@ pub struct ThreadReplyWait {
     #[ts(optional)]
     pub host: Option<String>,
 }
+
+/// The URI template of a thread's replies resource (docs/lanes/goat2_mcp_reply_delivery.md S2).
+pub const THREAD_REPLIES_URI_TEMPLATE: &str = "goat://threads/{threadId}/replies";
+
+/// `resources/read goat://threads/<threadId>/replies`: where the thread's replies stand. A
+/// `notifications/resources/updated` for that uri (`subscriptions/listen`) says it changed: a run
+/// started or ended, or a request opened or was answered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadRepliesSnapshot {
+    pub thread_id: ThreadId,
+    /// The last log line; pass it as `thread.wait` `afterSeq` to wait for the next reply.
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub last_seq: u64,
+    /// A run is going.
+    pub running: bool,
+    /// The latest run end with its final answer (`replyText` cut at
+    /// [THREAD_REPLY_TEXT_MAX_CHARS] characters); absent before the first run ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_reply: Option<ThreadReplyWait>,
+    /// An open request on the active run, or a resend request (which holds the queue).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub needs_human: Option<ThreadRepliesNeedsHuman>,
+}
+
+/// [ThreadRepliesSnapshot::needs_human].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadRepliesNeedsHuman {
+    pub request_id: RequestId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub run_id: Option<RunId>,
+}
+
+/// The replies resource uri of a thread.
+pub fn thread_replies_uri(thread: &ThreadId) -> String {
+    format!("goat://threads/{}/replies", thread.as_str())
+}
+
+/// The thread of a replies resource uri, or None for any other uri. The id is one path segment
+/// of 1 to 256 characters with no control characters, `/`, `?` or `#`.
+pub fn parse_thread_replies_uri(uri: &str) -> Option<ThreadId> {
+    let id = uri
+        .strip_prefix("goat://threads/")?
+        .strip_suffix("/replies")?;
+    let valid = !id.is_empty()
+        && id.chars().count() <= 256
+        && !id
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '?' | '#'));
+    valid.then(|| ThreadId::new(id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replies_uris_round_trip_and_refuse_anything_else() {
+        let id = ThreadId::new("thr_1");
+        assert_eq!(thread_replies_uri(&id), "goat://threads/thr_1/replies");
+        assert_eq!(parse_thread_replies_uri(&thread_replies_uri(&id)), Some(id));
+        for bad in [
+            "goat://threads//replies",
+            "goat://threads/a/b/replies",
+            "goat://threads/a/replies?x",
+            "goat://threads/a",
+            "file:///etc/passwd",
+            "goat://threads/a\n/replies",
+        ] {
+            assert_eq!(parse_thread_replies_uri(bad), None, "{bad}");
+        }
+    }
+}

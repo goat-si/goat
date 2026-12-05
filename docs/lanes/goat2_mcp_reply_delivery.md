@@ -103,29 +103,45 @@ Tests: pure `ReplyWatch` unit tests (`goat2-host-api`), host tests for each argu
 `returnReply`, `waitForReply`) including "two callers, each gets the reply to its own input", contract round trip,
 peer capability gate, two-host remote wait.
 
-## S2: replies resource (design, after S1's review)
+## S2: replies resource (S2a built; design changed after research, coordinator told 2026-12-05)
 
-What the MCP server supports today: rmcp 3.12 has the whole resources surface (`ServerHandler::list_resource_templates`,
-`read_resource`, `subscribe`, `unsubscribe`; `Peer::notify_resource_updated`), but GOAT's `/mcp` is served
-stateless: `StreamableHttpService` with `NeverSessionManager` and JSON responses
-(`crates/goat2-host-mcp/src/mcp/mod.rs` `router_with_service_challenges_and_breaker`), and the server enables only
-tools. A stateless server has no stream to push a notification on, and the only stdio path, `goat2-acp-mcp-bridge`,
-relays each request to `/mcp` with no session either. So S2 needs a session before it needs a resource.
+The approved plan was a stateful `/mcp/session` endpoint for `resources/subscribe`. Research changed it: rmcp 3.12's
+latest MCP protocol, `2026-07-28`, removes sessions (SEP-2567; rmcp serves `2026-07-28` requests statelessly whatever
+the session setting) and makes `resources/subscribe` legacy, replaced by `subscriptions/listen`
+`{notifications: {resourceSubscriptions: [uri]}}`, whose notifications stream on that request's own response. rmcp's
+stateless JSON mode falls back to SSE as soon as a handler emits a notification
+(`streamable_http_server/tower.rs`, "the server falls back to text/event-stream so no message is lost"), and
+`goat2-acp-mcp-bridge` already writes each SSE event to stdout as it arrives. So S2a needs no new endpoint and no
+session state:
 
-- Transport: a sibling endpoint `/mcp/session` with the same `Service`, auth middleware and origin check, served by
-  `LocalSessionManager` (stateful Streamable HTTP: `Mcp-Session-Id`, notifications on the GET stream). `/mcp` stays
-  stateless, so no engine's MCP traffic changes. A session is bound to the grant that initialized it (a request with
-  another valid token on that session id is refused), sessions and subscriptions per session are bounded, and an
-  idle session ends with rmcp's keep-alive.
-- Stdio: `goat2-acp-mcp-bridge` gets a session mode (endpoint `/mcp/session`): it keeps the `Mcp-Session-Id` from
-  `initialize`, opens the GET stream and writes its notifications to stdout.
-- Resource: template `goat://threads/{threadId}/replies` (this machine's threads). `resources/read` returns
-  `{threadId, lastSeq, running, lastReply?: ThreadReplyWait, needsHuman?: {requestId, runId}}`;
-  `resources/subscribe` sends `notifications/resources/updated` for that uri on every `run.finished` and
-  `request.opened` line of the thread. Read and subscribe use `thread.read`'s authorization (any local thread for a
-  thread grant; `orchestration:read` for a client token). The notification carries only the uri; the reply itself is
-  read with `resources/read` or `thread.wait` (S1), so nothing reaches a subscriber that `thread.read` would not.
-- Remote threads: out of S2 (a peer would have to push to this machine); `thread.wait` with `host` covers them.
+- Resource template `goat://threads/{threadId}/replies` (this machine's threads) on the existing stateless `/mcp`;
+  the server now advertises `resources: {subscribe: true}`.
+- `resources/read` returns `ThreadRepliesSnapshot {threadId, lastSeq, running, lastReply?: ThreadReplyWait,
+  needsHuman?: {requestId, runId?}}` (`replies_snapshot`, by `ReplyWatch`'s rules).
+- `subscriptions/listen`: the accepted filter keeps only replies uris (at most 32); `listen` checks each with
+  `thread.read`'s authorization (any local thread for a thread grant; `orchestration:read` for a client token, also a
+  read-only one), then sends `notifications/resources/updated` for each uri once its watches are in place (rmcp
+  acknowledges before `listen` runs, so this closes the gap: the client rereads) and then on every `run.started`,
+  `run.finished`, `request.opened` and `request.resolved` line of its thread (a burst coalesces), until the client
+  cancels. A uri the caller may not read, or a thread this machine does not have, ends the listen with an error after
+  the acknowledgment. The notification carries only the uri.
+- Stdio: the bridge keeps `subscriptions/listen` streams apart from its request slots (at most 16 open, a 24 h bound
+  instead of the 330 s request timeout), closes one when the client sends `notifications/cancelled` for it, and
+  closes the open ones at end of input instead of waiting for them.
+- Not in S2a: legacy `resources/subscribe` for clients on protocols before `2026-07-28` (that needs sessions, the old
+  `/mcp/session` plan; dropped, coordinator 2026-12-05: no supported client needs it), remote threads (a peer would have to push).
+
+Tests: `run_watch` `a_replies_snapshot_has_the_latest_answer_and_the_open_request`; contracts round trip
+(`thread_replies_snapshot` fixtures, uri parser test); bridge `handoff_create_extends_request_timeout...` (listen
+bound); `mcp_client_tokens` `outside_client_listens_to_a_threads_replies_resource` (real HTTP: capability,
+templates, read, a read-only client's listen, foreign uri dropped, update on run end, error for an unknown thread).
+
+Review round 1 (gpt-6.1-terra xhigh, thr_50a57e5a, CHANGES at 0fbfb18958): P1 an update between the acknowledgment
+and the watch was lost; P1 bridge listens held request slots for a day, ignored cancellation and held end of input;
+P2 run start and request resolution sent no update; P2 every read loads and scans the whole log. The P1s and the first
+P2 fixed red-first (`outside_client_listens_to_a_threads_replies_resource` now expects the initial and the run-start
+updates; `listens_have_their_own_bound_close_on_cancel_and_do_not_hold_eof`); the whole-log read is left for later
+(P2, fix forward: an incremental snapshot needs the fold to keep the latest reply).
 
 ## S3: per-caller reply inbox (only if S1 and S2 land cleanly)
 

@@ -811,3 +811,130 @@ fn acp_mcp_call_rejects_missing_env_or_invalid_args() {
         .unwrap();
     assert_eq!(non_object.status.code(), Some(2));
 }
+
+/// Lane goat2_mcp_reply_delivery S2a review round 1 P1: an MCP 2026-07-28 `subscriptions/listen`
+/// stream lives long, so it must not hold the bridge's request slots: listens have their own bound
+/// (goat2_acp_mcp_bridge::MAX_CONCURRENT_LISTENS), ordinary requests still flow while it is full,
+/// a client's `notifications/cancelled` for a listen closes its HTTP stream, and end of input
+/// closes the open ones instead of waiting for them.
+#[test]
+fn listens_have_their_own_bound_close_on_cancel_and_do_not_hold_eof() {
+    const LISTENS: usize = 16;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (closed_tx, closed) = std::sync::mpsc::channel::<u64>();
+    let server = thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let (_, value) = read_request(&mut stream);
+            if value["method"] == "stop" {
+                return;
+            }
+            if value["method"] == "subscriptions/listen" {
+                let id = value["id"].as_u64().unwrap();
+                let ack = json!({"jsonrpc":"2.0","method":"notifications/subscriptions/acknowledged","params":{"id":id}});
+                let event = format!("data: {ack}\n\n");
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{event}\r\n",
+                    event.len()
+                )
+                .unwrap();
+                let closed_tx = closed_tx.clone();
+                // Held open; report when the bridge closes it.
+                thread::spawn(move || {
+                    let mut sink = [0u8; 64];
+                    while matches!(stream.read(&mut sink), Ok(n) if n > 0) {}
+                    let _ = closed_tx.send(id);
+                });
+            } else {
+                reply(
+                    &mut stream,
+                    "200 OK",
+                    "Content-Type: application/json\r\n",
+                    &json!({"jsonrpc":"2.0","id":value["id"],"result":"ok"}).to_string(),
+                );
+            }
+        }
+    });
+    let mut child = command()
+        .env("GOAT_ACP_MCP_ENDPOINT", format!("http://{addr}"))
+        .env("GOAT_ACP_MCP_AUTHORIZATION", "token")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut next = || {
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        serde_json::from_str::<Value>(&line).unwrap()
+    };
+    let listen = |id: usize| json!({"jsonrpc":"2.0","id":id,"method":"subscriptions/listen","params":{"notifications":{"resourceSubscriptions":["goat://threads/t/replies"]}}});
+    for id in 1..=LISTENS {
+        writeln!(input, "{}", listen(id)).unwrap();
+        assert_eq!(next()["method"], "notifications/subscriptions/acknowledged");
+    }
+    // The listen bound is full: one more listen is refused, an ordinary request still runs.
+    writeln!(input, "{}", listen(100)).unwrap();
+    let refused = next();
+    assert_eq!(refused["id"], 100, "{refused}");
+    assert!(refused.get("error").is_some(), "{refused}");
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc":"2.0","id":200,"method":"work"})
+    )
+    .unwrap();
+    assert_eq!(next()["result"], "ok");
+    // Cancelling listen 3 closes its HTTP stream.
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3}})
+    )
+    .unwrap();
+    assert_eq!(
+        closed.recv_timeout(std::time::Duration::from_secs(10)),
+        Ok(3),
+        "a cancelled listen keeps its stream open"
+    );
+    // End of input: the bridge closes the other listens and exits at once.
+    drop(input);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("the bridge waited for open listens at end of input");
+        }
+        thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert!(status.success());
+    let mut rest: Vec<u64> = (0..LISTENS - 1)
+        .map(|_| {
+            closed
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap()
+        })
+        .collect();
+    rest.sort_unstable();
+    assert_eq!(
+        rest,
+        (1..=LISTENS as u64)
+            .filter(|id| *id != 3)
+            .collect::<Vec<_>>()
+    );
+    let mut stop = TcpStream::connect(addr).unwrap();
+    let body = json!({"jsonrpc":"2.0","id":0,"method":"stop"}).to_string();
+    write!(
+        stop,
+        "POST / HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    server.join().unwrap();
+}
