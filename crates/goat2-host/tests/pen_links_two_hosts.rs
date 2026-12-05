@@ -2,6 +2,7 @@
 //! `OpenMachine`, `SetMachineInterest`, live `FleetSnapshot` remote projection,
 //! and `host.status` (local + remote over Pen 2 peer RPC).
 
+use goat2_host_testkit as _;
 use std::collections::BTreeSet;
 use std::pin::Pin;
 use std::sync::Arc;
