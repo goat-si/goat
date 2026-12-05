@@ -727,6 +727,8 @@ All five members must be present, none `null`, no others. `in` and `out` are at 
 
 `ls` shows the counts: per member `traffic24h: {"in","out","relays":[{"url","in","out"}...]}` (in: from the member, out: to it), `relays24h` per path for all members together, and `trafficSince` (ms), where the window starts (the node's start, or 24 hours ago). A path no longer in the list shows as `""`.
 
+`ls` also carries `trafficReading: 1` even when no traffic has been counted. It indicates that accepted named-service sessions are included; older nodes omit it. The window is in memory and starts at daemon startup.
+
 ## Services
 
 A program on a node can serve a named stream to the mesh. Other members reach it with a kind `0x01` session `{"v":1,"stream":"service","name":<name>}`; the node checks who is calling and hands the stream to the program over loopback TCP, with a proof that it is the node and a statement of who the caller is.
