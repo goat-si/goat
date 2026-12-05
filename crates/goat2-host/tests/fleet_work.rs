@@ -588,3 +588,131 @@ async fn fleet_frame_reports_goat_off_for_pen_online_worker_whose_host_is_down()
     peer_server.abort();
     ui_server.abort();
 }
+
+/// The normal fleet feed carries a locally sampled Pen report under the bound GOAT device ID.
+#[cfg(unix)]
+#[tokio::test]
+async fn fleet_feed_reports_local_pen_relay_usage_for_bound_device() {
+    use goat2_contracts::MachineRef;
+    use goat2_host::core::{Host, HostOptions};
+    use goat2_host::pen_links::{Bindings, PenLinks};
+    use goat2_host::remote_links::RemoteLinks;
+    use goat2_host::stall::StallRecorder;
+    use goat2_host::store::LaneAStore;
+    use goat2_mesh::pen::{PenChannel, PenNode, SnapshotMember};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::{TcpListener, UnixListener};
+
+    const LOCAL: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const REMOTE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const DEVICE: &str = "remote-dev-02";
+    const TOKEN: &str = "fleet-relay-test";
+    let dir = tempfile::tempdir().unwrap();
+    let pen_dir = tempfile::tempdir().unwrap();
+    std::fs::write(pen_dir.path().join("channel"), "dev\n").unwrap();
+    let node = PenNode {
+        dir: pen_dir.path().to_owned(),
+        channel: PenChannel::Dev,
+    };
+    let listener = UnixListener::bind(node.socket_path()).unwrap();
+    let (request_tx, request_rx) = tokio::sync::oneshot::channel();
+    let (answer_tx, answer_rx) = tokio::sync::oneshot::channel();
+    let pen_server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut socket = BufReader::new(socket);
+        let mut request = String::new();
+        socket.read_line(&mut request).await.unwrap();
+        request_tx.send(request).unwrap();
+        answer_rx.await.unwrap();
+        let answer = json!({"trafficReading":1,"members":[
+            {"nodeId": REMOTE, "self":false,"traffic24h":{"in":19,"out":23,"relays":[
+                {"url":"https://private.example", "in":19,"out":23}]}}
+        ]});
+        socket
+            .get_mut()
+            .write_all(format!("{answer}\n").as_bytes())
+            .await
+            .unwrap();
+    });
+    let (store, _) = LaneAStore::open_unsynced(dir.path()).unwrap();
+    let host = Host::open(
+        HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            TOKEN.into(),
+            dir.path().to_string_lossy().into_owned(),
+        ),
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.set_machine_for_test(MachineRef {
+        node_id: "local-dev-01".into(),
+        name: "Local".into(),
+    });
+    let remote_links = RemoteLinks::new();
+    let _ = host.inner.remote_links.set(remote_links.clone());
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings
+        .check_and_bind(DEVICE, REMOTE, "2026-12-01T00:00:00Z")
+        .unwrap();
+    let sched = host.inner.sched.clone();
+    let links = PenLinks::with_on_change(
+        node,
+        "/nonexistent/pen".into(),
+        LOCAL.into(),
+        remote_links,
+        bindings,
+        host.inner.identity_alerts.clone(),
+        Some(Arc::new(move || sched.touch())),
+    );
+    links.sync(&[SnapshotMember {
+        node_id: REMOTE.into(),
+        noise_pub: "x".into(),
+        name: "Remote".into(),
+        online: false,
+    }]);
+    *host.inner.pen_links.lock().unwrap() = Some(links.clone());
+    let ui = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = ui.local_addr().unwrap();
+    let ui_server = tokio::spawn(async move {
+        axum::serve(ui, goat2_host::ws::router(Arc::new(host)))
+            .await
+            .unwrap();
+    });
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token={TOKEN}"))
+        .await
+        .unwrap();
+    ws.send(Message::text(
+        json!({"type":"subscribe_fleet","subId":"relay"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let first = until(&mut ws, |f| f["type"] == "fleet").await;
+    assert!(first["snapshot"].get("relay").is_none());
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), request_rx)
+            .await
+            .expect("Pen request in time")
+            .unwrap(),
+        "{\"op\":\"ls\"}\n"
+    );
+    answer_tx.send(()).unwrap();
+    let updated = until(&mut ws, |f| {
+        f["type"] == "fleet" && f["snapshot"]["relay"].is_object()
+    })
+    .await;
+    assert_eq!(updated["snapshot"]["relay"]["bytesToday"], 42);
+    assert_eq!(updated["snapshot"]["relay"]["perMachineBytes"][DEVICE], 42);
+    assert_eq!(updated["snapshot"]["relay"]["capBytes"], 30_000_000_000u64);
+    assert_eq!(
+        updated["snapshot"]["relay"]["deviceWarningBytes"],
+        5_000_000_000u64
+    );
+    assert!(!updated.to_string().contains("private.example"));
+    assert!(!updated.to_string().contains(REMOTE));
+    links.stop();
+    ui_server.abort();
+    pen_server.await.unwrap();
+}

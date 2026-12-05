@@ -200,7 +200,7 @@ func (d *Daemon) handleOpen(ctx context.Context, c relay.Conn) {
 		case "tcp":
 			d.serveTCP(ctx, sec, relayOf(c))
 		case "service":
-			d.serveService(ctx, sec)
+			d.serveService(ctx, sec, relayOf(c))
 		default:
 			d.serveMesh(ctx, sec, l)
 		}

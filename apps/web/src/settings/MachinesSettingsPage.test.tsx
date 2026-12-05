@@ -345,6 +345,7 @@ describe("Settings › Machines", () => {
       relay: {
         bytesToday: 120 * 1024 ** 2,
         capBytes: 10 * 1024 ** 3,
+        deviceWarningBytes: 5_000_000_000,
         perMachineBytes: { "remote-1": 120 * 1024 ** 2 },
       },
     };
@@ -401,7 +402,7 @@ describe("Settings › Machines", () => {
     const capBytes = 10 * 1024 ** 3;
     const under = mountMachines({
       machines: [makeMachine("local-0", "Studio Box"), makeMachine("remote-1", "Cloud Box", { path: "relay" })],
-      relay: { bytesToday: Math.floor(capBytes * 0.8), capBytes, perMachineBytes: { "remote-1": Math.floor(capBytes * 0.8) } },
+      relay: { bytesToday: Math.floor(capBytes * 0.8), capBytes, deviceWarningBytes: 5_000_000_000, perMachineBytes: { "remote-1": Math.floor(capBytes * 0.8) } },
     });
     const underSummary = under.container.querySelector('[data-machines-summary-row="relay"]')?.textContent ?? "";
     expect(underSummary).toContain("24 hours");
@@ -415,7 +416,7 @@ describe("Settings › Machines", () => {
     // Equality: warning shown.
     const atCap = mountMachines({
       machines: [makeMachine("local-0", "Studio Box"), makeMachine("remote-1", "Cloud Box", { path: "relay" })],
-      relay: { bytesToday: capBytes, capBytes, perMachineBytes: { "remote-1": capBytes } },
+      relay: { bytesToday: capBytes, capBytes, deviceWarningBytes: 5_000_000_000, perMachineBytes: { "remote-1": capBytes } },
     });
     const atCapSummary = atCap.container.querySelector('[data-machines-summary-row="relay"]')?.textContent ?? "";
     expect(atCapSummary).toContain("Fleet relay warning at 10.7 GB");
@@ -440,8 +441,10 @@ describe("Settings › Machines", () => {
   });
 
   it.each([0, undefined])("does not warn for disabled or missing thresholds: %s", (threshold) => {
-    const relay = { bytesToday: 100, ...(threshold === undefined ? {} : { capBytes: threshold, deviceWarningBytes: threshold }), perMachineBytes: { "remote-1": 100 } };
-    const snapshot = { machines: [makeMachine("local-0", "Studio"), makeMachine("remote-1", "Away", { state: "offline", sample: null })], relay };
+    const snapshot = {
+      machines: [makeMachine("local-0", "Studio"), { ...makeMachine("remote-1", "Away", { state: "offline", sample: null }), relayBytesToday: 100 }],
+      ...(threshold === undefined ? {} : { relay: { bytesToday: 100, capBytes: 0, deviceWarningBytes: 0, perMachineBytes: { "remote-1": 100 } } }),
+    };
     const { container } = mountMachines(snapshot, { initialMachineId: "remote-1" });
     expect(container.textContent).not.toContain("relay warning");
     expect(container.textContent?.toLowerCase()).not.toContain("quota");

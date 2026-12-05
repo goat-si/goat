@@ -229,6 +229,183 @@ fn member(node: &str) -> SnapshotMember {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn relay_samples_follow_current_bindings_and_clear_on_failure() {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("channel"), "dev\n").unwrap();
+    let node = PenNode {
+        dir: dir.path().to_owned(),
+        channel: PenChannel::Dev,
+    };
+    let listener = UnixListener::bind(node.socket_path()).unwrap();
+    let (answers, mut answer_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (requests, mut request_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (completed, mut completion_rx) = tokio::sync::mpsc::unbounded_channel();
+    let server = tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let mut socket = BufReader::new(socket);
+            let mut request = String::new();
+            socket.read_line(&mut request).await.unwrap();
+            requests.send(request).unwrap();
+            let Some(answer) = answer_rx.recv().await else {
+                break;
+            };
+            socket
+                .get_mut()
+                .write_all(format!("{answer}\n").as_bytes())
+                .await
+                .unwrap();
+            let mut rest = Vec::new();
+            socket.read_to_end(&mut rest).await.unwrap();
+            completed.send(()).unwrap();
+        }
+    });
+    let (bindings, alerts) = (
+        Arc::new(Bindings::in_memory()),
+        Arc::new(IdentityAlerts::default()),
+    );
+    d(&bindings, &alerts, A, "device-a");
+    d(&bindings, &alerts, B, "device-b");
+    let (changed, mut changes) = watch::channel(0u64);
+    let pen = PenLinks::with_on_change(
+        node,
+        PathBuf::from("/nonexistent/pen"),
+        "self".into(),
+        RemoteLinks::new(),
+        bindings.clone(),
+        alerts,
+        Some(Arc::new(move || {
+            changed.send_modify(|n| *n += 1);
+        })),
+    );
+    let mut offline = member(B);
+    offline.online = false;
+    let mut offline_a = member(A);
+    offline_a.online = false;
+    pen.sync(&[offline_a, offline]);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if pen
+                .members
+                .lock()
+                .unwrap()
+                .values()
+                .all(|m| m.task.is_finished())
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    changes.borrow_and_update();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), request_rx.recv())
+            .await
+            .expect("Pen request in time")
+            .unwrap(),
+        "{\"op\":\"ls\"}\n"
+    );
+    let report = serde_json::json!({"trafficReading":1,"members":[
+        {"nodeId":A,"self":false,"traffic24h":{"in":3,"out":4,"relays":[{"url":"https://private.example","in":3,"out":4}]}},
+        {"nodeId":B,"self":false,"traffic24h":{"in":8,"out":9,"relays":[{"url":"","in":8,"out":9}]}},
+        {"nodeId":"cccccccccccccccccccccccccc","self":false,"traffic24h":{"in":50,"out":50,"relays":[{"url":"","in":50,"out":50}]}}
+    ]}).to_string();
+    answers.send(report.clone()).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while pen.fleet_relay_usage().is_none() {
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("first relay sample");
+    let usage = pen.fleet_relay_usage().unwrap();
+    assert_eq!(usage.bytes_today, 24);
+    assert_eq!(usage.per_machine_bytes.get("device-a"), Some(&7));
+    assert_eq!(usage.per_machine_bytes.get("device-b"), Some(&17));
+    assert_eq!(usage.per_machine_bytes.len(), 2);
+    assert_eq!(usage.cap_bytes, 30_000_000_000);
+    assert_eq!(usage.device_warning_bytes, 5_000_000_000);
+    tokio::time::timeout(Duration::from_secs(10), completion_rx.recv())
+        .await
+        .expect("sample completes in time")
+        .unwrap();
+    let previous_wakes = *changes.borrow_and_update();
+    tokio::time::advance(Duration::from_secs(120)).await;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), request_rx.recv())
+            .await
+            .expect("Pen request in time")
+            .unwrap(),
+        "{\"op\":\"ls\"}\n"
+    );
+    answers.send(report).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), completion_rx.recv())
+        .await
+        .expect("sample completes in time")
+        .unwrap();
+    tokio::time::advance(Duration::from_secs(120)).await;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), request_rx.recv())
+            .await
+            .expect("Pen request in time")
+            .unwrap(),
+        "{\"op\":\"ls\"}\n"
+    );
+    answers.send("invalid".into()).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while pen.fleet_relay_usage().is_some() {
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("failure wake in time");
+    assert_eq!(
+        *changes.borrow_and_update(),
+        previous_wakes + 1,
+        "only the failed sample wakes subscribers"
+    );
+    assert!(
+        pen.fleet_relay_usage().is_none(),
+        "failed samples clear the prior report"
+    );
+    tokio::time::advance(Duration::from_secs(120)).await;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), request_rx.recv())
+            .await
+            .expect("Pen request in time")
+            .unwrap(),
+        "{\"op\":\"ls\"}\n"
+    );
+    answers
+        .send(
+            serde_json::json!({"trafficReading":1,"members":[
+                {"nodeId":A,"self":false,"traffic24h":{"in":3,"out":4,"relays":[{"url":"","in":3,"out":4}]}},
+                {"nodeId":B,"self":false,"traffic24h":{"in":8,"out":9,"relays":[{"url":"","in":8,"out":9}]}}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while pen.fleet_relay_usage().is_none() {
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("recovery wake in time");
+    bindings.forget_device("device-a");
+    assert_eq!(pen.fleet_relay_usage().unwrap().bytes_today, 17);
+    pen.sync(&[member(A)]);
+    assert_eq!(pen.fleet_relay_usage().unwrap().bytes_today, 0);
+    pen.stop();
+    assert!(pen.fleet_relay_usage().is_none());
+    server.abort();
+}
+
 /// Lane E P2-1: a member that leaves the mesh loses its link and alert at once, but its binding stays (identity
 /// memory, not access): another node claiming its device id is still refused, the former node rebinds on its return.
 #[tokio::test]

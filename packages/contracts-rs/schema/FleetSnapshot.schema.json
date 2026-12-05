@@ -227,6 +227,50 @@
       ],
       "type": "object"
     },
+    "FleetRelayUsage": {
+      "description": "Daily relay readings for bound devices. Thresholds warn only and never stop traffic.",
+      "properties": {
+        "bytesToday": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "capBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "deviceWarningBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "perMachineBytes": {
+          "additionalProperties": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxProperties": 1000,
+          "propertyNames": {
+            "maxLength": 256,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "bytesToday",
+        "capBytes",
+        "deviceWarningBytes",
+        "perMachineBytes"
+      ],
+      "type": "object"
+    },
     "HostAdmission": {
       "description": "waitingThreadIds lists threads whose next run is held by pressure, oldest first, capped at 1000.\nWaiting is the true count, so waitingThreadIds may be truncated.\nmaxRuns is null without a fixed cap, and is set only by GOAT2_MAX_RUNS or tests.",
       "properties": {
@@ -696,6 +740,10 @@
         "$ref": "#/$defs/FleetMachine"
       },
       "type": "array"
+    },
+    "relay": {
+      "$ref": "#/$defs/FleetRelayUsage",
+      "description": "Relay usage, when readings are available. Thresholds are informational; no traffic is stopped."
     }
   },
   "required": [

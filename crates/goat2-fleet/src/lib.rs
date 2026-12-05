@@ -22,6 +22,29 @@ use goat2_contracts::{
 
 pub use probe::Reading;
 
+/// Project available daily readings for bound devices; warning thresholds do not stop traffic.
+pub fn fleet_relay_usage(
+    per_machine_bytes: std::collections::BTreeMap<String, u64>,
+) -> Option<goat2_contracts::FleetRelayUsage> {
+    if per_machine_bytes.len() > 1000 {
+        return None;
+    }
+    let mut total = 0_u64;
+    for (id, bytes) in &per_machine_bytes {
+        machine_ref(id, "device")?;
+        total = total.checked_add(*bytes)?;
+        if total > goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER {
+            return None;
+        }
+    }
+    Some(goat2_contracts::FleetRelayUsage {
+        bytes_today: total,
+        cap_bytes: 30_000_000_000,
+        device_warning_bytes: 5_000_000_000,
+        per_machine_bytes,
+    })
+}
+
 /// Most bytes one machine's summary may take on the mesh (PRD mesh.md R3, mesh-design.md: "256B
 /// 이하 요약(기다리는 수, 도는 수, GOAT 2 켜짐)").
 pub const SUMMARY_MAX_BYTES: usize = 256;
@@ -126,6 +149,7 @@ pub fn this_device(
     work: Option<goat2_contracts::FleetMachineWork>,
 ) -> FleetSnapshot {
     FleetSnapshot {
+        relay: None,
         machines: vec![FleetMachine {
             status: MachineStatus {
                 machine,
@@ -530,5 +554,34 @@ mod tests {
             admission::DrainState::Draining
         );
         assert_eq!(projected_machine.relay, Some(a));
+    }
+}
+
+#[cfg(test)]
+mod relay_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    #[test]
+    fn relay_totals_and_bounds_are_informational() {
+        let empty = fleet_relay_usage(BTreeMap::new()).unwrap();
+        assert_eq!(empty.bytes_today, 0);
+        assert_eq!(
+            (empty.cap_bytes, empty.device_warning_bytes),
+            (30_000_000_000, 5_000_000_000)
+        );
+        let readings = BTreeMap::from([("a".into(), 30_000_000_000), ("b".into(), 5_000_000_001)]);
+        assert_eq!(
+            fleet_relay_usage(readings).unwrap().bytes_today,
+            35_000_000_001
+        );
+        assert!(fleet_relay_usage(BTreeMap::from([("bad/id".into(), 0)])).is_none());
+        assert!(
+            fleet_relay_usage(BTreeMap::from([
+                ("a".into(), goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER),
+                ("b".into(), 1)
+            ]))
+            .is_none()
+        );
+        assert!(fleet_relay_usage((0..1001).map(|i| (format!("d{i}"), 0)).collect()).is_none());
     }
 }

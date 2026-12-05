@@ -10632,6 +10632,7 @@ impl WsHost for Host {
         );
         // Remote mesh machines bound and tracked over Pen 2 (Bridge #1).
         if let Some(links) = self.inner.pen_links.lock().expect("pen links").clone() {
+            snapshot.relay = links.fleet_relay_usage();
             for remote in links.fleet_machines() {
                 if remote.status.machine.node_id != machine.node_id {
                     snapshot.machines.push(remote);

@@ -14428,6 +14428,7 @@ mod tests {
         let snap = goat2_contracts::FleetSnapshot {
             machines: vec![m_c, m_b, m_a],
             alerts: Vec::new(),
+            relay: None,
         };
         let (summaries, alerts) = super::project_fleet_summary(&snap);
         assert_eq!(alerts, 0);
@@ -14481,6 +14482,7 @@ mod tests {
         *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
             machines: Vec::new(),
             alerts: Vec::new(),
+            relay: None,
         }));
         let mut ws = connect(&url).await;
         write(
@@ -14510,6 +14512,7 @@ mod tests {
         *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
             machines: Vec::new(),
             alerts: Vec::new(),
+            relay: None,
         }));
         *host.fleet_usage.lock().unwrap() = Some(Ok(fleet(None, None)));
         let mut ws = connect(&url).await;
@@ -14594,6 +14597,7 @@ mod tests {
         *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
             machines: machines.clone(),
             alerts: Vec::new(),
+            relay: None,
         }));
         host.host_status_tick.send_modify(|n| *n += 1);
 
@@ -14630,6 +14634,7 @@ mod tests {
         *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
             machines: machines.clone(),
             alerts: Vec::new(),
+            relay: None,
         }));
         host.host_status_tick.send_modify(|n| *n += 1);
 
@@ -14647,6 +14652,7 @@ mod tests {
         *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
             machines: machines.clone(),
             alerts: Vec::new(),
+            relay: None,
         }));
         host.host_status_tick.send_modify(|n| *n += 1);
 
@@ -14690,6 +14696,7 @@ mod tests {
         *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
             machines: machines.clone(),
             alerts: vec![alert],
+            relay: None,
         }));
         host.host_status_tick.send_modify(|n| *n += 1);
 

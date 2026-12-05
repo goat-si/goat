@@ -1414,6 +1414,9 @@ pub struct PenLinks {
     members: Mutex<HashMap<String, Member>>,
     /// Per-Pen-node relay and direct transport telemetry state.
     relay_counters: Mutex<BTreeMap<String, PeerRelayState>>,
+    /// Last successful local Pen traffic report, keyed by Pen node, never by a peer RPC.
+    relay_day_bytes: Mutex<Option<BTreeMap<String, u64>>>,
+    relay_sample_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Per-device drain states observed from peer status or updated locally.
     drain_states: Mutex<BTreeMap<String, DrainState>>,
     mux_pool: Mutex<MuxPoolState>,
@@ -1505,14 +1508,22 @@ impl PenLinks {
         alerts: Arc<IdentityAlerts>,
         on_change: Option<ChangeHook>,
     ) -> Arc<Self> {
-        Self::with_transport(
-            Arc::new(PenServiceTransport::new(node, binary)),
+        let links = Self::with_transport(
+            Arc::new(PenServiceTransport::new(node.clone(), binary)),
             self_id,
             links,
             bindings,
             alerts,
             on_change,
-        )
+        );
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let task = handle.spawn(relay_sample_loop(Arc::downgrade(&links), node));
+            *links
+                .relay_sample_task
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = Some(task);
+        }
+        links
     }
 
     pub fn with_transport(
@@ -1558,6 +1569,8 @@ impl PenLinks {
             state_tx: watch::channel(0u64).0,
             members: Mutex::new(HashMap::new()),
             relay_counters: Mutex::new(BTreeMap::new()),
+            relay_day_bytes: Mutex::new(None),
+            relay_sample_task: Mutex::new(None),
             drain_states: Mutex::new(BTreeMap::new()),
             mux_pool: Mutex::new(MuxPoolState::default()),
             mux_dials: AtomicU64::new(0),
@@ -3572,6 +3585,29 @@ impl PenLinks {
     }
 
     /// Project all bound current mesh members into [FleetMachine] entries for `FleetSnapshot`.
+    /// The local Pen report is filtered against current members and bindings on every read.
+    pub fn fleet_relay_usage(&self) -> Option<goat2_contracts::FleetRelayUsage> {
+        if self.stopped.load(Ordering::SeqCst) {
+            return None;
+        }
+        let members = self.members.lock().unwrap_or_else(|p| p.into_inner());
+        let report = self
+            .relay_day_bytes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let by_device = report
+            .as_ref()?
+            .iter()
+            .filter_map(|(node, bytes)| {
+                if !members.contains_key(node) || self.alerts.claimed(node).is_some() {
+                    return None;
+                }
+                self.bindings.device_of(node).map(|device| (device, *bytes))
+            })
+            .collect();
+        goat2_fleet::fleet_relay_usage(by_device)
+    }
+
     pub fn fleet_machines(&self) -> Vec<FleetMachine> {
         let held = self.members.lock().unwrap_or_else(|p| p.into_inner());
         let mut machines = Vec::new();
@@ -4584,6 +4620,18 @@ impl PenLinks {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             self.stopped.store(true, Ordering::SeqCst);
+            if let Some(task) = self
+                .relay_sample_task
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take()
+            {
+                task.abort();
+            }
+            *self
+                .relay_day_bytes
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = None;
             if let Some(reaper) = self
                 .reaper_task
                 .lock()
@@ -4786,6 +4834,40 @@ impl std::fmt::Debug for ResolvedPenPeer {
 impl Drop for PenLinks {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// Pen reports traffic every two minutes; sample once per session, immediately and thereafter.
+async fn relay_sample_loop(links: Weak<PenLinks>, node: PenNode) {
+    let mut tick = tokio::time::interval(Duration::from_secs(120));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        let report = tokio::time::timeout(
+            Duration::from_secs(5),
+            goat2_mesh::pen::relay_bytes_24h(&node),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok);
+        let Some(links) = links.upgrade() else { return };
+        if links.stopped.load(Ordering::SeqCst) {
+            return;
+        }
+        let before = links.fleet_relay_usage();
+        {
+            let mut cached = links
+                .relay_day_bytes
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if links.stopped.load(Ordering::SeqCst) {
+                return;
+            }
+            *cached = report;
+        }
+        if before != links.fleet_relay_usage() {
+            links.notify_change();
+        }
     }
 }
 

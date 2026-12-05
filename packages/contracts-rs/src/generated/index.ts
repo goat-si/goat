@@ -210,6 +210,7 @@ export type * from "./FleetMachineSummary.ts";
 export type * from "./FleetMachineUsage.ts";
 export type * from "./FleetMachineWork.ts";
 export type * from "./FleetProviderUsage.ts";
+export type * from "./FleetRelayUsage.ts";
 export type * from "./FleetRuntimeKind.ts";
 export type * from "./FleetRuntimeUpdateEntry.ts";
 export type * from "./FleetServerKind.ts";
