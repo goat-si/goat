@@ -203,7 +203,11 @@ fn real_openssh_resolves_the_written_pin() {
         .args(["-G", "--", alias])
         .output()
         .unwrap();
-    assert!(out.status.success(), "ssh -G failed");
+    assert!(
+        out.status.success(),
+        "ssh -G failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let effective = super::super::config_hosts::parse_ssh_g(&String::from_utf8_lossy(&out.stdout));
     assert_eq!(check_effective(home.path(), alias, &effective), Ok(()));
     assert_eq!(effective.hostname, "10.0.0.5");
@@ -351,7 +355,11 @@ fn real_openssh_override_before_the_include_is_refused() {
         .args(["--", alias])
         .output()
         .unwrap();
-    assert!(out.status.success());
+    assert!(
+        out.status.success(),
+        "ssh -G failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let effective = super::super::config_hosts::parse_ssh_g(&String::from_utf8_lossy(&out.stdout));
     assert_eq!(effective.hostname, "198.51.100.9");
     assert!(matches!(
@@ -553,4 +561,42 @@ fn reads_during_a_publish_refuse_or_see_the_whole_pin() {
         }
         assert_eq!(verify_managed(home.path(), alias, &effective), Ok(key()));
     }
+}
+
+/// GOAT's own ssh runner (the program it starts and the arguments it passes) resolves a written pin through real
+/// OpenSSH, and the result passes the check. On Windows that must hold whatever ssh comes first on PATH: Git for
+/// Windows' MSYS ssh misreads GOAT's quoted Windows paths ("invalid quotes") and its absolute Include paths.
+#[tokio::test]
+async fn goats_ssh_runner_resolves_the_pin_options_with_real_openssh() {
+    use super::super::host_key::{PROBE_TIMEOUT, ProcessSshRunner, SshRunner as _, pin_options};
+    let home = tempfile::tempdir().unwrap();
+    let alias = "goat2-10-0-0-5-1a2b3c4d";
+    write_pin(home.path(), alias, &resolved(), &key()).unwrap();
+    let probe_config = home.path().join("probe_config");
+    std::fs::write(
+        &probe_config,
+        format!("Include {}/*.conf\n", hosts_dir(home.path()).display()),
+    )
+    .unwrap();
+    let mut args = vec![
+        "-F".to_owned(),
+        probe_config.to_string_lossy().into_owned(),
+        "-G".to_owned(),
+    ];
+    args.extend(pin_options(
+        alias,
+        &pin_path(home.path(), alias),
+        "ssh-ed25519",
+    ));
+    args.extend(["--".to_owned(), alias.to_owned()]);
+    let out = match ProcessSshRunner.ssh(args, PROBE_TIMEOUT).await {
+        Ok(out) => out,
+        Err(e) => {
+            eprintln!("no ssh to start ({e}); skipped");
+            return;
+        }
+    };
+    assert_eq!(out.exit_code, 0, "ssh -G failed: {}", out.stderr);
+    let effective = super::super::config_hosts::parse_ssh_g(&out.stdout);
+    assert_eq!(verify_managed(home.path(), alias, &effective), Ok(key()));
 }

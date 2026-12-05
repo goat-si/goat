@@ -258,7 +258,11 @@ fn real_openssh_reads_ipv6_and_the_flattened_route() {
         .args(&args)
         .output()
         .unwrap();
-    assert!(out.status.success());
+    assert!(
+        out.status.success(),
+        "ssh -G failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let r = super::super::config_hosts::parse_ssh_g(&String::from_utf8_lossy(&out.stdout));
     assert_eq!(r.hostname, "::1");
     assert_eq!(r.port, 2200);
