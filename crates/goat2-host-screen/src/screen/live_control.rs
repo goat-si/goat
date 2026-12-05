@@ -32,6 +32,34 @@ const CONTROL_OP_DEADLINE: Duration = Duration::from_secs(3);
 /// indeterminate desktop ownership).
 pub type ControlRevokedCallback = Arc<dyn Fn(LiveViewControlState) + Send + Sync>;
 
+/// Combined connection-level and per-thread liveness fence checked under `leases.lock()` before
+/// reserving and before committing a browser takeover lease.
+#[derive(Clone)]
+pub struct ControlAlive {
+    conn: Arc<AtomicBool>,
+    thread: Option<Arc<AtomicBool>>,
+}
+
+impl ControlAlive {
+    pub fn with_thread(conn: Arc<AtomicBool>, thread: Arc<AtomicBool>) -> Self {
+        Self {
+            conn,
+            thread: Some(thread),
+        }
+    }
+
+    pub fn is_alive(&self) -> bool {
+        self.conn.load(Ordering::SeqCst)
+            && self.thread.as_ref().is_none_or(|t| t.load(Ordering::SeqCst))
+    }
+}
+
+impl From<Arc<AtomicBool>> for ControlAlive {
+    fn from(conn: Arc<AtomicBool>) -> Self {
+        Self { conn, thread: None }
+    }
+}
+
 /// Error returned by live-view control and input operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveViewControlError {
@@ -222,7 +250,7 @@ impl LiveControlTable {
         &self,
         hub: &Arc<BrowserLiveFramesHub>,
         conn_id: u64,
-        alive: Arc<AtomicBool>,
+        alive: ControlAlive,
         thread_id: &ThreadId,
         tab_id: Option<&str>,
         on_revoked: Option<ControlRevokedCallback>,
@@ -254,7 +282,7 @@ impl LiveControlTable {
 
         {
             let mut leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
-            if !alive.load(Ordering::SeqCst) {
+            if !alive.is_alive() {
                 return Err(LiveViewControlError::new(
                     "not_in_control",
                     "Live-view control session ended before takeover began.",
@@ -321,7 +349,7 @@ impl LiveControlTable {
                     parse_viewport_dims(value.as_ref().map(|v| v.as_value()));
                 let still_reserved = {
                     let mut leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
-                    if !alive.load(Ordering::SeqCst) {
+                    if !alive.is_alive() {
                         if leases
                             .get(&key)
                             .is_some_and(|e| e.lease_id == lease_id && e.owner_conn_id == conn_id)
@@ -511,6 +539,86 @@ impl LiveControlTable {
             viewport_width: last_vp.0,
             viewport_height: last_vp.1,
         })
+    }
+
+    /// Synchronously clears matching leases held by `conn_id` for `thread_id` (and optional
+    /// `tab_id`) and spawns serialized `HumanReleaseControl` cleanup under `tab_op_lock`.
+    /// Never blocks or fails under queue backpressure, so `Unsubscribe`, `sub_id` replacement,
+    /// and explicit "Give back" releases cannot be dropped by a burst of queued inputs (Rules 4 & 5).
+    pub(crate) fn release_thread_for_connection(
+        &self,
+        hub: Arc<BrowserLiveFramesHub>,
+        conn_id: u64,
+        thread_id: &ThreadId,
+        tab_id: Option<&str>,
+    ) -> LiveViewControlState {
+        let mut release_keys: Vec<(String, String)> = Vec::new();
+        let (removed, other_viewer): (Vec<(String, ThreadId)>, bool) = {
+            let mut leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+            let mut pending = self
+                .pending_releases
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let mut keys: Vec<(String, String)> = leases
+                .iter()
+                .filter(|((tid, tb), lease)| {
+                    lease.owner_conn_id == conn_id
+                        && tid == thread_id.as_str()
+                        && tab_id.is_none_or(|wanted| wanted == tb)
+                })
+                .map(|(k, _)| k.clone())
+                .collect();
+            keys.sort();
+            let mut out = Vec::with_capacity(keys.len());
+            for key in keys {
+                if let Some(lease) = leases.remove(&key) {
+                    if lease.ready {
+                        pending
+                            .entry(key.clone())
+                            .or_default()
+                            .push((lease.thread_id.clone(), lease.tab_ref.clone()));
+                        release_keys.push(key);
+                    }
+                    out.push((lease.tab_ref.tab_id.as_str().to_owned(), lease.thread_id));
+                }
+            }
+            let other = out.is_empty()
+                && leases.iter().any(|((tid, tb), lease)| {
+                    lease.owner_conn_id != conn_id
+                        && tid == thread_id.as_str()
+                        && tab_id.is_none_or(|wanted| wanted == tb)
+                });
+            (out, other)
+        };
+        let gen_next = self.next_lease_id.fetch_add(1, Ordering::AcqRel);
+        let last_tab_id = removed
+            .last()
+            .and_then(|(tb, _)| ScreenRelayTabId::new(tb.as_str()))
+            .or_else(|| tab_id.and_then(ScreenRelayTabId::new));
+        let released_any = !removed.is_empty();
+        if released_any {
+            for (tb, tid) in &removed {
+                hub.set_human_takeover(tid, Some(tb.as_str()), false);
+            }
+            hub.notify_worker();
+            self.spawn_pending_release_drain(hub, release_keys);
+        }
+        LiveViewControlState {
+            thread_id: thread_id.clone(),
+            surface: PreviewFrameSurface::Browser,
+            tab_id: last_tab_id,
+            controller: if released_any {
+                LiveViewController::Agent
+            } else if other_viewer {
+                LiveViewController::AnotherViewer
+            } else {
+                LiveViewController::None
+            },
+            can_operate: true,
+            generation: gen_next,
+            viewport_width: None,
+            viewport_height: None,
+        }
     }
 
     /// Synchronously clears every lease held by `conn_id` and queues serialized `HumanReleaseControl`
@@ -1265,5 +1373,71 @@ mod tests {
         })
         .await
         .expect("broadcast lag revoke_all must dispatch HumanReleaseControl to release held browser input");
+    }
+
+    #[tokio::test]
+    async fn synchronous_thread_release_scopes_to_thread_blocks_inputs_and_serializes_next_takeover() {
+        let port = ControlFakePort::new(None);
+        let hub = BrowserLiveFramesHub::new(port.clone());
+        let t1 = ThreadId::new("t-rel-1");
+        let t2 = ThreadId::new("t-rel-2");
+        let c1 = hub.alloc_control_conn_id();
+        let c2 = hub.alloc_control_conn_id();
+        let conn_alive1 = Arc::new(AtomicBool::new(true));
+        let conn_alive2 = Arc::new(AtomicBool::new(true));
+
+        hub.take_control(c1, Arc::clone(&conn_alive1), &t1, Some("tab-1"), None)
+            .await
+            .expect("take t1");
+        hub.take_control(c1, Arc::clone(&conn_alive1), &t2, Some("tab-1"), None)
+            .await
+            .expect("take t2");
+        assert!(hub.is_human_takeover(&t1, "tab-1"));
+        assert!(hub.is_human_takeover(&t2, "tab-1"));
+
+        port.sent_ops.lock().unwrap().clear();
+        let released = hub.release_thread_for_connection(c1, &t1, None);
+        assert_eq!(released.controller, LiveViewController::Agent);
+        assert!(!hub.is_human_takeover(&t1, "tab-1"));
+        assert!(hub.is_human_takeover(&t2, "tab-1"), "other thread lease must remain intact");
+
+        // Any queued input for t1 immediately fails not_in_control with zero browser dispatch.
+        let err = hub
+            .send_input(
+                c1,
+                &t1,
+                Some("tab-1"),
+                LiveViewInputEvent::Probe { x: 10, y: 20 },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "not_in_control");
+
+        // Viewer 2 taking t1 runs Viewer 1's pending HumanReleaseControl strictly BEFORE Viewer 2's take.
+        let state2 = hub
+            .take_control(c2, Arc::clone(&conn_alive2), &t1, Some("tab-1"), None)
+            .await
+            .expect("take c2 after sync thread release");
+        assert_eq!(state2.controller, LiveViewController::You);
+        assert_eq!(
+            *port.sent_ops.lock().unwrap(),
+            vec!["release".to_owned(), "take".to_owned()]
+        );
+
+        // Per-thread ControlAlive=false cancels takeover fail-closed even while conn_alive is true.
+        let t_alive = Arc::new(AtomicBool::new(false));
+        let before = port.sent_ops.lock().unwrap().len();
+        let cancelled = hub
+            .take_control(
+                c1,
+                ControlAlive::with_thread(Arc::clone(&conn_alive1), t_alive),
+                &ThreadId::new("t-cancelled"),
+                Some("tab-1"),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(cancelled.code, "not_in_control");
+        assert_eq!(port.sent_ops.lock().unwrap().len(), before);
     }
 }

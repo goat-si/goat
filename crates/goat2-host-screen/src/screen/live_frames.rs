@@ -29,7 +29,9 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use super::browser_helper::FallbackTabPort;
-use super::live_control::{ControlRevokedCallback, LiveControlTable, LiveViewControlError};
+use super::live_control::{
+    ControlAlive, ControlRevokedCallback, LiveControlTable, LiveViewControlError,
+};
 use super::relay::{TabOwner, TabPort, TabSend};
 
 /// Default browser live frame width (px) when caller omits `maxWidth`.
@@ -323,13 +325,13 @@ impl BrowserLiveFramesHub {
     pub async fn take_control(
         self: &Arc<Self>,
         conn_id: u64,
-        alive: Arc<AtomicBool>,
+        alive: impl Into<ControlAlive>,
         thread_id: &ThreadId,
         tab_id: Option<&str>,
         on_revoked: Option<ControlRevokedCallback>,
     ) -> Result<goat2_contracts::LiveViewControlState, LiveViewControlError> {
         self.control
-            .take_control(self, conn_id, alive, thread_id, tab_id, on_revoked)
+            .take_control(self, conn_id, alive.into(), thread_id, tab_id, on_revoked)
             .await
     }
 
@@ -355,6 +357,18 @@ impl BrowserLiveFramesHub {
         self.control
             .release_control(self, conn_id, thread_id, tab_id)
             .await
+    }
+
+    /// Synchronously clears matching takeover leases held by `conn_id` for `thread_id` (and
+    /// optional `tab_id`) and spawns serialized `HumanReleaseControl` cleanup under `tab_op_lock`.
+    pub fn release_thread_for_connection(
+        self: &Arc<Self>,
+        conn_id: u64,
+        thread_id: &ThreadId,
+        tab_id: Option<&str>,
+    ) -> goat2_contracts::LiveViewControlState {
+        self.control
+            .release_thread_for_connection(Arc::clone(self), conn_id, thread_id, tab_id)
     }
 
     /// Synchronously clears every takeover lease held by `conn_id` (WS disconnect / revocation)
