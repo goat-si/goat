@@ -410,3 +410,26 @@ The parent enumerated the map twice for one unrelated replacement. The new selec
 | Reset React commits | 12 | 12 |
 
 Inclusive churn CPU in cardSelectors.ts fell from 381 to 1 ms. Chromium passed worker-panel navigation and the bot chat/worker separation case. A third existing board case expected three entries in the removed Now strip and failed on both revisions. The current BotSidebar and BotsRail unit suites explicitly assert its absence and passed all 13 cases. The worker navigation test now matches the exact Tasks heading. The selector/host/UI unit run passed 79 tests, the structural selector suite passed seven, and the dedicated store streaming performance case passed. Real mesh passed 30 of 35 gates, with 1.5/0.1 ms first interactions, 1/0/1/0/2 visible long tasks, 7.65% hidden CPU, and a 633.9 ms reset (530.7 ms through caught-up and 103.2 ms through paint).
+
+Slice 11 landed as `d8028563576`. The next profile attributed 382 ms to writeCard. An isolated Chromium control performed 60 copies of a 10,000-key record, three runs per method. Median times were 80 ms for spread, 80 ms for Object.assign, 22 ms for an assignment loop with cached keys, and 12 ms for cached keys copied into a null-prototype dictionary with the ordinary prototype restored afterward. All copies retained the earlier values and key count. A separate Q5 app diagnostic wrapped each copied record in an empty-handler Proxy and copied its underlying plain target on the next write. Churn rose from 2,282 to 3,080 ms at 147 commits and reset from 172 to 230 ms at 12 commits. The diagnostic measures the cost of proxy reads and enumeration with the existing consumers.
+
+### Q21 slice 12 experiment — materializing a shared card record
+
+The shared card record is an ordinary JavaScript object. The client mutates an unobserved private draft in place and materializes a new record on its first write after a shared read. Caching its keys across publications is only valid while every reader honors the store's key set. Existing getSnapshot callers can take the mutable record, and arbitrary useHostSelector callbacks can return it. A diagnostic recorded more than 16,000 selector snapshot reads during churn, alongside direct feed and sidebar readers. Leaving the legacy readers on the compatible path makes a narrow read-only opt-in miss on each observed publication. The transparent-Proxy control above also cost more than the entire copy.
+
+On d8028563576, the fresh spread baseline was 2,282 ms of churn. Three fresh-enumeration variants that retained property descriptor checks took 2,278, 2,265 and 2,290 ms. Copying from fresh enumerable string keys took 2,199 ms but lost spread's symbol and dynamic descriptor behavior. Copying entries and handling symbols separately took 2,370 ms. These are single exploratory Q5 runs; none established a compatible per-card replacement for the materialization. The normal write path remains in use. A broader card representation would need separate treatment for retained plain-record readers.
+
+### Q21 slice 13 — remote read synchronization
+
+The read synchronizer maintains the remote unread candidates in card-store enumeration order. Direct replacements update membership by key. Unknown order, missed history and in-place invalidation rebuild from the current map. Each send pass still reads current positions, capacity, confirmations, failures and retry time. A host capability change or a finished send can start a pass without a new card. The three focused unit suites passed 19 cases. A mounted Chromium App with local and remote twins sent the stored sequence to the remote machine when its card turned unread. A timer test with two owners of the same thread ID retried only the offline owner at the deadline.
+
+The old hook enumerated two successor maps where the new hook enumerates zero. The 1,200-step oracle used the original full helper (identical source on both revisions), including a comparison with free send slots on each step. GC collected prior maps and the last map after the consumer was released. Terra xhigh reviewed 0f3f74217a.
+
+| Production median of three on lidge, main-thread ms / commits | d8028563576 | 0f3f74217a |
+|---|---:|---:|
+| Q5 churn | 2,340 / 147 | 2,348 / 147 |
+| Q5 reset | 174 / 12 | 174 / 12 |
+| Churn with 589 saved remote read positions | 2,964 / 147 | 2,307 / 147 |
+| Reset with 589 saved remote read positions | 184 / 12 | 176 / 12 |
+
+All six populated runs retained all 589 positions. The remote-read churn profile attributed 271 → 5 ms to read synchronization. The default fixture has no saved reads and exits the effect before creating the index. Its eight-ms median churn increase was smaller than the observed baseline spread (2,305–2,344 ms; candidate 2,319–2,366 ms). Real mesh passed 30 of 35 gates. First interactions took 1.5/0.1 ms and visible long tasks numbered 1/0/1/0/4. The 10,000-card reset took 658.6 ms with 553.4 ms through caught-up and 105.2 ms through paint.

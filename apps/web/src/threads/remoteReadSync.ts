@@ -3,6 +3,8 @@
 // or an older GOAT 2 without remote read state), the read stays on this device, the person is told once per machine,
 // and the read is sent again until the machine has it.
 import type { CommandBody, CommandResult } from "../host/wire.ts";
+import type { ThreadCard } from "../host/wire.ts";
+import { changedCardKeys, isPublishedReplacement } from "../host/cardRevisions.ts";
 
 export type RemoteReadFailure = "pending" | "local_only" | "failed";
 
@@ -153,4 +155,52 @@ export function pendingRemoteReads<C extends RemoteReadCard>(
     }
   }
   return out;
+}
+
+/** Per-consumer index: preserve store order, while evaluating transient send state on every pass. */
+export function createPendingRemoteReads(positions: Readonly<Record<string, { readonly seq: number }>>) {
+  let previous: Readonly<Record<string, ThreadCard>> | undefined;
+  const order = new Map<string, number>();
+  const candidates = new Map<string, number>();
+  let keys: string[] = [];
+  const eligible = (card: ThreadCard | undefined) => !!card?.machine && card.unread === true;
+  const rebuild = (cards: Readonly<Record<string, ThreadCard>>) => {
+    order.clear();
+    candidates.clear();
+    for (const key of Object.keys(cards)) {
+      const rank = order.size;
+      order.set(key, rank);
+      if (eligible(cards[key])) candidates.set(key, rank);
+    }
+    keys = [...candidates.keys()];
+  };
+  return (cards: Readonly<Record<string, ThreadCard>>, sync: RemoteReadSync, now: number) => {
+    if (cards !== previous) {
+      const changes = previous && changedCardKeys(previous, cards);
+      if (!changes || changes.some((key) => !order.has(key) || !Object.hasOwn(cards, key))) rebuild(cards);
+      else {
+        let changed = false;
+        for (const key of changes) {
+          if (eligible(cards[key])) {
+            const rank = order.get(key);
+            if (rank !== undefined && !candidates.has(key)) { candidates.set(key, rank); changed = true; }
+          } else if (candidates.delete(key)) changed = true;
+        }
+        if (changed) keys = [...candidates].sort((a, b) => a[1] - b[1]).map(([key]) => key);
+      }
+    } else if (!isPublishedReplacement(cards)) rebuild(cards);
+    previous = cards;
+    const out: Array<{ key: string; card: ThreadCard; seq: number }> = [];
+    let room = sync.room();
+    for (const key of keys) {
+      if (room === 0) break;
+      const card = cards[key];
+      const position = positions[key];
+      if (card && position && sync.needsSync(key, card, position, now)) {
+        out.push({ key, card, seq: position.seq });
+        room--;
+      }
+    }
+    return out;
+  };
 }

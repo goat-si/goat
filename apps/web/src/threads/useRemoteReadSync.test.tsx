@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { threadKey } from "../host/threadIdentity.ts";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -26,7 +27,8 @@ vi.mock("@v1/surfaces", () => ({ remoteReadToast: vi.fn() }));
 
 const { useRemoteReadSync } = await import("./useRemoteReadSync.ts");
 const surfaces = await import("@v1/surfaces");
-const { HOST_WITHOUT_REMOTE_READS_NOTICE } = await import("./remoteReadSync.ts");
+const { HOST_WITHOUT_REMOTE_READS_NOTICE, REMOTE_READ_RETRY_MS } = await import("./remoteReadSync.ts");
+const { publishCardRevision } = await import("../host/cardRevisions.ts");
 
 const card = (id: string) => ({ id, machine: { nodeId: "air", name: "macbookair" }, appliedSeq: 3, unread: true }) as unknown as ThreadCard;
 
@@ -38,6 +40,30 @@ afterEach(() => {
 });
 
 describe("useRemoteReadSync", () => {
+  it("does not enumerate replacement card maps for unrelated or eligible changes", async () => {
+    let enumerations = 0;
+    const watched = (cards: Record<string, ThreadCard>) => new Proxy(cards, {
+      ownKeys(target) { enumerations++; return Reflect.ownKeys(target); },
+    });
+    const positions = { candidate: { seq: 7, excerpt: "" } };
+    hostCards = watched({ candidate: card("enumeration-candidate"), other: card("enumeration-other") });
+    support = null;
+    function Shell() { useRemoteReadSync(positions); return null; }
+    const root = createRoot(document.createElement("div"));
+    await act(async () => root.render(createElement(Shell)));
+    const first = hostCards;
+    const second = watched({ candidate: first.candidate!, other: card("changed") });
+    publishCardRevision(first, second, new Set(["other"]));
+    enumerations = 0;
+    hostCards = second;
+    act(notify);
+    const third = watched({ candidate: { ...second.candidate!, unread: false }, other: second.other! });
+    publishCardRevision(second, third, new Set(["candidate"]));
+    hostCards = third;
+    act(notify);
+    expect(enumerations).toBe(0);
+    act(() => root.unmount());
+  });
   it("sends every pending remote read through the cap, from the app shell, as earlier sends finish", async () => {
     const cards = Object.fromEntries(Array.from({ length: 6 }, (_, i) => ["k" + i, card("t" + i)]));
     const positions = Object.fromEntries(Object.keys(cards).map((k) => [k, { seq: 3, excerpt: "" }]));
@@ -118,4 +144,52 @@ describe("useRemoteReadSync and this device's own host", () => {
     expect(sent.map((b) => (b as { threadId: string }).threadId).sort()).toEqual(["h0", "h1"]);
     act(() => root.unmount());
   });
+});
+
+it("retries only the offline owner of a shared thread id when the timer expires", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-06T00:00:00Z"));
+  const id = "retry-twin";
+  const first = { nodeId: "retry-first", name: "First" };
+  const second = { nodeId: "retry-second", name: "Second" };
+  const firstKey = threadKey(id, first);
+  const secondKey = threadKey(id, second);
+  hostCards = {
+    [firstKey]: { ...card(id), machine: first },
+    [secondKey]: { ...card(id), machine: second },
+  };
+  const positions = {
+    [firstKey]: { seq: 7, excerpt: "" },
+    [secondKey]: { seq: 13, excerpt: "" },
+  };
+  function Shell() { useRemoteReadSync(positions); return null; }
+  const root = createRoot(document.createElement("div"));
+  try {
+    await act(async () => root.render(createElement(Shell)));
+    expect(sent).toMatchObject([
+      { type: "mark_read", threadId: id, seq: 7, machine: first },
+      { type: "mark_read", threadId: id, seq: 13, machine: second },
+    ]);
+    const [answerFirst, answerSecond] = answers.splice(0);
+    if (!answerFirst || !answerSecond) throw new Error("Expected both owner requests");
+    await act(async () => {
+      answerFirst({ type: "command_result", reqId: "first", ok: false, error: {
+        code: "unavailable", reason: "peer_unreachable", message: "", retryable: true,
+      } });
+      answerSecond({ type: "command_result", reqId: "second", ok: true });
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(REMOTE_READ_RETRY_MS - 1));
+    expect(sent).toHaveLength(2);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(sent).toHaveLength(3);
+    expect(sent[2]).toMatchObject({ type: "mark_read", threadId: id, seq: 7, machine: first });
+    const answerRetry = answers.shift();
+    if (!answerRetry) throw new Error("Expected the retry");
+    await act(async () => answerRetry({ type: "command_result", reqId: "retry", ok: true }));
+    await act(async () => vi.advanceTimersByTimeAsync(REMOTE_READ_RETRY_MS));
+    expect(sent).toHaveLength(3);
+  } finally {
+    act(() => root.unmount());
+    vi.useRealTimers();
+  }
 });
