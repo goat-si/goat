@@ -55,3 +55,40 @@ it("shows only the held thread's host reason and clears on release", () => {
   expect(container.textContent).toBe("");
   act(() => root.unmount());
 });
+
+it("owns local watches only while local, and clears readings on client changes and disconnect", () => {
+  const watchers = new Set<(status: unknown) => void>();
+  const stop = vi.fn();
+  const client = { watchHostStatus: vi.fn((cb: (status: unknown) => void) => {
+    watchers.add(cb);
+    cb(null);
+    return () => { watchers.delete(cb); stop(); };
+  }) };
+  const other = { watchHostStatus: vi.fn((cb: (status: unknown) => void) => { cb(null); return () => {}; }) };
+  const sample = { pressure: { hardHold: true, reasons: [{ signal: "memory", level: "critical", message: "held" }] }, admission: { waitingThreadIds: ["t"] } };
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const render = (machine?: { nodeId: string; name: string }, count = 1) => act(() => root.render(<>{Array.from({ length: count }, (_, i) => <PressureHoldBanner key={i} threadId="t" machine={machine} />)}</>));
+  state.client = client;
+  state.snapshot = null;
+  render(undefined, 2);
+  expect(watchers.size).toBe(2);
+  act(() => { for (const cb of watchers) cb(sample); });
+  expect(container.textContent).toContain("held");
+  act(() => { for (const cb of watchers) cb(null); });
+  expect(container.textContent).toBe("");
+  act(() => { for (const cb of watchers) cb(sample); });
+  render({ nodeId: "remote", name: "Remote" });
+  expect(watchers.size).toBe(0);
+  expect(stop).toHaveBeenCalledTimes(2);
+  expect(container.textContent).toBe("");
+  render();
+  expect(watchers.size).toBe(1);
+  act(() => { for (const cb of watchers) cb(sample); });
+  state.client = other;
+  render();
+  expect(container.textContent).toBe("");
+  expect(watchers.size).toBe(0);
+  expect(other.watchHostStatus).toHaveBeenCalledTimes(1);
+  act(() => root.unmount());
+});
