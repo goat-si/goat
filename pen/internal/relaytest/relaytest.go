@@ -313,6 +313,19 @@ func (s *Server) NextUplink(ctx context.Context, nodeID string) error {
 	}
 }
 
+// DrainUplinks forgets the uplink authentications of nodeID that no NextUplink has returned for yet, so the next
+// NextUplink waits for an uplink that authenticates from now on.
+func (s *Server) DrainUplinks(nodeID string) {
+	ch := s.uplinkChan(nodeID)
+	for {
+		select {
+		case <-ch:
+		default:
+			return
+		}
+	}
+}
+
 // NextUplinkPing returns once an uplink of nodeID sent a text message (a ping, or an ack after
 // 64 KiB of traffic) that no earlier call returned for.
 func (s *Server) NextUplinkPing(ctx context.Context, nodeID string) error {
