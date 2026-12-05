@@ -48,20 +48,20 @@ export function AddProjectCard({
   const { snapshot: fleet, live } = useFleetFeed();
   const localId = findLocalFleetMachine(fleet)?.status.machine.nodeId;
   const machines = (fleet?.machines ?? []).filter((item) => item.status.machine.nodeId !== localId);
-  const [machineId, setMachineId] = useState("");
   const [machine, setMachine] = useState<MachineRef | undefined>();
+  const machineId = machine?.nodeId ?? "";
   const selectedMachine = machines.find((item) => item.status.machine.nodeId === machineId);
   const [localRemoteAdd, setLocalRemoteAdd] = useState<boolean | null>(null);
   const [remoteFeed, setRemoteFeed] = useState<ProjectClonesFeed>({ clones: [], unavailable: null });
   const [cloneWatchGeneration, setCloneWatchGeneration] = useState(0);
   const [pendingRemoteProject, setPendingRemoteProject] = useState<{ machine: MachineRef; id: string } | null>(null);
   const targetError = !machineId ? null
-    : !selectedMachine || !live || selectedMachine.cached ? "Machine status unavailable."
-    : selectedMachine.status.state === "offline" || selectedMachine.status.state === "goat_off" ? `${machine?.name ?? machineId} is offline.`
-    : selectedMachine.status.state !== "online" ? "Checking machine status…"
+    : !selectedMachine || !live || selectedMachine.cached ? webT("settings.projects.add.machineStatusUnavailable")
+    : selectedMachine.status.state === "offline" || selectedMachine.status.state === "goat_off" ? webT("settings.projects.add.machineOffline", { machine: machine?.name ?? machineId })
+    : selectedMachine.status.state !== "online" ? webT("settings.projects.add.machineStatusChecking")
     : localRemoteAdd === false || selectedMachine.status.remoteProjectAdd === false
-      ? `Update GOAT 2 on ${localRemoteAdd === false ? "this machine" : machine?.name}.`
-      : localRemoteAdd === null || selectedMachine.status.remoteProjectAdd == null ? "Checking machine support…" : null;
+      ? webT("settings.projects.add.machineUpdate", { machine: localRemoteAdd === false ? webT("settings.machines.thisMac") : machine?.name ?? machineId })
+      : localRemoteAdd === null || selectedMachine.status.remoteProjectAdd == null ? webT("settings.projects.add.machineSupportChecking") : null;
   // ratchet-allow react-effect-hooks -- watch the local host capability while the picker is mounted
   useEffect(() => client.watchHostStatus((status) => setLocalRemoteAdd(status ? status.remoteProjectAdd === true : null)), [client]);
   // ratchet-allow react-effect-hooks -- a selected peer needs a live connection to advertise capabilities
@@ -78,14 +78,15 @@ export function AddProjectCard({
   const [cloneUnavailable, setCloneUnavailable] = useState(false);
   const [initialClone, setInitialClone] = useState<ProjectCloneSnapshot | null>(null);
   const [activeCloneId, setActiveCloneId] = useState<string | null>(null);
+  const [activeCloneOwner, setActiveCloneOwner] = useState<MachineRef | undefined>();
   const cloneFeed = useHostProjectClones();
   // ratchet-allow react-effect-hooks -- remote subscriptions are scoped by owner and clone id, including after reconnect
   useEffect(() => {
     setRemoteFeed({ clones: [], unavailable: null });
-    if (!machine || !activeCloneId) return;
-    return client.watchScopedProjectClone(machine, activeCloneId, setRemoteFeed);
-  }, [client, machine?.nodeId, activeCloneId, cloneWatchGeneration]);
-  const feedClone = (machine ? remoteFeed : cloneFeed).clones.find((clone) => clone.cloneId === activeCloneId);
+    if (!activeCloneOwner || !activeCloneId) return;
+    return client.watchScopedProjectClone(activeCloneOwner, activeCloneId, setRemoteFeed);
+  }, [client, activeCloneOwner?.nodeId, activeCloneId, cloneWatchGeneration]);
+  const feedClone = (activeCloneOwner ? remoteFeed : cloneFeed).clones.find((clone) => clone.cloneId === activeCloneId);
   const activeClone = feedClone && (!initialClone || feedClone.sequence >= initialClone.sequence)
     ? feedClone : initialClone;
   const [error, setError] = useState<string | null>(null);
@@ -99,12 +100,12 @@ export function AddProjectCard({
       const result = await client.command({ type: "get_machine_new_thread_options", machine: target.machine });
       const options = result.ok ? result.value?.machineNewThreadOptions : undefined;
       const project = options?.projects.find((item) => item.id === target.id && !item.archivedAt && !item.deletedAt);
-      if (!project || !options) throw new Error(result.error?.message ?? "The project is unavailable on this machine.");
+      if (!project || !options) throw new Error(result.error?.message ?? webT("settings.projects.add.remoteProjectUnavailable"));
       setPendingRemoteProject(null);
       onCreated(project.id, target.machine, project, options);
     } catch (reason: unknown) {
       setPendingRemoteProject(target);
-      setError(reason instanceof Error ? reason.message : "Could not load the project on this machine.");
+      setError(reason instanceof Error ? reason.message : webT("settings.projects.add.remoteProjectLoadError"));
     } finally {
       setBusy(false);
     }
@@ -117,7 +118,7 @@ export function AddProjectCard({
     setInitialClone(null);
     setBusy(false);
     if (activeClone.phase === "done" && activeClone.projectId) {
-      if (machine) void resolveRemoteProject({ machine, id: activeClone.projectId });
+      if (activeCloneOwner) void resolveRemoteProject({ machine: activeCloneOwner, id: activeClone.projectId });
       else onCreated(activeClone.projectId);
     } else if (activeClone.phase === "failed") {
       const message = formatCloneFailureMessage(activeClone.errorReason, activeClone.error);
@@ -158,13 +159,13 @@ export function AddProjectCard({
             setSuggestions(res.value.directoryBrowse.entries.slice(0, 6));
           } else {
             setSuggestions([]);
-            if (machine && !res.ok) setError(res.error?.message ?? "Could not browse this machine.");
+            if (machine && !res.ok) setError(res.error?.message ?? webT("settings.projects.add.remoteBrowseError"));
           }
         })
         .catch(() => {
           if (active && browseSeq.current === seq) {
             setSuggestions([]);
-            if (machine) setError("Could not browse this machine.");
+            if (machine) setError(webT("settings.projects.add.remoteBrowseError"));
           }
         });
     }, 120);
@@ -280,6 +281,7 @@ export function AddProjectCard({
           if (!started) throw new Error(webT("settings.projects.add.cloneNoId"));
           setCloneUnavailable(false);
           setInitialClone(started.snapshot);
+          setActiveCloneOwner(machine);
           setActiveCloneId(started.cloneId);
         } catch (err: unknown) {
           const message = err instanceof Error ? err.message : webT("settings.projects.add.errCloneFailed");
@@ -340,7 +342,7 @@ export function AddProjectCard({
       if (created) {
         if (machine) {
           const owner = result.value?.projectOpened?.machine;
-          if (!owner || owner.nodeId !== machine.nodeId) throw new Error("The host did not confirm the project owner.");
+          if (!owner || owner.nodeId !== machine.nodeId) throw new Error(webT("settings.projects.add.remoteOwnerError"));
           await resolveRemoteProject({ machine: owner, id: created.id });
         } else onCreated(created.id);
       } else {
@@ -358,7 +360,7 @@ export function AddProjectCard({
   const cancelClone = async () => {
     if (!activeCloneId) return;
     try {
-      const result = await client.cancelProjectClone(activeCloneId, undefined, machine);
+      const result = await client.cancelProjectClone(activeCloneId, undefined, activeCloneOwner);
       if (!result.ok || !result.value?.projectCloneAction?.applied) throw new Error(result.error?.message ?? webT("settings.projects.add.cancelCloneError"));
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : webT("settings.projects.add.cancelCloneError");
@@ -368,9 +370,9 @@ export function AddProjectCard({
   };
 
   const refreshClone = async () => {
-    if (!activeCloneId || !machine) return;
+    if (!activeCloneId || !activeCloneOwner) return;
     try {
-      const result = await client.command({ type: "get_project_clone", cloneId: activeCloneId, machine });
+      const result = await client.command({ type: "get_project_clone", cloneId: activeCloneId, machine: activeCloneOwner });
       if (!result.ok && result.error?.reason === "project_clone_not_found") {
         setActiveCloneId(null);
         setInitialClone(null);
@@ -378,12 +380,12 @@ export function AddProjectCard({
         setError(result.error.message);
         return;
       }
-      if (!result.ok || !result.value?.projectCloneSnapshot) throw new Error(result.error?.message ?? "Could not read clone status.");
+      if (!result.ok || !result.value?.projectCloneSnapshot) throw new Error(result.error?.message ?? webT("settings.projects.add.remoteCloneStatusError"));
       setInitialClone(result.value.projectCloneSnapshot);
       setRemoteFeed({ clones: [], unavailable: null });
       setCloneWatchGeneration((generation) => generation + 1);
     } catch (reason: unknown) {
-      setError(reason instanceof Error ? reason.message : "Could not read clone status.");
+      setError(reason instanceof Error ? reason.message : webT("settings.projects.add.remoteCloneStatusError"));
     }
   };
 
@@ -464,12 +466,13 @@ export function AddProjectCard({
       />
 
       {machines.length > 0 && <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-        <span style={text(12, INK, 500)}>Machine</span>
-        <select aria-label="Machine to add the project to" value={machineId} disabled={busy} style={INPUT_STYLE} onChange={(event) => {
+        <span style={text(12, INK, 500)}>{webT("settings.projects.add.machineLabel")}</span>
+        <select aria-label={webT("settings.projects.add.machineAria")} value={machineId} disabled={busy || Boolean(activeCloneId) || Boolean(pendingRemoteProject)} style={INPUT_STYLE} onChange={(event) => {
+          if (busy || activeCloneId || pendingRemoteProject) return;
           const id = event.target.value;
-          setMachineId(id); setMachine(machines.find((item) => item.status.machine.nodeId === id)?.status.machine); setMode("folder"); setCreateIfMissing(false); setCloneUnavailable(false); setTitle(""); setWorkspaceRoot(""); setCloneDestination(""); setSuggestions([]); setError(null); lastPickedPath.current = null;
+          setMachine(machines.find((item) => item.status.machine.nodeId === id)?.status.machine); setMode("folder"); setCreateIfMissing(false); setCloneUnavailable(false); setTitle(""); setWorkspaceRoot(""); setCloneDestination(""); setSuggestions([]); setError(null); lastPickedPath.current = null;
         }}>
-          <option value="">This machine</option>
+          <option value="">{webT("settings.machines.thisMac")}</option>
           {machines.map((item) => <option key={item.status.machine.nodeId} value={item.status.machine.nodeId}>{item.status.machine.name}</option>)}
         </select>
       </label>}
@@ -712,7 +715,7 @@ export function AddProjectCard({
               </button>
             </div>
           )}
-          {activeCloneId && machine && remoteFeed.unavailable && <div role="alert">{remoteFeed.unavailable} <button type="button" onClick={() => void refreshClone()}>Retry status</button></div>}
+          {activeCloneId && activeCloneOwner && remoteFeed.unavailable && <div role="alert">{remoteFeed.unavailable} <button type="button" onClick={() => void refreshClone()}>{webT("settings.projects.add.retryStatus")}</button></div>}
 
           {cloneUnavailable && !directCloneHandler && !machineId && (
             <div data-clone-fallback="" style={SUBTLE_BOX_STYLE}>
@@ -797,7 +800,7 @@ export function AddProjectCard({
           <HostErrorText message={error} />
         </p>
       )}
-      {pendingRemoteProject && <button type="button" onClick={() => void resolveRemoteProject(pendingRemoteProject)} style={SECONDARY_BUTTON}>Retry</button>}
+      {pendingRemoteProject && <button type="button" onClick={() => void resolveRemoteProject(pendingRemoteProject)} style={SECONDARY_BUTTON}>{webT("status.action.retry")}</button>}
 
       <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
         <button

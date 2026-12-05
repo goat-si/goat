@@ -378,7 +378,7 @@ describe("AddProjectCard machine target", () => {
     const command = vi.fn<HostClient["command"]>(async (frame) => {
       if (frame.type === "clone_project") return { type: "command_result", reqId: "r", ok: true, value: { projectCloneStarted: { cloneId: "clone-1", snapshot: runningClone } } };
       if (frame.type === "get_machine_new_thread_options") return { type: "command_result", reqId: "r", ok: true, value: { machineNewThreadOptions: { projects: [remoteProject], providers: [], worktreeProjectIds: [] } } };
-      return { type: "command_result", reqId: "r", ok: true, value: { projectCloneAction: { applied: true } } };
+      return { type: "command_result", reqId: "r", ok: true, value: { projectCloneAction: { applied: false } } };
     });
     const { host, command: sent, onCreated } = mountCard({ command });
     const selector = host.querySelector<HTMLSelectElement>('select[aria-label="Machine to add the project to"]')!;
@@ -387,6 +387,11 @@ describe("AddProjectCard machine target", () => {
     expect(sent).toHaveBeenCalledWith(expect.objectContaining({ type: "clone_project", machine }));
     await click(host.querySelector<HTMLButtonElement>("[data-clone-cancel]")!);
     expect(sent).toHaveBeenCalledWith(expect.objectContaining({ type: "cancel_project_clone", cloneId: "clone-1", machine }));
+    expect(host.querySelector('[role="alert"]')).not.toBeNull();
+    expect(selector.disabled).toBe(true);
+    await act(async () => { selector.value = "old"; selector.dispatchEvent(new Event("change", { bubbles: true })); });
+    await click(host.querySelector<HTMLButtonElement>("[data-clone-cancel]")!);
+    expect(sent).toHaveBeenLastCalledWith(expect.objectContaining({ type: "cancel_project_clone", cloneId: "clone-1", machine }));
     expect(onCreated).not.toHaveBeenCalled();
   });
 
@@ -433,6 +438,8 @@ describe("AddProjectCard machine target", () => {
     await act(async () => { selector.value = "remote"; selector.dispatchEvent(new Event("change", { bubbles: true })); });
     await startHostClone(host);
     publishUnavailable("Connection lost");
+    expect(selector.disabled).toBe(true);
+    await act(async () => { selector.value = "old"; selector.dispatchEvent(new Event("change", { bubbles: true })); });
     await click(getButton(host, "Retry status"));
     expect(command).toHaveBeenCalledWith({ type: "get_project_clone", cloneId: "clone-1", machine: { nodeId: "remote", name: "Studio" } });
     expect(host.textContent).toContain("Clone no longer retained");
