@@ -336,12 +336,11 @@ pub mod platform {
         | JOB_OBJECT_UILIMIT_EXITWINDOWS;
     const _: () = assert!(JOB_OBJECT_UILIMIT_ALL == 0xFF);
     use windows_sys::Win32::System::Threading::{
-        BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, CREATE_SUSPENDED,
-        CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
-        EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList,
-        LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcessToken, PROCESS_INFORMATION, ResumeThread,
-        STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, TerminateProcess,
-        UpdateProcThreadAttribute, WaitForSingleObject,
+        BELOW_NORMAL_PRIORITY_CLASS, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+        DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
+        InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcessToken,
+        PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
+        TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
     };
 
     const PROC_THREAD_ATTRIBUTE_HANDLE_LIST: usize = 0x0002_0002;
@@ -1072,8 +1071,12 @@ pub mod platform {
             startup.lpAttributeList = attr_list.as_mut_ptr();
 
             let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+            // DETACHED_PROCESS: no console. With CREATE_NO_WINDOW Windows still starts a
+            // conhost.exe for the console app inside the job, which the one-process job limit and
+            // the no-child-process policy refuse, so the child died in DLL init (0xC0000142) before
+            // its first frame. Its stdio are the pipes in STARTUPINFO, so it needs no console.
             let flags = EXTENDED_STARTUPINFO_PRESENT
-                | CREATE_NO_WINDOW
+                | DETACHED_PROCESS
                 | CREATE_UNICODE_ENVIRONMENT
                 | BELOW_NORMAL_PRIORITY_CLASS
                 | CREATE_SUSPENDED;
