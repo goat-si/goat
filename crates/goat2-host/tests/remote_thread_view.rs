@@ -1887,6 +1887,95 @@ async fn locate(ws: &mut UiSocket, req: &str, key: &str, id: &ThreadId) -> Value
     command_result(ws, req).await
 }
 
+/// Fleet of 100 (owner 2026-12-05, docs/lanes/goat2_fleet_scale_100.md H9): with 99 other machines in the fleet, a
+/// remote child without a card is still found on its machine; before, more than 32 candidates were refused with
+/// too_many_machines. The 99 others never answer, so they come back as unreachable, within the 16-machine wire cap.
+#[tokio::test]
+async fn locate_finds_a_remote_child_in_a_fleet_of_100() {
+    let mesh = Mesh::new_with_fleet(true).await;
+    {
+        let mut fleet = mesh.fleet_machines.lock().unwrap();
+        for n in 0..99 {
+            // Node ids that sort before device-b, so it is never asked first by accident of order.
+            fleet.push(MachineRef {
+                node_id: format!("a-fleet-{n:03}"),
+                name: format!("Worker {n:03}"),
+            });
+        }
+        assert_eq!(fleet.len(), 100);
+    }
+    let lane = start_thread(&mesh.b.host).await;
+    let child = start_remote_child(&mesh.b.host, &lane).await;
+    let mut ws = mesh.connect().await;
+    let started = std::time::Instant::now();
+    let result = locate(&mut ws, "locate-100", "locate-100-key", &child).await;
+    let elapsed = started.elapsed();
+    assert_eq!(
+        result["value"]["threadLocation"]["outcome"], "remote",
+        "{result}"
+    );
+    assert_eq!(
+        result["value"]["threadLocation"]["machine"]["nodeId"],
+        "device-b"
+    );
+    let unreachable = result["value"]["threadLocation"]["unreachable"]
+        .as_array()
+        .expect("the 99 silent machines are reported");
+    assert_eq!(unreachable.len(), 16, "{result}");
+    eprintln!("locate over 100 machines: {elapsed:?}");
+}
+
+/// Every other machine takes this long to fail its dial (a relayed peer that never answers).
+struct SlowFleetDialer {
+    inner: Arc<LoopbackDialer>,
+    delay: Duration,
+}
+#[async_trait]
+impl PeerDialer for SlowFleetDialer {
+    fn resolve_ui_device(&self, device_id: &str) -> Option<String> {
+        self.inner.resolve_ui_device(device_id)
+    }
+    async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        if host == "device-b" {
+            return self.inner.open_rpc_stream(host).await;
+        }
+        tokio::time::sleep(self.delay).await;
+        Err(RemoteDialError::UnknownPeer(host.to_owned()))
+    }
+}
+
+/// Fleet of 100 with 300 ms dials and the owner ranked last (its node id sorts after the 99 others): every machine is
+/// still asked inside the 8 s budget, 8 at a time, so the owner is found (the old code refused past 32 candidates).
+#[tokio::test]
+async fn locate_in_a_slow_fleet_of_100_still_reaches_the_last_ranked_owner() {
+    let mesh = Mesh::new_with_fleet(true).await;
+    {
+        let mut fleet = mesh.fleet_machines.lock().unwrap();
+        for n in 0..99 {
+            fleet.push(MachineRef {
+                node_id: format!("a-fleet-{n:03}"),
+                name: format!("Worker {n:03}"),
+            });
+        }
+    }
+    let lane = start_thread(&mesh.b.host).await;
+    let child = start_remote_child(&mesh.b.host, &lane).await;
+    mesh.a.host.set_peer_dialer(Arc::new(SlowFleetDialer {
+        inner: mesh.dialer.clone(),
+        delay: Duration::from_millis(300),
+    }));
+    let mut ws = mesh.connect().await;
+    let started = std::time::Instant::now();
+    let result = locate(&mut ws, "slow-100", "slow-100-key", &child).await;
+    let elapsed = started.elapsed();
+    assert_eq!(
+        result["value"]["threadLocation"]["outcome"], "remote",
+        "{result}"
+    );
+    assert!(elapsed < Duration::from_secs(8), "{elapsed:?}");
+    eprintln!("locate over 100 machines at 300 ms per dial: {elapsed:?}");
+}
+
 #[tokio::test]
 async fn locate_remote_thread_without_a_card() {
     use std::sync::atomic::Ordering;
@@ -2129,7 +2218,7 @@ async fn locate_relayed_owner_still_probes_other_candidates_and_does_not_cache_i
 }
 
 #[tokio::test]
-async fn locate_reports_candidates_beyond_the_probe_limit() {
+async fn locate_asks_every_candidate_and_caps_only_the_reported_list() {
     let mesh = Mesh::new_with_fleet(true).await;
     let calls = Arc::new(Mutex::new(Vec::new()));
     mesh.a.host.set_peer_dialer(Arc::new(ExtraDialer {
@@ -2145,12 +2234,15 @@ async fn locate_reports_candidates_beyond_the_probe_limit() {
     let mut ws = mesh.connect().await;
     let missing: ThreadId = serde_json::from_value(json!("over-limit")).unwrap();
     let result = locate(&mut ws, "over", "over-key", &missing).await;
-    assert_eq!(calls.lock().unwrap().len(), 16);
+    // Every machine is asked (docs/lanes/goat2_fleet_scale_100.md H9); only the reported list keeps the 16-machine
+    // wire cap, best ranked first (here all equal, so by node id).
+    assert_eq!(calls.lock().unwrap().len(), 17);
     let unreachable = result["value"]["threadLocation"]["unreachable"]
         .as_array()
         .unwrap();
+    assert_eq!(unreachable.len(), 16, "{result}");
     assert!(
-        unreachable.iter().any(|m| m["nodeId"] == "node-16"),
+        unreachable.iter().any(|m| m["nodeId"] == "node-00"),
         "{result}"
     );
     *mesh.fleet_machines.lock().unwrap() = (0..33)
@@ -2160,9 +2252,12 @@ async fn locate_reports_candidates_beyond_the_probe_limit() {
         })
         .collect();
     let too_many: ThreadId = serde_json::from_value(json!("too-many")).unwrap();
-    let refused = locate(&mut ws, "too-many", "too-many-key", &too_many).await;
-    assert_eq!(refused["error"]["reason"], "too_many_machines", "{refused}");
-    assert_eq!(calls.lock().unwrap().len(), 16);
+    let asked = locate(&mut ws, "too-many", "too-many-key", &too_many).await;
+    assert_eq!(
+        asked["value"]["threadLocation"]["outcome"], "not_found",
+        "{asked}"
+    );
+    assert_eq!(calls.lock().unwrap().len(), 17 + 33);
     drop(ws);
     mesh.close().await;
 }
