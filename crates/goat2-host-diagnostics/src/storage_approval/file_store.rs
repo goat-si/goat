@@ -1,8 +1,17 @@
 //! Private, descriptor-anchored transactions for the storage approval ledger.
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{Serialize, de::DeserializeOwned};
 use std::{io, path::Path};
 
 pub type Error = io::Error;
+
+/// Inspect a ledger without creating or modifying any store files.
+pub fn inspect<T, F, R>(data_dir: &Path, f: F) -> Result<R, Error>
+where
+    T: Default + DeserializeOwned,
+    F: FnOnce(&T) -> Result<R, Error>,
+{
+    platform::inspect(data_dir, f)
+}
 
 /// Mutate a ledger under an exclusive cross-process lock. A failed closure never writes it.
 pub fn transact<T, F, R>(data_dir: &Path, f: F) -> Result<R, Error>
@@ -16,6 +25,16 @@ where
 #[cfg(not(unix))]
 mod platform {
     use super::*;
+    pub fn inspect<T, F, R>(_: &Path, _: F) -> io::Result<R>
+    where
+        T: Default + DeserializeOwned,
+        F: FnOnce(&T) -> io::Result<R>,
+    {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "storage approval inspection unsupported on this platform",
+        ))
+    }
     pub fn transact<T, F, R>(_: &Path, _: F) -> io::Result<R>
     where
         T: Default + DeserializeOwned + Serialize,
@@ -77,7 +96,12 @@ mod platform {
         {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!("insecure storage approval path: directory={directory}, private={private}, mode={:o}, owner_matches={}, links={}", m.mode() & 0o777, m.uid() == unsafe { libc::geteuid() }, m.nlink()),
+                format!(
+                    "insecure storage approval path: directory={directory}, private={private}, mode={:o}, owner_matches={}, links={}",
+                    m.mode() & 0o777,
+                    m.uid() == unsafe { libc::geteuid() },
+                    m.nlink()
+                ),
             ));
         }
         Ok(())
@@ -117,18 +141,28 @@ mod platform {
         validate(&dir, true, true)?;
         Ok(dir)
     }
-    fn lock(dir: &File) -> io::Result<File> {
+    fn lock(dir: &File, shared: bool) -> io::Result<File> {
         let file = open_at(
             dir.as_raw_fd(),
             OsStr::new("storage-approvals.lock"),
-            libc::O_RDWR | libc::O_CREAT | FILE_FLAGS,
+            (if shared {
+                libc::O_RDONLY
+            } else {
+                libc::O_RDWR | libc::O_CREAT
+            }) | FILE_FLAGS,
             0o600,
         )?;
         validate(&file, false, true)?;
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             // SAFETY: flock operates on the open lock descriptor; closing it releases the lock.
-            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            if unsafe {
+                libc::flock(
+                    file.as_raw_fd(),
+                    (if shared { libc::LOCK_SH } else { libc::LOCK_EX }) | libc::LOCK_NB,
+                )
+            } == 0
+            {
                 return Ok(file);
             }
             let e = io::Error::last_os_error();
@@ -215,15 +249,8 @@ mod platform {
         temp.armed = false;
         dir.sync_all()
     }
-    pub fn transact<T, F, R>(data_dir: &Path, f: F) -> io::Result<R>
-    where
-        T: Default + DeserializeOwned + Serialize,
-        F: FnOnce(&mut T) -> io::Result<R>,
-    {
-        let root = root(data_dir)?;
-        let dir = runtime(&root)?;
-        let _lock = lock(&dir)?;
-        let mut value: T = match open_at(
+    fn read<T: Default + DeserializeOwned>(dir: &File) -> io::Result<T> {
+        match open_at(
             dir.as_raw_fd(),
             OsStr::new("storage-approvals.json"),
             libc::O_RDONLY | FILE_FLAGS,
@@ -240,11 +267,56 @@ mod platform {
                     return Err(invalid("storage approval ledger too large"));
                 }
                 serde_json::from_slice(&bytes)
-                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => T::default(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(T::default()),
+            Err(e) => Err(e),
+        }
+    }
+    pub fn inspect<T, F, R>(data_dir: &Path, f: F) -> io::Result<R>
+    where
+        T: Default + DeserializeOwned,
+        F: FnOnce(&T) -> io::Result<R>,
+    {
+        let root = match root(data_dir) {
+            Ok(root) => root,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return f(&T::default()),
             Err(e) => return Err(e),
         };
+        let dir = match open_at(root.as_raw_fd(), OsStr::new("runtime"), DIR_FLAGS, 0) {
+            Ok(dir) => dir,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return f(&T::default()),
+            Err(e) => return Err(e),
+        };
+        validate(&dir, true, true)?;
+        let _lock = match lock(&dir, true) {
+            Ok(lock) => lock,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                // A ledger without its lock cannot be read consistently or trusted.
+                return match open_at(
+                    dir.as_raw_fd(),
+                    OsStr::new("storage-approvals.json"),
+                    libc::O_RDONLY | FILE_FLAGS,
+                    0,
+                ) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => f(&T::default()),
+                    Err(e) => Err(e),
+                    Ok(_) => Err(invalid("storage approval ledger has no lock")),
+                };
+            }
+            Err(e) => return Err(e),
+        };
+        f(&read(&dir)?)
+    }
+    pub fn transact<T, F, R>(data_dir: &Path, f: F) -> io::Result<R>
+    where
+        T: Default + DeserializeOwned + Serialize,
+        F: FnOnce(&mut T) -> io::Result<R>,
+    {
+        let root = root(data_dir)?;
+        let dir = runtime(&root)?;
+        let _lock = lock(&dir, false)?;
+        let mut value: T = read(&dir)?;
         let result = f(&mut value)?;
         let bytes = serde_json::to_vec(&value)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -261,7 +333,7 @@ mod tests {
     use super::*;
     use std::{
         fs,
-        os::unix::fs::{symlink, MetadataExt, PermissionsExt},
+        os::unix::fs::{MetadataExt, PermissionsExt, symlink},
         sync::Arc,
     };
 
@@ -274,6 +346,96 @@ mod tests {
     }
 
     #[test]
+    fn file_store_inspect_is_read_only() {
+        let dir = scratch();
+        assert_eq!(inspect::<u64, _, _>(dir.path(), |n| Ok(*n)).unwrap(), 0);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        transact::<u64, _, _>(dir.path(), |n| {
+            *n = 42;
+            Ok(())
+        })
+        .unwrap();
+        let path = dir.path().join("runtime/storage-approvals.json");
+        let before = fs::metadata(&path).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(inspect::<u64, _, _>(dir.path(), |n| Ok(*n)).unwrap(), 42);
+        let after = fs::metadata(&path).unwrap();
+        assert_eq!(bytes, fs::read(&path).unwrap());
+        assert_eq!(
+            (before.ino(), before.mtime(), before.mtime_nsec()),
+            (after.ino(), after.mtime(), after.mtime_nsec())
+        );
+    }
+
+    #[test]
+    fn file_store_inspect_rejects_unlocked_corrupt_and_symlink() {
+        let dir = scratch();
+        let runtime = dir.path().join("runtime");
+        fs::create_dir(&runtime).unwrap();
+        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+        let path = runtime.join("storage-approvals.json");
+        fs::write(&path, "1").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(inspect::<u64, _, _>(dir.path(), |n| Ok(*n)).is_err());
+        fs::write(runtime.join("storage-approvals.lock"), "").unwrap();
+        fs::set_permissions(
+            runtime.join("storage-approvals.lock"),
+            fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        fs::write(&path, "bad").unwrap();
+        assert_eq!(
+            inspect::<u64, _, _>(dir.path(), |n| Ok(*n))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        fs::remove_file(&path).unwrap();
+        symlink(runtime.join("storage-approvals.lock"), &path).unwrap();
+        assert!(inspect::<u64, _, _>(dir.path(), |n| Ok(*n)).is_err());
+    }
+
+    #[test]
+    fn file_store_inspect_waits_for_writer() {
+        use std::sync::mpsc;
+        let dir = Arc::new(scratch());
+        transact::<u64, _, _>(dir.path(), |n| {
+            *n = 1;
+            Ok(())
+        })
+        .unwrap();
+        let (held_tx, held_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let writer_dir = Arc::clone(&dir);
+        let writer = std::thread::spawn(move || {
+            transact::<u64, _, _>(writer_dir.path(), |n| {
+                *n = 2;
+                held_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Ok(())
+            })
+            .unwrap()
+        });
+        held_rx.recv().unwrap();
+        let reader_dir = Arc::clone(&dir);
+        let (result_tx, result_rx) = mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            result_tx
+                .send(inspect::<u64, _, _>(reader_dir.path(), |n| Ok(*n)))
+                .unwrap()
+        });
+        assert!(
+            result_rx
+                .recv_timeout(std::time::Duration::from_millis(100))
+                .is_err()
+        );
+        release_tx.send(()).unwrap();
+        writer.join().unwrap();
+        assert_eq!(result_rx.recv().unwrap().unwrap(), 2);
+        reader.join().unwrap();
+    }
+
+    #[test]
     fn file_store_reopen_mode_and_failed_mutation() {
         let dir = scratch();
         transact::<u64, _, _>(dir.path(), |n| {
@@ -283,11 +445,13 @@ mod tests {
         .unwrap();
         let path = dir.path().join("runtime/storage-approvals.json");
         assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
-        assert!(transact::<u64, _, ()>(dir.path(), |n| {
-            *n = 9;
-            Err(io::Error::new(io::ErrorKind::PermissionDenied, "denied"))
-        })
-        .is_err());
+        assert!(
+            transact::<u64, _, ()>(dir.path(), |n| {
+                *n = 9;
+                Err(io::Error::new(io::ErrorKind::PermissionDenied, "denied"))
+            })
+            .is_err()
+        );
         assert_eq!(transact::<u64, _, _>(dir.path(), |n| Ok(*n)).unwrap(), 7);
     }
     #[test]
