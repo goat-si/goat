@@ -11,6 +11,24 @@ use std::{
     path::{Component, Path},
 };
 
+/// A filesystem worktree or an exact, host-resolved Git snapshot reference.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PlanTarget {
+    #[default]
+    Worktree,
+    Snapshot {
+        repository_path: String,
+        ref_name: String,
+        sha: String,
+        owner_thread: String,
+    },
+}
+
+fn is_worktree(target: &PlanTarget) -> bool {
+    matches!(target, PlanTarget::Worktree)
+}
+
 /// Host-resolved identity and metadata for one cleanup candidate.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanItem {
@@ -18,6 +36,8 @@ pub struct PlanItem {
     pub path: String,
     pub bytes: u64,
     pub mtime_hash: String,
+    #[serde(default, skip_serializing_if = "is_worktree")]
+    pub target: PlanTarget,
 }
 
 /// Hash a bounded plan with a versioned domain and host identity.
@@ -28,8 +48,10 @@ pub fn plan_hash(environment: &str, items: &[PlanItem]) -> Result<String, &'stat
     if !valid(environment, 256) || items.is_empty() || items.len() > 256 {
         return Err("invalid host or item count");
     }
+    let snapshots = matches!(items[0].target, PlanTarget::Snapshot { .. });
     let mut ids = HashSet::new();
     let mut paths = HashSet::new();
+    let mut refs = HashSet::new();
     for item in items {
         let path = Path::new(&item.path);
         if !valid(&item.item_id, 256)
@@ -45,14 +67,52 @@ pub fn plan_hash(environment: &str, items: &[PlanItem]) -> Result<String, &'stat
                 .as_os_str()
                 != path.as_os_str()
             || path == Path::new("/")
-            || paths.iter().any(|existing: &&str| {
-                let existing = Path::new(existing);
-                path.starts_with(existing) || existing.starts_with(path)
-            })
             || !ids.insert(&item.item_id)
-            || !paths.insert(item.path.as_str())
         {
             return Err("invalid or duplicate plan item");
+        }
+        match &item.target {
+            PlanTarget::Worktree if !snapshots => {
+                if paths.iter().any(|existing: &&str| {
+                    let existing = Path::new(existing);
+                    path.starts_with(existing) || existing.starts_with(path)
+                }) || !paths.insert(item.path.as_str())
+                {
+                    return Err("invalid or duplicate plan item");
+                }
+            }
+            PlanTarget::Snapshot {
+                repository_path,
+                ref_name,
+                sha,
+                owner_thread,
+            } if snapshots => {
+                let valid_ref = valid(ref_name, 1024)
+                    && ref_name.starts_with("refs/goat/snapshots/")
+                    && !ref_name.contains("..")
+                    && !ref_name.contains("@{")
+                    && !ref_name.ends_with('/')
+                    && !ref_name.ends_with('.')
+                    && !ref_name
+                        .bytes()
+                        .any(|b| b <= b' ' || b == 127 || b"~^:?*[\\".contains(&b))
+                    && ref_name.split('/').all(|part| {
+                        !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock")
+                    });
+                if repository_path != &item.path
+                    || !valid_ref
+                    || !valid(owner_thread, 256)
+                    || !(sha.len() == 40 || sha.len() == 64)
+                    || !sha
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    || sha.bytes().all(|b| b == b'0')
+                    || !refs.insert((repository_path.as_str(), ref_name.as_str()))
+                {
+                    return Err("invalid or duplicate snapshot target");
+                }
+            }
+            _ => return Err("mixed cleanup target kinds"),
         }
     }
     let mut sorted: Vec<_> = items.iter().collect();
@@ -62,7 +122,14 @@ pub fn plan_hash(environment: &str, items: &[PlanItem]) -> Result<String, &'stat
         digest.update((value.len() as u64).to_be_bytes());
         digest.update(value);
     }
-    field(&mut digest, b"goat2-storage-approval-v1");
+    field(
+        &mut digest,
+        if snapshots {
+            b"goat2-storage-approval-snapshot-v2"
+        } else {
+            b"goat2-storage-approval-v1"
+        },
+    );
     field(&mut digest, environment.as_bytes());
     field(&mut digest, &(sorted.len() as u64).to_be_bytes());
     for item in sorted {
@@ -70,6 +137,19 @@ pub fn plan_hash(environment: &str, items: &[PlanItem]) -> Result<String, &'stat
         field(&mut digest, item.path.as_bytes());
         field(&mut digest, &item.bytes.to_be_bytes());
         field(&mut digest, item.mtime_hash.as_bytes());
+        if let PlanTarget::Snapshot {
+            repository_path,
+            ref_name,
+            sha,
+            owner_thread,
+        } = &item.target
+        {
+            field(&mut digest, b"snapshot");
+            field(&mut digest, repository_path.as_bytes());
+            field(&mut digest, ref_name.as_bytes());
+            field(&mut digest, sha.as_bytes());
+            field(&mut digest, owner_thread.as_bytes());
+        }
     }
     Ok(format!("{:x}", digest.finalize()))
 }
@@ -594,6 +674,7 @@ mod tests {
             path: path.into(),
             bytes: 7,
             mtime_hash: "abc".into(),
+            target: PlanTarget::Worktree,
         }
     }
 
@@ -1104,5 +1185,106 @@ mod tests {
             ledger.lookup_by_client_key("host", "client", Some("thread"), 11),
             Err(CONSENT_STALE)
         );
+    }
+    fn snapshot(id: &str, reference: &str) -> PlanItem {
+        let mut item = item(id, "/repo");
+        item.target = PlanTarget::Snapshot {
+            repository_path: "/repo".into(),
+            ref_name: reference.into(),
+            sha: "a".repeat(40),
+            owner_thread: "thread".into(),
+        };
+        item
+    }
+
+    #[test]
+    fn storage_approval_legacy_hash_and_json_stay_unchanged() {
+        let legacy = r#"{"item_id":"a","path":"/a","bytes":7,"mtime_hash":"abc"}"#;
+        let plan: PlanItem = serde_json::from_str(legacy).unwrap();
+        assert_eq!(plan.target, PlanTarget::Worktree);
+        assert_eq!(serde_json::to_string(&plan).unwrap(), legacy);
+        assert_eq!(
+            plan_hash("host", std::slice::from_ref(&plan)).unwrap(),
+            "2510cc1a2c70df699203fe7df31c594b94ef1b78dbc532280e910a087553dc73"
+        );
+        let mut ledger = ConsentLedger::default();
+        let token = ledger
+            .issue("host", "thread", "request", &[plan], 0)
+            .unwrap();
+        let persisted = serde_json::to_string(&ledger).unwrap();
+        assert!(!persisted.contains("target"));
+        let restored: ConsentLedger = serde_json::from_str(&persisted).unwrap();
+        assert_eq!(
+            restored
+                .lookup(&token, "host", "thread", 1)
+                .unwrap()
+                .plan_hash,
+            "2510cc1a2c70df699203fe7df31c594b94ef1b78dbc532280e910a087553dc73"
+        );
+    }
+
+    #[test]
+    fn storage_approval_snapshot_identity_and_invalid_plans() {
+        let a = snapshot("a", "refs/goat/snapshots/thread/one");
+        let b = snapshot("b", "refs/goat/snapshots/thread/two");
+        let hash = plan_hash("host", &[a.clone(), b.clone()]).unwrap();
+        assert_eq!(hash, plan_hash("host", &[b.clone(), a.clone()]).unwrap());
+        assert!(
+            plan_hash(
+                "host",
+                &[a.clone(), snapshot("c", "refs/goat/snapshots/thread/one")]
+            )
+            .is_err()
+        );
+        assert!(plan_hash("host", &[a.clone(), item("b", "/other")]).is_err());
+        let baseline = plan_hash("host", std::slice::from_ref(&a)).unwrap();
+        for changed in [
+            snapshot("a", "refs/goat/snapshots/thread/two"),
+            {
+                let mut x = a.clone();
+                if let PlanTarget::Snapshot { sha, .. } = &mut x.target {
+                    *sha = "b".repeat(40);
+                }
+                x
+            },
+            {
+                let mut x = a.clone();
+                if let PlanTarget::Snapshot { owner_thread, .. } = &mut x.target {
+                    *owner_thread = "other".into();
+                }
+                x
+            },
+            {
+                let mut x = a.clone();
+                x.path = "/other".into();
+                if let PlanTarget::Snapshot {
+                    repository_path, ..
+                } = &mut x.target
+                {
+                    *repository_path = x.path.clone();
+                }
+                x
+            },
+        ] {
+            assert_ne!(baseline, plan_hash("host", &[changed]).unwrap());
+        }
+        let mut invalid = a.clone();
+        if let PlanTarget::Snapshot { sha, .. } = &mut invalid.target {
+            *sha = "0".repeat(40);
+        }
+        assert!(plan_hash("host", &[invalid]).is_err());
+        let mut invalid = a.clone();
+        if let PlanTarget::Snapshot { ref_name, .. } = &mut invalid.target {
+            *ref_name = "refs/goat/snapshots/../x".into();
+        }
+        assert!(plan_hash("host", &[invalid]).is_err());
+        let mut invalid = a;
+        if let PlanTarget::Snapshot {
+            repository_path, ..
+        } = &mut invalid.target
+        {
+            *repository_path = "/other".into();
+        }
+        assert!(plan_hash("host", &[invalid]).is_err());
     }
 }
