@@ -62,7 +62,7 @@ export function WorkspaceRootScreen() {
           selected={tab}
           renderTab={(currentTab) =>
             currentTab === "bots" ? (
-              <BotsTabScreen onOpenAccountMenu={openAccountMenu} onNewTask={startNewTask} />
+              <BotsTabScreen onOpenAccountMenu={openAccountMenu} />
             ) : currentTab === "threads" ? (
               <HomeRouteScreen />
             ) : (
@@ -88,7 +88,7 @@ export function WorkspaceRootScreen() {
               selected={tab}
               renderTab={(currentTab) =>
                 currentTab === "bots" ? (
-                  <BotsTabScreen onOpenAccountMenu={openAccountMenu} onNewTask={startNewTask} />
+                  <BotsTabScreen onOpenAccountMenu={openAccountMenu} />
                 ) : currentTab === "threads" ? (
                   <HomeRouteScreen />
                 ) : (

@@ -1,13 +1,13 @@
-import type { BotRosterEntry } from "@goat/client-runtime/goatBot";
+import { goatBotName, type BotRosterEntry } from "@goat/client-runtime/goatBot";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
 import type { DecisionItem } from "@goat/client-runtime/state/decision-inbox";
 import { isThreadWorking } from "@goat/client-runtime/state/thread-inbox";
-import type { ScopedThreadRef } from "@goat/contracts";
-import { useAtomValue } from "@effect/atom-react";
+import type { BotProfile, EnvironmentId, ScopedThreadRef } from "@goat/contracts";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
-import { useState } from "react";
-import { ScrollView, Pressable, View } from "react-native";
+import { useContext, useLayoutEffect, useRef, useState } from "react";
+import { Alert, AppState, ScrollView, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -23,20 +23,25 @@ import { FleetSwitcherSheet } from "../fleet/FleetSwitcherSheet";
 import { MachinePill } from "../fleet/MachinePill";
 import { useFleetMachines } from "../fleet/useFleetMachines";
 import { GoatBotFace } from "../goat-bot/GoatBotFace";
+import { goatBotPlainLine } from "../goat-bot/goatBotPlainLine";
 import {
   MobileBotActionChip,
   MobileBotMetaChip,
   MobileBotSvgIcon,
 } from "../goat-bot/MobileBotSvgChips";
 import { useMobileBotRoster } from "../goat-bot/useMobileBotRoster";
+import { useMobileBotManage } from "../goat-bot/useMobileBotManage";
+import { isComputerReadable } from "../goat-bot/useKeptPerComputer";
 import { useMobileGoatBotFace } from "../goat-bot/useMobileGoatBotFace";
 import { useMobileGoatBotHomeMode } from "../goat-bot/useMobileGoatBotHomeMode";
+import { whereNow } from "../goat-bot/whereNow";
 import { openSettings } from "../settings/settings-navigation";
 import {
   isMobilePreviewDemoAllowed,
   useMobilePreviewDemoState,
   type DemoBotItem,
 } from "../showcase/mobilePreviewDemo";
+import { BotsTabNewBotSheet } from "./BotsTabNewBotSheet";
 import { WorkspaceTabHeader, WorkspaceTabHeaderButton } from "./WorkspaceTabHeader";
 import { useSelectWorkspaceDetail } from "./useSelectWorkspaceDetail";
 import { WorkspaceBotGlyph, type WorkspaceBotShape } from "./WorkspaceBotGlyph";
@@ -177,7 +182,8 @@ function useBotStatus(input: {
     if (session !== null) {
       if (isThreadWorking(session))
         return formatWorkingSubtitle(session, input.machineLabelFor(session), input.nowMs);
-      const excerpt = session.source?.latestAnswerExcerpt?.trim();
+      // One plain line: the answer's markdown marks (**bold**, `code`, links, list marks) go.
+      const excerpt = goatBotPlainLine(session.source?.latestAnswerExcerpt ?? "");
       if (excerpt) return excerpt;
     }
     if (input.entry.kind === "main") return gt("Main assistant");
@@ -328,16 +334,13 @@ function BotRow(
 
 /**
  * GOAT 2 Bots tab: bots only.
- * - Top bar: Account (left), Machine Pill (center), `+` (right)
+ * - Top bar: Account (left), Machine Pill (center), `+` New bot (right)
  * - Pinned bot faces (main GOAT first), then the remaining bots as rows
  * - A bot that owns something waiting on the person wears the blue dot; the asks themselves are in
  *   Inbox, and the work a bot started is in that bot's home, so no thread rows appear here
  * - QR pairing card when no machines are paired yet
  */
-export function BotsTabScreen(props: {
-  readonly onOpenAccountMenu: () => void;
-  readonly onNewTask: () => void;
-}) {
+export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void }) {
   const gt = useSafeGT();
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
@@ -345,6 +348,8 @@ export function BotsTabScreen(props: {
   const workspace = useWorkspaceState();
   const fleetUi = useFleetUiState();
   const roster = useMobileBotRoster();
+  const mainName = goatBotName(roster.groups.main);
+  const manage = useMobileBotManage(roster.environmentId, mainName);
   const home = useMobileGoatBotHomeMode();
   const mainFace = useMobileGoatBotFace(null);
   const inboxState = useAtomValue(decisionInbox.itemsAtom);
@@ -355,6 +360,23 @@ export function BotsTabScreen(props: {
   const [fleetSheetOpen, setFleetSheetOpen] = useState(false);
   const [customPinnedIds, setCustomPinnedIds] = useState<ReadonlyArray<string> | null>(null);
   const [showAllBots, setShowAllBots] = useState(false);
+  // The New bot sheet belongs to the computer it was opened on; it closes when the roster leaves it.
+  const [newBotOn, setNewBotOn] = useState<EnvironmentId | null>(null);
+  if (newBotOn !== null && newBotOn !== roster.environmentId) setNewBotOn(null);
+  const registry = useContext(RegistryContext);
+  // This screen as it is now: mounted and the computer its roster shows. A create's answer reads it.
+  const mount = useRef({ mounted: true, environmentId: roster.environmentId });
+  // oxlint-disable-next-line goat/react-effect-budget -- A create answers later; it must read this screen's committed state.
+  useLayoutEffect(() => {
+    mount.current = { mounted: true, environmentId: roster.environmentId };
+  }, [mount, roster.environmentId]);
+  // oxlint-disable-next-line goat/react-effect-budget -- A screen that left (another tab) opens nothing when its create answers.
+  useLayoutEffect(() => {
+    const owner = mount;
+    return () => {
+      owner.current = { ...owner.current, mounted: false };
+    };
+  }, [mount]);
 
   const bottomClearance = museDockBottomClearance({
     bottomInset: insets.bottom,
@@ -451,6 +473,48 @@ export function BotsTabScreen(props: {
         null)
       : null;
 
+  // Why `+` cannot add a bot right now, in the roster's words; null when it can.
+  const newBotUnavailable = (): string | null => {
+    const computer = roster.computerLabel ?? gt("its computer");
+    if (roster.environmentId === null)
+      return gt("Unavailable until a computer with GOAT Bot connects");
+    if (!manage.connected) return gt("Unavailable while {computer} is offline", { computer });
+    if (!roster.supportsMembers && !roster.membersUnknown)
+      return gt("Update GOAT on {computer} to add bots", { computer });
+    if (!manage.canCreate)
+      return gt("You don't have permission to add bots on {computer}", { computer });
+    return null;
+  };
+  const openNewBot = () => {
+    if (!hasAnyMachine) {
+      openSettings(navigation, "SettingsEnvironmentNew");
+      return;
+    }
+    const unavailable = newBotUnavailable();
+    if (unavailable !== null || roster.environmentId === null) {
+      Alert.alert(gt("New bot"), unavailable ?? undefined);
+      return;
+    }
+    setNewBotOn(roster.environmentId);
+  };
+  // The new bot's chat opens only if, when the create answers, the app is in front, this screen is
+  // still mounted on the computer the create went to, that computer may be read, and the focused
+  // route reads as at the tap. The server's create refreshes that computer's bot list either way.
+  const openIfStillHere = (sentTo: EnvironmentId) => {
+    const tapped = whereNow(navigation);
+    return (bot: BotProfile) => {
+      const now = mount.current;
+      if (
+        AppState.currentState === "active" &&
+        now.mounted &&
+        now.environmentId === sentTo &&
+        isComputerReadable(registry, sentTo) &&
+        whereNow(navigation) === tapped
+      )
+        selectDetail({ name: "GoatBot", params: { botId: bot.botId } });
+    };
+  };
+
   const renderDemoBotRow = (bot: DemoBotItem) => (
     <Pressable
       key={bot.id}
@@ -497,9 +561,9 @@ export function BotsTabScreen(props: {
         }
         trailing={
           <WorkspaceTabHeaderButton
-            accessibilityLabel={gt("New chat or bot")}
+            accessibilityLabel={gt("New bot")}
             icon="plus"
-            onPress={props.onNewTask}
+            onPress={openNewBot}
           />
         }
       />
@@ -647,6 +711,19 @@ export function BotsTabScreen(props: {
         onTogglePin={togglePinFleetMachine}
         onPairMachine={() => openSettings(navigation, "SettingsEnvironmentNew")}
       />
+
+      {newBotOn !== null ? (
+        <BotsTabNewBotSheet
+          key={newBotOn}
+          environmentId={newBotOn}
+          manage={manage}
+          mainName={mainName}
+          takenNames={roster.listedBots ?? roster.bots.flatMap((entry) => entry.profile ?? [])}
+          // A sheet closes only itself: an older sheet's late answer leaves a newer one open.
+          onClose={() => setNewBotOn((current) => (current === newBotOn ? null : current))}
+          openIfStillHere={() => openIfStillHere(newBotOn)}
+        />
+      ) : null}
     </View>
   );
 }

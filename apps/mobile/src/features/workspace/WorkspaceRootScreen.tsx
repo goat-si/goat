@@ -309,7 +309,7 @@ function WorkspaceRootContent() {
           ) : enabled.length === 0 ? (
             <WorkspaceNoTabs />
           ) : state.selectedTab === "bots" ? (
-            <BotsTabScreen onOpenAccountMenu={openAccountMenu} onNewTask={startNewTask} />
+            <BotsTabScreen onOpenAccountMenu={openAccountMenu} />
           ) : state.selectedTab === "threads" ? (
             demoEnabled ? (
               <ThreadsTabDemoView onOpenAccountMenu={openAccountMenu} onNewTask={startNewTask} />
