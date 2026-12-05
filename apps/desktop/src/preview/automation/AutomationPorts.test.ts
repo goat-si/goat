@@ -38,6 +38,7 @@ function harness(openWaitMs = 1000) {
   let sendResult: unknown = {};
   let sendFails = false;
   let sources: unknown = null;
+  let sourcesThrow = false;
   /** The tab source's navigate waits past the caller's deadline (a busy page) and does not act. */
   let navigateExpires = false;
   /** Main drops the renderer request: its deadline passed before it could be sent (Manager.rendererDeadline). */
@@ -60,7 +61,7 @@ function harness(openWaitMs = 1000) {
       },
     },
     tabs: {
-      observeSources: async (id) => (devtools ? "devtools_open" : tabs.get(id)?.webContentsId ? (sources as never) : null),
+      observeSources: async (id) => { if (sourcesThrow) throw new Error("collection failed"); return devtools ? "devtools_open" : tabs.get(id)?.webContentsId ? (sources as never) : null; },
       cdp: async (id) =>
         devtools
           ? "devtools_open"
@@ -115,6 +116,7 @@ function harness(openWaitMs = 1000) {
     setSendResult: (value: unknown) => (sendResult = value),
     setSendFails: (value: boolean) => (sendFails = value),
     setSources: (value: unknown) => (sources = value),
+    setSourcesThrow: (value: boolean) => (sourcesThrow = value),
     setNavigateExpires: (value: boolean) => (navigateExpires = value),
     setRendererLate: (value: boolean) => (rendererLate = value),
   };
@@ -122,6 +124,32 @@ function harness(openWaitMs = 1000) {
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 const E = "0".repeat(32);
 const id = (seq: number) => `${E}.host-1:${seq}`;
+
+test("owner metadata learns page secrets before publication and withholds on collection failure", async () => {
+  const h = harness();
+  const port = h.ports.portFor(THREAD);
+  const events: AutomationEvent[] = [];
+  port.subscribe((event) => events.push(event), { includeOwnerMetadata: true });
+  const secret = "s3ssionCookieValue42";
+  h.setSources(echoPage(secret));
+  const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
+  await flush();
+  const runtime = h.attach(7, { navStatus: { kind: "Loading", url: `https://example.com/${secret}`, title: secret } });
+  await opening;
+  await flush();
+  assert.ok(events.some((event) => event.kind === "state" && event.controller === "agent"));
+  assert.ok(!JSON.stringify(events).includes(secret), "first owner report must not leak the cookie");
+  for (const failure of ["unavailable", "throws"] as const) {
+    events.length = 0;
+    h.setSources(failure === "unavailable" ? "unavailable" : null);
+    h.setSourcesThrow(failure === "throws");
+    h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState), navStatus: { kind: "Loading", url: `https://example.com/${failure}`, title: failure } });
+    await flush();
+    const reports = events.filter((event) => event.kind === "state" && event.controller === "agent");
+    assert.ok(reports.length > 0, "owner record must still flow");
+    assert.ok(reports.every((event) => !("title" in event) && !("url" in event)), `metadata must be withheld when collection ${failure}`);
+  }
+});
 
 test("agent ownership reports navigation metadata, human reports never do", async () => {
   const h = harness();
