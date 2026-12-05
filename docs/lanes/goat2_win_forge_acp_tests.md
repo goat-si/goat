@@ -1,111 +1,52 @@
-# goat2_win_forge_acp_tests: Windows reds in goat2-host-forge and goat2-engine-acp (parked)
+# goat2_win_forge_acp_tests: Windows reds in goat2-host-forge and goat2-engine-acp
 
-Status: PARKED 2026-12-05 at owner wind-down. No code changed yet; this note records the failure list and
-the classification reached so far. First Windows item of the next wave.
+Status 2026-12-05: fixed on two branches. Test-only fixes are on `goat2_win_forge_acp_tests`. Product fixes are on
+`goat2_win_forge_fetch`, stacked on the test branch because its red test uses the test branch's `test_home()`.
+One product gap is left open (C below).
 
 ## Source
 
-- Probe runs (workflow `.github/workflows/win-rooted-paths-probe.yml`, lane goat2_win_rooted_paths):
-  47517154897 (`goat2_win_rooted_paths_probe_red` @ 38f1320200a) and 47517151912
-  (`goat2_win_rooted_paths_probe_green` @ e4dc6d4c082). The list below is from 47517151912, job "windows"
-  (145665144726), step `cargo test -p goat2-host-forge --lib --no-fail-fast`:
-  **209 passed, 46 failed**.
-- Base at parking time: origin/goat2 @ 072697fc4d. No new Windows probe was run by this lane.
+- Base red: probe run 47519475845 (origin/goat2 834aff3dd2 plus the probe workflow). goat2-host-forge lib: 209 passed,
+  46 failed. goat2-engine-acp integration tests do not compile (`std::os::unix` at `tests/probe_instance.rs:613`).
+  Earlier list: 47517151912 (lane goat2_win_rooted_paths).
+- Fetch diagnosis: run 47519485741 (the failing fetch's error printed).
+- ACP per test binary (5 min cap each): run 47526935984.
 
-## B) goat2-engine-acp: integration tests do not compile on Windows
+## A) Test assumptions (branch goat2_win_forge_acp_tests, test-only)
 
-`error[E0433]: cannot find unix in os` at
-`crates/goat2-engine-acp/tests/probe_instance.rs:613` (`std::os::unix::fs::symlink(MOCK, &agy)`), inside
-`antigravity_signs_in_from_settings_with_the_cli_code` (line ~605), which has no `#[cfg(unix)]` while its
-neighbours (lines 61, 64, 243, 559, 702) do.
+| Failure | Count | Cause | Fix |
+|---|---|---|---|
+| forge `pr_checkout_tests.rs:23`, `pr_writes_tests.rs:19`, `helper.rs` credential_writer_tests `scratch()`, `tests.rs:1373` | 43 | `HOME` unwrapped; Windows sets only `USERPROFILE` | `forge::test_home()`: HOME, then USERPROFILE, the host's order (`home_path::expand_home_path`) |
+| forge pr_writes tests (revealed once the HOME panic was gone) | 12 | `"/repo"` / `"/other"` have no drive, so they are relative on Windows; the host rightly refuses them ("cwd must be an absolute path") | `abs(name)`: `C:\name` on Windows |
+| forge `temporary_index_preserves_source_timestamp` | 1 | `set_times` on a read-only `File::open` handle (Access denied on Windows); product `copy_index` opens for write | open the source for write |
+| acp `tests/probe_instance.rs:613`, `tests/engine.rs` `registry_post_settle_wake` | compile | `std::os::unix::fs::symlink` to name the mock CLI `agy` | Windows copies the mock to `agy.exe`, which the product recognises (`AntigravityInstallation::external`) |
+| acp `spawn_failure_shows_home_as_tilde` | 1 | `HOME` expected; `~/` separator | HOME, else USERPROFILE (as `stderr::home_directories`); `~` plus the OS separator |
+| acp `no_inspector.rs` (3) | 3 | child env was only `PATH=/usr/bin:/bin`; node aborts at start without `SystemRoot` (CSPRNG assert). The host hands probes its own environment (`instance_environment`) | the Windows child env carries SystemRoot and PATH |
+| acp lib `resolution_prefers_custom_then_runtime_then_agy`, `antigravity_probe_sets_can_logout_...` | 2 | an extensionless `agy` is not a program on Windows (PATHEXT) | `agy.cmd` on Windows |
+| acp lib `package_manager_paths_must_be_one_absolute_line` | 1 | `/x/lib/node_modules` is relative on Windows; the product rightly refuses it | `C:\x` on Windows |
+| acp lib `the_goat1_homes_follow_v1` | 1 | `/srv/goat` GOAT_HOME is relative on Windows; the product rightly drops it | `C:\srv\goat` on Windows |
+| acp lib `an_unreadable_goat1_home_is_retried_later` | 1 | ENAMETOOLONG is Unix; a long Windows path is only "not found" | a name with `<` (ERROR_INVALID_NAME) on Windows |
+| acp `short_stderr_without_newline_reaches_the_exit_reason` | 1 (hang) | see C | `#[cfg(unix)]` |
 
-Classification: **test assumption**. The test names the mock CLI `agy` through a Unix symlink so the
-catalog recognises it by name. Fix: either `#[cfg(unix)]` on the test, or (keeps Windows coverage) copy
-the mock to an `agy.exe` / `.cmd` shim on Windows if the product resolves the CLI by file stem there.
-Check how the product matches the `agy` name on Windows before choosing. After it compiles, rerun
-`cargo test -p goat2-engine-acp --no-fail-fast` on Windows: other integration-test failures may hide
-behind the compile error.
+## B) Product bugs (branch goat2_win_forge_fetch)
 
-## A) goat2-host-forge lib: 46 failures
+1. **Background upstream fetch never worked on Windows** (forge `isolated_fetch_updates_behind_count...` Failed, and
+   the `vcs_broadcaster` automatic fetch test timing out). `resolve_common_dir` canonicalizes, which gives a verbatim
+   `\\?\C:\...` path on Windows, and `git --git-dir \\?\C:\...\.git count-objects -v` fails with "not a git repository"
+   (run 47519485741). So the behind count never refreshed for Windows users. Fix: `run_isolated_status_fetch` hands git
+   the plain form of the same folder. `plain_path` / `simplify_verbatim` move from goat2-host-testkit into production
+   `goat2_host_worktree::verbatim`. GOAT 1 never produced verbatim paths (Node's `path.resolve` is lexical).
+2. **PR checkout worktree scratch folder on Windows**: `pr_checkout.rs:911` passed `home: HOME` to `create_worktree`.
+   That is None on Windows, so the new worktree's GOAT_SCRATCH went beside the data dir's `worktrees` instead of
+   `~/.cache/goat2/scratch`, and `~/` in `core.hooksPath` was not expanded. Production reaches it on every PR checkout
+   that creates a worktree. Fix: `home_path::host_home()` (HOME, else USERPROFILE; v1 `os.homedir()`). The red test is in
+   `fork_worktree_is_reused_and_preserves_same_named_branch`. The same `var_os("HOME")` pattern is still in host-core
+   (`worktree/restore.rs`, `worktree/wiring.rs`, `mcp/part5_ops.rs`) and `goat2-host-projects` `service.rs:118`.
+   Those are outside this slice.
 
-### A1. 43 tests: `std::env::var_os("HOME").unwrap()` panics (HOME is unset on Windows)
+## C) Open product gap (not fixed here)
 
-Classification: **test assumption**. The test scratch helpers build `$HOME/.cache/goat2/scratch/...`
-(AGENTS.md scratch rule) and unwrap `HOME`; Windows has `USERPROFILE`. Fix: one shared helper that uses
-`HOME` or falls back to `USERPROFILE` (or `dirs::home_dir` if the crate already depends on it), used by
-all four call sites. These tests then need a fresh Windows run; they may expose real failures behind the
-panic.
-
-- `crates/goat2-host-forge/src/forge/pr_checkout_tests.rs:23` (`repo()`), 28 tests:
-  forge::host::pr_checkout::tests::{checkout_refuses_a_worktree_outside_its_allocated_folder,
-  checkout_uses_the_first_remote_when_origin_is_absent, deleted_fork_branch_does_not_create_remote_or_switch_checkout,
-  dirty_checkout_is_refused_without_mutation, dropped_staged_fetch_cleans_its_temporary_refs,
-  failed_upstream_fetch_leaves_local_checkout_and_refs_unchanged, fork_branch_avoids_parent_ref_conflicts,
-  fork_branch_uses_v1_sanitized_head_name, fork_upstream_follows_ssh_origin_without_credentials_in_remote_url,
-  fork_worktree_is_reused_and_preserves_same_named_branch, invalid_fork_metadata_leaves_checkout_and_remotes_unchanged,
-  lease_race_does_not_leave_a_branch_or_worktree, local_checkout_does_not_overwrite_an_ignored_file,
-  local_checkout_fetches_and_tracks_same_repository_head, lock_tests::checkout_does_not_report_ready_for_a_locked_worktree,
-  orphaned_branch_configuration_is_a_collision_and_survives_later_failure,
-  provenance_distinguishes_pull_requests_with_the_same_head, provenance_marker_with_extra_empty_value_is_not_an_exact_match,
-  provenance_unmarked_matching_upstream_local_is_not_reused, provenance_unmarked_matching_upstream_worktree_is_not_reused,
-  rollback_preserves_ignored_files_created_in_a_new_worktree, rollback_reports_partial_instead_of_deleting_an_advanced_branch,
-  rollback_retains_a_worktree_claimed_by_another_thread, temporary_ref_cleanup_preserves_a_ref_changed_by_another_actor,
-  tracking_ref_failure_rolls_back_a_new_fork_remote, tracking_ref_failure_rolls_back_created_branch_and_switch,
-  unavailable_pr_fetch_leaves_existing_fetch_head_and_refs_unchanged,
-  unrelated_same_name_branch_is_never_advanced_or_retracked}
-- `crates/goat2-host-forge/src/forge/pr_writes_tests.rs:19` (`scratch()`), 12 tests:
-  forge::host::pr_writes::tests::{action_regressions::expected_head_is_refused_for_non_merge_actions_without_writes,
-  cancelling_a_dispatched_write_invalidates_its_pr, concurrent_identical_writes_are_independent_and_publish_invalidations,
-  each_host_write_method_dispatches_the_matching_operation, expected_account_mismatch_is_refused_before_write,
-  host_refusal_never_dispatches_a_mutation, merge_on_hold_is_refused_before_mutation,
-  read_invalidation::a_write_invalidates_cached_timeline_reads_for_other_checkouts,
-  review_regressions::github_review_with_revision_remains_available,
-  review_regressions::stale_review_revision_is_refused_for_every_non_github_provider_without_writes,
-  successful_write_invalidates_cached_read, unknown_write_invalidates_and_is_never_retried}
-- `crates/goat2-host-forge/src/forge/helper.rs:2816` (test module `credential_writer_tests::scratch()`), 2 tests:
-  forge::helper::credential_writer_tests::{blocked_first_write_rechecks_rotation_and_disconnect_before_sending_any_byte,
-  writer_fences_current_rotated_and_disconnected_snapshots_and_redacts_debug}. The panic is in test setup, so
-  the credential writer itself has not been exercised on Windows yet; rerun after the fix before calling it clean.
-- `crates/goat2-host-forge/src/forge/tests.rs:1373`, 1 test:
-  forge::tests::detail_cache_obeys_open_and_merged_ttl_with_account_scopes
-
-Related product line to check (possible product bug, not yet confirmed):
-`crates/goat2-host-forge/src/forge/pr_checkout.rs:911` passes `home: std::env::var_os("HOME")` to
-`create_worktree`, which is `None` on Windows. The PR checkout passes an explicit `path`, so it may not
-matter there; check what `create_worktree` uses `home` for and compare with v1 (`os.homedir()`).
-
-### A2. `forge::git_actions::text_context_tests::temporary_index_preserves_source_timestamp`
-
-Panics at `crates/goat2-host-forge/src/forge/git_actions/text_context_tests.rs:215` with
-`PermissionDenied (Access is denied)`: the test calls `set_times` on a handle from `File::open`
-(read-only); Windows needs write access to set file times. Classification: **test assumption**. The
-product `copy_index` (`git_actions/text_context.rs:70-86`) already opens the destination with
-`OpenOptions::write(true)`, so it is fine on Windows. Fix: open the source with
-`OpenOptions::new().write(true)` in the test; keep the assertion on Windows.
-
-### A3. Background upstream fetch fails on Windows (2 tests): probable product bug, not yet confirmed
-
-- `forge::git_actions::isolated_fetch::tests::isolated_fetch_updates_behind_count_without_touching_fetch_head_or_working_tree`:
-  `isolated_fetch.rs:625` expects `UpstreamRefreshOutcome::Updated`, got `Failed`.
-- `forge::vcs_broadcaster::tests::automatic_fetch_interval_lifecycle_enables_disables_and_manual_refreshes`:
-  `vcs_broadcaster_tests.rs:79` times out after 30 s waiting for the Remote update with behind_count 1
-  (`seen=[]`). This goes through the same `UpstreamFetchCoordinator` fetch.
-
-Both use plain tempdirs (no HOME), so this points at `run_isolated_status_fetch`
-(`git_actions/isolated_fetch.rs:406`) failing on Windows: background status fetch (behind count) would
-then never work for Windows users. Cause not found yet. Already checked: the alternates env uses `;` on
-Windows and C-quotes backslashes (`isolated_fetch.rs:303-334`), which matches git's rules. Next suspects:
-the `tmp_objdir-goat-*` quarantine and pack adoption by rename on Windows (`adopt_private_objects`, line
-348), the sealed `pack` regular-file trick (lines 504-517), and the `GIT_ASKPASS=""` env (line 43). Next
-step: a Windows probe that prints the `err.reason` of the failed fetch (logged only at debug level, line
-~203), then a red test on Windows CI before the fix. Compare with v1 `gitIsolatedStatusFetch.ts`. If the
-fix touches process spawning or the git env, it needs a full independent review (AGENTS.md review rules).
-
-## Plan for the next wave
-
-1. Test-only branch: A1 helper, A2 open mode, B compile fix. Windows probe, then rerun to see what the
-   HOME panics were hiding (especially the credential writer and PR checkout tests). Light check.
-2. Product branch for A3 (and pr_checkout.rs:911 if it proves real): Windows red, fix, Windows green; full
-   independent review if it touches process spawning, git env or credentials.
-
-NOT RUN: no Windows probe from this lane; no Linux test or clippy run (no code changed).
+On Windows, an ACP agent child that keeps the agent's stderr open (the mock's `GOAT_ACP_STDERR_HOLDER`) is never ended:
+`process.rs` ends only the direct child there ("Job Objects are Part 2"). The stderr reader never sees EOF and the
+session never reports `Exited`. On Unix the process-group kill ends the holder. Fixing it needs a Job Object for ACP
+agents (process spawning, full review). Until then `short_stderr_without_newline_reaches_the_exit_reason` is Unix only.
