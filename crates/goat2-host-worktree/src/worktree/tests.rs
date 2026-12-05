@@ -6215,3 +6215,76 @@ mod symlink_directories_and_build_outputs {
         );
     }
 }
+
+#[test]
+fn unregistered_root_uses_repository_setup_script() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("goat.json"),
+        r#"{"scripts":[{"name":"setup","command":"true","runOnWorktreeCreate":true}]}"#,
+    )
+    .unwrap();
+    assert!(
+        super::setup_script::resolve_setup_script_for_project(dir.path(), dir.path(), dir.path())
+            .is_some()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn repository_policy_rechecked_before_process_spawn() {
+    use super::setup_script::{resolve_project_setup_with_source, with_repository_action_spawn};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(
+        root.join("t3.json"),
+        r#"{"scripts":[{"name":"setup","command":"true","runOnWorktreeCreate":true}]}"#,
+    )
+    .unwrap();
+    let (script, file) = resolve_project_setup_with_source(dir.path(), &root, &root)
+        .unwrap()
+        .unwrap();
+    assert!(file);
+    let project = |enabled: Option<bool>| {
+        let mut row = serde_json::json!({"id":"p1","title":"P","workspaceRoot":root.to_str().unwrap(),"defaultModelSelection":null,"scripts":[],"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z","deletedAt":null});
+        if let Some(value) = enabled {
+            row["repositoryActionsEnabled"] = value.into();
+        }
+        std::fs::write(
+            dir.path().join("projects.json"),
+            serde_json::to_vec(&serde_json::json!({"version":1,"projects":[row]})).unwrap(),
+        )
+        .unwrap();
+    };
+    let marker = dir.path().join("marker");
+    let spawn = || std::process::Command::new("touch").arg(&marker).spawn();
+    project(Some(false));
+    assert_eq!(
+        with_repository_action_spawn(dir.path(), &root, &root, &script, spawn)
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    assert!(!marker.exists());
+    project(None);
+    assert!(
+        with_repository_action_spawn(dir.path(), &root, &root, &script, spawn)
+            .unwrap()
+            .wait()
+            .unwrap()
+            .success()
+    );
+    assert!(marker.exists());
+    project(Some(true));
+    assert!(
+        with_repository_action_spawn(dir.path(), &root, &root, &script, spawn)
+            .unwrap()
+            .wait()
+            .unwrap()
+            .success()
+    );
+    std::fs::write(dir.path().join("projects.json"), b"broken").unwrap();
+    assert!(resolve_project_setup_with_source(dir.path(), &root, &root).is_err());
+    assert!(with_repository_action_spawn(dir.path(), &root, &root, &script, spawn).is_err());
+}

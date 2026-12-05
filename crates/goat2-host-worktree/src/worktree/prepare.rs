@@ -30,7 +30,7 @@ use super::preflight::{PreflightError, WorktreeLaunch, check_worktree_base};
 use super::prep_log::PreparationLog;
 use super::setup_script::{
     ApprovedScriptDigests, SetupScriptApproval, SetupScriptEnvOptions,
-    resolve_setup_script_for_project, run_setup_script_cancellable, run_setup_script_with_options,
+    resolve_project_setup_with_source, run_setup_script_guarded,
     setup_script_digest_enforcement_env_enabled, verify_setup_script_digest_for_project,
 };
 
@@ -859,7 +859,15 @@ async fn run_setup(
         return Ok(());
     }
     let data_dir = req.default_dir.parent().unwrap_or(&req.default_dir);
-    let Some(script) = resolve_setup_script_for_project(data_dir, &req.project_root, worktree)
+    let Some((script, file_origin)) =
+        resolve_project_setup_with_source(data_dir, &req.project_root, worktree).map_err(|e| {
+            fail(
+                log,
+                PreparationFailureReason::SetupScript,
+                true,
+                format!("Could not read repository action policy: {e}"),
+            )
+        })?
     else {
         return Ok(());
     };
@@ -979,6 +987,7 @@ async fn run_setup(
             req.home.clone(),
             resolved_scratch,
         );
+        let policy_dir = file_origin.then(|| data_dir.to_path_buf());
         tokio::spawn(async move {
             // Held for as long as the script runs.
             let _hold = hold;
@@ -986,8 +995,17 @@ async fn run_setup(
                 scratch_dir: scratch_dir.as_deref(),
                 home: home.as_deref(),
             };
-            match run_setup_script_with_options(&shell, &script, &root, &wt, &env_opts, on_line)
-                .await
+            match run_setup_script_guarded(
+                &shell,
+                &script,
+                &root,
+                &wt,
+                &env_opts,
+                on_line,
+                None,
+                policy_dir.as_deref(),
+            )
+            .await
             {
                 Ok(done) if done.exit_code == Some(0) => {}
                 Ok(done) => {
@@ -1006,7 +1024,7 @@ async fn run_setup(
         home: req.home.as_deref(),
     };
     let stop = cancel.clone();
-    match run_setup_script_cancellable(
+    match run_setup_script_guarded(
         &req.shell,
         &script,
         &req.project_root,
@@ -1014,6 +1032,7 @@ async fn run_setup(
         &env_opts,
         on_line,
         cancel,
+        file_origin.then_some(data_dir),
     )
     .await
     {
