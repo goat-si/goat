@@ -279,7 +279,7 @@ async fn overflow_requeues_run(warm: bool, hard: bool) {
         Some(reader),
         Some(1),
         Duration::from_secs(30),
-        hard.then_some(true),
+        Some(true),
     )
     .await;
     let id = start_thread(&t, "overflow-pending").await;
@@ -429,7 +429,7 @@ async fn pressure_requeues_after_start_slot(hard: bool) {
         Some(reader),
         Some(2),
         Duration::from_secs(30),
-        hard.then_some(true),
+        Some(true),
     )
     .await;
     t.fake.hold_starts(true);
