@@ -24,6 +24,11 @@ Fresh review fix: browser cards use a globe whenever their live hosted webview c
 they never use a screen-run image as a browser fallback. Relay sink failures fence owners to unknown, including cancel
 and permission-guide close writes. Closed tabs leave the live-owner capacity, while a live-tab overflow stays fenced.
 
+Follow-up: each new human-input episode sends a fresh ownership report. The host sequences every human report, and
+each window waits for a person record newer than its own episode baseline before a later post-idle agent record can
+release the hold. State-only updates during sticky human control remain local; generation changes and closes still
+reach the host. A controllerless event from an older desktop remains unknown rather than establishing ownership.
+
 ## Open fix-forward
 
 - P2: after a reload or in a new window the cards stay masked until the agent's next action on the tab; a tab the agent
