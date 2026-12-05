@@ -280,6 +280,9 @@ async fn retry_of_old_request_never_overwrites_newer_settings() {
     .unwrap();
     let url = format!("{}?token=ui-secret", restarted.ready.ws_url);
     let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    send(&mut ws, json!({"type":"client_settings_get","reqId":"missing-get-after-restart","clientRequestId":"missing-get-after-restart"})).await;
+    let got = until(&mut ws, |f| f["reqId"] == "missing-get-after-restart").await;
+    assert_eq!(got["ok"], false, "{got}");
     send(&mut ws, json!({"type":"client_settings_update","reqId":"missing-after-restart","clientRequestId":"old","patch":first})).await;
     let reply = until(&mut ws, |f| f["reqId"] == "missing-after-restart").await;
     assert_eq!(reply["ok"], false, "{reply}");
@@ -321,6 +324,9 @@ async fn identical_update_refuses_deleted_or_corrupted_settings_file() {
         } else {
             std::fs::remove_file(&path).unwrap();
         }
+        send(&mut ws, json!({"type":"client_settings_get","reqId":"damaged-get","clientRequestId":"damaged-get"})).await;
+        let got = until(&mut ws, |f| f["reqId"] == "damaged-get").await;
+        assert_eq!(got["ok"], false, "damaged file GET: {got}");
         send(&mut ws, json!({"type":"client_settings_update","reqId":"retry","clientRequestId":"same","patch":patch})).await;
         let retry = until(&mut ws, |f| f["reqId"] == "retry").await;
         assert_eq!(retry["ok"], false, "{retry}");

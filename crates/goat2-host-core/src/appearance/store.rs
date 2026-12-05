@@ -15,6 +15,7 @@ use tokio::sync::watch;
 
 const SETTINGS_DIR: &str = "settings";
 const CLIENT_FILE: &str = "client.json";
+const CLIENT_MARKER: &str = "client.initialized";
 const KEYBINDINGS_FILE: &str = "keybindings.json";
 
 /// Why [AppearanceStore::replace_keybindings] wrote nothing.
@@ -48,8 +49,13 @@ impl AppearanceStore {
         let client_path = data_dir.join(SETTINGS_DIR).join(CLIENT_FILE);
         let keybindings_path = data_dir.join(KEYBINDINGS_FILE);
 
-        let client_exists = client_path.exists();
-        let (client_settings, client_frozen) = load_client_file(&client_path);
+        let client_present = client_path.exists();
+        let marker_path = client_path.with_file_name(CLIENT_MARKER);
+        let client_exists = client_present || marker_path.exists();
+        let (client_settings, mut client_frozen) = load_client_file(&client_path);
+        if client_present && let Err(error) = ensure_client_marker(&client_path) {
+            client_frozen = Some(format!("client settings marker unavailable: {error}"));
+        }
         let (bindings, keybindings_frozen) = load_keybindings_file(&keybindings_path);
 
         Self {
@@ -77,6 +83,7 @@ impl AppearanceStore {
         if let Some(why) = &self.client.frozen {
             return Err(why.clone());
         }
+        self.verify_client_disk()?;
         let extra = &self.read_client().extra;
         let mut value = serde_json::Map::new();
         for key in ["onboardingCompletedAt", "defaultModelSelection"] {
@@ -259,6 +266,10 @@ impl AppearanceStore {
             serde_json::to_value(envelope.settings).map_err(|e| e.to_string())?,
         );
         let bytes = serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?;
+        ensure_client_marker(&self.client.path)
+            .map_err(|e| format!("client settings marker unavailable: {e}"))?;
+        self.client_exists
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         atomic_write(&self.client.path, &bytes)
             .map_err(|e| format!("appearance settings not saved: {e}"))?;
         self.client_exists
@@ -453,6 +464,32 @@ fn decode_keybindings_file(bytes: &[u8]) -> (Vec<KeybindingEntry>, Option<String
     };
     tracing::warn!("{why}; using default keybindings");
     (Vec::new(), Some(why.to_owned()))
+}
+
+// The marker is written and synced before client.json, so a missing established file remains
+// distinguishable from a first install even after a crash or restart.
+fn ensure_client_marker(client_path: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = client_path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("missing settings directory"))?;
+    std::fs::create_dir_all(dir)?;
+    let marker = dir.join(CLIENT_MARKER);
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(marker)
+    {
+        Ok(mut file) => {
+            file.write_all(b"1\n")?;
+            file.sync_all()?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    #[cfg(unix)]
+    std::fs::File::open(dir)?.sync_all()?;
+    Ok(())
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -801,6 +838,30 @@ mod client_preferences_tests {
             store
                 .update_preferences(ClientPreferencesPatch::default())
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn legacy_file_is_marked_and_missing_file_after_restart_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings/client.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"version":1,"settings":{"themeMode":"dark"}}"#).unwrap();
+        let legacy = AppearanceStore::open(dir.path());
+        assert!(legacy.read_preferences().is_ok());
+        assert!(dir.path().join("settings/client.initialized").exists());
+        std::fs::remove_file(path).unwrap();
+        assert!(legacy.read_preferences().is_err());
+        assert!(
+            AppearanceStore::open(dir.path())
+                .read_preferences()
+                .is_err()
+        );
+        let pristine = tempfile::tempdir().unwrap();
+        assert!(
+            AppearanceStore::open(pristine.path())
+                .read_preferences()
+                .is_ok()
         );
     }
 
