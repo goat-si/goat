@@ -778,6 +778,8 @@ pub struct Inner {
     /// Add a machine over SSH (\`ssh_hosts_list\`, \`ssh_connect\`, \`ssh_forget\`): made on first use; holds the
     /// pending host-key reviews.
     pub ssh_connector: OnceLock<Arc<crate::ssh::connect::SshConnector>>,
+    /// Tailscale and OS reads behind `identity_read` (tests install fakes; first call wins).
+    pub identity_probes: OnceLock<Arc<dyn crate::identity::IdentityProbes>>,
     /// Fleet-wide auto-updater coordinator (`fleet_update_check`, `fleet_update_apply`, `opencodex_sync`).
     pub fleet_updater: Mutex<Arc<crate::service::fleet_updater::FleetUpdater>>,
     /// This machine's paired phones (R-D phones slice 3b): set by the server from the data folder.
@@ -1430,6 +1432,7 @@ impl Host {
                     crate::ssh::host_prepare::ProcessSshTransport::default(),
                 )),
                 ssh_connector: OnceLock::new(),
+                identity_probes: OnceLock::new(),
                 fleet_updater: Mutex::new(default_fleet_updater),
                 phones: OnceLock::new(),
                 auto_update: OnceLock::new(),
@@ -1706,6 +1709,19 @@ impl Host {
     /// Installs the Add a machine connector (tests: a scripted ssh and home). First call wins.
     pub fn set_ssh_connector(&self, connector: Arc<crate::ssh::connect::SshConnector>) {
         let _ = self.inner.ssh_connector.set(connector);
+    }
+
+    /// What `identity_read` reads besides Pen: the real computer unless a test installed fakes.
+    pub fn identity_probes(&self) -> Arc<dyn crate::identity::IdentityProbes> {
+        self.inner
+            .identity_probes
+            .get_or_init(|| Arc::new(crate::identity::SystemProbes))
+            .clone()
+    }
+
+    /// Installs the identity probes (tests: a fixed Tailscale answer). First call wins.
+    pub fn set_identity_probes(&self, probes: Arc<dyn crate::identity::IdentityProbes>) {
+        let _ = self.inner.identity_probes.set(probes);
     }
 
     /// Configured fleet auto-updater coordinator.

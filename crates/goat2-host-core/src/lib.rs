@@ -33,6 +33,7 @@ mod git_text;
 mod git_text_history;
 pub mod grants;
 pub mod html_render;
+pub mod identity;
 pub mod keep_awake;
 pub mod lifecycle;
 pub mod mcp;

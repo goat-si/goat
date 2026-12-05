@@ -28,6 +28,8 @@ type Request struct {
 	Compromised bool   `json:"compromised,omitempty"`
 	Token       string `json:"token,omitempty"`
 	Name        string `json:"name,omitempty"`
+	// OwnerName is op "owner"'s new mesh owner name.
+	OwnerName string `json:"ownerName,omitempty"`
 	// Account is a login-bind's binding; On is a lock's state.
 	Account *mesh.Account `json:"account,omitempty"`
 	On      bool          `json:"on,omitempty"`
@@ -291,6 +293,7 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 	case "status":
 		s := d.status()
 		s.Features = Features
+		s.Owner = d.ownerStatus()
 		return s, nil
 	case "ls":
 		return d.ls(), nil
@@ -327,6 +330,13 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 			return nil, err
 		}
 		return d.status(), nil
+	case "owner":
+		if err := d.setOwner(req.OwnerName); err != nil {
+			return nil, err
+		}
+		s := d.status()
+		s.Owner = d.ownerStatus()
+		return s, nil
 	case "reconnect":
 		cfg, found, err := d.st.LoadConfigFound()
 		if err != nil {
@@ -468,6 +478,24 @@ type Status struct {
 	// Features lists what this node supports beyond its version's base (contract "Bound invites"). Only the status op
 	// carries it: name, reconnect, relays, login-bind and account-unbind answer with the same struct and keep their shape.
 	Features []string `json:"features,omitempty"`
+	// Owner is the mesh's owner metadata (Pen 2 meshes, once an owner record exists). Only the status and owner
+	// ops carry it.
+	Owner *OwnerStatus `json:"owner,omitempty"`
+}
+
+// OwnerStatus is the winning owner record as the status and owner ops show it.
+type OwnerStatus struct {
+	OwnerName string `json:"ownerName"`
+	AccountID string `json:"accountId,omitempty"`
+	UpdatedAt int64  `json:"updatedAt"`
+}
+
+func (d *Daemon) ownerStatus() *OwnerStatus {
+	o := d.view().Owner
+	if o == nil {
+		return nil
+	}
+	return &OwnerStatus{OwnerName: o.OwnerName, AccountID: o.AccountID, UpdatedAt: o.UpdatedAt}
 }
 
 func (d *Daemon) status() Status {

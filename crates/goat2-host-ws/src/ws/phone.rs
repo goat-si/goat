@@ -1072,6 +1072,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::SshHostsList { .. }
         | ClientFrame::SshConnect { .. }
         | ClientFrame::SshForget { .. }
+        // The owner name and this machine's name are set at this computer (first run, Settings).
+        | ClientFrame::IdentityRead { .. }
+        | ClientFrame::IdentitySet { .. }
         | ClientFrame::FleetUpdateCheck { .. }
         | ClientFrame::FleetUpdateApply { .. }
         | ClientFrame::SubscribeProjectClones { .. }

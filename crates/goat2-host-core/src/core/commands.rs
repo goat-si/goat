@@ -2411,6 +2411,8 @@ async fn handle_merge_back_inner(
         || matches!(
             frame,
             Command::FleetUpdateCheck { .. }
+            | Command::IdentityRead { .. }
+            | Command::IdentitySet { .. }
             | Command::SearchAcpRegistry { .. }
             | Command::PrepareAcpRegistryAgent { .. }
             | Command::RescanGlobalSkills { .. }
@@ -2508,6 +2510,8 @@ async fn handle_merge_back_inner(
             | Command::ComputerUsePermissions { .. }
             // ssh_hosts_list reads ~/.ssh again on every call (lane goat2_ssh_fleet_connect review R1 P2).
             | Command::SshHostsList { .. }
+            // identity_read reads Pen and Tailscale again on every call (first run polls it after a save).
+            | Command::IdentityRead { .. }
     );
     // MCP thread.send_attachments: the person's send_input arm, with the calling run checked by the
     // thread's actor when it admits the input (see [send_with_attachments]).
@@ -3908,6 +3912,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SshHostsList { .. }
         | Command::SshConnect { .. }
         | Command::SshForget { .. }
+        | Command::IdentityRead { .. }
+        | Command::IdentitySet { .. }
         | Command::FleetUpdateCheck { .. }
         | Command::FleetUpdateApply { .. }
         | Command::OpencodexSync { .. }
@@ -4412,6 +4418,39 @@ async fn execute_13(host: &Host, frame: Command) -> Executed {
                 .map_err(|m| command_error(Reason::InvalidRequest, m))?;
             Ok(CommandValue {
                 ssh_forget: Some(Box::new(forgotten)),
+                ..CommandValue::default()
+            })
+        }
+        Command::IdentityRead { .. } => {
+            let identity =
+                crate::identity::read(&host.inner.opts.data_dir, host.identity_probes()).await;
+            Ok(CommandValue {
+                identity: Some(Box::new(identity)),
+                ..CommandValue::default()
+            })
+        }
+        Command::IdentitySet {
+            owner_name,
+            machine_name,
+            ..
+        } => {
+            let identity = crate::identity::set(
+                &host.inner.opts.data_dir,
+                host.identity_probes(),
+                owner_name,
+                machine_name,
+            )
+            .await
+            .map_err(|e| match e {
+                crate::identity::IdentityError::Invalid(m) => {
+                    command_error(Reason::InvalidRequest, m)
+                }
+                crate::identity::IdentityError::Unavailable(m) => {
+                    command_error(Reason::NotAvailable, m)
+                }
+            })?;
+            Ok(CommandValue {
+                identity: Some(Box::new(identity)),
                 ..CommandValue::default()
             })
         }
@@ -8989,6 +9028,9 @@ impl WsHost for Host {
         true
     }
     fn serves_ssh_connect(&self) -> bool {
+        true
+    }
+    fn serves_machine_identity(&self) -> bool {
         true
     }
     fn memory(&self) -> Option<Arc<crate::memory::MemoryService>> {

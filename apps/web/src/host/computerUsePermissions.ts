@@ -54,6 +54,7 @@ export type HostCapabilityField =
   | "remoteSettings"
   | "remoteThreadContext"
   | "sshConnect"
+  | "machineIdentity"
   | "botModelPolicy"
   | "hostStatus";
 
@@ -73,6 +74,7 @@ const EMPTY_CAPABILITIES: Record<HostCapabilityField, boolean | null> = {
   remoteSettings: null,
   remoteThreadContext: null,
   sshConnect: null,
+  machineIdentity: null,
   botModelPolicy: null,
   hostStatus: null,
 };
@@ -177,6 +179,7 @@ export class HostCapabilityFeed {
       remoteSettings: value === null ? (errored ? false : null) : value.remoteSettings === true,
       remoteThreadContext: value === null ? (errored ? false : null) : value.remoteThreadContext === true,
       sshConnect: value === null ? null : value.sshConnect === true,
+      machineIdentity: value === null ? null : value.machineIdentity === true,
       // S5c-C1b: read without the generated field so this builds before and after it lands.
       botModelPolicy: value === null ? null : hostStatusBotModelPolicy(value),
       hostStatus: value === null ? null : true,

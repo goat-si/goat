@@ -233,6 +233,11 @@ remoteThreadContext?: boolean,
  */
 sshConnect?: boolean,
 /**
+ * True when this host answers `identity_read` and `identity_set` (owner and machine name, first run).
+ * Omitted when false, as a host before this field sends.
+ */
+machineIdentity?: boolean,
+/**
  * Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
  * importable state. Absent on Dev hosts or when no Dev data dir exists.
  */

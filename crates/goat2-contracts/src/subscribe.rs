@@ -5571,6 +5571,41 @@ pub enum ClientFrame {
         )]
         alias: String,
     },
+    /// Read this machine's owner name, machine name and how it reaches its other machines (first run, account
+    /// menu). Never replayed: a repeat reads Pen and Tailscale again. Local UI socket only.
+    #[serde(deserialize_with = "closed_identity_read")]
+    #[schemars(extend("additionalProperties" = false))]
+    IdentityRead {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+    },
+    /// Confirm or change the owner name (Pen's signed, mesh-wide owner record) and this machine's name (its Pen
+    /// name), and mark both confirmed on this machine. An absent field keeps its value. Local UI socket only.
+    #[serde(deserialize_with = "closed_identity_set")]
+    #[schemars(extend("additionalProperties" = false))]
+    IdentitySet {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(length(min = 1, max = 64))]
+        owner_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(
+            length(min = 1, max = 32),
+            regex(pattern = r"^[a-z0-9][a-z0-9._-]{0,31}$")
+        )]
+        machine_name: Option<String>,
+    },
     /// Check local and remote fleet machines for `goat2-host`, provider CLI, and OpenCodex updates.
     #[serde(deserialize_with = "closed_fleet_update_check")]
     #[schemars(extend("additionalProperties" = false))]
@@ -6126,6 +6161,12 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::SshForget {
+                client_request_id, ..
+            }
+            | Self::IdentityRead {
+                client_request_id, ..
+            }
+            | Self::IdentitySet {
                 client_request_id, ..
             }
             | Self::FleetUpdateCheck {
@@ -6803,6 +6844,15 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::SshForgetResult")]
     pub ssh_forget: Option<Box<crate::SshForgetResult>>,
+    /// Result of `identity_read` and `identity_set`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::MachineIdentity")]
+    pub identity: Option<Box<crate::MachineIdentity>>,
     /// Result of `fleet_update_check`.
     #[serde(
         default,
@@ -7245,6 +7295,11 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         ssh_connect: bool,
+        /// True when this host answers `identity_read` and `identity_set` (owner and machine name, first run).
+        /// Omitted when false, as a host before this field sends.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        machine_identity: bool,
         /// Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
         /// importable state. Absent on Dev hosts or when no Dev data dir exists.
         #[serde(
@@ -8696,6 +8751,16 @@ closed_frame!(closed_ssh_forget, (String, String, String), {
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(deserialize_with = "crate::ssh_connect::ssh_target")] alias: String,
 }, |r: Raw| (r.req_id, r.client_request_id, r.alias));
+closed_frame!(closed_identity_read, (String, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+}, |r: Raw| (r.req_id, r.client_request_id));
+closed_frame!(closed_identity_set, (String, String, Option<String>, Option<String>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] owner_name: Option<String>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] machine_name: Option<String>,
+}, |r: Raw| (r.req_id, r.client_request_id, r.owner_name, r.machine_name));
 closed_frame!(
     closed_import_from_dev,
     (String, String),

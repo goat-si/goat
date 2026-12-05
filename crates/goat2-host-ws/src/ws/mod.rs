@@ -2861,6 +2861,8 @@ async fn host_status(
                         remote_thread_context: host.serves_remote_thread_context(),
                         // Add a machine over SSH (lane goat2_ssh_fleet_connect): ssh_hosts_list / ssh_connect / ssh_forget.
                         ssh_connect: host.serves_ssh_connect(),
+                        // Part 10 first run and account menu: identity_read / identity_set.
+                        machine_identity: host.serves_machine_identity(),
                         // N10 Dev-to-Nightly/Release import offer (owner sessions: local UI + owner-paired Pen).
                         dev_import: dev_import.clone(),
                     },
