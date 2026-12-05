@@ -141,6 +141,11 @@ mod operations;
 use goat2_host_ports::mcp::keys;
 use keys::{Keys, now_ms};
 
+/// Maximum concurrent MCP thread history reads (`thread.read`, `thread.list`, `thread.search`)
+/// to prevent parallel multi-worker reads from spiking host memory or starving the event loop
+/// (T3 Code `#48831` `historyReads = Semaphore(2)` pattern).
+pub(super) const HISTORY_READ_CONCURRENCY_LIMIT: usize = 2;
+
 type Reservation = (Value, watch::Receiver<Option<SurfaceResult>>);
 type Reservations = Arc<Mutex<HashMap<(String, String, String), Reservation>>>;
 #[derive(Clone)]
@@ -152,6 +157,8 @@ pub struct Service {
     /// otherwise each keyed call asks the host, so a store that opens later is used (review P2).
     own_keys: Keys,
     operations: operations::OperationRegistry,
+    /// Bounded concurrency semaphore guarding `thread.read` / `thread.list` / `thread.search`.
+    pub(super) history_reads: Arc<tokio::sync::Semaphore>,
     #[cfg(test)]
     producer_entry: Option<&'static Value>,
 }
@@ -841,6 +848,7 @@ pub fn router_with_circuit_breaker(
             None => keys::open_handle(host.data_dir()).0,
         },
         operations: operations::OperationRegistry::new(host.data_dir()),
+        history_reads: Arc::new(tokio::sync::Semaphore::new(HISTORY_READ_CONCURRENCY_LIMIT)),
         #[cfg(test)]
         producer_entry: None,
     };
@@ -868,6 +876,7 @@ pub fn router_with_challenge_store(
             None => keys::open_handle(host.data_dir()).0,
         },
         operations: operations::OperationRegistry::new(host.data_dir()),
+        history_reads: Arc::new(tokio::sync::Semaphore::new(HISTORY_READ_CONCURRENCY_LIMIT)),
         #[cfg(test)]
         producer_entry: None,
     };
@@ -1249,16 +1258,18 @@ async fn dispatch(
                 .await
         }
         "thread.read" => {
-            host.thread_read(caller, decode!(args, e, api::ThreadReadArgs))
-                .await
+            let decoded = decode!(args, e, api::ThreadReadArgs);
+            let _permit = service.history_reads.acquire().await.ok();
+            host.thread_read(caller, decoded).await
         }
         "thread.turn_diff" => {
             host.thread_turn_diff(caller, decode!(args, e, api::ThreadTurnDiffArgs))
                 .await
         }
         "thread.list" => {
-            host.thread_list(caller, decode!(args, e, api::ThreadListArgs))
-                .await
+            let decoded = decode!(args, e, api::ThreadListArgs);
+            let _permit = service.history_reads.acquire().await.ok();
+            host.thread_list(caller, decoded).await
         }
         "thread.wait" => {
             let a = decode!(args, e, api::ThreadWaitArgs);
@@ -1506,6 +1517,7 @@ impl Service {
                 None => keys::open_handle(host.data_dir()).0,
             },
             operations: operations::OperationRegistry::new(host.data_dir()),
+            history_reads: Arc::new(tokio::sync::Semaphore::new(HISTORY_READ_CONCURRENCY_LIMIT)),
             host,
             reservations: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(test)]
@@ -2860,7 +2872,10 @@ impl Service {
             let valid_id = |s: &str| !s.trim().is_empty() && s.encode_utf16().count() <= 256;
             if !valid_id(decoded.thread_id.as_str())
                 || !valid_id(&decoded.client_request_id)
-                || !valid_id(decoded.run_id.as_str())
+                || decoded
+                    .run_id
+                    .as_ref()
+                    .is_some_and(|id| !valid_id(id.as_str()))
                 || decoded
                     .reason
                     .as_ref()
