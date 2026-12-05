@@ -53,7 +53,9 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         remote_assets: false,
         remote_skills: false,
         checkpoint_revert_markers: false,
+        remote_preview: false,
         sub_id: "hs-1".into(),
+        provider_routes: Vec::new(),
         pressure: HostPressure {
             level: HostPressureLevel::Ok,
             since: "2026-12-03T00:00:00Z".into(),
@@ -94,6 +96,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         secrets: false,
         slack_channel: false,
         remote_thread_context: false,
+        ssh_connect: false,
         dev_import: Some(DevImportStatus {
             available: true,
             offer_prompt: true,

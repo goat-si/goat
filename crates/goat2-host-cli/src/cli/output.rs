@@ -1020,6 +1020,19 @@ fn render_schedule_human(value: &Value, cmd: &ScheduleCommand) -> Option<String>
 }
 
 fn render_ssh_human(value: &Value, cmd: &SshCommand) -> Option<String> {
+    match cmd {
+        SshCommand::Hosts => return render_ssh_targets_human(value),
+        SshCommand::Add { .. } => return render_ssh_connected_human(value),
+        SshCommand::Forget { .. } => {
+            let alias = value.get("alias").and_then(Value::as_str)?;
+            return Some(if value.get("removed").and_then(Value::as_bool)? {
+                format!("Forgot {alias}: removed its alias and pinned host key.")
+            } else {
+                format!("GOAT had nothing to forget for {alias}.")
+            });
+        }
+        SshCommand::List | SshCommand::Status { .. } => {}
+    }
     let hosts = value.get("hosts").and_then(Value::as_array)?;
     let mut lines: Vec<String> = Vec::new();
     if matches!(cmd, SshCommand::Status { .. })
@@ -1070,6 +1083,45 @@ fn render_ssh_human(value: &Value, cmd: &SshCommand) -> Option<String> {
     }
 
     Some(lines.join("\n"))
+}
+
+/// `goat2 ssh hosts`: one target per line with where it came from.
+fn render_ssh_targets_human(value: &Value) -> Option<String> {
+    let hosts = value.get("hosts").and_then(Value::as_array)?;
+    if hosts.is_empty() {
+        return Some(
+            "No SSH hosts found in ~/.ssh/config, Pen, GOAT's own aliases or ~/.ssh/known_hosts. Add one by address: goat2 ssh add user@host[:port]".to_owned(),
+        );
+    }
+    let mut lines = vec!["TARGET\tSOURCE".to_owned()];
+    for host in hosts {
+        let target = host.get("target").and_then(Value::as_str)?;
+        let source = host.get("source").and_then(Value::as_str).unwrap_or("-");
+        lines.push(format!("{target}\t{source}"));
+    }
+    Some(lines.join("\n"))
+}
+
+/// `goat2 ssh add` once the machine joined.
+fn render_ssh_connected_human(value: &Value) -> Option<String> {
+    let target = value.get("target").and_then(Value::as_str)?;
+    let machine = value.get("machine")?;
+    let name = machine.get("name").and_then(Value::as_str).unwrap_or("-");
+    let node = machine.get("nodeId").and_then(Value::as_str).unwrap_or("-");
+    let via = match value.get("alias").and_then(Value::as_str) {
+        Some(alias) if alias != target => format!(" ({alias})"),
+        _ => String::new(),
+    };
+    let mut text = format!("Connected {target}{via}: {name} ({node}) joined this fleet.");
+    if let Some(prepare) = value.get("prepare") {
+        let field = |k: &str| prepare.get(k).and_then(Value::as_str);
+        if let (Some(version), Some(os), Some(arch)) =
+            (field("version"), field("os"), field("arch"))
+        {
+            text.push_str(&format!("\nGOAT {version} runs there ({os}/{arch})."));
+        }
+    }
+    Some(text)
 }
 
 fn render_channel_human(value: &Value, cmd: &ChannelCommand) -> Option<String> {

@@ -16,7 +16,8 @@ use crate::api::{Reason, command_error};
 use crate::mcp::remote_dispatch::PeerDialer;
 use crate::remote_links::{HelloCheck, read_hello, ws_config};
 use crate::ws::peer::{
-    MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_REMOTE_VCS_STATUS, PEER_PANEL_STREAM_PATH, PeerIo,
+    MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_REMOTE_PREVIEW, MESH_CAP_UI_REMOTE_VCS_STATUS,
+    PEER_PANEL_STREAM_PATH, PeerIo,
 };
 use crate::ws::peer_open::{OpenRefusal, open_capable};
 use crate::ws::{Sub, Tx, WsHost, error, send};
@@ -300,6 +301,46 @@ pub(in crate::ws) fn handle_ui_frame(
             subs.insert(sub_id, Sub::new(handle, None, live));
             None
         }
+        // H6: the thread's machine captures and gates; this host relays its frames latest-only.
+        ClientFrame::SubscribePreviewFrames {
+            sub_id,
+            thread_id,
+            bundle_id,
+            target,
+            max_width,
+            frame_interval_ms,
+            ..
+        } => {
+            conn.unsubscribe(&sub_id);
+            subs.remove(&sub_id);
+            let peer_frame = ClientFrame::SubscribePreviewFrames {
+                sub_id: sub_id.clone(),
+                thread_id,
+                machine: None,
+                bundle_id,
+                target,
+                max_width,
+                frame_interval_ms,
+            };
+            let sub_tx = tx.for_subscription();
+            let live = sub_tx.live.clone();
+            let host = host.clone();
+            let id = sub_id.clone();
+            let handle = tokio::spawn(async move {
+                forward_panel_stream(
+                    host,
+                    sub_tx,
+                    machine,
+                    id,
+                    peer_frame,
+                    None,
+                    StreamKind::Preview,
+                )
+                .await;
+            });
+            subs.insert(sub_id, Sub::new(handle, None, live));
+            None
+        }
         ClientFrame::SubscribePullRequest {
             sub_id,
             cwd,
@@ -477,7 +518,8 @@ fn clear_reused_local_sub(conn: &mut RemotePanelConn, frame: &ClientFrame) {
         | ClientFrame::SubscribeWorkspace { sub_id, .. }
         | ClientFrame::SubscribePullRequest { sub_id, .. }
         | ClientFrame::SubscribeVcsStatus { sub_id, .. }
-        | ClientFrame::SubscribeVcsBranch { sub_id, .. } => conn.unsubscribe(sub_id),
+        | ClientFrame::SubscribeVcsBranch { sub_id, .. }
+        | ClientFrame::SubscribePreviewFrames { sub_id, .. } => conn.unsubscribe(sub_id),
         _ => {}
     }
 }
@@ -619,6 +661,10 @@ pub(super) async fn forward_unary(
     }
 }
 
+/// How long a remote preview may go without a sign of life from its machine (frames or its 1 s
+/// keepalive ping) before this host wipes the picture and ends the stream.
+pub(super) const PREVIEW_SILENCE: Duration = Duration::from_secs(3);
+
 #[derive(Clone, Copy)]
 pub(super) enum StreamKind {
     Terminal,
@@ -626,6 +672,8 @@ pub(super) enum StreamKind {
     PullRequest,
     VcsStatus,
     VcsBranch,
+    /// Live preview frames (ui_remote_panels.preview/1).
+    Preview,
 }
 
 pub(super) enum OpenPanelError {
@@ -676,6 +724,19 @@ pub(super) async fn write_message(socket: &mut WebSocketStream<PeerIo>, msg: Mes
     )
 }
 
+/// A write that, when `bounded` (a live preview), gives up at `at`: the stream then counts as lost.
+async fn within(
+    bounded: bool,
+    at: tokio::time::Instant,
+    write: impl std::future::Future<Output = bool>,
+) -> bool {
+    if bounded {
+        tokio::time::timeout_at(at, write).await.unwrap_or(false)
+    } else {
+        write.await
+    }
+}
+
 pub(super) async fn write_text(socket: &mut WebSocketStream<PeerIo>, text: String) -> bool {
     write_message(socket, Message::Text(text.into())).await
 }
@@ -713,7 +774,26 @@ async fn forward_panel_stream(
     mut commands: Option<mpsc::UnboundedReceiver<ClientFrame>>,
     kind: StreamKind,
 ) {
+    // A remote preview fails closed: on any loss of the stream this host first wipes the picture
+    // (Private, its gate closed) before the error, and B must show life (its 1 s preview keepalive)
+    // within PREVIEW_SILENCE or the stream counts as lost.
+    let preview = match (&kind, &initial) {
+        (StreamKind::Preview, ClientFrame::SubscribePreviewFrames { thread_id, .. }) => Some(
+            super::super::PreviewRelay::new(sub_id.clone(), thread_id.clone()),
+        ),
+        _ => None,
+    };
+    let silence = if preview.is_some() {
+        PREVIEW_SILENCE
+    } else {
+        Duration::from_secs(75)
+    };
+    // A preview's every wait in the loop ends by its silence deadline (fail closed on expiry).
+    let bounded = preview.is_some();
     let fail = |code: &str, message: String| {
+        if let Some(relay) = preview.as_ref() {
+            relay.fail_closed(&tx.unbounded());
+        }
         error(&tx.unbounded(), Some(sub_id.clone()), None, code, message);
     };
     let offline = || format!("{} is offline or unreachable", machine_label(&machine));
@@ -721,31 +801,37 @@ async fn forward_panel_stream(
         fail("remote_unreachable", offline());
         return;
     };
-    // One dial: the panel stream's own hello says whether the owner serves remote panels
-    // (and live VCS status/branch streaming when requested).
-    let required_cap = if matches!(kind, StreamKind::VcsStatus | StreamKind::VcsBranch) {
-        MESH_CAP_UI_REMOTE_VCS_STATUS
-    } else {
-        MESH_CAP_UI_REMOTE_PANELS
+    // One dial: the panel stream's own hello says whether the owner serves remote panels (and,
+    // for live preview or live VCS status/branch streaming, its specific cap).
+    let capability = match kind {
+        StreamKind::Preview => MESH_CAP_UI_REMOTE_PREVIEW,
+        StreamKind::VcsStatus | StreamKind::VcsBranch => MESH_CAP_UI_REMOTE_VCS_STATUS,
+        _ => MESH_CAP_UI_REMOTE_PANELS,
     };
-    let setup = open_capable(&*dialer, &machine, PEER_PANEL_STREAM_PATH, required_cap);
+    let setup = open_capable(&*dialer, &machine, PEER_PANEL_STREAM_PATH, capability);
     let (mut socket, panel_hello) = match tokio::time::timeout(Duration::from_secs(10), setup).await
     {
         Ok(Ok(opened))
-            if opened
-                .hello
-                .hello
-                .capabilities
-                .iter()
-                .any(|c| c == MESH_CAP_UI_REMOTE_PANELS) =>
+            if matches!(kind, StreamKind::Preview)
+                || opened
+                    .hello
+                    .hello
+                    .capabilities
+                    .iter()
+                    .any(|c| c == MESH_CAP_UI_REMOTE_PANELS) =>
         {
             (opened.socket, opened.hello)
         }
         Ok(Ok(_)) | Ok(Err(OpenRefusal::Outdated)) => {
+            let what = if matches!(kind, StreamKind::Preview) {
+                "its live preview"
+            } else {
+                "remote Files, terminal and Git"
+            };
             fail(
                 "remote_outdated",
                 format!(
-                    "{} runs an older GOAT 2; update it to use remote Files, terminal and Git",
+                    "{} runs an older GOAT 2; update it to use {what}",
                     machine_label(&machine)
                 ),
             );
@@ -764,7 +850,7 @@ async fn forward_panel_stream(
         fail("remote_unreachable", offline());
         return;
     }
-    let deadline = tokio::time::sleep(Duration::from_secs(75));
+    let deadline = tokio::time::sleep(silence);
     tokio::pin!(deadline);
     loop {
         tokio::select! {
@@ -792,15 +878,15 @@ async fn forward_panel_stream(
                 let text = match incoming {
                     Some(Ok(Message::Text(text))) => text,
                     Some(Ok(Message::Ping(payload))) => {
-                        if !write_message(&mut socket, Message::Pong(payload)).await {
+                        deadline.as_mut().reset(tokio::time::Instant::now() + silence);
+                        if !within(bounded, deadline.deadline(), write_message(&mut socket, Message::Pong(payload))).await {
                             fail("remote_unreachable", offline());
                             break;
                         }
-                        deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(75));
                         continue;
                     }
                     Some(Ok(Message::Pong(_))) => {
-                        deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(75));
+                        deadline.as_mut().reset(tokio::time::Instant::now() + silence);
                         continue;
                     }
                     _ => {
@@ -815,11 +901,12 @@ async fn forward_panel_stream(
                 let frame_type = value.get("type").and_then(Value::as_str).unwrap_or("");
                 if frame_type == "ping" {
                     let at = value.get("at").and_then(Value::as_str).unwrap_or("");
-                    if !write_text(&mut socket, serde_json::json!({"type":"pong", "at":at}).to_string()).await {
+                    deadline.as_mut().reset(tokio::time::Instant::now() + silence);
+                    let pong = write_text(&mut socket, serde_json::json!({"type":"pong", "at":at}).to_string());
+                    if !within(bounded, deadline.deadline(), pong).await {
                         fail("remote_unreachable", offline());
                         break;
                     }
-                    deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(75));
                     continue;
                 }
                 let allowed = match kind {
@@ -828,6 +915,7 @@ async fn forward_panel_stream(
                     StreamKind::PullRequest => matches!(frame_type, "pull_request_changed" | "error"),
                     StreamKind::VcsStatus => matches!(frame_type, "vcs_status_changed" | "error"),
                     StreamKind::VcsBranch => matches!(frame_type, "vcs_branch_changed" | "error"),
+                    StreamKind::Preview => matches!(frame_type, "preview_frame" | "error"),
                 };
                 if !allowed {
                     fail("remote_unreachable", offline());
@@ -850,8 +938,25 @@ async fn forward_panel_stream(
                 {
                     obj.insert("machine".to_owned(), machine_val);
                 }
-                deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(75));
-                tx.wait_drained().await;
+                deadline.as_mut().reset(tokio::time::Instant::now() + silence);
+                if let Some(relay) = preview.as_ref()
+                    && frame_type == "preview_frame"
+                {
+                    // Never queue pictures: the slot keeps the newest event only, and any refusal
+                    // from the owner (Paused, Private, Stopped, ...) closes the gate first, so a
+                    // queued or in-flight JPEG from before it is dropped or cancelled here too.
+                    let Ok(frame) = serde_json::from_value::<HostFrame>(value) else {
+                        fail("remote_unreachable", offline());
+                        break;
+                    };
+                    relay.put(&tx.unbounded(), frame);
+                    continue;
+                }
+                // A preview never waits on this host's queue: its few non-picture frames (errors) are
+                // small, and waiting here would stop the silence limit from being watched.
+                if !bounded {
+                    tx.wait_drained().await;
+                }
                 send(&tx.unbounded(), value);
                 tx.burst_done();
                 if terminal_error {

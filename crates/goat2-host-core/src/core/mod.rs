@@ -697,6 +697,9 @@ pub struct Inner {
     pub remote_update_executor: Mutex<Arc<dyn crate::remote_update_dispatch::RemoteUpdateExecutor>>,
     /// Pluggable SSH transport for `ssh_host_prepare` / `ssh.host_prepare`.
     pub ssh_transport: Mutex<Arc<dyn crate::ssh::host_prepare::SshTransport>>,
+    /// Add a machine over SSH (\`ssh_hosts_list\`, \`ssh_connect\`, \`ssh_forget\`): made on first use; holds the
+    /// pending host-key reviews.
+    pub ssh_connector: OnceLock<Arc<crate::ssh::connect::SshConnector>>,
     /// Fleet-wide auto-updater coordinator (`fleet_update_check`, `fleet_update_apply`, `opencodex_sync`).
     pub fleet_updater: Mutex<Arc<crate::service::fleet_updater::FleetUpdater>>,
     /// This machine's paired phones (R-D phones slice 3b): set by the server from the data folder.
@@ -1332,7 +1335,10 @@ impl Host {
                 remote_update_executor: Mutex::new(Arc::new(
                     crate::remote_update_dispatch::DefaultRemoteUpdateExecutor,
                 )),
-                ssh_transport: Mutex::new(Arc::new(crate::ssh::host_prepare::ProcessSshTransport)),
+                ssh_transport: Mutex::new(Arc::new(
+                    crate::ssh::host_prepare::ProcessSshTransport::default(),
+                )),
+                ssh_connector: OnceLock::new(),
                 fleet_updater: Mutex::new(default_fleet_updater),
                 phones: OnceLock::new(),
                 auto_update: OnceLock::new(),
@@ -1597,6 +1603,19 @@ impl Host {
             .unwrap_or_else(|p| p.into_inner()) = transport;
     }
 
+    /// This host's Add a machine connector.
+    pub fn ssh_connector(&self) -> Arc<crate::ssh::connect::SshConnector> {
+        self.inner
+            .ssh_connector
+            .get_or_init(|| crate::ssh_connect::default_connector(&self.inner.opts.data_dir))
+            .clone()
+    }
+
+    /// Installs the Add a machine connector (tests: a scripted ssh and home). First call wins.
+    pub fn set_ssh_connector(&self, connector: Arc<crate::ssh::connect::SshConnector>) {
+        let _ = self.inner.ssh_connector.set(connector);
+    }
+
     /// Configured fleet auto-updater coordinator.
     pub fn fleet_updater(&self) -> Arc<crate::service::fleet_updater::FleetUpdater> {
         self.inner
@@ -1832,6 +1851,7 @@ impl Host {
         self.spawn_memory_sampler();
         crate::thread_actions::timers::start(self);
         self.spawn_pressure_monitor();
+        self.spawn_route_monitor();
         self.spawn_fleet_work();
         self.spawn_upload_sweep();
         if let Some(secrets) = self.secret_requests() {
@@ -4279,6 +4299,39 @@ impl Host {
             }
         });
         self.track(&task);
+    }
+
+    /// Provider route health (P1 backlog 2026-12-03): host status subscribers wake when a route's
+    /// state changes, and every known route is checked again each minute, so a model proxy that
+    /// comes back after this host started shows as reachable without a provider refresh.
+    fn spawn_route_monitor(&self) {
+        let host = self.clone();
+        let task = tokio::spawn(async move {
+            let mut changed = host.inner.providers.watch_routes();
+            let mut tick = tokio::time::interval(Duration::from_secs(60));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            tick.tick().await;
+            loop {
+                tokio::select! {
+                    _ = tick.tick() => host.route_monitor_tick().await,
+                    res = changed.changed() => {
+                        if res.is_err() {
+                            return;
+                        }
+                        host.notify_host_status();
+                    }
+                }
+            }
+        });
+        self.track(&task);
+    }
+
+    /// One run of the route monitor: start the initial provider probes when nothing has (a
+    /// headless worker after a reboot: no UI or provider.list ever subscribes, and the probes are
+    /// what name the routes), then check every known route again.
+    pub async fn route_monitor_tick(&self) {
+        drop(self.providers_subscribe());
+        self.inner.providers.check_routes().await;
     }
 
     /// Feed one reading to the pressure monitor and admission.

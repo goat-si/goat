@@ -162,7 +162,7 @@ Both `scripts/goat2-release.ts` (before tagging) and the hosted `ubuntu-24.04` `
 | --- | --- |
 | `GOAT2_RELEASES_PUBLISH` | Must be `'true'` to allow the `publish` job to run. Independent of v1's `GOAT_RELEASES_PUBLISH`. |
 | `GOAT2_STABLE_HOLD` | When `'true'`, blocks stable promotion in both `scripts/goat2-release.ts` and `goat2-release.yml`. |
-| `GOAT2_RELEASE_PUBLIC_KEY` | Ed25519 public key PEM bundled into packaged apps (`Contents/Resources/release-public-key.pem` on macOS, `resources/release-public-key.pem` on Linux/Windows) and verified via `--expect-public-key-file`. **Required for all production releases** (`dry_run == 'false'`) unless committed at `apps/desktop/resources/release-public-key.pem`; `desktop_mac` and `desktop_other` fail early before building if absent. |
+| `GOAT2_RELEASE_PUBLIC_KEY` | Ed25519 public key PEM bundled into packaged apps (`Contents/Resources/release-public-key.pem` on macOS, `resources/release-public-key.pem` on Linux/Windows) and verified via `--expect-public-key-file`. **Required for all production releases** (`dry_run == 'false'`) unless committed at `apps/desktop/resources/release-public-key.pem`; `desktop_mac` and `desktop_other` fail early before building if absent. The same public key is committed there (SHA-256 of its DER starts `34d5c0d985a1c0a0`; it verifies `SHA256SUMS.sig` of `goat2-v0.1.0-nightly.20261204.1`), so `scripts/build-dev-app.sh --channel nightly|stable` bundles it too and refuses to build without a key (`GOAT2_RELEASE_PUBLIC_KEY_FILE` overrides it). |
 | `LIDGE_RUNNERS` | When `'on'`, routes `desktop_other` (`linux/x64`) to `["self-hosted","linux","x64","lidge"]`; otherwise falls back to hosted `ubuntu-24.04`. |
 
 ### Repository & Environment Secrets

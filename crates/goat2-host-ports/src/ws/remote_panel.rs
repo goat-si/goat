@@ -48,7 +48,8 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::SubscribeVcsStatus { machine, .. }
         | ClientFrame::SubscribeVcsBranch { machine, .. }
         | ClientFrame::VcsRefreshUpstream { machine, .. }
-        | ClientFrame::RescanGlobalSkills { machine, .. } => {
+        | ClientFrame::RescanGlobalSkills { machine, .. }
+        | ClientFrame::SubscribePreviewFrames { machine, .. } => {
             *machine = None;
             true
         }
