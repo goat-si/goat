@@ -80,6 +80,9 @@ describe("cross-language seam contracts", () => {
       "git_delete_branch",
       "native_app_icon_url",
       "resume_computer_use",
+      // runGoat2SlackOp sends only when phone_hello advertises slack_channel.
+      // The current Rust host keeps Slack local; slackChannelMethods.test.ts verifies zero sends.
+      "slack_channel",
     ]);
     const denied = new Set(frames.filter(frame => variants.has(frame.split(":")[1]!)).map(frame => frame.split(":")[1]!));
     expect(denied).toEqual(desktopOnly);

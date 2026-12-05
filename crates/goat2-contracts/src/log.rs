@@ -1101,6 +1101,9 @@ crate::open_enum! {
         Person => "person",
         Host => "host",
         Engine => "engine",
+        /// The host stopped the run because its bot's tools were narrowed (v1 `task.cancelled`
+        /// "Stopped: <name>'s tools changed", `channelBotToolRevocation.ts:7-48` @ 916b5ccc1b2).
+        ToolsChanged => "tools_changed",
     }
 }
 

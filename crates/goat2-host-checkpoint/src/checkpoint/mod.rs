@@ -15,8 +15,11 @@
 pub mod authored;
 mod branch_base;
 pub mod capture;
+mod commit_cache;
+mod commit_diff;
 pub mod diff;
 pub mod git;
+mod local_commits;
 pub mod restore;
 mod reverts;
 pub mod turn_start;
@@ -97,6 +100,8 @@ struct IndexTurn {
     files_ws: Option<Vec<DiffFileStat>>,
     #[serde(default)]
     binary_stats: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_commits: Option<commit_cache::TurnCommits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     totals: Option<CheckpointFileTotals>,
 }
@@ -391,6 +396,7 @@ impl IndexTurn {
             files: None,
             files_ws: None,
             binary_stats: false,
+            local_commits: None,
             totals: None,
         }
     }
@@ -400,6 +406,8 @@ struct IssuedRange {
     from: String,
     to: String,
     paths: std::collections::HashSet<String>,
+    commit_range: bool,
+    root: bool,
 }
 
 /// Ranges remembered per thread for `vcs_patch`.
@@ -796,6 +804,7 @@ impl CheckpointService {
                         files: known.files.filter(|_| same_commit),
                         files_ws: known.files_ws.filter(|_| same_commit),
                         binary_stats: same_commit && known.binary_stats,
+                        local_commits: known.local_commits.filter(|_| same_commit),
                         totals: known.totals.filter(|_| same_commit),
                         ..from_ref
                     };
@@ -1123,6 +1132,7 @@ impl CheckpointService {
                 files: None,
                 files_ws: None,
                 binary_stats: false,
+                local_commits: None,
                 totals: None,
             })
         });
@@ -1410,13 +1420,20 @@ impl CheckpointService {
         let mut files = None;
         let mut files_ws = None;
         let mut totals_all = None;
+        let mut local_commits = None;
         // A pull or rebase can change thousands of files the turn did not write. Both whitespace
         // settings are kept, so the default list (whitespace ignored) needs no diff. A turn whose
         // start is unknown keeps no list.
         if let Some(start) = sealed.start
             && let previous = checkpoint_ref(thread.as_str(), start)
-            && matches!(capture::resolve_commit(cwd, &previous).await, Ok(Some(_)))
+            && let Ok(Some(from)) = capture::resolve_commit(cwd, &previous).await
         {
+            match commit_cache::TurnCommits::read(cwd, &from, &sealed.commit).await {
+                Ok(commits) => local_commits = Some(commits),
+                Err(e) => {
+                    tracing::warn!(thread = %thread.as_str(), error = %e, "turn commit list capture failed")
+                }
+            }
             for ignore_whitespace in [false, true] {
                 match turn_files(cwd, &previous, &sealed.commit, ignore_whitespace).await {
                     Ok(list) => {
@@ -1444,12 +1461,19 @@ impl CheckpointService {
                 entry.files = files;
                 entry.files_ws = files_ws;
                 entry.binary_stats = true;
+                if local_commits.is_some() {
+                    entry.local_commits = local_commits;
+                }
                 entry.totals = totals_all;
             }
         });
     }
 
     fn issue(&self, thread: &ThreadId, list: &DiffList) {
+        self.issue_range(thread, list, false, false);
+    }
+
+    fn issue_range(&self, thread: &ThreadId, list: &DiffList, commit_range: bool, root: bool) {
         let (Some(from), Some(to)) = (&list.from, &list.to) else {
             return;
         };
@@ -1465,18 +1489,27 @@ impl CheckpointService {
             from: from.clone(),
             to: to.clone(),
             paths,
+            commit_range,
+            root,
         });
         while ranges.len() > ISSUED_RANGES_KEPT {
             ranges.pop_front();
         }
     }
 
-    fn is_issued(&self, thread: &ThreadId, from: &str, to: &str, paths: &[String]) -> bool {
+    fn issued_mode(
+        &self,
+        thread: &ThreadId,
+        from: &str,
+        to: &str,
+        paths: &[String],
+    ) -> Option<(bool, bool)> {
         let issued = self.issued.lock().unwrap_or_else(|e| e.into_inner());
-        issued.get(thread).is_some_and(|ranges| {
+        issued.get(thread).and_then(|ranges| {
             ranges
                 .iter()
-                .any(|r| r.from == from && r.to == to && paths.iter().all(|p| r.paths.contains(p)))
+                .find(|r| r.from == from && r.to == to && paths.iter().all(|p| r.paths.contains(p)))
+                .map(|r| (r.commit_range, r.root))
         })
     }
 
@@ -2017,11 +2050,11 @@ impl CheckpointService {
             ));
         }
         // Only a range a list of this thread answered with, and only the paths it listed (review r1).
-        if !self.is_issued(thread, from, to, paths) {
-            return Err(PatchError::Invalid(
-                "ask vcs_diff first: this range or path was not listed for the thread",
-            ));
-        }
+        let (exact, root) =
+            self.issued_mode(thread, from, to, paths)
+                .ok_or(PatchError::Invalid(
+                    "ask vcs_diff first: this range or path was not listed for the thread",
+                ))?;
         let _permit = self.patch_permits.acquire().await.ok();
         let cwd = PathBuf::from(cwd);
         if !capture::is_work_tree(&cwd).await {
@@ -2039,13 +2072,15 @@ impl CheckpointService {
             .collect();
         let batches: Vec<Option<Vec<String>>> =
             batch_file_paths(&files).into_iter().map(Some).collect();
-        let (patch, truncated) = diff::capped_patch(
+        let (patch, truncated) = diff::capped_patch_range(
             &cwd,
             from,
             to,
             ignore_whitespace,
             &batches,
             CHECKPOINT_DIFF_MAX_OUTPUT_BYTES,
+            exact,
+            root,
         )
         .await?;
         Ok(DiffPatch { patch, truncated })
@@ -2088,7 +2123,10 @@ impl CheckpointService {
                 }
             }
         };
-        if !self.is_issued(thread, from, to, &required_paths) {
+        if self
+            .issued_mode(thread, from, to, &required_paths)
+            .is_none()
+        {
             return Err(DiffFileContentsError::Invalid(
                 "ask vcs_diff first: this range or path was not listed for the thread",
             ));
@@ -2877,6 +2915,7 @@ async fn rebuild_index(thread: &ThreadId, cwd: &Path) -> ThreadIndex {
             files: None,
             files_ws: None,
             binary_stats: false,
+            local_commits: None,
             totals: None,
         });
     }
