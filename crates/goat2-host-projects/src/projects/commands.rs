@@ -47,6 +47,7 @@ pub struct ProjectPatch {
     pub default_model_selection: Option<Option<ModelSelection>>,
     pub default_thread_env_mode: Option<Option<ThreadEnvMode>>,
     pub auto_pull: Option<bool>,
+    pub repository_actions_enabled: Option<bool>,
     pub favicon_path: Option<Option<ProjectText>>,
     pub project_icon: Option<Option<KnownProjectIcon>>,
     pub scripts: Option<Vec<ProjectScript>>,
@@ -66,6 +67,7 @@ impl ProjectPatch {
             default_model_selection: None,
             default_thread_env_mode: None,
             auto_pull: None,
+            repository_actions_enabled: None,
             favicon_path: None,
             project_icon: None,
             scripts: None,
@@ -89,6 +91,7 @@ impl From<ProjectUpdateInput> for ProjectPatch {
                 .default_thread_env_mode
                 .map(|mode| mode.map(ThreadEnvMode::from)),
             auto_pull: input.auto_pull,
+            repository_actions_enabled: input.repository_actions_enabled,
             favicon_path: input.favicon_path,
             project_icon: input.project_icon,
             scripts: input.scripts,
@@ -215,6 +218,7 @@ pub fn plan(
                 default_thread_env_mode: None,
                 // v1 ProjectStore.ts:249 stores autoPull false, and Project carries it (ProjectService.ts:204).
                 auto_pull: Some(false),
+                repository_actions_enabled: None,
                 scripts: scripts.clone().unwrap_or_default(),
                 pinned_at: None,
                 archived_at: None,
@@ -277,6 +281,9 @@ pub fn plan(
             }
             if let Some(auto_pull) = patch.auto_pull {
                 next.auto_pull = Some(auto_pull);
+            }
+            if let Some(enabled) = patch.repository_actions_enabled {
+                next.repository_actions_enabled = Some(enabled);
             }
             if let Some(favicon) = &patch.favicon_path {
                 next.favicon_path = favicon.clone();

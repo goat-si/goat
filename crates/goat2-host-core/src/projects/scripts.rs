@@ -456,6 +456,33 @@ impl ProjectScripts {
         project_root: &Path,
         stop_on_settle: bool,
     ) -> std::io::Result<TrackedScriptHandle> {
+        self.spawn_tracked_setup_script(
+            since,
+            thread_id,
+            worktree_path,
+            script_id,
+            shell,
+            command,
+            project_root,
+            stop_on_settle,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn spawn_tracked_setup_script(
+        &self,
+        since: ScriptEpochs,
+        thread_id: ThreadId,
+        worktree_path: impl Into<String>,
+        script_id: impl Into<String>,
+        shell: &Path,
+        command: &str,
+        project_root: &Path,
+        stop_on_settle: bool,
+        file_script: Option<&crate::worktree::setup_script::ProjectScriptSpec>,
+    ) -> std::io::Result<TrackedScriptHandle> {
         let worktree_path = worktree_path.into();
         let script_id = script_id.into();
         let wt_path = PathBuf::from(&worktree_path);
@@ -556,7 +583,18 @@ impl ProjectScripts {
             }
             // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard); it never
             // takes running_scripts, so holding that here cannot deadlock.
-            let child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())?;
+            let mut spawn = || goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn());
+            let child = if let Some(script) = file_script {
+                crate::worktree::setup_script::with_repository_action_spawn(
+                    data_dir,
+                    project_root,
+                    &wt_path,
+                    script,
+                    spawn,
+                )?
+            } else {
+                spawn()?
+            };
             // The parent's copies of the launcher's descriptors close here (sandboxed scripts).
             #[cfg(unix)]
             {

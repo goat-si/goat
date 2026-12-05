@@ -6215,3 +6215,162 @@ mod symlink_directories_and_build_outputs {
         );
     }
 }
+
+#[test]
+fn unregistered_root_uses_repository_setup_script() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("goat.json"),
+        r#"{"scripts":[{"name":"setup","command":"true","runOnWorktreeCreate":true}]}"#,
+    )
+    .unwrap();
+    assert!(
+        super::setup_script::resolve_setup_script_for_project(dir.path(), dir.path(), dir.path())
+            .is_some()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn repository_policy_rechecked_before_process_spawn() {
+    use super::setup_script::{resolve_project_setup_with_source, with_repository_action_spawn};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(
+        root.join("t3.json"),
+        r#"{"scripts":[{"name":"setup","command":"true","runOnWorktreeCreate":true}]}"#,
+    )
+    .unwrap();
+    let (script, file) = resolve_project_setup_with_source(dir.path(), &root, &root)
+        .unwrap()
+        .unwrap();
+    assert!(file);
+    let project = |enabled: Option<bool>| {
+        let mut row = serde_json::json!({"id":"p1","title":"P","workspaceRoot":root.to_str().unwrap(),"defaultModelSelection":null,"scripts":[],"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z","deletedAt":null});
+        if let Some(value) = enabled {
+            row["repositoryActionsEnabled"] = value.into();
+        }
+        std::fs::write(
+            dir.path().join("projects.json"),
+            serde_json::to_vec(&serde_json::json!({"version":1,"projects":[row]})).unwrap(),
+        )
+        .unwrap();
+    };
+    let marker = dir.path().join("marker");
+    let spawn = || std::process::Command::new("touch").arg(&marker).spawn();
+    project(Some(false));
+    assert_eq!(
+        with_repository_action_spawn(dir.path(), &root, &root, &script, spawn)
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    assert!(!marker.exists());
+    project(None);
+    assert!(
+        with_repository_action_spawn(dir.path(), &root, &root, &script, spawn)
+            .unwrap()
+            .wait()
+            .unwrap()
+            .success()
+    );
+    assert!(marker.exists());
+    project(Some(true));
+    assert!(
+        with_repository_action_spawn(dir.path(), &root, &root, &script, spawn)
+            .unwrap()
+            .wait()
+            .unwrap()
+            .success()
+    );
+    std::fs::write(dir.path().join("projects.json"), b"broken").unwrap();
+    assert!(resolve_project_setup_with_source(dir.path(), &root, &root).is_err());
+    assert!(with_repository_action_spawn(dir.path(), &root, &root, &script, spawn).is_err());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn guarded_async_setup_reports_refusal_before_execution() {
+    use super::setup_script::{
+        SetupScriptEnvOptions, SetupScriptGuardOptions, resolve_project_setup_with_source,
+        run_setup_script_guarded_with_started,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    let marker = root.join("ran");
+    std::fs::write(root.join("goat.json"), serde_json::to_vec(&serde_json::json!({"scripts":[{"name":"setup","command":format!("touch '{}'", marker.display()),"runOnWorktreeCreate":true}]})).unwrap()).unwrap();
+    let (script, _) = resolve_project_setup_with_source(dir.path(), &root, &root)
+        .unwrap()
+        .unwrap();
+    let project = serde_json::json!({"id":"p1","title":"P","workspaceRoot":root.to_str().unwrap(),"defaultModelSelection":null,"scripts":[],"repositoryActionsEnabled":false,"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z","deletedAt":null});
+    std::fs::write(
+        dir.path().join("projects.json"),
+        serde_json::to_vec(&serde_json::json!({"version":1,"projects":[project]})).unwrap(),
+    )
+    .unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let result = run_setup_script_guarded_with_started(
+        std::path::Path::new("/bin/sh"),
+        &script,
+        &root,
+        &root,
+        &SetupScriptEnvOptions::default(),
+        std::sync::Arc::new(|_| {}),
+        SetupScriptGuardOptions {
+            cancel: None,
+            file_policy_data_dir: Some(dir.path()),
+            started_tx: Some(tx),
+        },
+    )
+    .await;
+    assert_eq!(
+        result.unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        rx.await.unwrap().unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    assert!(!marker.exists());
+}
+
+#[cfg(unix)]
+async fn changed_repository_setup_before_spawn_fails_prepare(is_async: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "changed-setup");
+    let old_marker = dir.path().join("old-marker");
+    let new_marker = dir.path().join("new-marker");
+    let file = |marker: &Path| {
+        serde_json::json!({"scripts":[{"name":"Setup","command":format!("touch '{}'", marker.display()),"runOnWorktreeCreate":true,"async":is_async}]}).to_string()
+    };
+    std::fs::write(root.join("goat.json"), file(&old_marker)).unwrap();
+    sh(&root, &["add", "goat.json"]);
+    sh(&root, &["commit", "-qm", "setup"]);
+    super::prepare::test_hooks::REPLACE_SETUP_BEFORE_SPAWN
+        .lock()
+        .unwrap()
+        .insert(root.clone(), file(&new_marker));
+    let req = prepare_request_for(
+        &root,
+        dir.path(),
+        serde_json::json!({"type":"worktree","baseRef":"main","branch":"test-changed","startFromOrigin":false}),
+    );
+    let failure = super::prepare::prepare(&Git::default(), &req).await;
+    assert!(failure.is_err(), "changed script must refuse preparation");
+    assert!(!old_marker.exists());
+    assert!(!new_marker.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn changed_sync_repository_setup_fails_prepare() {
+    changed_repository_setup_before_spawn_fails_prepare(false).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn changed_async_repository_setup_fails_prepare() {
+    changed_repository_setup_before_spawn_fails_prepare(true).await;
+}

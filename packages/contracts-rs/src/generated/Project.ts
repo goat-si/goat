@@ -22,4 +22,8 @@ hasCustomTitle?: boolean, workspaceRoot: string, repositoryIdentity?: Repository
 /**
  * Opt-in: background sync performs network I/O and may move the checkout.
  */
-autoPull?: boolean, scripts: Array<ProjectScript>, pinnedAt?: string | null, archivedAt?: string | null, createdAt: string, updatedAt: string, deletedAt: string | null, };
+autoPull?: boolean,
+/**
+ * Absent on older projects means repository actions are enabled.
+ */
+repositoryActionsEnabled?: boolean, scripts: Array<ProjectScript>, pinnedAt?: string | null, archivedAt?: string | null, createdAt: string, updatedAt: string, deletedAt: string | null, };

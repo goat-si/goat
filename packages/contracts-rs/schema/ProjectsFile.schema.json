@@ -154,6 +154,10 @@
             }
           ]
         },
+        "repositoryActionsEnabled": {
+          "description": "Absent on older projects means repository actions are enabled.",
+          "type": "boolean"
+        },
         "repositoryIdentity": {
           "anyOf": [
             {
@@ -271,6 +275,10 @@
               "type": "null"
             }
           ]
+        },
+        "repositoryActionsEnabled": {
+          "description": "Absent on older projects means repository actions are enabled.",
+          "type": "boolean"
         },
         "repositoryIdentity": {
           "anyOf": [

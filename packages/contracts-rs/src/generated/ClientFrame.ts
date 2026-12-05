@@ -162,7 +162,7 @@ machine?: MachineRef, bundleId?: string, target?: string, maxWidth?: number, fra
 /**
  * Absent or null: no default model.
  */
-defaultModelSelection?: ClosedModelSelection | null, scripts?: Array<ProjectScript>, } | { "type": "update_project", reqId: string, clientRequestId: string, projectId: ProjectId, title?: string, workspaceRoot?: string, defaultModelSelection?: ClosedModelSelection | null, autoPull?: boolean,
+defaultModelSelection?: ClosedModelSelection | null, scripts?: Array<ProjectScript>, } | { "type": "update_project", reqId: string, clientRequestId: string, projectId: ProjectId, title?: string, workspaceRoot?: string, defaultModelSelection?: ClosedModelSelection | null, autoPull?: boolean, repositoryActionsEnabled?: boolean,
 /**
  * Only the known icon kinds (v1 `ProjectIconOverride`).
  */

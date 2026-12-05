@@ -374,6 +374,14 @@ pub struct ProjectUpdateInput {
     #[ts(optional)]
     #[schemars(with = "bool")]
     pub auto_pull: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub repository_actions_enabled: Option<bool>,
     /// v1 `ProjectIconOverride`: only the known kinds are accepted from a tool.
     #[serde(
         default,
@@ -717,6 +725,8 @@ impl<'de> Deserialize<'de> for ProjectUpdateInput {
                 deserialize_with = "crate::serde_util::present_nonnull"
             )]
             pub auto_pull: Option<bool>,
+            #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+            pub repository_actions_enabled: Option<bool>,
             /// v1 `ProjectIconOverride`: only the known kinds are accepted from a tool.
             #[serde(
                 default,
@@ -769,6 +779,7 @@ impl<'de> Deserialize<'de> for ProjectUpdateInput {
             workspace_root: raw.workspace_root,
             default_model_selection: raw.default_model_selection.map(|v| v.map(Into::into)),
             auto_pull: raw.auto_pull,
+            repository_actions_enabled: raw.repository_actions_enabled,
             project_icon: raw.project_icon,
             favicon_path: raw.favicon_path,
             default_thread_env_mode: raw.default_thread_env_mode,

@@ -306,6 +306,9 @@
     "projectId": {
       "$ref": "#/$defs/ProjectId"
     },
+    "repositoryActionsEnabled": {
+      "type": "boolean"
+    },
     "scripts": {
       "items": {
         "$ref": "#/$defs/ClosedProjectScript"

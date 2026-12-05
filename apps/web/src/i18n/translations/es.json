@@ -3250,6 +3250,8 @@
   "settings.projects.scripts.addFailed": "No se pudo añadir el script",
   "settings.projects.scripts.removeConfirm": "¿Quitar el script «{name}»?\n\nEsto quita el script de «{project}».",
   "settings.projects.scripts.removeFailed": "No se pudo quitar el script «{name}»",
+  "settings.projects.scripts.disableRepositoryActions": "Desactivar las acciones del repositorio para este proyecto",
+  "settings.projects.scripts.repositoryActionsUpdateFailed": "No se pudieron actualizar las acciones del repositorio",
   "settings.projects.scripts.title": "Scripts",
   "settings.projects.scripts.description": "Comandos guardados en este proyecto para configurar árboles de trabajo, completar hilos, ejecutar comprobaciones automáticas y lanzar tareas rápidas.",
   "settings.projects.scripts.add": "Añadir script",

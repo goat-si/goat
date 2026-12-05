@@ -3250,6 +3250,8 @@
   "settings.projects.scripts.addFailed": "Skript konnte nicht hinzugefügt werden",
   "settings.projects.scripts.removeConfirm": "Skript „{name}“ entfernen?\n\nDadurch wird das Skript aus „{project}“ entfernt.",
   "settings.projects.scripts.removeFailed": "Skript „{name}“ konnte nicht entfernt werden",
+  "settings.projects.scripts.disableRepositoryActions": "Repository-Aktionen für dieses Projekt deaktivieren",
+  "settings.projects.scripts.repositoryActionsUpdateFailed": "Repository-Aktionen konnten nicht aktualisiert werden",
   "settings.projects.scripts.title": "Skripte",
   "settings.projects.scripts.description": "Im Projekt gespeicherte Befehle für Worktree-Setup, Abschluss, automatische Prüfungen und Schnellstarts.",
   "settings.projects.scripts.add": "Skript hinzufügen",

@@ -3250,6 +3250,8 @@
   "settings.projects.scripts.addFailed": "无法添加脚本",
   "settings.projects.scripts.removeConfirm": "移除脚本“{name}”？\n\n这会将该脚本从“{project}”中移除。",
   "settings.projects.scripts.removeFailed": "无法移除脚本“{name}”",
+  "settings.projects.scripts.disableRepositoryActions": "禁用此项目的仓库操作",
+  "settings.projects.scripts.repositoryActionsUpdateFailed": "无法更新仓库操作",
   "settings.projects.scripts.title": "脚本",
   "settings.projects.scripts.description": "保存在此项目中的命令，用于工作树设置、收尾、自动检查和快速运行。",
   "settings.projects.scripts.add": "添加脚本",

@@ -60,11 +60,13 @@ export function ProjectScriptsCard({
   allScriptIds,
   busy,
   onSaveScripts,
+  onSaveRepositoryActions,
 }: {
   readonly project: Project;
   readonly allScriptIds: ReadonlyArray<string>;
   readonly busy: boolean;
   readonly onSaveScripts: (scripts: Array<ProjectScript>, errorTitle: string) => Promise<boolean>;
+  readonly onSaveRepositoryActions: (enabled: boolean) => Promise<void>;
 }) {
   const webT = useWebT();
   const [editorMode, setEditorMode] = useState<"closed" | "add" | { readonly editId: string }>("closed");
@@ -144,6 +146,17 @@ export function ProjectScriptsCard({
           ) : null
         }
       />
+
+      <label style={{ ...text(12, INK), display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}>
+        <input
+          type="checkbox"
+          aria-label={webT("settings.projects.scripts.disableRepositoryActions")}
+          checked={project.repositoryActionsEnabled === false}
+          disabled={busy}
+          onChange={(event) => { void onSaveRepositoryActions(!event.currentTarget.checked); }}
+        />
+        {webT("settings.projects.scripts.disableRepositoryActions")}
+      </label>
 
       {project.scripts.length === 0 && editorMode === "closed" ? (
         <p style={{ ...text(12, MUTED), margin: 0 }}>

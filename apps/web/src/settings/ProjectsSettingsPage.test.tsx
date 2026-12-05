@@ -181,6 +181,44 @@ function framesOfType<T extends ClientFrame["type"]>(
 }
 
 describe("Settings > Projects", () => {
+  it("toggles repository actions for the selected project without changing its scripts", async () => {
+    const script: ProjectScript = { id: "setup", name: "Setup", command: "make setup", icon: "play", runOnWorktreeCreate: true, runOnSettle: false };
+    const alpha = makeProject({ id: "prj-1", title: "Alpha", workspaceRoot: "/work/alpha", scripts: [script] });
+    const beta = makeProject({ id: "prj-2", title: "Beta", workspaceRoot: "/work/beta" });
+    const { fake, client } = makeHarness({ projects: [alpha, beta] });
+    const { container } = await renderPage(client);
+    const toggle = () => container.querySelector<HTMLInputElement>('input[aria-label="Disable repository actions for this project"]')!;
+    expect(toggle().checked).toBe(false);
+    await click(toggle());
+    expect(framesOfType(fake, "update_project").at(-1)).toMatchObject({ projectId: "prj-1", repositoryActionsEnabled: false });
+    expect(Object.keys(framesOfType(fake, "update_project").at(-1)!).sort()).toEqual(["clientRequestId", "projectId", "repositoryActionsEnabled", "reqId", "type"].sort());
+    expect(toggle().checked).toBe(true);
+    expect(container.textContent).toContain("make setup");
+    await selectOption(container.querySelector<HTMLSelectElement>('select[aria-label="Project"]')!, "prj-2");
+    expect(toggle().checked).toBe(false);
+    await selectOption(container.querySelector<HTMLSelectElement>('select[aria-label="Project"]')!, "prj-1");
+    expect(toggle().checked).toBe(true);
+    await click(toggle());
+    expect(framesOfType(fake, "update_project").at(-1)).toMatchObject({ projectId: "prj-1", repositoryActionsEnabled: true });
+    expect(framesOfType(fake, "update_project").at(-1)).not.toHaveProperty("scripts");
+    expect(toggle().checked).toBe(false);
+    expect(container.textContent).toContain("make setup");
+  });
+
+  it("reports a refused repository actions update and keeps the host state", async () => {
+    const alpha = makeProject({ id: "prj-1", title: "Alpha", workspaceRoot: "/work/alpha" });
+    const { client } = makeHarness({ projects: [alpha] });
+    const command = client.command.bind(client);
+    vi.spyOn(client, "command").mockImplementation(async (body) => {
+      if (body.type === "update_project") return { type: "command_result", reqId: "refused", ok: false, error: { code: "unavailable", reason: "not_available", message: "Host cannot update repository actions.", retryable: false } };
+      return command(body);
+    });
+    const { container } = await renderPage(client);
+    const toggle = container.querySelector<HTMLInputElement>('input[aria-label="Disable repository actions for this project"]')!;
+    await click(toggle);
+    expect(toggle.checked).toBe(false);
+    expect(surfacesMocks.projectSettingsToast).toHaveBeenCalledWith("error", "Failed to update repository actions", "Host cannot update repository actions.");
+  });
   describe("1. Unavailable & empty states", () => {
     it("renders role=alert when projects feed is unavailable and hides Add project", async () => {
       const { client } = makeHarness({ projectsRefused: "Projects module is offline on this host." });
