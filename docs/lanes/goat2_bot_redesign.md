@@ -105,14 +105,20 @@ variable unset.
    `work_ledger::admit_remote_start`, with the same answers as local work
    (maxLanes FIFO, JOINED_NOTE, STOPPED_AGAIN, fan-out pause). Queued and joined
    answers name the host. The entry is marked remote (`WorkEntry.remote`) and
-   records the correlation id of each launch frame before the frame leaves. Its
-   lane is settled this way:
+   records the correlation id of each launch frame before the frame leaves. If
+   that write fails, the frame does not leave. The first correlation is never
+   evicted. Its lane is settled this way:
    - Nothing sent (refused before dialing, handshake failed, call cancelled): the
-     lane is freed at once.
+     lane is freed at once. Calls of one request that run at the same time are
+     counted, and only the last one frees the lane.
    - The peer refused the frame: the lane is freed at once, unless an earlier frame
      of the same request may still have started the work.
    - The frame was sent and the answer was lost: the lane stays held (outcome
-     unknown).
+     unknown). A later call for the same work joins it. It never takes the lane
+     over, so the 15-minute "lost start" reclaim applies only when nothing was
+     sent and no call still holds the start.
+   - A keyed retry the peer answers as a replay, on a lane the ledger had already
+     settled: the lane is freed, because no report will come for that work.
    - A report from the peer, checked against the correlation and the peer
      (`remote_dispatch::handle_deliver_origin_report` →
      `work_ledger::remote_reported`): `completed` or `failed` frees the lane

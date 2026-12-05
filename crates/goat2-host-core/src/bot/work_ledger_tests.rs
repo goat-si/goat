@@ -2722,7 +2722,7 @@ fn a_remote_launch_that_never_started_frees_its_lane_at_once() {
         Admission::Queued { position: 1 }
     );
     let p = l
-        .abandon_remote(&b, "r1", None, T0 + 1)
+        .abandon_remote(&b, "r1", None, true, T0 + 1)
         .expect("lane freed");
     assert_eq!(p.work_key, "remote two");
 
@@ -2732,7 +2732,10 @@ fn a_remote_launch_that_never_started_frees_its_lane_at_once() {
         start_key("Remote two")
     );
     assert!(l.remote_sending(&b, "r2b", "corr-2"));
-    assert_eq!(l.abandon_remote(&b, "r2b", Some("corr-2"), T0 + 3), None);
+    assert_eq!(
+        l.abandon_remote(&b, "r2b", Some("corr-2"), true, T0 + 3),
+        None
+    );
     assert_eq!(l.running(&b), 0, "refused by the peer: freed");
     assert!(l.entries.is_empty());
 
@@ -2747,7 +2750,10 @@ fn a_remote_launch_that_never_started_frees_its_lane_at_once() {
         start_key("Remote three")
     );
     assert!(l.remote_sending(&b, "r3", "corr-4"));
-    assert_eq!(l.abandon_remote(&b, "r3", Some("corr-4"), T0 + 6), None);
+    assert_eq!(
+        l.abandon_remote(&b, "r3", Some("corr-4"), true, T0 + 6),
+        None
+    );
     assert_eq!(l.running(&b), 1, "corr-3 may have started it");
     assert_eq!(
         l.remote_report("corr-3", &thread("thr_b3"), true, T0 + 7),
@@ -2885,7 +2891,7 @@ async fn a_remote_lane_is_settled_by_the_launch_and_then_by_the_peers_reports() 
 
     // Sent, no answer: held, and the next piece queues.
     let mut lane = admit("Remote one", "k2").unwrap().expect("admitted");
-    lane.sending("corr-2");
+    lane.sending("corr-2").unwrap();
     drop(lane);
     let queued = ok_value(*admit("Remote two", "k3").err().expect("queued"));
     assert_eq!(queued["admission"], "QUEUED", "{queued}");
@@ -2921,18 +2927,18 @@ async fn a_remote_lane_is_settled_by_the_launch_and_then_by_the_peers_reports() 
     let mut lane = admit("Remote two", "k4")
         .unwrap()
         .expect("claims the promoted lane");
-    lane.sending("corr-4");
+    lane.sending("corr-4").unwrap();
     lane.failed();
     work_ledger::with(&host, |l| assert_eq!(l.running(&b), 0));
 
     // Started; a keyed retry goes to the peer again and changes nothing here.
     let mut lane = admit("Remote three", "k5").unwrap().expect("admitted");
-    lane.sending("corr-5");
-    lane.started("corr-5", Some(&thread("thr_b5")));
+    lane.sending("corr-5").unwrap();
+    lane.started("corr-5", Some(&thread("thr_b5")), false);
     let mut retry = admit("Remote three", "k5")
         .unwrap()
         .expect("passes through");
-    retry.sending("corr-6");
+    retry.sending("corr-6").unwrap();
     retry.failed();
     work_ledger::with(&host, |l| {
         let e = l.entry_for_thread(&thread("thr_b5")).expect("still held");
@@ -2953,9 +2959,164 @@ async fn a_remote_lane_is_settled_by_the_launch_and_then_by_the_peers_reports() 
         OriginReportStatus::Failed,
     );
     work_ledger::with(&host, |l| assert_eq!(l.running(&b), 0));
+    // A keyed retry after that takes a new lane, and the peer answers it from its record (the
+    // first frame's work, already reported): no report will come for it, so the lane is freed.
+    let mut late = admit("Remote three", "k5")
+        .unwrap()
+        .expect("admitted again");
+    late.sending("corr-7").unwrap();
+    late.started("corr-5", Some(&thread("thr_b5")), true);
+    work_ledger::with(&host, |l| assert!(l.entries.is_empty(), "{:?}", l.entries));
     // Kept on disk.
     let stored = WorkLedger::load(&work_ledger::path(&host)).unwrap();
     assert!(stored.entries.is_empty(), "{:?}", stored.entries);
+
+    work_ledger::ADMISSION_ON.lock().unwrap().remove(dir.path());
+    host.shutdown().await;
+}
+
+/// Review R1 (P1): a remote start whose frame may have left is never taken over by a later call
+/// for the same work, however long its answer takes: that call joins it, and the first frame's
+/// report still settles it. Nor is one a call here still holds. Only a start with nothing sent
+/// and no call under way (it died with a restart) is presumed lost after the stall window.
+#[test]
+fn a_remote_start_with_a_frame_out_is_not_presumed_lost() {
+    let mut l = WorkLedger::default();
+    let b = bot("b");
+    assert_eq!(
+        l.request(remote_req("Remote one", "r1"), T0),
+        start_key("Remote one")
+    );
+    assert!(l.remote_sending(&b, "r1", "corr-1"));
+    assert_eq!(
+        l.request(remote_req("Remote one", "r2"), T0 + 20 * MIN),
+        Admission::JoinedNote {
+            existing_thread_id: None
+        }
+    );
+    let e = l.entries.iter().find(|e| e.remote.is_some()).unwrap();
+    assert_eq!(e.request_id.as_deref(), Some("r1"));
+    assert_eq!(e.remote.as_ref().unwrap().correlations, ["corr-1"]);
+    assert_eq!(
+        l.remote_report("corr-1", &thread("thr_b1"), true, T0 + 21 * MIN),
+        Some(RemoteSettled::Done(None))
+    );
+
+    assert_eq!(
+        l.request(remote_req("Remote two", "r3"), T0),
+        start_key("Remote two")
+    );
+    assert_eq!(
+        l.request_with(remote_req("Remote two", "r4"), T0 + 20 * MIN, |id| id
+            == "r3"),
+        Admission::JoinedNote {
+            existing_thread_id: None
+        },
+        "a call here still holds it"
+    );
+    assert_eq!(
+        l.request(remote_req("Remote two", "r5"), T0 + 20 * MIN),
+        start_key("Remote two")
+    );
+    let e = l
+        .entries
+        .iter()
+        .find(|e| e.work_key == "remote two")
+        .unwrap();
+    assert_eq!(e.request_id.as_deref(), Some("r5"));
+    assert_eq!(l.running(&b), 1);
+}
+
+/// Review R1 (P2): retries whose answers are all lost never push out the first frame, the one
+/// most likely running on the peer.
+#[test]
+fn the_first_uncertain_frame_is_never_forgotten() {
+    let mut l = WorkLedger::default();
+    let b = bot("b");
+    assert_eq!(
+        l.request(remote_req("Remote one", "r1"), T0),
+        start_key("Remote one")
+    );
+    for i in 1..=12 {
+        l.remote_sending(&b, "r1", &format!("corr-{i}"));
+    }
+    let c = &l.entries[0].remote.as_ref().unwrap().correlations;
+    assert_eq!(c.len(), work_ledger::REMOTE_CORRELATIONS_MAX);
+    assert_eq!(
+        (c[0].as_str(), c.last().unwrap().as_str()),
+        ("corr-1", "corr-12")
+    );
+    assert_eq!(
+        l.remote_report("corr-1", &thread("thr_b1"), true, T0 + 1),
+        Some(RemoteSettled::Done(None))
+    );
+}
+
+/// Review R1 (P1, P2) on the host: calls of one remote request under way at once free its lane
+/// only with the last one (one that gives up does not drop the lane another is about to use),
+/// and a frame whose correlation cannot be written does not leave.
+#[tokio::test]
+async fn concurrent_calls_of_one_remote_request_free_its_lane_only_with_the_last() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    work_ledger::ADMISSION_ON
+        .lock()
+        .unwrap()
+        .insert(dir.path().to_path_buf());
+    let main = host.bots_snapshot()[0].clone();
+    let b = main.bot_id.clone();
+    let bot_thread = main.session_thread_id.clone();
+    work_ledger::with(&host, |l| l.set_max_lanes(&b, 1));
+    let admit = |title: &str, key: &str| {
+        work_ledger::admit_remote_start(&host, &bot_thread, title, "do it", Some(key), "peer-b")
+    };
+
+    let first = admit("Remote one", "k1").unwrap().expect("admitted");
+    let mut second = admit("Remote one", "k1")
+        .unwrap()
+        .expect("same request, same lane");
+    let queued = ok_value(*admit("Remote two", "k2").err().expect("queued"));
+    assert_eq!(queued["admission"], "QUEUED", "{queued}");
+    drop(first);
+    work_ledger::with(&host, |l| {
+        assert!(
+            l.entries.iter().any(|e| e.work_key == "remote one"),
+            "the other call still holds it: {:?}",
+            l.entries
+        );
+        assert_eq!(l.queued(&b).len(), 1, "nothing promoted");
+    });
+    second.sending("corr-2").unwrap();
+    second.started("corr-2", Some(&thread("thr_b2")), false);
+    work_ledger::with(&host, |l| {
+        let e = l.entry_for_thread(&thread("thr_b2")).expect("bound");
+        assert_eq!(e.remote.as_ref().unwrap().correlations, ["corr-2"]);
+        assert_eq!(l.running(&b), 1);
+    });
+
+    // The ledger file cannot be written: the frame must not leave, nothing is recorded.
+    work_ledger::with(&host, |l| l.set_max_lanes(&b, 2));
+    let mut third = admit("Remote three", "k3").unwrap().expect("admitted");
+    let file = work_ledger::path(&host);
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    std::fs::write(file.join("block"), b"x").unwrap();
+    assert!(third.sending("corr-3").is_err());
+    std::fs::remove_dir_all(&file).unwrap();
+    work_ledger::with(&host, |l| {
+        assert!(
+            !l.entries.iter().any(|e| e
+                .remote
+                .as_ref()
+                .is_some_and(|r| r.correlations.iter().any(|c| c == "corr-3"))),
+            "{:?}",
+            l.entries
+        );
+    });
+    drop(third);
+    work_ledger::with(&host, |l| {
+        assert!(!l.entries.iter().any(|e| e.work_key == "remote three"));
+    });
 
     work_ledger::ADMISSION_ON.lock().unwrap().remove(dir.path());
     host.shutdown().await;

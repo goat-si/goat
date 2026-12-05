@@ -146,6 +146,27 @@ async fn a_bots_remote_task_holds_a_lane_until_the_peers_result() {
         )));
     });
 
+    // A keyed retry of the finished work reaches the peer (a lane is free again), which answers
+    // it from its record: no report will come for it, so it holds no lane.
+    work_ledger::with(&a.host, |l| l.set_max_lanes(&bot, 2));
+    // The reports woke the bot: it calls from that run now.
+    let caller = wait_for_active_caller(&a.host, &a.fake, &caller.thread_id).await;
+    let replay = unwrap_ok(
+        a.host
+            .task_create(&caller, remote("Remote one", "bot-remote-1"))
+            .await,
+    );
+    assert_eq!(replay["threadId"], first["threadId"]);
+    assert_eq!(replay["deduplicated"], true, "{replay}");
+    work_ledger::with(&a.host, |l| {
+        assert!(
+            !l.entries.iter().any(|e| e.work_key == "remote one"),
+            "{:?}",
+            l.entries
+        );
+        assert_eq!(l.running(&bot), 1, "only the promoted piece");
+    });
+
     a.host.shutdown().await;
     b.host.shutdown().await;
 }

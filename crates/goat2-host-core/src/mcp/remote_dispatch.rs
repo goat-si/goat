@@ -3107,6 +3107,20 @@ async fn launch_on_remote_peer(
     }
     // Pre-register provisional dispatched entry pinned to exact `peer_node_id` before sending the
     // RPC frame so fast completion wakes cannot race ahead of the RPC reply.
+    // A bot's lane records this frame first (bot::work_ledger::RemoteLaneHold): from here the
+    // work may start on the peer, so only its report, a refusal or the silence bound settles the
+    // lane. A frame the ledger could not record does not leave.
+    if let Some(lane) = lane.as_mut()
+        && let Err(err) = lane.sending(&correlation_id)
+    {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "work_ledger_unavailable",
+            format!("the bot work ledger could not be written; nothing was sent: {err}"),
+            true,
+        );
+    }
     {
         let mut guard = host
             .inner
@@ -3208,10 +3222,6 @@ async fn launch_on_remote_peer(
     };
     // Phase 2: Send RPC frame. If transport fails post-send (uncertain outcome), KEEP the
     // provisional dispatched entry so reports from a remotely-started thread are still accepted!
-    // A bot's lane is held the same way: from here only a refusal frees it at once.
-    if let Some(lane) = lane.as_mut() {
-        lane.sending(&correlation_id);
-    }
     let (resp, peer_node_id, peer_name) = match send_peer_rpc(client, body).await {
         Ok(ok) => ok,
         Err(err) => {
@@ -3261,7 +3271,11 @@ async fn launch_on_remote_peer(
         .map(str::to_owned)
         .unwrap_or_else(|| correlation_id.clone());
     if let Some(lane) = lane.take() {
-        lane.started(&final_correlation_id, remote_thread_id.as_ref());
+        lane.started(
+            &final_correlation_id,
+            remote_thread_id.as_ref(),
+            deduplicated,
+        );
     }
 
     {
