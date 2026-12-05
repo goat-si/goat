@@ -518,6 +518,13 @@ async fn send_json(ws: &mut Ws, value: Value) {
         .unwrap();
 }
 
+async fn recv_command_result(ws: &mut Ws, req_id: &str) -> Value {
+    recv_until(ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == req_id
+    })
+    .await
+}
+
 async fn recv_until(ws: &mut Ws, pred: impl Fn(&Value) -> bool) -> Value {
     let mut seen = Vec::new();
     loop {
@@ -689,7 +696,10 @@ async fn checkout_updates_only_the_requested_thread_workspace_once() {
     assert_eq!(host.store().read_after(&id, before).unwrap().len(), 2);
     std::fs::write(work.join("change.txt"), "change\n").unwrap();
     send_json(&mut ws, json!({"type":"git_run_action", "reqId":"commit-feature", "clientRequestId":"commit-feature", "cwd":cwd, "threadId":thread, "action":"commit", "commitMessage":"feature work", "featureBranch":true, "branchName":"commit-feature"})).await;
-    let result = recv_until(&mut ws, |v| v["reqId"] == "commit-feature").await;
+    let result = recv_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "commit-feature"
+    })
+    .await;
     assert_eq!(result["ok"], true, "{result}");
     assert_eq!(result["value"]["gitAction"]["branch"]["status"], "created");
     assert_eq!(
@@ -882,7 +892,10 @@ async fn failed_feature_commit_records_branch_and_preserves_error_replay() {
     let before = host.store().last_seq(&id).unwrap();
     let mut frame = json!({"type":"git_run_action", "reqId":"partial", "clientRequestId":"partial-key", "cwd":work, "threadId":thread, "action":"commit", "commitMessage":"feature", "featureBranch":true, "branchName":"failed-feature"});
     send_json(&mut ws, frame.clone()).await;
-    let result = recv_until(&mut ws, |v| v["reqId"] == "partial").await;
+    let result = recv_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "partial"
+    })
+    .await;
     assert_eq!(result["ok"], false, "{result}");
     assert_eq!(
         result["error"]["details"]["completed"]["branch"]["status"], "created",
@@ -901,7 +914,10 @@ async fn failed_feature_commit_records_branch_and_preserves_error_replay() {
     assert_eq!(host.store().read_after(&id, before).unwrap().len(), 1);
     frame["reqId"] = json!("replay-partial");
     send_json(&mut ws, frame).await;
-    let replay = recv_until(&mut ws, |v| v["reqId"] == "replay-partial").await;
+    let replay = recv_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "replay-partial"
+    })
+    .await;
     assert_eq!(replay["ok"], false, "{replay}");
     assert_eq!(replay["error"], result["error"]);
     assert_eq!(host.store().read_after(&id, before).unwrap().len(), 1);
@@ -1835,7 +1851,7 @@ async fn s12_commit_push_create_pr_dedupe_and_thread_pr_link_over_ws() {
         "threadId": thread_id,
     });
     send_json(&mut ws, action_frame.clone()).await;
-    let act = recv_until(&mut ws, |v| v["reqId"] == "act1").await;
+    let act = recv_command_result(&mut ws, "act1").await;
     assert_eq!(act["ok"], true, "{act}");
     let ga = &act["value"]["gitAction"];
     assert_eq!(ga["action"], "commit_push_pr");
@@ -1962,7 +1978,7 @@ async fn subscribe_pull_request_refreshes_on_push_and_closes_lease_on_unsubscrib
         }),
     )
     .await;
-    let setup = recv_until(&mut ws, |v| v["reqId"] == "setup").await;
+    let setup = recv_command_result(&mut ws, "setup").await;
     assert_eq!(setup["ok"], true, "{setup}");
 
     // Subscribe to PR #42 -> opens visibility lease and receives initial pending checks.
@@ -2210,7 +2226,7 @@ async fn local_git_action_edge_cases_match_v1() {
         }),
     )
     .await;
-    let clean = recv_until(&mut ws, |v| v["reqId"] == "clean-cp").await;
+    let clean = recv_command_result(&mut ws, "clean-cp").await;
     assert_eq!(clean["ok"], true, "{clean}");
     assert_eq!(
         clean["value"]["gitAction"]["commit"]["status"],
@@ -2244,7 +2260,7 @@ async fn local_git_action_edge_cases_match_v1() {
         }),
     )
     .await;
-    let sel = recv_until(&mut ws, |v| v["reqId"] == "sel").await;
+    let sel = recv_command_result(&mut ws, "sel").await;
     assert_eq!(sel["ok"], true, "{sel}");
     assert_eq!(sel["value"]["gitAction"]["branch"]["status"], "created");
     assert_eq!(
@@ -2291,7 +2307,7 @@ async fn local_git_action_edge_cases_match_v1() {
         }),
     )
     .await;
-    let existing = recv_until(&mut ws, |v| v["reqId"] == "existing-pr").await;
+    let existing = recv_command_result(&mut ws, "existing-pr").await;
     assert_eq!(existing["ok"], true, "{existing}");
     assert_eq!(
         existing["value"]["gitAction"]["pr"]["status"],
@@ -2703,7 +2719,7 @@ async fn p0_3_selective_staging_index_isolation_subdirs_and_literal_pathspecs() 
         }),
     )
     .await;
-    let res = recv_until(&mut ws, |v| v["reqId"] == "sub-sel").await;
+    let res = recv_command_result(&mut ws, "sub-sel").await;
     assert_eq!(res["ok"], true, "{res}");
     assert_eq!(res["value"]["gitAction"]["commit"]["status"], "created");
     let committed = run_git(&work, &["show", "--name-only", "--pretty=format:", "HEAD"]);
@@ -3209,7 +3225,7 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
     let mut retry = frame;
     retry["reqId"] = json!("unauth-2");
     send_json(&mut ws, retry).await;
-    let ok = recv_until(&mut ws, |v| v["reqId"] == "unauth-2").await;
+    let ok = recv_command_result(&mut ws, "unauth-2").await;
     assert_eq!(ok["ok"], true, "{ok}");
     assert_eq!(ok["value"]["gitAction"]["branch"]["status"], "created");
     assert_eq!(ok["value"]["gitAction"]["commit"]["status"], "created");
@@ -3280,7 +3296,7 @@ async fn p1_6_base_head_guard_and_partial_failure_details_and_invalidation() {
         }),
     )
     .await;
-    let init = recv_until(&mut ws, |v| v["reqId"] == "init-pr").await;
+    let init = recv_command_result(&mut ws, "init-pr").await;
     assert_eq!(init["ok"], true, "{init}");
 
     send_json(
@@ -3324,7 +3340,7 @@ async fn p1_6_base_head_guard_and_partial_failure_details_and_invalidation() {
         "threadId": thread_id,
     });
     send_json(&mut ws, partial_frame.clone()).await;
-    let failed = recv_until(&mut ws, |v| v["reqId"] == "partial-1").await;
+    let failed = recv_command_result(&mut ws, "partial-1").await;
     assert_eq!(failed["ok"], false, "{failed}");
     let completed = &failed["error"]["details"]["completed"];
     assert_eq!(completed["commit"]["status"], "created", "{failed}");
@@ -3981,6 +3997,572 @@ async fn ws_link_and_unlink_thread_pull_request_roundtrip() {
         assert_eq!(direct.reason, "invalid_request");
     }
 
+    host.shutdown().await;
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn git_run_action_streams_live_hook_progress_before_command_result() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let data = TempDir::new().unwrap();
+    let (_repo_root, _bare, work) = init_repo_with_origin();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread_id = start_thread(&host, &work).await;
+    let cwd = work.to_string_lossy().into_owned();
+
+    // Gate files prove progress frames arrive over WS *while* the pre-commit hook is still running
+    // (AGENTS.md fake-child rule: synchronize on readiness/release files, never fixed sleeps).
+    let gate_dir = TempDir::new().unwrap();
+    let release_file = gate_dir.path().join("release");
+    let hook_path = work.join(".git").join("hooks").join("pre-commit");
+    let hook_script = format!(
+        "#!/bin/sh\nprintf 'hook-stdout-live\\n'\nprintf 'hook-stderr-live\\n' >&2\nwhile [ ! -f '{}' ]; do sleep 0.02; done\nprintf 'hook-done-line\\n'\nexit 0\n",
+        release_file.display()
+    );
+    std::fs::write(&hook_path, hook_script).unwrap();
+    let mut perms = std::fs::metadata(&hook_path).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&hook_path, perms).unwrap();
+
+    std::fs::write(work.join("live_hook.txt"), "streaming test\n").unwrap();
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_run_action",
+            "reqId": "live-hook-1",
+            "clientRequestId": "live-hook-key-1",
+            "cwd": cwd,
+            "action": "commit",
+            "commitMessage": "feat: live hook streaming",
+            "threadId": thread_id,
+        }),
+    )
+    .await;
+
+    // Collect live progress frames BEFORE releasing the hook — command_result MUST NOT arrive yet.
+    let mut saw_phase = false;
+    let mut saw_hook_started = false;
+    let mut saw_stdout = false;
+    let mut saw_stderr = false;
+    while !(saw_phase && saw_hook_started && saw_stdout && saw_stderr) {
+        let frame = recv_until(&mut ws, |v| v["reqId"] == "live-hook-1").await;
+        assert_eq!(
+            frame["type"], "git_action_progress",
+            "expected git_action_progress while hook is blocked, got {frame}"
+        );
+        match frame["event"]["kind"].as_str() {
+            Some("phase_started") if frame["event"]["label"] == "Committing..." => saw_phase = true,
+            Some("hook_started") if frame["event"]["hookName"] == "pre-commit" => {
+                saw_hook_started = true
+            }
+            Some("hook_output") if frame["event"]["text"] == "hook-stdout-live" => {
+                saw_stdout = true
+            }
+            Some("hook_output")
+                if frame["event"]["stream"] == "stderr"
+                    && frame["event"]["text"] == "hook-stderr-live" =>
+            {
+                saw_stderr = true
+            }
+            _ => {}
+        }
+    }
+
+    // Release the hook so git commit finishes, then verify hook_finished precedes command_result.
+    std::fs::write(&release_file, "go").unwrap();
+    let mut saw_done_line = false;
+    let mut saw_hook_finished = false;
+    let result = loop {
+        let frame = recv_until(&mut ws, |v| v["reqId"] == "live-hook-1").await;
+        if frame["type"] == "command_result" {
+            break frame;
+        }
+        assert_eq!(frame["type"], "git_action_progress", "{frame}");
+        match frame["event"]["kind"].as_str() {
+            Some("hook_output") if frame["event"]["text"] == "hook-done-line" => {
+                saw_done_line = true
+            }
+            Some("hook_finished")
+                if frame["event"]["hookName"] == "pre-commit"
+                    && frame["event"]["exitCode"] == 0 =>
+            {
+                saw_hook_finished = true
+            }
+            _ => {}
+        }
+    };
+    assert!(saw_done_line, "missed hook-done-line before command_result");
+    assert!(
+        saw_hook_finished,
+        "missed hook_finished before command_result"
+    );
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["value"]["gitAction"]["commit"]["status"], "created");
+
+    host.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn git_status_refresh_upstream_branch_changes_provider_and_fetch_interval_setting() {
+    let data = TempDir::new().unwrap();
+    let (_repo_root, bare, work) = init_repo_with_origin();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread_id = start_thread(&host, &work).await;
+    let cwd = work.to_string_lossy().into_owned();
+
+    // 1. UpdateSettings persists `automaticGitFetchInterval` and rejects values above 24h.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "update_settings",
+            "reqId": "set-interval-1",
+            "clientRequestId": "set-interval-key-1",
+            "automaticGitFetchInterval": 45_000,
+        }),
+    )
+    .await;
+    let set_ok = recv_command_result(&mut ws, "set-interval-1").await;
+    assert_eq!(set_ok["ok"], true, "{set_ok}");
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_settings",
+            "subId": "sub-settings-interval",
+        }),
+    )
+    .await;
+    let settings_frame = recv_until(&mut ws, |v| {
+        v["type"] == "settings" && v["subId"] == "sub-settings-interval"
+    })
+    .await;
+    assert_eq!(
+        settings_frame["settings"]["automaticGitFetchInterval"], 45_000,
+        "{settings_frame}"
+    );
+
+    // 2. Push a new commit to the bare origin from a sibling clone -> passive git_status sees
+    // behindCount == 0, while `refreshUpstream: true` updates behindCount == 1 without FETCH_HEAD.
+    let peer_dir = TempDir::new().unwrap();
+    let peer = peer_dir.path().join("peer");
+    let clone_out = std::process::Command::new("git")
+        .args([
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            peer.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(clone_out.status.success());
+    for args in [
+        &["config", "user.name", "Peer"][..],
+        &["config", "user.email", "peer@example.com"][..],
+    ] {
+        let s = std::process::Command::new("git")
+            .current_dir(&peer)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(s.success());
+    }
+    std::fs::write(peer.join("upstream_push.txt"), "upstream\n").unwrap();
+    for args in [
+        &["add", "."][..],
+        &["commit", "-q", "-m", "upstream commit"][..],
+        &["push", "-q", "origin", "main"][..],
+    ] {
+        let s = std::process::Command::new("git")
+            .current_dir(&peer)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(s.success());
+    }
+    let fetch_head = work.join(".git").join("FETCH_HEAD");
+    let _ = std::fs::remove_file(&fetch_head);
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_status",
+            "reqId": "gs-before",
+            "clientRequestId": "gs-before-key",
+            "cwd": cwd,
+            "threadId": thread_id,
+            "includeBranchChanges": true,
+        }),
+    )
+    .await;
+    let before = recv_command_result(&mut ws, "gs-before").await;
+    assert_eq!(before["ok"], true, "{before}");
+    assert_eq!(before["value"]["gitStatus"]["behindCount"], 0, "{before}");
+    assert_eq!(
+        before["value"]["gitStatus"]["branchChanges"]["baseRef"],
+        serde_json::Value::Null,
+        "{before}"
+    );
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_status",
+            "reqId": "gs-refresh",
+            "clientRequestId": "gs-refresh-key",
+            "cwd": cwd,
+            "threadId": thread_id,
+            "includeBranchChanges": true,
+            "refreshUpstream": true,
+        }),
+    )
+    .await;
+    let refreshed = recv_command_result(&mut ws, "gs-refresh").await;
+    assert_eq!(refreshed["ok"], true, "{refreshed}");
+    assert_eq!(
+        refreshed["value"]["gitStatus"]["behindCount"], 1,
+        "{refreshed}"
+    );
+    assert!(!fetch_head.exists(), "FETCH_HEAD must not be written");
+
+    // 3. Configure a GitLab remote URL (with embedded creds) -> sourceControlProvider strips creds.
+    let set_url = std::process::Command::new("git")
+        .current_dir(&work)
+        .args([
+            "remote",
+            "set-url",
+            "origin",
+            "https://user:secret@gitlab.com/group/repo.git",
+        ])
+        .status()
+        .unwrap();
+    assert!(set_url.success());
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_status",
+            "reqId": "gs-provider",
+            "clientRequestId": "gs-provider-key",
+            "cwd": cwd,
+            "threadId": thread_id,
+        }),
+    )
+    .await;
+    let with_provider = recv_command_result(&mut ws, "gs-provider").await;
+    assert_eq!(with_provider["ok"], true, "{with_provider}");
+    assert_eq!(
+        with_provider["value"]["gitStatus"]["sourceControlProvider"],
+        json!({
+            "kind": "gitlab",
+            "name": "GitLab",
+            "baseUrl": "https://gitlab.com",
+        }),
+        "{with_provider}"
+    );
+
+    host.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn vcs_live_status_capability_subdir_edits_cli_git_and_auto_fetch_interval() {
+    let (_repo_dir, bare, work) = init_repo_with_origin();
+    std::fs::create_dir_all(work.join("src/nested")).unwrap();
+    std::fs::write(work.join("src/nested/file.txt"), "aaa\n").unwrap();
+    for args in [
+        &["add", "src/nested/file.txt"][..],
+        &["commit", "-q", "-m", "add nested file"][..],
+        &["push", "-q", "origin", "main"][..],
+    ] {
+        let s = std::process::Command::new("git")
+            .current_dir(&work)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(s.success());
+    }
+
+    let data = TempDir::new().unwrap();
+    let (host, mut ws, server) = start_ws_host_with_config(data.path(), None).await;
+    let thread_id = start_thread(&host, &work).await;
+    let cwd = work.to_string_lossy().into_owned();
+
+    // 1. Capability flag host-handler test: host_status advertises vcsLiveStatus: true even without forge service.
+    send_json(
+        &mut ws,
+        json!({"type": "subscribe_host_status", "subId": "hs-vcs"}),
+    )
+    .await;
+    let hs = recv_until(&mut ws, |v| {
+        v["type"] == "host_status" && v["subId"] == "hs-vcs"
+    })
+    .await;
+    assert_eq!(hs["vcsLiveStatus"], true, "{hs}");
+
+    // 2. Open live subscribe_vcs_status + subscribe_vcs_branch subscriptions.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_vcs_status",
+            "subId": "sub-vcs-live",
+            "cwd": cwd,
+            "threadId": thread_id,
+            "includeBranchChanges": true,
+        }),
+    )
+    .await;
+    let initial = recv_until(&mut ws, |v| {
+        v["type"] == "vcs_status_changed" && v["subId"] == "sub-vcs-live"
+    })
+    .await;
+    let rev1 = initial["revision"].as_u64().expect("revision");
+    assert_eq!(initial["updateKind"], "snapshot", "{initial}");
+    assert_eq!(initial["status"]["refName"], "main", "{initial}");
+    assert_eq!(initial["status"]["behindCount"], 0, "{initial}");
+    assert_eq!(
+        initial["status"]["hasWorkingTreeChanges"], false,
+        "{initial}"
+    );
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_vcs_branch",
+            "subId": "sub-branch-live",
+            "cwd": cwd,
+            "threadId": thread_id,
+        }),
+    )
+    .await;
+    let init_branch = recv_until(&mut ws, |v| {
+        v["type"] == "vcs_branch_changed" && v["subId"] == "sub-branch-live"
+    })
+    .await;
+    assert_eq!(init_branch["refName"], "main", "{init_branch}");
+    assert_eq!(init_branch["isRepo"], true, "{init_branch}");
+
+    // 3. Subdir edit + same-line-count edit both push live vcs_status_changed with rising revision.
+    std::fs::write(work.join("src/nested/file.txt"), "bbb\n").unwrap();
+    let edit1 = recv_until(&mut ws, |v| {
+        v["type"] == "vcs_status_changed"
+            && v["subId"] == "sub-vcs-live"
+            && v["revision"].as_u64().unwrap_or(0) > rev1
+            && v["status"]["hasWorkingTreeChanges"] == true
+    })
+    .await;
+    let rev2 = edit1["revision"].as_u64().unwrap();
+    assert_eq!(edit1["updateKind"], "local", "{edit1}");
+    assert_eq!(edit1["status"]["workingTree"]["insertions"], 1, "{edit1}");
+    assert_eq!(edit1["status"]["workingTree"]["deletions"], 1, "{edit1}");
+
+    std::fs::write(work.join("src/nested/file.txt"), "ccc\n").unwrap();
+    let edit2 = recv_until(&mut ws, |v| {
+        v["type"] == "vcs_status_changed"
+            && v["subId"] == "sub-vcs-live"
+            && v["revision"].as_u64().unwrap_or(0) > rev2
+    })
+    .await;
+    let rev3 = edit2["revision"].as_u64().unwrap();
+    assert!(rev3 > rev2, "same-line-count edit must advance revision");
+
+    // 4. External CLI git add + commit + branch switch push both status and branch updates live.
+    for args in [
+        &["add", "src/nested/file.txt"][..],
+        &["commit", "-q", "-m", "cli commit"][..],
+        &["checkout", "-q", "-b", "feat/cli-live"][..],
+    ] {
+        let s = std::process::Command::new("git")
+            .current_dir(&work)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(s.success());
+    }
+    let mut saw_status_branch = false;
+    let mut saw_branch_frame = false;
+    tokio::time::timeout(Duration::from_secs(6), async {
+        while !(saw_status_branch && saw_branch_frame) {
+            let frame = recv_until(&mut ws, |v| {
+                v["subId"] == "sub-vcs-live" || v["subId"] == "sub-branch-live"
+            })
+            .await;
+            if frame["type"] == "vcs_status_changed"
+                && frame["status"]["refName"] == "feat/cli-live"
+                && frame["status"]["hasWorkingTreeChanges"] == false
+            {
+                saw_status_branch = true;
+            }
+            if frame["type"] == "vcs_branch_changed" && frame["refName"] == "feat/cli-live" {
+                saw_branch_frame = true;
+            }
+        }
+    })
+    .await
+    .expect("both status and branch streams should reflect CLI checkout");
+
+    // Switch back to main and test lifecycle-bound automaticGitFetchInterval + vcs_refresh_upstream.
+    let s = std::process::Command::new("git")
+        .current_dir(&work)
+        .args(["checkout", "-q", "main"])
+        .status()
+        .unwrap();
+    assert!(s.success());
+    let _ = recv_until(&mut ws, |v| {
+        v["type"] == "vcs_status_changed"
+            && v["subId"] == "sub-vcs-live"
+            && v["status"]["refName"] == "main"
+    })
+    .await;
+
+    // 5. Lower automaticGitFetchInterval to 150ms via update_settings -> peer push auto-updates behindCount!
+    send_json(
+        &mut ws,
+        json!({
+            "type": "update_settings",
+            "reqId": "set-fast-fetch",
+            "clientRequestId": "set-fast-fetch-key",
+            "automaticGitFetchInterval": 150,
+        }),
+    )
+    .await;
+    let set_fast = recv_command_result(&mut ws, "set-fast-fetch").await;
+    assert_eq!(set_fast["ok"], true, "{set_fast}");
+
+    let peer_dir = TempDir::new().unwrap();
+    let peer = peer_dir.path().join("peer");
+    assert!(
+        std::process::Command::new("git")
+            .args([
+                "clone",
+                "-q",
+                bare.to_str().unwrap(),
+                peer.to_str().unwrap()
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    for args in [
+        &["config", "user.name", "Peer"][..],
+        &["config", "user.email", "peer@example.com"][..],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&peer)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    std::fs::write(peer.join("remote_1.txt"), "one\n").unwrap();
+    for args in [
+        &["add", "."][..],
+        &["commit", "-q", "-m", "remote 1"][..],
+        &["push", "-q", "origin", "main"][..],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&peer)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    let auto_behind = recv_until(&mut ws, |v| {
+        v["type"] == "vcs_status_changed"
+            && v["subId"] == "sub-vcs-live"
+            && v["status"]["behindCount"] == 1
+    })
+    .await;
+    assert_eq!(auto_behind["updateKind"], "remote", "{auto_behind}");
+
+    // 6. Disable automatic fetching (0), push a second commit, verify explicit vcs_refresh_upstream
+    //    updates behindCount == 2 and broadcasts to active subscribers.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "update_settings",
+            "reqId": "set-off-fetch",
+            "clientRequestId": "set-off-fetch-key",
+            "automaticGitFetchInterval": 0,
+        }),
+    )
+    .await;
+    let set_off = recv_command_result(&mut ws, "set-off-fetch").await;
+    assert_eq!(set_off["ok"], true, "{set_off}");
+
+    std::fs::write(peer.join("remote_2.txt"), "two\n").unwrap();
+    for args in [
+        &["add", "."][..],
+        &["commit", "-q", "-m", "remote 2"][..],
+        &["push", "-q", "origin", "main"][..],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&peer)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "vcs_refresh_upstream",
+            "reqId": "req-refresh-up",
+            "clientRequestId": "cid-refresh-up",
+            "cwd": cwd,
+            "threadId": thread_id,
+            "includeBranchChanges": true,
+        }),
+    )
+    .await;
+    let mut saw_cmd = false;
+    let mut saw_push = false;
+    tokio::time::timeout(Duration::from_secs(6), async {
+        while !(saw_cmd && saw_push) {
+            let frame = recv_until(&mut ws, |v| {
+                v["reqId"] == "req-refresh-up" || v["subId"] == "sub-vcs-live"
+            })
+            .await;
+            if frame["type"] == "command_result" && frame["reqId"] == "req-refresh-up" {
+                assert_eq!(frame["ok"], true, "{frame}");
+                assert_eq!(frame["value"]["gitStatus"]["behindCount"], 2, "{frame}");
+                saw_cmd = true;
+            }
+            if frame["type"] == "vcs_status_changed"
+                && frame["subId"] == "sub-vcs-live"
+                && frame["status"]["behindCount"] == 2
+            {
+                saw_push = true;
+            }
+        }
+    })
+    .await
+    .expect("vcs_refresh_upstream must return behindCount=2 and broadcast live");
+
+    send_json(
+        &mut ws,
+        json!({"type": "unsubscribe", "subId": "sub-vcs-live"}),
+    )
+    .await;
+    send_json(
+        &mut ws,
+        json!({"type": "unsubscribe", "subId": "sub-branch-live"}),
+    )
+    .await;
     host.shutdown().await;
     server.abort();
 }

@@ -1,5 +1,10 @@
 import { deriveGoatBotModelSettings } from "@goat/client-runtime/goatBot";
-import type { EnvironmentId, ModelSelection, ProviderOptionDescriptor } from "@goat/contracts";
+import type {
+  EnvironmentId,
+  ModelSelection,
+  ProviderOptionDescriptor,
+  ServerProvider,
+} from "@goat/contracts";
 import { Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -21,30 +26,46 @@ interface ModelOptionEntry {
   readonly selection: ModelSelection | null;
 }
 
+type ProviderSignIn = "signed_in" | "signed_out" | "unavailable";
+
 interface ProviderModelGroup {
+  readonly key: string;
   readonly providerLabel: string;
+  readonly signIn: ProviderSignIn;
   readonly options: ReadonlyArray<ModelOptionEntry>;
 }
 
+/**
+ * Every enabled provider as one group, in the settings order: a ready one with its models, one that is signed out or
+ * failing with its state and nothing to pick (the server would refuse it), so no enabled provider silently vanishes.
+ */
 function groupChoicesByProvider(
-  choices: ReturnType<typeof deriveGoatBotModelSettings>["choices"],
+  state: ReturnType<typeof deriveGoatBotModelSettings>,
+  providers: ReadonlyArray<ServerProvider>,
 ): ReadonlyArray<ProviderModelGroup> {
-  const groups = new Map<string, ModelOptionEntry[]>();
-  for (const choice of choices) {
-    const entry: ModelOptionEntry = {
-      key: choice.key,
-      label: choice.label,
-      subtitle: choice.providerLabel,
-      selection: choice.selection,
-    };
-    const existing = groups.get(choice.providerLabel);
-    if (existing) {
-      existing.push(entry);
-    } else {
-      groups.set(choice.providerLabel, [entry]);
-    }
+  const groups: ProviderModelGroup[] = [];
+  for (const entry of state.entries) {
+    if (!entry.enabled || entry.status === "disabled") continue;
+    const options = state.choices
+      .filter((choice) => choice.instanceId === entry.instanceId)
+      .map((choice) => ({
+        key: choice.key,
+        label: choice.label,
+        subtitle: choice.providerLabel,
+        selection: choice.selection,
+      }));
+    const ready = entry.isAvailable && entry.status === "ready";
+    if (ready && options.length === 0) continue;
+    const auth = providers.find((provider) => provider.instanceId === entry.instanceId)?.auth
+      .status;
+    groups.push({
+      key: entry.instanceId,
+      providerLabel: entry.displayName,
+      signIn: ready ? "signed_in" : auth === "unauthenticated" ? "signed_out" : "unavailable",
+      options: ready ? options : [],
+    });
   }
-  return [...groups.entries()].map(([providerLabel, options]) => ({ providerLabel, options }));
+  return groups;
 }
 
 function ModelOptionRow(props: {
@@ -57,7 +78,12 @@ function ModelOptionRow(props: {
   return (
     <Pressable
       accessibilityRole="radio"
-      accessibilityLabel={props.option.label}
+      accessibilityLabel={
+        // A provider's model rows hide the provider subtitle, so their label carries it.
+        props.showSubtitle === false && props.option.subtitle.length > 0
+          ? `${props.option.label}, ${props.option.subtitle}`
+          : props.option.label
+      }
       accessibilityState={{ selected: props.isSelected, checked: props.isSelected }}
       onPress={props.onPress}
       className={cn(
@@ -133,7 +159,7 @@ export function MobileNewBotModel(props: {
           subtitle: state.summaryLabel,
           selection: null,
         };
-  const providerGroups = groupChoicesByProvider(state.choices);
+  const providerGroups = groupChoicesByProvider(state, config.providers);
   const selected = (selection: ModelSelection | null) =>
     selection === null
       ? props.model === null
@@ -167,11 +193,7 @@ export function MobileNewBotModel(props: {
     effortChoices[0]?.id;
   return (
     <View className="gap-3.5">
-      <View
-        accessibilityRole="radiogroup"
-        accessibilityLabel={gt("Model")}
-        className="gap-2.5"
-      >
+      <View accessibilityRole="radiogroup" accessibilityLabel={gt("Model")} className="gap-2.5">
         <Text className="text-sm font-goat-medium text-foreground">{gt("Model")}</Text>
         {showDefaultOption ? (
           <View className="overflow-hidden rounded-xl border border-border-subtle bg-grouped-card">
@@ -182,25 +204,53 @@ export function MobileNewBotModel(props: {
             />
           </View>
         ) : null}
-        {providerGroups.map((group) => (
-          <View key={group.providerLabel} className="gap-1">
-            <Text className="px-1 text-xs font-goat-medium text-foreground-muted">
-              {group.providerLabel}
-            </Text>
-            <View className="overflow-hidden rounded-xl border border-border-subtle bg-grouped-card">
-              {group.options.map((option, index) => (
-                <ModelOptionRow
-                  key={option.key}
-                  option={option}
-                  isSelected={selected(option.selection)}
-                  separated={index > 0}
-                  showSubtitle={false}
-                  onPress={() => props.onChange(option.selection)}
+        {providerGroups.map((group) => {
+          const signIn =
+            group.signIn === "signed_in"
+              ? gt("Signed in")
+              : group.signIn === "signed_out"
+                ? gt("Not signed in")
+                : gt("Unavailable");
+          return (
+            <View key={group.key} className="gap-1">
+              <View
+                accessible
+                accessibilityLabel={gt("{provider}, {status}", {
+                  provider: group.providerLabel,
+                  status: signIn,
+                })}
+                className="flex-row items-center gap-1.5 px-1"
+              >
+                <View
+                  className={cn(
+                    "size-2 rounded-full",
+                    group.signIn === "signed_in" ? "bg-status-online" : "bg-icon-muted",
+                  )}
                 />
-              ))}
+                <Text className="text-xs font-goat-medium text-foreground-muted">
+                  {group.providerLabel}
+                </Text>
+                {group.signIn === "signed_in" ? null : (
+                  <Text className="text-xs text-foreground-muted">{`· ${signIn}`}</Text>
+                )}
+              </View>
+              {group.options.length === 0 ? null : (
+                <View className="overflow-hidden rounded-xl border border-border-subtle bg-grouped-card">
+                  {group.options.map((option, index) => (
+                    <ModelOptionRow
+                      key={option.key}
+                      option={option}
+                      isSelected={selected(option.selection)}
+                      separated={index > 0}
+                      showSubtitle={false}
+                      onPress={() => props.onChange(option.selection)}
+                    />
+                  ))}
+                </View>
+              )}
             </View>
-          </View>
-        ))}
+          );
+        })}
       </View>
       {props.model !== null && effortDescriptor && effortChoices.length >= 2 ? (
         <View className="gap-1.5">

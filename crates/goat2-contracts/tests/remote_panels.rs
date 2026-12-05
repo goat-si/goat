@@ -318,6 +318,31 @@ fn panel_client_frames_roundtrip_optional_thread_id_and_machine() {
             "threadId": "thr-1",
             "machine": machine()
         }),
+        json!({
+            "type": "subscribe_vcs_status",
+            "subId": "sub-vcs",
+            "cwd": "/repo",
+            "includePr": false,
+            "includeBranchChanges": true,
+            "threadId": "thr-1",
+            "machine": machine()
+        }),
+        json!({
+            "type": "subscribe_vcs_branch",
+            "subId": "sub-branch",
+            "cwd": "/repo",
+            "threadId": "thr-1",
+            "machine": machine()
+        }),
+        json!({
+            "type": "vcs_refresh_upstream",
+            "reqId": "r27",
+            "clientRequestId": "c27",
+            "cwd": "/repo",
+            "includeBranchChanges": true,
+            "threadId": "thr-1",
+            "machine": machine()
+        }),
     ];
 
     for raw in cases {
@@ -403,9 +428,75 @@ fn host_status_remote_panels_flag_roundtrips_and_omits_false() {
     // Present true roundtrips and validates against HostFrame schema.
     let mut with_true = base;
     with_true["remotePanels"] = json!(true);
+    with_true["vcsLiveStatus"] = json!(true);
     assert!(schema::<HostFrame>(&with_true));
     let frame_true: HostFrame = serde_json::from_value(with_true).unwrap();
     let encoded_true = serde_json::to_value(&frame_true).unwrap();
     assert_eq!(encoded_true["remotePanels"], true, "{encoded_true}");
+    assert_eq!(encoded_true["vcsLiveStatus"], true, "{encoded_true}");
     assert!(schema::<HostFrame>(&encoded_true));
+}
+
+#[test]
+fn vcs_live_host_frames_roundtrip_with_optional_machine() {
+    let status_frame = json!({
+        "type": "vcs_status_changed",
+        "machine": machine(),
+        "subId": "sub-vcs",
+        "cwd": "/repo",
+        "revision": 3,
+        "updateKind": "local",
+        "status": {
+            "isRepo": true,
+            "hasPrimaryRemote": true,
+            "isDefaultRef": true,
+            "refName": "main",
+            "hasUpstream": true,
+            "aheadCount": 0,
+            "behindCount": 1,
+            "aheadOfDefaultCount": 0,
+            "hasWorkingTreeChanges": true,
+            "workingTree": {
+                "files": [{"path": "src/a.txt", "insertions": 1, "deletions": 1}],
+                "insertions": 1,
+                "deletions": 1
+            },
+            "pr": null
+        }
+    });
+    assert!(schema::<HostFrame>(&status_frame));
+    let parsed_status: HostFrame = serde_json::from_value(status_frame.clone()).unwrap();
+    let encoded_status = serde_json::to_value(&parsed_status).unwrap();
+    assert_eq!(encoded_status["revision"], 3);
+    assert_eq!(encoded_status["updateKind"], "local");
+    assert_eq!(encoded_status["machine"], machine());
+    assert!(schema::<HostFrame>(&encoded_status));
+
+    let branch_frame = json!({
+        "type": "vcs_branch_changed",
+        "machine": machine(),
+        "subId": "sub-branch",
+        "cwd": "/repo",
+        "refName": "feat/live",
+        "isRepo": true
+    });
+    assert!(schema::<HostFrame>(&branch_frame));
+    let parsed_branch: HostFrame = serde_json::from_value(branch_frame.clone()).unwrap();
+    let encoded_branch = serde_json::to_value(&parsed_branch).unwrap();
+    assert_eq!(encoded_branch["refName"], "feat/live");
+    assert_eq!(encoded_branch["isRepo"], true);
+    assert!(schema::<HostFrame>(&encoded_branch));
+
+    let detached_branch = json!({
+        "type": "vcs_branch_changed",
+        "subId": "sub-branch",
+        "cwd": "/repo",
+        "refName": null,
+        "isRepo": true
+    });
+    assert!(schema::<HostFrame>(&detached_branch));
+    let parsed_detached: HostFrame = serde_json::from_value(detached_branch).unwrap();
+    let encoded_detached = serde_json::to_value(&parsed_detached).unwrap();
+    assert_eq!(encoded_detached["refName"], Value::Null);
+    assert!(encoded_detached.get("machine").is_none());
 }

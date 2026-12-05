@@ -75,6 +75,12 @@ export function BotInspector({ bot, scene, hiddenSuggestions, onHideSuggestion, 
   const parent = useThread(bot.threadId);
   const slack = useSlackHubState();
   const [routineCount, setRoutineCount] = useState<number | null>(null);
+  // Suggested reads this bot's routine count only; another bot starts unknown until its own list answers.
+  const [countedBot, setCountedBot] = useState(bot.threadId);
+  if (countedBot !== bot.threadId) {
+    setCountedBot(bot.threadId);
+    setRoutineCount(null);
+  }
   const workers = bot.card
     ? workerThreads(hostState, threadKey(bot.card.id, bot.card.machine))
     : bot.threadId
@@ -159,7 +165,7 @@ export function BotInspector({ bot, scene, hiddenSuggestions, onHideSuggestion, 
                 </Section>
               ) : null}
               <BotOverviewTasks key={bot.botId} tasks={workers} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} listState={listState} />
-              <HostBotOverviewRoutines onOpenRoutines={onOpenRoutines} onRoutineCount={setRoutineCount} />
+              <HostBotOverviewRoutines botThreadId={bot.threadId} onOpenRoutines={onOpenRoutines} onRoutineCount={setRoutineCount} />
               <div data-inspector-section="computers" style={{ display: "flex", flexDirection: "column", gap: 2 }}>
                 <HostBotOverviewComputers onManageMachines={onOpenMachines} />
                 <p data-computers-scope="" className="bh-note" style={{ margin: 0, paddingInline: 8 }}>{computersNote}</p>

@@ -64,6 +64,49 @@ export function isNeedsPrepareItem(item: FleetAppOrServerUpdateItem): boolean {
   return item.needsPrepare === true || item.status === "needs_prepare";
 }
 
+/** goat2-host's reason on a GOAT desktop app row (fleet_updater.rs probe_server): only the app's own updater updates it. */
+export const DESKTOP_APP_MANAGED_REASON = "managed by desktop app updater";
+
+/** A row about the machine running the connected host (goat2-host names it `local`). */
+export function isThisMachineItem(item: FleetAppOrServerUpdateItem): boolean {
+  return item.hostId === "local" || item.transport === "local";
+}
+
+/**
+ * A GOAT desktop app row the host leaves to the app's own updater: the row gets no checkbox and no host
+ * reason text. Any other error on an app row is a real one and shows as such.
+ */
+export function isDesktopManagedAppItem(item: FleetAppOrServerUpdateItem): boolean {
+  return item.kind === "app" && item.error?.trim() === DESKTOP_APP_MANAGED_REASON;
+}
+
+/**
+ * Inside the desktop app, this machine's App row follows the app's own updater: the host's row is never
+ * picked for a host update, and the row is added when the host did not report the app (goat2-host only
+ * finds an installed macOS bundle or GOAT_DESKTOP_APP_VERSION).
+ */
+export function withDesktopAppRow(check: FleetUpdateCheckResult, fallbackName: string): FleetUpdateCheckResult {
+  let found = false;
+  const appAndServers = check.appAndServers.map((item) => {
+    if (item.kind !== "app" || !isThisMachineItem(item)) return item;
+    found = true;
+    return { ...item, status: "error" as const, needsPrepare: false, error: DESKTOP_APP_MANAGED_REASON };
+  });
+  if (found) return { ...check, appAndServers };
+  const server = check.appAndServers.find((item) => item.kind === "server" && isThisMachineItem(item));
+  const app: FleetAppOrServerUpdateItem = {
+    id: "local:desktop",
+    kind: "app",
+    hostId: server?.hostId ?? "local",
+    hostName: server?.hostName ?? fallbackName,
+    ...(server?.hostSubtitle !== undefined ? { hostSubtitle: server.hostSubtitle } : {}),
+    transport: "local",
+    status: "error",
+    error: DESKTOP_APP_MANAGED_REASON,
+  };
+  return { ...check, appAndServers: [app, ...appAndServers] };
+}
+
 function isTerminalOrUnknownProgress(progress?: RowProgressState): boolean {
   return (
     progress?.status === "succeeded" ||
@@ -223,6 +266,18 @@ function machineRank(group: RuntimeMachineGroup): number {
 }
 
 /**
+ * The name of a machine known only by the ssh alias GOAT dialed (a check that failed before any
+ * row came back): Pen 2 writes `goat2-pen-<name>` (Dev `goat2-dev-pen-<name>`), and people know the
+ * machine by `<name>`. Other aliases (an ssh host such as `pen-production`) stay as they are.
+ */
+function machineNameOfAlias(host: string): string {
+  for (const prefix of ["goat2-dev-pen-", "goat2-pen-"]) {
+    if (host.startsWith(prefix) && host.length > prefix.length) return host.slice(prefix.length);
+  }
+  return host;
+}
+
+/**
  * Groups runtime rows per machine, as GOAT 1 lists one row per machine on its Runtimes tab
  * (apps/web/src/components/sidebar/updateEverything.logic.ts:283 @ origin/dev): this machine
  * first, then an OpenCodex Home before the rest of the fleet, which is the order updates run in.
@@ -256,7 +311,7 @@ export function groupRuntimeItemsByMachine(
     });
     const servers = check.appAndServers.filter((entry) => entry.hostId === host);
     const first = items[0] ?? servers[0];
-    const name = first ? formatMachineDisplayName(first.hostName, first.hostSubtitle) : host;
+    const name = first ? formatMachineDisplayName(first.hostName, first.hostSubtitle) : machineNameOfAlias(host);
     const server = servers.find(
       (entry) => entry.kind === "server" && entry.status === "update_available" && (entry.targetVersion?.trim() ?? "") !== "",
     );

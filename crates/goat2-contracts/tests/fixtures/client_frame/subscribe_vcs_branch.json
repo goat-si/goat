@@ -1,0 +1,6 @@
+{
+  "type": "subscribe_vcs_branch",
+  "subId": "s1",
+  "cwd": "/work/repo",
+  "threadId": "t1"
+}

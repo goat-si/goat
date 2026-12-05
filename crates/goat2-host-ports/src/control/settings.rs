@@ -7,10 +7,11 @@ use std::io::Read;
 
 use goat2_contracts::{
     AgentToolListing, ClientFrame, CursorNameLabel, GoatBotAlertsKnown, HostSettings,
-    McpSecretInput, McpSecretSource, McpServerConfig, McpServerInput, MemoryEpisodicRetention,
-    ModelSelection, SnoozePresetInput, StorageCleanupSettingsPatch,
-    THREAD_TITLE_INSTRUCTIONS_MAX_UTF16, WorktreeCleanupPatch, is_ecmascript_whitespace,
-    is_reserved_mcp_server_name, limits::MAX_SNOOZE_PRESETS, validate_mcp_server_name,
+    MAX_AUTOMATIC_GIT_FETCH_INTERVAL_MS, McpSecretInput, McpSecretSource, McpServerConfig,
+    McpServerInput, MemoryEpisodicRetention, ModelSelection, SnoozePresetInput,
+    StorageCleanupSettingsPatch, THREAD_TITLE_INSTRUCTIONS_MAX_UTF16, WorktreeCleanupPatch,
+    is_ecmascript_whitespace, is_reserved_mcp_server_name, limits::MAX_SNOOZE_PRESETS,
+    validate_mcp_server_name,
 };
 use serde_json::{Map, Value, json};
 
@@ -19,7 +20,7 @@ use crate::api::{ErrorCode, SurfaceError};
 pub const MAX_READ_KEYS: usize = 64;
 pub const MAX_SETTING_FILE_BYTES: u64 = 1024 * 1024;
 
-pub const AGENT_WRITABLE_KEYS: [&str; 15] = [
+pub const AGENT_WRITABLE_KEYS: [&str; 16] = [
     "computerUseEnabled",
     "newWorktreesStartFromOrigin",
     "textGenerationModelSelection",
@@ -35,6 +36,7 @@ pub const AGENT_WRITABLE_KEYS: [&str; 15] = [
     "snoozePresets",
     "snoozeLimitedThreads",
     "autoResumeLimitedThreads",
+    "automaticGitFetchInterval",
 ];
 
 pub const PERSON_ONLY_KEYS: [&str; 15] = [
@@ -55,7 +57,7 @@ pub const PERSON_ONLY_KEYS: [&str; 15] = [
     "memorySemanticEnabled",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 30] = [
+pub const ALL_KNOWN_KEYS: [&str; 31] = [
     "computerUseEnabled",
     "newWorktreesStartFromOrigin",
     "textGenerationModelSelection",
@@ -71,6 +73,7 @@ pub const ALL_KNOWN_KEYS: [&str; 30] = [
     "snoozePresets",
     "snoozeLimitedThreads",
     "autoResumeLimitedThreads",
+    "automaticGitFetchInterval",
     "mcpServers",
     "goatBotAlerts",
     "keepAwakeWhileAgentsWork",
@@ -98,7 +101,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 30] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 31] = [
     SettingDescriptor {
         key: "computerUseEnabled",
         value_type: "boolean",
@@ -278,6 +281,12 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 30] = [
         value_type: "boolean",
         agent_writable: false,
         description: "Enable local semantic memory embeddings on this host.",
+    },
+    SettingDescriptor {
+        key: "automaticGitFetchInterval",
+        value_type: "integer",
+        agent_writable: true,
+        description: "Automatic background Git upstream fetch interval in milliseconds (0 disables; max 86400000).",
     },
 ];
 
@@ -597,6 +606,19 @@ pub fn parse_mcp_servers(
     Ok(out)
 }
 
+fn parse_automatic_git_fetch_interval(key: &str, value: &Value) -> Result<u32, Box<SurfaceError>> {
+    let Some(n) = value.as_u64() else {
+        return Err(invalid_value_error(key));
+    };
+    let Ok(ms) = u32::try_from(n) else {
+        return Err(invalid_value_error(key));
+    };
+    if ms > MAX_AUTOMATIC_GIT_FETCH_INTERVAL_MS {
+        return Err(invalid_value_error(key));
+    }
+    Ok(ms)
+}
+
 pub fn validate_value_for_key(key: &str, value: &Value) -> Result<(), Box<SurfaceError>> {
     match key {
         "computerUseEnabled"
@@ -635,6 +657,9 @@ pub fn validate_value_for_key(key: &str, value: &Value) -> Result<(), Box<Surfac
         }
         "snoozePresets" => {
             parse_snooze_presets(key, value)?;
+        }
+        "automaticGitFetchInterval" => {
+            parse_automatic_git_fetch_interval(key, value)?;
         }
         _ => {
             return Err(Box::new(SurfaceError::new(
@@ -724,6 +749,7 @@ pub fn build_update_frame(
     let mut snooze_presets = None;
     let mut snooze_limited_threads = None;
     let mut auto_resume_limited_threads = None;
+    let mut automatic_git_fetch_interval = None;
 
     for (key, value) in patch {
         match key.as_str() {
@@ -780,6 +806,10 @@ pub fn build_update_frame(
             "autoResumeLimitedThreads" => {
                 auto_resume_limited_threads = Some(parse_bool_value(key, value)?);
             }
+            "automaticGitFetchInterval" => {
+                automatic_git_fetch_interval =
+                    Some(parse_automatic_git_fetch_interval(key, value)?);
+            }
             _ => unreachable!("validate_patch enforces agent-writable allowlist"),
         }
     }
@@ -816,6 +846,7 @@ pub fn build_update_frame(
         memory_dream_enabled: None,
         memory_dream_require_l1_approval: None,
         memory_semantic_enabled: None,
+        automatic_git_fetch_interval,
         machine: None,
     })
 }
@@ -866,6 +897,13 @@ pub fn parse_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceError>>
         | "snoozePresets" => {
             serde_json::from_str::<Value>(raw).map_err(|_| invalid_value_error(key))?
         }
+        "automaticGitFetchInterval" => {
+            let ms = raw
+                .trim()
+                .parse::<u32>()
+                .map_err(|_| invalid_value_error(key))?;
+            Value::from(ms)
+        }
         _ => unreachable!("is_agent_writable checked above"),
     };
 
@@ -889,7 +927,8 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
         | "agentToolListing"
         | "storageCleanup"
         | "worktreeCleanup"
-        | "snoozePresets" => validate_value_for_key(key, value),
+        | "snoozePresets"
+        | "automaticGitFetchInterval" => validate_value_for_key(key, value),
         "goatBotAlerts" => {
             parse_goat_bot_alerts(key, value)?;
             Ok(())
@@ -997,6 +1036,7 @@ pub fn build_human_update_frame(
     let mut memory_dream_enabled = None;
     let mut memory_dream_require_l1_approval = None;
     let mut memory_semantic_enabled = None;
+    let mut automatic_git_fetch_interval = None;
     let mut new_worktrees_start_from_origin = None;
     let mut text_generation_model_selection = None;
     let mut source_control_writing_style = None;
@@ -1067,6 +1107,10 @@ pub fn build_human_update_frame(
             "memorySemanticEnabled" => {
                 memory_semantic_enabled = Some(parse_bool_value(key, value)?);
             }
+            "automaticGitFetchInterval" => {
+                automatic_git_fetch_interval =
+                    Some(parse_automatic_git_fetch_interval(key, value)?);
+            }
             "newWorktreesStartFromOrigin" => {
                 new_worktrees_start_from_origin = Some(parse_bool_value(key, value)?);
             }
@@ -1133,6 +1177,7 @@ pub fn build_human_update_frame(
         memory_dream_enabled,
         memory_dream_require_l1_approval,
         memory_semantic_enabled,
+        automatic_git_fetch_interval,
         new_worktrees_start_from_origin,
         text_generation_model_selection,
         source_control_writing_style,

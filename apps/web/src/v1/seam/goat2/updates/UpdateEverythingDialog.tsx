@@ -30,6 +30,7 @@ import {
   RuntimeRow,
   UpToDateMachines,
 } from "./UpdateEverythingRows.tsx";
+import { DesktopAppRow } from "./DesktopAppRow.tsx";
 import { AutoUpdateSwitches } from "./AutoUpdateParts.tsx";
 import {
   countFleetUpdateTabs,
@@ -37,6 +38,8 @@ import {
   countSelectedActionable,
   groupRuntimeItemsByMachine,
   isAppServerRowShown,
+  isDesktopManagedAppItem,
+  isThisMachineItem,
   listRuntimeMachines,
   mergeFleetUpdateCheckSelection,
   orderSelectedTargetsForApply,
@@ -45,6 +48,7 @@ import {
   selectableRuntimeIds,
   sortAppServerItemsForDisplay,
   upToDateAppServerMachines,
+  withDesktopAppRow,
   type FleetUpdateTab,
   type RowProgressMap,
   type RowProgressState,
@@ -79,12 +83,17 @@ export function UpdateEverythingDialog({
   const client = useOptionalHostClient();
   const t = useWebT();
   const desktop = useDesktopUpdates();
-  const appState = desktop.state;
-  const showApp = typeof window !== "undefined" && !!window.goat2Desktop?.getUpdateState && !!appState && (["available", "downloading", "downloaded"].includes(appState.status) || (appState.status === "error" && appState.errorContext === "download" && !!appState.availableVersion));
+  // Inside the desktop app, this machine's App row follows the app's own updater (DesktopAppRow).
+  const inDesktopApp = typeof window !== "undefined" && !!window.goat2Desktop?.getUpdateState;
+  const withAppRow = (value: FleetUpdateCheckResult): FleetUpdateCheckResult =>
+    inDesktopApp ? withDesktopAppRow(value, t("fleetUpdates.dialog.thisMachine")) : value;
+  const appStatus = inDesktopApp ? desktop.state?.status : undefined;
+  const appHasUpdate = appStatus === "available" || appStatus === "downloading" || appStatus === "downloaded";
+  const appReadyToRestart = inDesktopApp && desktop.summary.actionKind === "install";
 
-  const [check, setCheck] = useState<FleetUpdateCheckResult | null>(initialCheck);
+  const [check, setCheck] = useState<FleetUpdateCheckResult | null>(() => initialCheck && withAppRow(initialCheck));
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() =>
-    initialCheck ? mergeFleetUpdateCheckSelection(null, initialCheck, new Set(), {}) : new Set(),
+    initialCheck ? mergeFleetUpdateCheckSelection(null, withAppRow(initialCheck), new Set(), {}) : new Set(),
   );
   const [rowProgress, setRowProgress] = useState<RowProgressMap>({});
   const [activeTab, setActiveTab] = useState<FleetUpdateTab>(() =>
@@ -176,7 +185,7 @@ export function UpdateEverythingDialog({
     setUnsupported(false);
     setCheckError(null);
     const prevCheck = checkRef.current;
-    const nextCheck = opts?.hosts && prevCheck ? {
+    const nextCheck = withAppRow(opts?.hosts && prevCheck ? {
       ...answer.value,
       appAndServers: [...prevCheck.appAndServers.filter((item) => !opts.hosts?.includes(item.hostId)), ...answer.value.appAndServers],
       runtimes: [...prevCheck.runtimes.filter((item) => !opts.hosts?.includes(item.hostId)), ...answer.value.runtimes],
@@ -189,7 +198,7 @@ export function UpdateEverythingDialog({
         ...(answer.value.autoUpdate ?? []),
       ],
       checkingMore: prevCheck.checkingMore || answer.value.checkingMore,
-    } : answer.value;
+    } : answer.value);
     checkRef.current = nextCheck;
     setCheck(nextCheck);
     setSelectedIds((prevSelected) =>
@@ -223,9 +232,18 @@ export function UpdateEverythingDialog({
     };
   }, [open, client]);
 
-  const tabCounts = countFleetUpdateTabs(check, rowProgress);
+  const fleetTabCounts = countFleetUpdateTabs(check, rowProgress);
+  // The app's own update counts on its tab, as on the rail control (ProviderUpdatesAction).
+  const tabCounts = appHasUpdate
+    ? { ...fleetTabCounts, appAndServers: fleetTabCounts.appAndServers + 1, total: fleetTabCounts.total + 1 }
+    : fleetTabCounts;
   const selectedCount = countSelectedActionable(check, selectedIds, rowProgress);
-  const sortedAppAndServers = sortAppServerItemsForDisplay(check?.appAndServers ?? []);
+  // With nothing else picked, the dialog's main button restarts into the downloaded app update.
+  const footerRestarts = selectedCount === 0 && appReadyToRestart && !isApplying;
+  // The app's own updater needs no host answer: its row shows while the first check still runs.
+  const appAndServerItems = check?.appAndServers
+    ?? (inDesktopApp ? withAppRow({ checkedAt: "", checkingMore: true, appAndServers: [], runtimes: [] }).appAndServers : []);
+  const sortedAppAndServers = sortAppServerItemsForDisplay(appAndServerItems);
   const shownAppAndServers = sortedAppAndServers.filter((item) => isAppServerRowShown(item, rowProgress[item.id]));
   const upToDateServers = upToDateAppServerMachines(sortedAppAndServers, rowProgress);
   const runtimeMachines = listRuntimeMachines(groupRuntimeItemsByMachine(check), rowProgress);
@@ -624,12 +642,6 @@ export function UpdateEverythingDialog({
         </DialogHeader>
 
         <DialogPanel className="gap-3 pt-1">
-          {activeTab === "app_and_servers" && showApp && appState ? (
-            <div data-desktop-update-row="" className="flex items-center justify-between gap-3 rounded-lg border border-border/70 px-3 py-2 text-xs">
-              <div><div className="font-medium">{t("fleetUpdates.dialog.thisApp")}</div><div>{appState.currentVersion} → {appState.downloadedVersion ?? appState.availableVersion}</div><div>{desktop.summary.description}</div></div>
-              {desktop.summary.actionLabel ? <Button type="button" size="xs" variant="outline" disabled={desktop.summary.busy} onClick={() => { if (desktop.summary.actionKind === "download") void desktop.downloadUpdate(); else if (desktop.summary.actionKind === "install") void desktop.installUpdate(); else if (desktop.summary.actionKind === "check") void desktop.checkForUpdate(); }}>{desktop.summary.actionLabel}</Button> : null}
-            </div>
-          ) : null}
           {check !== null && !unsupported ? (
             <AutoUpdateSwitches local={check.autoUpdate?.find((entry) => entry.host === "local")?.state ?? null} />
           ) : null}
@@ -694,7 +706,13 @@ export function UpdateEverythingDialog({
                 </div>
               ) : (
                 <div className="divide-y divide-border/65 overflow-hidden rounded-lg border border-border/75 bg-background">
-                  {shownAppAndServers.map((item) => (
+                  {shownAppAndServers.map((item) => isDesktopManagedAppItem(item) ? (
+                    <DesktopAppRow
+                      key={item.id}
+                      item={item}
+                      desktop={inDesktopApp && isThisMachineItem(item) ? desktop : null}
+                    />
+                  ) : (
                     <AppServerRow
                       key={item.id}
                       item={item}
@@ -917,14 +935,16 @@ export function UpdateEverythingDialog({
               variant="default"
               data-slot="dialog-action"
               data-fleet-update-apply=""
-              disabled={selectedCount === 0 || isApplying || unsupported}
-              onClick={handleApplySelected}
+              disabled={!footerRestarts && (selectedCount === 0 || isApplying || unsupported)}
+              onClick={footerRestarts ? () => void desktop.installUpdate() : handleApplySelected}
             >
               {isApplying ? (
                 <>
                   <Spinner size="xs" tone="current" />
                   <span>{t("fleetUpdates.dialog.updating")}</span>
                 </>
+              ) : footerRestarts ? (
+                t("fleetUpdates.desktopApp.restart")
               ) : (
                 t("fleetUpdates.dialog.updateCount", { count: selectedCount })
               )}

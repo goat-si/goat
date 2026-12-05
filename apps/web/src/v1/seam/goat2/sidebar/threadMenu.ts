@@ -5,7 +5,7 @@ import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
 // v1's place, disabled, with GOAT 2's "comes with a later update" note (never hidden). Items v1 shows only behind a
 // capability GOAT 2 does not have (bot follow, promote, find, branch, fork, SSH, guest share, turn into project,
 // project filter) stay off, as v1 leaves them off for a server without them.
-import { ProjectId, type ContextMenuItem, type SnoozePresetSetting } from "@goat/contracts";
+import { EnvironmentId, ProjectId, type ContextMenuItem, type SnoozePresetSetting } from "@goat/contracts";
 import type { TimestampFormat } from "@goat/contracts/settings";
 import { scopeProjectRef } from "@goat/client-runtime/environment";
 import { threadRuntimeCanArchive, type EnvironmentThreadShell } from "@goat/client-runtime/state/models";
@@ -27,7 +27,7 @@ import { requestCustomSnooze } from "../../../components/CustomSnoozeDialog.tsx"
 import type { SidebarProjectSnapshot } from "../../../sidebarProjectGrouping.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { forkOperation } from "../forkOperation.ts";
-import { setNewThreadWorkspace, targetNewThread } from "../newThreadDraft.ts";
+import { setNewThreadWorkspace, targetNewThread, targetNewThreadMachine } from "../newThreadDraft.ts";
 import { currentPalettePort } from "../palette/palettePort.ts";
 import { openThreadFindForId } from "../timeline/openThreadFind.ts";
 import { formatShortTimestamp } from "../../../timestampFormat.ts";
@@ -40,7 +40,7 @@ export const LATER_UPDATE = "Comes with a later update";
 const REMOTE_ACTIONS = new Set<string>([
   "pin", "unpin", "settle", "unsettle", "snooze", "unsnooze", "auto-settle",
   "rename", "regenerate-title", "fork", "fork:current",
-  "fork:worktree", "new-thread-on-branch",
+  "fork:worktree",
 ]);
 const isRemoteAction = (id: string) => REMOTE_ACTIONS.has(id) || id.startsWith("snooze:") || id.startsWith("auto-settle:");
 /** What a host with remoteThreadCommands forwards to a remote thread (REMOTE_THREAD_OPS); the rest stays disabled. */
@@ -343,6 +343,18 @@ export function startSidebarThreadOnBranch(
   branch: string,
   logicalProjectKey: string | null,
 ): void {
+  if (card.machine) {
+    // A thread on another machine: the draft starts there (start_thread with machine runs on that machine), in the
+    // thread's project, branch and worktree, as v1 opens the draft in the thread's own environment.
+    targetNewThreadMachine(card.machine);
+    if (card.projectId !== null) {
+      targetNewThread(scopeProjectRef(EnvironmentId.make(card.machine.nodeId), ProjectId.make(card.projectId)), null, true);
+    }
+    const worktreePath = workspaceWorktreePath(card);
+    setNewThreadWorkspace({ branch, worktreePath, envMode: worktreePath ? "worktree" : "local", startFromOrigin: false });
+    currentPalettePort()?.openNewThread();
+    return;
+  }
   if (card.projectId !== null) {
     targetNewThread(scopeProjectRef(GOAT2_ENVIRONMENT_ID, ProjectId.make(card.projectId)), logicalProjectKey);
   }
