@@ -24,7 +24,8 @@ it("audits real Debian archive metadata and rejects privileged additions and mai
     const build = () => execFileSync("dpkg-deb", ["--root-owner-group", "--build", pkg, deb], { stdio: "pipe" });
     const audit = () => spawnSync("python3", ["scripts/release/verify-deb.py", deb, "goat2-desktop", "1.2.3", "amd64"], { encoding: "utf8" });
     build();
-    assert.equal(audit().status, 0, audit().stderr);
+    const valid = audit();
+    assert.equal(valid.status, 0, valid.stderr);
     assert.notEqual(spawnSync("python3", ["scripts/release/verify-deb.py", deb, "goat2-desktop", "1.2.3", "arm64"]).status, 0);
     await chmod(join(pkg, "opt/goat2-desktop/chrome-sandbox"), 0o755);
     build();
@@ -49,32 +50,30 @@ it("audits real Debian archive metadata and rejects privileged additions and mai
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-it("drains tar padding and verbose stderr before waiting for dpkg-deb", { skip: process.platform !== "linux" }, async () => {
-  const root = await mkdtemp(join(tmpdir(), "goat2-deb-pipe-"));
-  try {
-    const fake = join(root, "dpkg-deb");
-    await writeFile(fake, `#!/usr/bin/python3
-import io, sys, tarfile
-out = io.BytesIO()
-with tarfile.open(fileobj=out, mode="w") as archive:
-    info = tarfile.TarInfo("control")
-    info.size = 0
-    archive.addfile(info)
-sys.stderr.buffer.write(b"e" * 200000)
-sys.stderr.buffer.flush()
-sys.stdout.buffer.write(out.getvalue() + b"\\0" * 2000000)
-`);
-    await chmod(fake, 0o755);
-    const code = `import importlib.util
+it("drains tar padding and directs stderr to a file before waiting for dpkg-deb", { skip: process.platform !== "linux" }, () => {
+  const code = `import importlib.util, io, tarfile
+from unittest.mock import MagicMock, patch
 spec = importlib.util.spec_from_file_location('verify_deb', 'scripts/release/verify-deb.py')
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
-for archive in module.members('unused', '--ctrl-tarfile'):
-    list(archive)
+out = io.BytesIO()
+with tarfile.open(fileobj=out, mode='w') as archive:
+    archive.addfile(tarfile.TarInfo('control'))
+out.write(bytes(2000000))
+end = out.tell()
+out.seek(0)
+proc = MagicMock(stdout=out)
+def wait():
+    assert out.tell() == end, "stdout has undrained tar padding"
+    return 0
+proc.wait.side_effect = wait
+def start(*args, stderr, **kwargs):
+    stderr.write(bytes(200000))
+    return proc
+with patch.object(module.subprocess, 'Popen', side_effect=start):
+    for archive in module.members('unused', '--ctrl-tarfile'):
+        assert [entry.name for entry in archive] == ['control']
+proc.wait.assert_called_once()
 `;
-    const result = spawnSync("python3", ["-c", code], {
-      env: { ...process.env, PATH: `${root}:${process.env.PATH ?? ""}` }, encoding: "utf8", timeout: 5000,
-    });
-    assert.equal(result.status, 0, result.stderr || result.error?.message);
-  } finally { await rm(root, { recursive: true, force: true }); }
+  execFileSync("python3", ["-B", "-c", code], { stdio: "pipe" });
 });

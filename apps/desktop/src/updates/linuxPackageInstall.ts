@@ -31,7 +31,7 @@ export async function installLinuxPackage(helper: string, file: string, signatur
 }
 
 export async function runLinuxPackageInstaller(helper: string, file: string, signature: Buffer, spawnProcess: typeof spawn = spawn, environment: NodeJS.ProcessEnv = process.env): Promise<void> {
-  const child = spawnProcess("/usr/bin/pkexec", [helper, signature.toString("base64")], { stdio: ["pipe", "ignore", "ignore"], env: linuxAuthorizationEnv(environment) });
+  const child = spawnProcess("/usr/bin/pkexec", ["--disable-internal-agent", helper, signature.toString("base64")], { stdio: ["pipe", "ignore", "ignore"], env: linuxAuthorizationEnv(environment) });
   const result = new Promise<void>((resolve, reject) => {
     child.once("error", () => reject(new UpdateDiagnostic("updateLinuxInstallFailed")));
     child.once("close", (code) => code === 0 ? resolve() : reject(new UpdateDiagnostic(code === 126 ? "updateLinuxInstallCancelled" : "updateLinuxInstallFailed")));

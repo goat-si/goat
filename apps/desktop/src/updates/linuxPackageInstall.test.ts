@@ -17,7 +17,7 @@ for (const code of [0, 126, 127]) test(`package helper receives only approved en
     let bytes = "";
     const fakeSpawn = ((command: string, args: string[], options: { env: NodeJS.ProcessEnv }) => {
       assert.equal(command, "/usr/bin/pkexec");
-      assert.deepEqual(args, ["/opt/goat2-desktop/install-update", Buffer.from("sig").toString("base64")]);
+      assert.deepEqual(args, ["--disable-internal-agent", "/opt/goat2-desktop/install-update", Buffer.from("sig").toString("base64")]);
       assert.deepEqual(options.env, { PATH: "/usr/bin:/bin", DISPLAY: ":9", XDG_RUNTIME_DIR: "/run/user/123" });
       const child = new EventEmitter() as EventEmitter & { stdin: PassThrough };
       child.stdin = new PassThrough();

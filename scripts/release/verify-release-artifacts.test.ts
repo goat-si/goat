@@ -800,7 +800,7 @@ describe("assembleReleaseArtifacts (P1-2, R2-P1-2, R2-P1-4, P2-2, 5 targets)", (
       const expectedHostKeys = ["darwin-arm64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64"];
       assert.deepEqual(Object.keys(assembled.hostFeed.archives).sort(), expectedHostKeys.sort());
 
-      // SHA256SUMS covers 17 files (excludes SHA256SUMS and SHA256SUMS.sig).
+      // SHA256SUMS covers 19 files (excludes SHA256SUMS and SHA256SUMS.sig).
       const sumsBytes = await readFile(assembled.sha256SumsPath);
       const sums = parseSha256Sums(sumsBytes.toString("utf8"));
       assert.equal(sums.length, 17);
