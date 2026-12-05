@@ -266,7 +266,7 @@ impl SpeechBackend for HelperSpeechBackend {
         }
         let reply = session.request(json!({"kind":"feed", "sampleRateHz":16000, "pcm16":base64::engine::general_purpose::STANDARD.encode(pcm16)}), Duration::from_secs(120)).await?;
         match reply.get("preview") {
-            Some(Value::Null) | None => Ok(None),
+            Some(Value::Null) => Ok(None),
             Some(preview) => {
                 let committed = preview
                     .get("committed")
@@ -278,6 +278,7 @@ impl SpeechBackend for HelperSpeechBackend {
                     .ok_or_else(|| failed("Invalid speech engine preview."))?;
                 Ok(Some(format!("{committed}{tentative}").trim().to_owned()))
             }
+            None => Err(failed("Invalid speech engine preview.")),
         }
     }
 

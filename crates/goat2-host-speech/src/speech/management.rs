@@ -147,16 +147,20 @@ impl SpeechService {
             };
             let result = match result {
                 Some(Ok(_)) => {
-                    let current = service.settings();
+                    let mut current = service.settings.write().unwrap_or_else(|p| p.into_inner());
                     if !service
                         .model(&current.model_id)
                         .is_some_and(|m| service.model_installed(&m))
                     {
-                        let mut selected = current;
+                        let mut selected = current.clone();
                         selected.model_id = model.id;
-                        service
-                            .save_settings(selected)
-                            .map_err(|_| "Could not save model selection.")
+                        match selected.save(service.data_dir()) {
+                            Ok(()) => {
+                                *current = selected;
+                                Ok(())
+                            }
+                            Err(_) => Err("Could not save model selection."),
+                        }
                     } else {
                         Ok(())
                     }
