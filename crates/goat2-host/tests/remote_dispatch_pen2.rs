@@ -7084,6 +7084,7 @@ async fn s1c_cancel_after_binding_before_input_never_starts() {
     let caller = create_bot_thread(&a.host, &a.fake, "s1c-peer").await;
     let pause = Arc::new(goat2_host::mcp::remote_dispatch::TestPause::default());
     goat2_host::bot::tools::remote_dispatch_for_tests(&b.host).set_test_pause_peer(pause.clone());
+    goat2_host::bot::tools::remote_dispatch_for_tests(&a.host).drop_launch_answer_for_tests();
     let launch = s1c_spawn_launch(a.host.clone(), caller.clone(), "peer-gap").await;
     tokio::time::timeout(Duration::from_secs(10), pause.entered.notified())
         .await
@@ -7092,6 +7093,11 @@ async fn s1c_cancel_after_binding_before_input_never_starts() {
     tokio::time::timeout(Duration::from_secs(10), pause.cancelled.notified())
         .await
         .unwrap();
+    assert_eq!(
+        goat2_host::bot::tools::pending_remote_cancels(&a.host),
+        1,
+        "cancel must not be acknowledged during admission"
+    );
     pause.release.notify_one();
     let result = launch.await.unwrap();
     let card = b
@@ -7110,6 +7116,22 @@ async fn s1c_cancel_after_binding_before_input_never_starts() {
         0,
         "cancelled launch started its first turn"
     );
+    assert!(
+        !b.host
+            .store()
+            .read_after(&card.id, 0)
+            .unwrap()
+            .iter()
+            .any(|line| matches!(line.event, LogEvent::InputAccepted(_))),
+        "cancelled launch accepted input"
+    );
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while goat2_host::bot::tools::pending_remote_cancels(&a.host) != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     a.host.shutdown().await;
     b.host.shutdown().await;
 }
@@ -7120,11 +7142,25 @@ async fn s1c_narrow_before_registration_never_starts() {
     let caller = create_bot_thread(&a.host, &a.fake, "s1c-origin").await;
     let pause = Arc::new(goat2_host::mcp::remote_dispatch::TestPause::default());
     goat2_host::bot::tools::remote_dispatch_for_tests(&a.host).set_test_pause_origin(pause.clone());
+    goat2_host::bot::tools::remote_dispatch_for_tests(&a.host).drop_launch_answer_for_tests();
     let launch = s1c_spawn_launch(a.host.clone(), caller.clone(), "origin-gap").await;
     tokio::time::timeout(Duration::from_secs(10), pause.entered.notified())
         .await
         .unwrap();
     narrow_bot_tools(&a.host, &caller.thread_id, "s1c-origin-narrow").await;
+    let bot_id = a
+        .host
+        .bots()
+        .into_iter()
+        .find(|b| b.session_thread_id == caller.thread_id)
+        .unwrap()
+        .bot_id;
+    let widen: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "update_bot", "reqId": "r", "clientRequestId": "s1c-widen", "botId": bot_id,
+        "tools": { "mcpServers": "all", "skills": "all" }
+    }))
+    .unwrap();
+    a.host.command(widen).await.unwrap();
     pause.release.notify_one();
     let result = launch.await.unwrap();
     let card = b
@@ -7137,10 +7173,45 @@ async fn s1c_narrow_before_registration_never_starts() {
         matches!(result, SurfaceResult::Error { .. }),
         "narrowed launch admitted input: {result:?}"
     );
+    assert!(card.is_none(), "narrowed launch reached the peer");
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn s1c_cancel_before_binding_never_accepts_input() {
+    let (a, b, _) = two_peers().await;
+    let caller = create_bot_thread(&a.host, &a.fake, "s1c-before-binding").await;
+    let pause = Arc::new(goat2_host::mcp::remote_dispatch::TestPause::default());
+    goat2_host::bot::tools::remote_dispatch_for_tests(&b.host)
+        .set_test_pause_pre_binding(pause.clone());
+    goat2_host::bot::tools::remote_dispatch_for_tests(&a.host).drop_launch_answer_for_tests();
+    let launch = s1c_spawn_launch(a.host.clone(), caller.clone(), "before-binding").await;
+    tokio::time::timeout(Duration::from_secs(10), pause.entered.notified())
+        .await
+        .unwrap();
+    narrow_bot_tools(&a.host, &caller.thread_id, "s1c-before-binding-narrow").await;
+    tokio::time::timeout(Duration::from_secs(10), pause.cancelled.notified())
+        .await
+        .unwrap();
+    goat2_host::bot::tools::retry_remote_cancels(&a.host).await;
+    pause.release.notify_one();
+    let _ = launch.await.unwrap();
+    let card = b
+        .host
+        .store()
+        .cards()
+        .into_iter()
+        .find(|c| c.title == "S1c before-binding")
+        .unwrap();
     assert!(
-        card.as_ref()
-            .is_none_or(|c| runs_started(&b.host, &c.id) == 0),
-        "narrowed launch started its first turn"
+        !b.host
+            .store()
+            .read_after(&card.id, 0)
+            .unwrap()
+            .iter()
+            .any(|line| matches!(line.event, LogEvent::InputAccepted(_))),
+        "cancel arriving first allowed initial input"
     );
     a.host.shutdown().await;
     b.host.shutdown().await;

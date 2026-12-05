@@ -370,6 +370,9 @@ struct PersistedState {
     /// tools narrowed, lane goat2_p7_host_events S1b): retried with backoff until the peer answers.
     #[serde(default)]
     pending_cancels: HashMap<String, PendingCancel>,
+    /// Correlations cancelled before their launch binding arrived, scoped to the authenticated peer.
+    #[serde(default)]
+    cancelled_launches: HashSet<String>,
     #[serde(default)]
     launch_receipts: HashMap<String, LaunchReceipt>,
     #[serde(default)]
@@ -377,6 +380,14 @@ struct PersistedState {
     /// Device id -> last launch time, in Unix seconds. Independent of UI connections.
     #[serde(default)]
     remote_card_holds: HashMap<String, i64>,
+}
+
+// Never evict a cancellation while its launch might still arrive. At capacity new cancellations
+// fail visibly and remain pending at their origin instead of silently allowing a late launch.
+const MAX_CANCELLED_LAUNCHES: usize = 100_000;
+
+fn cancelled_launch_key(peer: &str, caller: &ThreadId, correlation: &str) -> String {
+    serde_json::to_string(&(peer, caller.as_str(), correlation)).expect("string tuple serializes")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -535,6 +546,8 @@ impl Drop for RemoteViewHandle {
 pub struct RemoteDispatchService {
     test_pause_origin: Mutex<Option<Arc<TestPause>>>,
     test_pause_peer: Mutex<Option<Arc<TestPause>>>,
+    test_pause_pre_binding: Mutex<Option<Arc<TestPause>>>,
+    test_drop_launch_answer: std::sync::atomic::AtomicBool,
     pub(crate) tools_epochs: Mutex<HashMap<goat2_contracts::BotId, u64>>,
     peer_admissions: Mutex<HashMap<ThreadId, Arc<PeerAdmission>>>,
     state_path: Option<PathBuf>,
@@ -567,6 +580,21 @@ pub struct TestPause {
 struct PeerAdmission {
     gate: tokio::sync::Mutex<()>,
     cancelled: std::sync::atomic::AtomicBool,
+}
+
+struct PeerAdmissionLease {
+    svc: Arc<RemoteDispatchService>,
+    thread_id: ThreadId,
+}
+
+impl Drop for PeerAdmissionLease {
+    fn drop(&mut self) {
+        self.svc
+            .peer_admissions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.thread_id);
+    }
 }
 
 impl RemoteDispatchService {
@@ -854,6 +882,8 @@ impl RemoteDispatchService {
         Arc::new(Self {
             test_pause_origin: Mutex::new(None),
             test_pause_peer: Mutex::new(None),
+            test_pause_pre_binding: Mutex::new(None),
+            test_drop_launch_answer: std::sync::atomic::AtomicBool::new(false),
             tools_epochs: Mutex::new(HashMap::new()),
             peer_admissions: Mutex::new(HashMap::new()),
             state_path,
@@ -885,6 +915,17 @@ impl RemoteDispatchService {
     #[doc(hidden)]
     pub fn set_test_pause_peer(&self, pause: Arc<TestPause>) {
         *self.test_pause_peer.lock().unwrap() = Some(pause);
+    }
+
+    #[doc(hidden)]
+    pub fn set_test_pause_pre_binding(&self, pause: Arc<TestPause>) {
+        *self.test_pause_pre_binding.lock().unwrap() = Some(pause);
+    }
+
+    #[doc(hidden)]
+    pub fn drop_launch_answer_for_tests(&self) {
+        self.test_drop_launch_answer
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// The receiving side of a person's attachments sent from another machine.
@@ -3372,7 +3413,8 @@ async fn launch_on_remote_peer(
         if tools_epoch
             .as_ref()
             .is_some_and(|(bot, epoch)| *epochs.get(bot).unwrap_or(&0) != *epoch)
-            || crate::bot::tools::narrowed_reason(host, &caller.thread_id).is_some()
+            || (host.options().bot_tools_enabled
+                && crate::bot::tools::narrowed_reason(host, &caller.thread_id).is_some())
         {
             return SurfaceResult::err(
                 ErrorCode::PermissionDenied,
@@ -3491,6 +3533,20 @@ async fn launch_on_remote_peer(
             return err;
         }
     };
+
+    if host
+        .inner
+        .remote_dispatch
+        .test_drop_launch_answer
+        .swap(false, std::sync::atomic::Ordering::SeqCst)
+    {
+        return SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "host_unavailable",
+            "The launch answer was lost",
+            true,
+        );
+    }
 
     if !resp.ok {
         // Explicit refusal from Peer B: nothing started, clean up provisional entry.
@@ -3800,6 +3856,11 @@ pub(crate) enum CancelAttempt {
 /// nothing there counts as done.
 pub const LAUNCH_ANSWER_GRACE_MS: i64 = 10 * 60_000;
 
+fn missing_binding_grace_expired(pending: &PendingCancel, now_ms: i64) -> bool {
+    pending.requested_at_ms != 0
+        && now_ms.saturating_sub(pending.requested_at_ms) >= LAUNCH_ANSWER_GRACE_MS
+}
+
 /// A host-initiated cancel of a thread this host started on another machine, sent as its launcher
 /// (`d.origin_thread_id`), whose run need not be live: a bot whose tools narrowed (lane
 /// goat2_p7_host_events S1; GOAT 1 cancels a bot's remote tasks too,
@@ -3896,9 +3957,7 @@ pub async fn run_pending_cancels(host: &Host, now_ms: i64, force: bool) {
         match cancel_dispatched(host, &d, &pending.reason, pending.stopped_by.clone()).await {
             Ok(CancelAttempt::Cancelled) => svc.cancel_done(&id),
             Ok(CancelAttempt::NotLaunched) => {
-                if pending.requested_at_ms != 0
-                    && now_ms.saturating_sub(pending.requested_at_ms) >= LAUNCH_ANSWER_GRACE_MS
-                {
+                if missing_binding_grace_expired(&pending, now_ms) {
                     svc.cancel_done(&id);
                 } else {
                     svc.cancel_failed(&id, now_ms);
@@ -7642,6 +7701,22 @@ async fn execute_remote_launch(
         .lock()
         .unwrap()
         .insert(card.id.clone(), admission.clone());
+    let _admission_lease = PeerAdmissionLease {
+        svc: host.inner.remote_dispatch.clone(),
+        thread_id: card.id.clone(),
+    };
+
+    let pause = host
+        .inner
+        .remote_dispatch
+        .test_pause_pre_binding
+        .lock()
+        .unwrap()
+        .clone();
+    if let Some(pause) = pause {
+        pause.entered.notify_one();
+        pause.release.notified().await;
+    }
 
     let binding = RemoteOriginBinding {
         thread_id: card.id.clone(),
@@ -7666,6 +7741,32 @@ async fn execute_remote_launch(
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner());
+        if host.inner.remote_dispatch.persist_blocked
+            || host.inner.remote_dispatch.ui_receipt_store_unreadable
+        {
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "remote_state_unavailable",
+                "Cannot admit a remote launch while its cancellation ledger is unavailable",
+                true,
+            );
+        }
+        if guard
+            .persisted
+            .cancelled_launches
+            .contains(&cancelled_launch_key(
+                &peer.node_id,
+                &caller_thread_id,
+                &correlation_id,
+            ))
+        {
+            return SurfaceResult::err(
+                ErrorCode::FailedPrecondition,
+                "cancelled",
+                "Remote launch was cancelled before its binding arrived",
+                false,
+            );
+        }
         guard
             .persisted
             .origin_bindings
@@ -8280,29 +8381,64 @@ async fn handle_remote_cancel(
     let thread_id = match (thread_id, correlation_id) {
         (Some(t), _) => t,
         (None, Some(corr)) => {
-            let found = {
-                let guard = host
-                    .inner
-                    .remote_dispatch
-                    .state
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
-                guard
-                    .persisted
-                    .origin_bindings
-                    .values()
-                    .find(|b| {
-                        b.correlation_id == corr
-                            && b.origin_peer_node_id == peer.node_id
-                            && b.origin_thread_id == caller_thread_id
-                    })
-                    .map(|b| b.thread_id.clone())
-            };
+            if !valid_id_token(&corr) {
+                return SurfaceResult::err(
+                    ErrorCode::InvalidRequest,
+                    "invalid_request",
+                    "invalid correlationId",
+                    false,
+                );
+            }
+            let svc = &host.inner.remote_dispatch;
+            let mut guard = svc.state.lock().unwrap_or_else(|p| p.into_inner());
+            let found = guard
+                .persisted
+                .origin_bindings
+                .values()
+                .find(|b| {
+                    b.correlation_id == corr
+                        && b.origin_peer_node_id == peer.node_id
+                        && b.origin_thread_id == caller_thread_id
+                })
+                .map(|b| b.thread_id.clone());
             match found {
                 Some(t) => t,
                 None => {
+                    if svc.persist_blocked || svc.ui_receipt_store_unreadable {
+                        return SurfaceResult::err(
+                            ErrorCode::Unavailable,
+                            "remote_state_unavailable",
+                            "Cannot record remote cancellation while its ledger is unavailable",
+                            true,
+                        );
+                    }
+                    let key = cancelled_launch_key(&peer.node_id, &caller_thread_id, &corr);
+                    if !guard.persisted.cancelled_launches.contains(&key) {
+                        if guard.persisted.cancelled_launches.len() >= MAX_CANCELLED_LAUNCHES {
+                            return SurfaceResult::err(
+                                ErrorCode::Unavailable,
+                                "remote_cancel_ledger_full",
+                                "The remote cancellation ledger is full",
+                                true,
+                            );
+                        }
+                        guard.persisted.cancelled_launches.insert(key.clone());
+                        if let Err(error) = svc.persist_ui_locked(&guard.persisted) {
+                            guard.persisted.cancelled_launches.remove(&key);
+                            tracing::warn!(%error, "could not persist remote launch cancellation");
+                            return SurfaceResult::err(
+                                ErrorCode::Unavailable,
+                                "remote_state_unavailable",
+                                "Could not persist remote launch cancellation",
+                                true,
+                            );
+                        }
+                    }
+                    if let Some(pause) = svc.test_pause_pre_binding.lock().unwrap().as_ref() {
+                        pause.cancelled.notify_one();
+                    }
                     return SurfaceResult::ok(
-                        json!({ "cancelled": false, "status": "not_launched" }),
+                        json!({ "cancelled": true, "status": "cancelled_before_launch" }),
                     );
                 }
             }
@@ -9260,6 +9396,59 @@ fn status_json(host: &Host, card: ThreadCard) -> Value {
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+
+    #[test]
+    fn pre_binding_cancellation_survives_reopen_and_is_scoped_to_peer_and_caller() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = RemoteDispatchService::open(Some(dir.path()), None);
+        let caller = ThreadId::new("caller-a");
+        let key = cancelled_launch_key("peer-a", &caller, "corr-a");
+        {
+            let mut state = svc.state.lock().unwrap();
+            state.persisted.cancelled_launches.insert(key.clone());
+            svc.persist_ui_locked(&state.persisted).unwrap();
+        }
+        let reopened = RemoteDispatchService::open(Some(dir.path()), None);
+        let state = reopened.state.lock().unwrap();
+        assert!(state.persisted.cancelled_launches.contains(&key));
+        assert!(
+            !state
+                .persisted
+                .cancelled_launches
+                .contains(&cancelled_launch_key("peer-b", &caller, "corr-a"))
+        );
+        assert!(
+            !state
+                .persisted
+                .cancelled_launches
+                .contains(&cancelled_launch_key(
+                    "peer-a",
+                    &ThreadId::new("caller-b"),
+                    "corr-a"
+                ))
+        );
+    }
+
+    #[test]
+    fn missing_binding_grace_starts_at_cancellation_and_old_entries_wait() {
+        let mut pending = PendingCancel {
+            reason: "stop".into(),
+            stopped_by: None,
+            attempts: 0,
+            next_attempt_at_ms: 0,
+            requested_at_ms: 1_000,
+        };
+        assert!(!missing_binding_grace_expired(
+            &pending,
+            1_000 + LAUNCH_ANSWER_GRACE_MS - 1
+        ));
+        assert!(missing_binding_grace_expired(
+            &pending,
+            1_000 + LAUNCH_ANSWER_GRACE_MS
+        ));
+        pending.requested_at_ms = 0;
+        assert!(!missing_binding_grace_expired(&pending, i64::MAX));
+    }
 
     /// S1b: the pending-cancel book a narrowed bot's remote work goes through.
     #[test]
