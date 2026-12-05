@@ -4969,8 +4969,9 @@ async fn do_replay(
 enum Again {
     /// The client keeps what it has: lines after the last one queued for it, then the streaming
     /// snapshot and the agent cursors. Overflow recovery (frames dropped over the cap, the live
-    /// feed lagged, a resync the queue had no room for) and a stream buffer that missed a delta:
-    /// none of them changes the log, so none needs a thread_reset (PRD perf.md #14 invariant 6).
+    /// feed or owner broadcast lagged, a resync the queue had no room for) and a stream buffer
+    /// that missed a delta: none changes the log, so none needs a thread_reset (PRD perf.md #14
+    /// invariant 6).
     Resume,
     /// The live feed said the thread itself reset (its epoch changed): a replay with that reason.
     Reset(ResetReason),
@@ -5078,15 +5079,15 @@ async fn thread(
                     Ok(owner) if owner_key.as_ref().is_some_and(|key| owner.tab_ref.thread_id.as_str() == key.as_str()) => {
                         send_owner(&tx, &sub, &id, owner);
                         if tx.behind() {
-                            error(&full, Some(sub.clone()), None, "owner_stream_lagged", "Browser ownership needs a fresh subscription.");
-                            return;
+                            again = Some(Again::Resume);
                         }
                     },
                     Ok(_) => {},
-                    Err(_) => {
-                        error(&full, Some(sub.clone()), None, "owner_stream_lagged", "Browser ownership needs a fresh subscription.");
-                        return;
-                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => again = Some(Again::Resume),
+                    Err(broadcast::error::RecvError::Closed) => {
+                        error(&full, Some(sub.clone()), None, "owner_stream_lagged", "Browser ownership is unavailable.");
+                        owner_rx = None;
+                    },
                 },
                 _ = tick.tick(), if streams.has_pending_non_widget() => streams.flush_non_widget(host.as_ref(), &tx, &full, &sub, &id),
                 _ = widget_tick.tick(), if streams.has_pending_widget() => streams.flush_widget(host.as_ref(), &tx, &full, &sub, &id),
@@ -5190,6 +5191,17 @@ async fn thread(
             }
         }
         if let Some(again) = again {
+            if owner_rx.is_some() {
+                // This frame bypasses the capped queue: the client must hide owner-dependent
+                // pictures before waiting for a fresh snapshot. The thread stream stays open.
+                error(
+                    &full,
+                    Some(sub.clone()),
+                    None,
+                    "owner_stream_lagged",
+                    "Browser ownership is being refreshed.",
+                );
+            }
             // Never start a burst on top of an unread one (a lag during a replay would otherwise
             // queue replay after replay): wait until the client has read the queue down first.
             tx.wait_drained().await;
@@ -6917,44 +6929,221 @@ mod tests {
 
     #[tokio::test]
     async fn owner_broadcast_lag_replays_owners_and_keeps_thread_stream_live() {
-        use goat2_contracts::screen_relay::{ScreenRelayEpoch, ScreenRelayThreadKey, ScreenTabController, ScreenTabEventKind};
+        use goat2_contracts::screen_relay::{
+            ScreenRelayEpoch, ScreenRelayThreadKey, ScreenTabController, ScreenTabEventKind,
+        };
         let (_dir, host, _url) = setup().await;
         let relay = &host.screen_relay;
         relay.set_environment("env".into());
-        let seq = relay.attach(ScreenRelayEpoch::new("0123456789abcdef0123456789abcdef").unwrap(), Arc::new(|_, _| true));
+        let seq = relay.attach(
+            ScreenRelayEpoch::new("0123456789abcdef0123456789abcdef").unwrap(),
+            Arc::new(|_, _| true),
+        );
         let key = ScreenRelayThreadKey::new("env:t").unwrap();
-        let tab = goat2_contracts::screen_relay::ScreenTabRef { thread_id: ThreadId::new("env:t"), tab_id: goat2_contracts::screen_relay::ScreenRelayTabId::new("tab").unwrap(), generation: 1 };
-        assert!(relay.event_with_controller(seq, &key, &tab, &ScreenTabEventKind::State, None, Some(&ScreenTabController::Agent)));
+        let tab = goat2_contracts::screen_relay::ScreenTabRef {
+            thread_id: ThreadId::new("env:t"),
+            tab_id: goat2_contracts::screen_relay::ScreenRelayTabId::new("tab").unwrap(),
+            generation: 1,
+        };
+        assert!(relay.event_with_controller(
+            seq,
+            &key,
+            &tab,
+            &ScreenTabEventKind::State,
+            None,
+            Some(&ScreenTabController::Agent)
+        ));
         let (sender, mut receiver) = mpsc::unbounded_channel();
         let tx = Tx::new(sender, 64 << 20).for_subscription();
         let (_resync, resync_rx) = mpsc::unbounded_channel();
-        let handle = tokio::spawn(thread(host.clone(), tx, "s".into(), ThreadId::new("t"), None, TailBudget::from_subscribe(None, None, None), false, false, resync_rx, Coalesce { every: Duration::from_millis(50), bytes: 1024 }, true));
+        let handle = tokio::spawn(thread(
+            host.clone(),
+            tx,
+            "s".into(),
+            ThreadId::new("t"),
+            None,
+            TailBudget::from_subscribe(None, None, None),
+            false,
+            false,
+            resync_rx,
+            Coalesce {
+                every: Duration::from_millis(50),
+                bytes: 1024,
+            },
+            true,
+        ));
         loop {
-            let item = receiver.recv().await.expect("initial subscription remains open");
+            let item = receiver
+                .recv()
+                .await
+                .expect("initial subscription remains open");
             let value: Value = serde_json::from_str(&item.into_text()).unwrap();
-            if value["type"] == "browser_tab_owners_caught_up" { break; }
+            if value["type"] == "browser_tab_owners_caught_up" {
+                break;
+            }
         }
         // This current-thread test does not yield during the burst: it deterministically exceeds
         // the relay broadcast's 4096-entry capacity before the subscription can receive.
         for _ in 0..4097 {
-            assert!(relay.event_with_controller(seq, &key, &tab, &ScreenTabEventKind::State, None, Some(&ScreenTabController::Human)));
+            assert!(relay.event_with_controller(
+                seq,
+                &key,
+                &tab,
+                &ScreenTabEventKind::State,
+                None,
+                Some(&ScreenTabController::Human)
+            ));
         }
         let mut caught_up = false;
         let mut replay = false;
+        let mut fenced = false;
         loop {
-            let item = tokio::time::timeout(Duration::from_secs(5), receiver.recv()).await.expect("recovery must answer").expect("thread subscription survives owner lag");
+            let item = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+                .await
+                .expect("recovery must answer")
+                .expect("thread subscription survives owner lag");
             let value: Value = serde_json::from_str(&item.into_text()).unwrap();
+            if value["code"] == "owner_stream_lagged" {
+                fenced = true;
+            }
+            if value["type"] == "thread_caught_up" || value["type"] == "browser_tab_owner" {
+                assert!(fenced, "fence precedes replay");
+            }
             caught_up |= value["type"] == "thread_caught_up";
             replay |= value["type"] == "browser_tab_owner" && value["owner"] == "person";
-            if value["type"] == "browser_tab_owners_caught_up" { break; }
+            if value["type"] == "browser_tab_owners_caught_up" {
+                break;
+            }
         }
-        assert!(caught_up && replay, "recovery replays thread and current owner");
-        let line = host.store.append(&ThreadId::from("t"), vec![LogEvent::ThreadChanged(Box::default())]).unwrap().lines.remove(0);
+        assert!(
+            fenced && caught_up && replay,
+            "recovery fences, then replays thread and current owner"
+        );
+        let line = host
+            .store
+            .append(
+                &ThreadId::from("t"),
+                vec![LogEvent::ThreadChanged(Box::default())],
+            )
+            .unwrap()
+            .lines
+            .remove(0);
         host.lines.send(ThreadLive::Line(Arc::new(line))).unwrap();
-        let item = tokio::time::timeout(Duration::from_secs(5), receiver.recv()).await.expect("later live line must arrive").expect("subscription remains live");
+        let item = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+            .await
+            .expect("later live line must arrive")
+            .expect("subscription remains live");
         let value: Value = serde_json::from_str(&item.into_text()).unwrap();
         assert_eq!(value["type"], "thread_event");
         assert_eq!(value["line"]["seq"], 2);
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn dropped_owner_under_queue_pressure_fences_then_resumes_thread() {
+        use goat2_contracts::screen_relay::{
+            ScreenRelayEpoch, ScreenRelayThreadKey, ScreenTabController, ScreenTabEventKind,
+        };
+        let (_dir, host, _url) = setup().await;
+        let relay = &host.screen_relay;
+        relay.set_environment("env".into());
+        let seq = relay.attach(
+            ScreenRelayEpoch::new("0123456789abcdef0123456789abcdef").unwrap(),
+            Arc::new(|_, _| true),
+        );
+        let key = ScreenRelayThreadKey::new("env:t").unwrap();
+        let tab = goat2_contracts::screen_relay::ScreenTabRef {
+            thread_id: ThreadId::new("env:t"),
+            tab_id: goat2_contracts::screen_relay::ScreenRelayTabId::new("tab").unwrap(),
+            generation: 1,
+        };
+        assert!(relay.event_with_controller(
+            seq,
+            &key,
+            &tab,
+            &ScreenTabEventKind::State,
+            None,
+            Some(&ScreenTabController::Agent)
+        ));
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let tx = Tx::new(sender, 64 << 20).for_subscription();
+        let pressure = tx.clone();
+        let (_resync, resync_rx) = mpsc::unbounded_channel();
+        let handle = tokio::spawn(thread(
+            host.clone(),
+            tx,
+            "s".into(),
+            ThreadId::new("t"),
+            None,
+            TailBudget::from_subscribe(None, None, None),
+            false,
+            false,
+            resync_rx,
+            Coalesce {
+                every: Duration::from_millis(50),
+                bytes: 1024,
+            },
+            true,
+        ));
+        loop {
+            let item = receiver
+                .recv()
+                .await
+                .expect("initial subscription remains open");
+            let value: Value = serde_json::from_str(&item.into_text()).unwrap();
+            if value["type"] == "browser_tab_owners_caught_up" {
+                break;
+            }
+        }
+        pressure.queued.store(128 << 20, Ordering::SeqCst);
+        assert!(relay.event_with_controller(
+            seq,
+            &key,
+            &tab,
+            &ScreenTabEventKind::State,
+            None,
+            Some(&ScreenTabController::Human)
+        ));
+        let fence = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+            .await
+            .expect("fence must arrive")
+            .expect("subscription remains open");
+        let fence: Value = serde_json::from_str(&fence.into_text()).unwrap();
+        assert_eq!(fence["code"], "owner_stream_lagged");
+        // The real socket writer accounts for draining; release the artificial pressure.
+        pressure.queued.store(0, Ordering::SeqCst);
+        let mut replay = false;
+        loop {
+            let item = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+                .await
+                .expect("replay must arrive")
+                .expect("subscription remains open");
+            let value: Value = serde_json::from_str(&item.into_text()).unwrap();
+            replay |= value["type"] == "browser_tab_owner" && value["owner"] == "person";
+            if value["type"] == "browser_tab_owners_caught_up" {
+                break;
+            }
+        }
+        assert!(
+            replay,
+            "the dropped owner comes back from the relay snapshot"
+        );
+        let line = host
+            .store
+            .append(
+                &ThreadId::from("t"),
+                vec![LogEvent::ThreadChanged(Box::default())],
+            )
+            .unwrap()
+            .lines
+            .remove(0);
+        host.lines.send(ThreadLive::Line(Arc::new(line))).unwrap();
+        let item = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+            .await
+            .expect("later live line must arrive")
+            .expect("subscription remains live");
+        let value: Value = serde_json::from_str(&item.into_text()).unwrap();
+        assert_eq!(value["type"], "thread_event");
         handle.abort();
     }
 

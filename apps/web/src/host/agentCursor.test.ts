@@ -208,7 +208,7 @@ it("accepts owners only for the current local subscription, orders them, and cle
     offReplay(); off(); unwatch();
   });
 
-it("fences owner lag without marking the live thread subscription failed", () => {
+it("fences owner lag and clears the transient subscription error on replay", () => {
   reloadPersonHoldsForTests();
   const t = new ScriptedTransport(); const client = new HostClient(t, { outbox: memoryStorage(), cache: null, demo: null }); t.open();
   const unwatch = client.watchThread("t-c");
@@ -221,13 +221,15 @@ it("fences owner lag without marking the live thread subscription failed", () =>
   const off = client.subscribeBrowserOwners((event) => events.push(event.type));
   const offHold = client.subscribeBrowserOwners(noteBrowserOwner);
   expect(usePersonHeldBrowserTabs.getState().ready.has("t-c")).toBe(true);
-  t.emit({ type: "error", subId: sub.subId, code: "owner_stream_refreshing", message: "Browser ownership is being refreshed." });
+  t.emit({ type: "error", subId: sub.subId, code: "owner_stream_lagged", message: "Browser ownership is being refreshed." });
   expect(events.at(-1)).toBe("browser_tab_owners_reset");
-  expect(client.getSnapshot().state.threads["t-c"]?.subscriptionError).toBeNull();
-  expect(client.getSnapshot().state.threads["t-c"]?.caughtUp).toBe(true);
+  expect(client.getSnapshot().state.threads["t-c"]?.subscriptionError).toBe("Browser ownership is being refreshed.");
+  expect(client.getSnapshot().state.threads["t-c"]?.caughtUp).toBe(false);
   expect(usePersonHeldBrowserTabs.getState().ready.has("t-c")).toBe(false);
   expect(usePersonHeldBrowserTabs.getState().owners.tab).toBeUndefined();
   t.emit({ type: "thread_caught_up", subId: sub.subId, threadId: "t-c", cursor: { epoch: "1", seq: 1 } });
+  expect(client.getSnapshot().state.threads["t-c"]?.subscriptionError).toBeNull();
+  expect(client.getSnapshot().state.threads["t-c"]?.caughtUp).toBe(true);
   t.emit({ type: "browser_tab_owner", subId: sub.subId, threadId: "t-c", tabId: "tab", generation: 1, sequence: 2, owner: "person" });
   t.emit({ type: "browser_tab_owners_caught_up", subId: sub.subId, threadId: "t-c", ownerEpoch: "host" });
   expect(usePersonHeldBrowserTabs.getState().ready.has("t-c")).toBe(true);
