@@ -376,6 +376,7 @@ fn opencodex_versions_gate_the_pinned_update() {
             installer: "pnpm",
             npm_prefix: None,
         },
+        shadowed: Vec::new(),
     };
     assert_eq!(install("2.97.0").refusal(), None);
     assert!(
@@ -609,7 +610,7 @@ fn the_copy_first_on_the_login_path_is_the_one_updated_and_others_are_named() {
         vec![prefix.join("bin/codex").display().to_string()],
         "the npm copy lower on PATH is known"
     );
-    let update = update_command(codex, &m.login_path(), "0.174.0").unwrap();
+    let update = update_command(codex, &m.login_path(), "0.174.0", None).unwrap();
     assert_eq!(m.run(&update.script).0, 0);
     assert!(
         m.log().starts_with("standalone-codex update"),
@@ -635,7 +636,7 @@ fn a_shadowing_copy_blocks_the_update_and_both_paths_are_named() {
     m.record(&[mystery.parent().unwrap(), &prefix.join("bin")], &[]);
     let rows = installs(&m.probe());
     let codex = row(&rows, "codex");
-    let why = update_command(codex, &m.login_path(), "0.174.0").unwrap_err();
+    let why = update_command(codex, &m.login_path(), "0.174.0", None).unwrap_err();
     assert!(why.contains(&mystery.display().to_string()), "{why}");
     assert!(
         why.contains(&prefix.join("bin/codex").display().to_string()),
