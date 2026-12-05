@@ -2015,8 +2015,11 @@ async fn reconcile_links_clears_connection_path_on_both_uninterest_and_capacity_
 
     struct MapTransport(std::collections::HashMap<String, mpsc::Sender<(PeerIo, Peer)>>);
     impl PeerTransport for MapTransport {
-        fn open_with_path(&self, target: ServiceTarget) -> crate::pen_links::PathTransportFuture {
-            crate::pen_links::with_path(self.open(target), PenPath::Direct(DirectClass::Lan))
+        fn open_with_path(
+            &self,
+            target: ServiceTarget,
+        ) -> goat2_host::pen_links::PathTransportFuture {
+            goat2_host::pen_links::with_path(self.open(target), PenPath::Direct(DirectClass::Lan))
         }
         fn open(&self, target: ServiceTarget) -> TransportFuture {
             let tx = self.0.get(&target.node_id).cloned();
