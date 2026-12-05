@@ -252,6 +252,129 @@ fn inactivity_settles_at_the_last_activity_or_wake() {
 }
 
 #[test]
+fn pr_watch_blocks_auto_settlement_and_merged_pr_settles_without_inactivity_timer() {
+    let mut c = card();
+    c.created_at = Some(goat2_contracts::IsoDateTime(at(NOW - 10 * DAY_MS)));
+    let recent_activity = NOW - 5_000;
+    let t = CardTimes {
+        last_activity_at: Some(recent_activity),
+        ..CardTimes::default()
+    };
+    let make_pr = |number: u32, state: goat2_contracts::PullRequestState, watching: bool| {
+        goat2_contracts::ThreadCardPullRequest {
+            host: "github.com".into(),
+            repository: "goat-si/goat".into(),
+            number: std::num::NonZeroU32::new(number).unwrap(),
+            url: format!("https://github.com/goat-si/goat/pull/{number}"),
+            state,
+            title: format!("PR #{number}"),
+            head_branch: "feat/x".into(),
+            base_branch: "goat2".into(),
+            is_draft: false,
+            updated_at: Some(at(NOW - 2_000)),
+            merged_at: None,
+            closed_at: None,
+            linked_at: Some(at(NOW - 9 * DAY_MS)),
+            review_decision: None,
+            checks_state: None,
+            mergeability: None,
+            watching,
+            watch_holding: watching,
+            watch_started_at: watching.then(|| at(NOW - 60_000)),
+        }
+    };
+
+    // 1. Active PR watch blocks auto-settlement even on an old idle thread.
+    let stale_times = CardTimes {
+        last_activity_at: Some(NOW - 30 * DAY_MS),
+        ..CardTimes::default()
+    };
+    c.pull_requests = Some(vec![make_pr(
+        1,
+        goat2_contracts::PullRequestState::Open,
+        true,
+    )]);
+    assert!(
+        !rules::is_auto_settlement_candidate(&c, &stale_times, NOW),
+        "active PR watch must block auto-settlement"
+    );
+
+    // 2. Merged PR settles immediately even when inactivity timer is off (after_ms = None).
+    let mut merged = make_pr(2, goat2_contracts::PullRequestState::Merged, false);
+    merged.merged_at = Some(at(NOW - 1_000));
+    c.pull_requests = Some(vec![merged.clone()]);
+    assert_eq!(
+        rules::resolve_auto_settlement_at(&c, &t, NOW, None),
+        Some(recent_activity),
+        "merged PR must settle at last activity even when inactivity timer is disabled"
+    );
+
+    // 3. on_merge = false disables merge settlement, while keep_pull_requests = true blocks inactivity settlement.
+    assert_eq!(
+        rules::resolve_auto_settlement_at_with_policy(
+            &c,
+            &stale_times,
+            NOW,
+            rules::AutoSettlePolicy {
+                after_ms: Some(7 * DAY_MS),
+                on_merge: false,
+                keep_pull_requests: true,
+            },
+        ),
+        None
+    );
+
+    // 4. keep_pull_requests = true still allows settlement when PR merges and on_merge = true.
+    assert_eq!(
+        rules::resolve_auto_settlement_at_with_policy(
+            &c,
+            &t,
+            NOW,
+            rules::AutoSettlePolicy {
+                after_ms: Some(7 * DAY_MS),
+                on_merge: true,
+                keep_pull_requests: true,
+            },
+        ),
+        Some(recent_activity)
+    );
+
+    // 5. Open sibling PR prevents merged PR from settling; post-merge link (linked_at > merged_at) is ignored.
+    let open_sibling = make_pr(3, goat2_contracts::PullRequestState::Open, false);
+    c.pull_requests = Some(vec![merged.clone(), open_sibling]);
+    assert_eq!(rules::resolve_auto_settlement_at(&c, &t, NOW, None), None);
+
+    let mut post_merge_link = merged.clone();
+    post_merge_link.linked_at = Some(at(NOW - 500));
+    c.pull_requests = Some(vec![post_merge_link]);
+    assert_eq!(rules::resolve_auto_settlement_at(&c, &t, NOW, None), None);
+
+    // 6. User message sent after merge prevents merge settlement.
+    c.pull_requests = Some(vec![merged]);
+    c.latest_user_message_at = Some(goat2_contracts::IsoDateTime(at(NOW - 500)));
+    assert_eq!(rules::resolve_auto_settlement_at(&c, &t, NOW, None), None);
+
+    // 7. Closed PR settles when closed_at >= user anchor even if on_merge = false.
+    c.latest_user_message_at = None;
+    let mut closed = make_pr(4, goat2_contracts::PullRequestState::Closed, false);
+    closed.closed_at = Some(at(NOW - 1_000));
+    c.pull_requests = Some(vec![closed]);
+    assert_eq!(
+        rules::resolve_auto_settlement_at_with_policy(
+            &c,
+            &t,
+            NOW,
+            rules::AutoSettlePolicy {
+                after_ms: None,
+                on_merge: false,
+                keep_pull_requests: true,
+            },
+        ),
+        Some(recent_activity)
+    );
+}
+
+#[test]
 fn settlement_admission_matches_v1_wording_and_order() {
     let q = request(RequestKind::Question);
     let a = request(RequestKind::Approval);
@@ -1981,6 +2104,254 @@ mod promote_and_delete_receipt_tests {
         assert_eq!(restored.title, "Soft-deleted by default");
         assert!(host.store().card(&tid).is_some());
 
+        host.shutdown().await;
+    }
+
+    fn make_pr_summary(
+        number: u32,
+        state: goat2_contracts::PullRequestState,
+        terminal_at: Option<&str>,
+    ) -> goat2_contracts::PullRequestSummary {
+        goat2_contracts::PullRequestSummary {
+            host: "github.com".into(),
+            repository: "owner/repo".into(),
+            number: std::num::NonZeroU32::new(number).unwrap(),
+            title: format!("PR #{number}"),
+            url: format!("https://github.com/owner/repo/pull/{number}"),
+            state: state.clone(),
+            is_draft: false,
+            head_branch: format!("feat/{number}"),
+            base_branch: "main".into(),
+            updated_at: terminal_at.map(str::to_owned),
+            synced_at: "2026-12-04T00:00:00Z".into(),
+            author: None,
+            additions: None,
+            deletions: None,
+            changed_files: None,
+            review_decision: None,
+            checks_state: None,
+            mergeability: None,
+            rebase_required: None,
+            viewer_review_requested: None,
+            merged_at: (state == goat2_contracts::PullRequestState::Merged)
+                .then(|| terminal_at.map(str::to_owned))
+                .flatten(),
+            closed_at: terminal_at.map(str::to_owned),
+        }
+    }
+
+    fn open_quiet_host(data: &Path, default_cwd: &Path) -> crate::core::Host {
+        std::fs::create_dir_all(data).unwrap();
+        let (store, _) = crate::store::LaneAStore::open(data).unwrap();
+        crate::core::Host::open(
+            crate::core::HostOptions::new(
+                data.to_path_buf(),
+                1,
+                "t".into(),
+                default_cwd.display().to_string(),
+            ),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            crate::stall::StallRecorder::open(data).unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn closed_pr_settles_with_inactivity_none_and_on_merge_false() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let root = tmp.path().join("repo");
+        let wt = tmp.path().join("wt");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&wt).unwrap();
+        let host = open_quiet_host(&data, &root);
+        host.inner
+            .settings
+            .update(|s| {
+                s.sidebar_auto_settle_on_merge = false;
+            })
+            .unwrap();
+        let tid = create_worktree_thread(&host, "thr-closed-pr", &root, &wt, "feat/closed");
+        let closed_at = chrono::Utc::now()
+            .checked_add_signed(chrono::Duration::seconds(5))
+            .unwrap()
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        host.forge().link_thread_pr(
+            tid.clone(),
+            wt.clone(),
+            make_pr_summary(
+                10,
+                goat2_contracts::PullRequestState::Closed,
+                Some(&closed_at),
+            ),
+        );
+
+        let settled = super::super::timers::sweep(&host, None).await;
+        assert_eq!(
+            settled, 1,
+            "closed PR must settle even when inactivity=None and sidebarAutoSettleOnMerge=false"
+        );
+        assert!(host.inner.store.card(&tid).unwrap().settled_at.is_some());
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn auto_settle_honors_open_sibling_and_watch_beyond_wire_cap_32() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let root = tmp.path().join("repo");
+        let wt = tmp.path().join("wt");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&wt).unwrap();
+        let host = open_quiet_host(&data, &root);
+        let tid = create_worktree_thread(&host, "thr-cap-32", &root, &wt, "feat/cap32");
+        let merged_at = chrono::Utc::now()
+            .checked_add_signed(chrono::Duration::seconds(5))
+            .unwrap()
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+
+        // Link 32 merged PRs + 1 open sibling (#33) beyond CARD_PULL_REQUESTS_MAX (32).
+        for n in 1..=32 {
+            host.forge().link_thread_pr(
+                tid.clone(),
+                wt.clone(),
+                make_pr_summary(
+                    n,
+                    goat2_contracts::PullRequestState::Merged,
+                    Some(&merged_at),
+                ),
+            );
+        }
+        host.forge().link_thread_pr(
+            tid.clone(),
+            wt.clone(),
+            make_pr_summary(33, goat2_contracts::PullRequestState::Open, None),
+        );
+
+        // Wire projection stays capped at 32.
+        let served = host.with_fence(host.inner.store.card(&tid).unwrap());
+        assert_eq!(
+            served.pull_requests.as_ref().unwrap().len(),
+            goat2_contracts::limits::CARD_PULL_REQUESTS_MAX
+        );
+
+        // Authoritative settlement must still see open PR #33 and refuse to settle.
+        assert_eq!(
+            super::super::timers::sweep(&host, None).await,
+            0,
+            "open sibling #33 beyond wire cap 32 must block merge auto-settlement"
+        );
+        assert!(host.inner.store.card(&tid).unwrap().settled_at.is_none());
+
+        // Mark #33 merged too, but add an active watch on #33 in pr_watch_cache: still blocked.
+        host.forge().link_thread_pr(
+            tid.clone(),
+            wt.clone(),
+            make_pr_summary(
+                33,
+                goat2_contracts::PullRequestState::Merged,
+                Some(&merged_at),
+            ),
+        );
+        host.inner
+            .pr_watch_cache
+            .lock()
+            .expect("pr watch cache")
+            .insert(
+                tid.clone(),
+                vec![crate::core::pr_watch::WatchCardState {
+                    host: "github.com".into(),
+                    repository: "owner/repo".into(),
+                    number: std::num::NonZeroU32::new(33).unwrap(),
+                    holding: true,
+                    started_at: Some(merged_at.clone()),
+                }],
+            );
+        assert_eq!(
+            super::super::timers::sweep(&host, None).await,
+            0,
+            "active watch on PR #33 beyond wire cap 32 must block settlement"
+        );
+        assert!(host.inner.store.card(&tid).unwrap().settled_at.is_none());
+
+        // Clearing the watch unblocks merge settlement.
+        host.inner
+            .pr_watch_cache
+            .lock()
+            .expect("pr watch cache")
+            .remove(&tid);
+        assert_eq!(super::super::timers::sweep(&host, None).await, 1);
+        assert!(host.inner.store.card(&tid).unwrap().settled_at.is_some());
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn auto_settle_serializes_with_pr_watch_lock_and_never_destroys_live_watch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let root = tmp.path().join("repo");
+        let wt = tmp.path().join("wt");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&wt).unwrap();
+        let host = open_quiet_host(&data, &root);
+        let tid = create_worktree_thread(&host, "thr-race-watch", &root, &wt, "feat/race");
+        let merged_at = chrono::Utc::now()
+            .checked_add_signed(chrono::Duration::seconds(5))
+            .unwrap()
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        host.forge().link_thread_pr(
+            tid.clone(),
+            wt.clone(),
+            make_pr_summary(
+                1,
+                goat2_contracts::PullRequestState::Merged,
+                Some(&merged_at),
+            ),
+        );
+
+        // Hold pr_watch_lock as watch registration does while committing a new watch.
+        let watch_guard = host.inner.pr_watch_lock.lock().await;
+        let sweep_host = host.clone();
+        let mut sweep_task =
+            tokio::spawn(async move { super::super::timers::sweep(&sweep_host, None).await });
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(80), &mut sweep_task)
+                .await
+                .is_err(),
+            "auto-settlement must block on pr_watch_lock rather than settling from a stale snapshot"
+        );
+        assert!(
+            host.inner.store.card(&tid).unwrap().settled_at.is_none(),
+            "thread must not settle while pr_watch_lock is held"
+        );
+
+        // Simulate watch registration completing while holding pr_watch_lock.
+        host.inner
+            .pr_watch_cache
+            .lock()
+            .expect("pr watch cache")
+            .insert(
+                tid.clone(),
+                vec![crate::core::pr_watch::WatchCardState {
+                    host: "github.com".into(),
+                    repository: "owner/repo".into(),
+                    number: std::num::NonZeroU32::new(1).unwrap(),
+                    holding: true,
+                    started_at: Some(merged_at),
+                }],
+            );
+        drop(watch_guard);
+
+        let settled = tokio::time::timeout(std::time::Duration::from_secs(5), sweep_task)
+            .await
+            .expect("sweep finished after lock release")
+            .unwrap();
+        assert_eq!(
+            settled, 0,
+            "settlement must observe the newly registered watch once pr_watch_lock releases"
+        );
+        assert!(host.inner.store.card(&tid).unwrap().settled_at.is_none());
         host.shutdown().await;
     }
 }

@@ -130,7 +130,7 @@ export function nativeLines(agent: AgentEntry, data: Extract<AgentDetailData, { 
   return lines
 }
 
-export function AgentTranscript({ agent, data, onOpenThread }: { agent: AgentEntry; data: Extract<AgentDetailData, { kind: 'available' }>; onOpenThread: (threadId: string) => void }) {
+export function AgentTranscript({ agent, data, onOpenThread, scrollToEndDock = null }: { agent: AgentEntry; data: Extract<AgentDetailData, { kind: 'available' }>; onOpenThread: (threadId: string) => void; scrollToEndDock?: HTMLElement | null }) {
   const native = useMemo(() => nativeLines(agent, data), [agent, data])
   const thread = data.thread
   const timelineThreadId = agent.viewThreadId ?? agent.childThreadId ?? agent.parentThreadId
@@ -143,6 +143,7 @@ export function AgentTranscript({ agent, data, onOpenThread }: { agent: AgentEnt
           streaming={thread?.streaming ?? {}}
           {...(thread ? { running: thread.running, streamKinds: thread.streamKinds, ...(thread.cwd ? { cwd: thread.cwd } : {}), ...(thread.stopped !== undefined ? { stopped: thread.stopped } : {}) } : {})}
           onOpenThread={onOpenThread}
+          scrollToEndDock={scrollToEndDock}
         />
         {!thread && data.activity && <p className="px-4 py-2 text-sm text-muted-foreground whitespace-pre-wrap">{data.activity}</p>}
       </div>

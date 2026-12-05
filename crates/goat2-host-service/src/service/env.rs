@@ -226,8 +226,13 @@ mod tests {
             assert!(status.success());
             return;
         }
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/service-test-fixtures");
+        // Built the way startup_data_dir resolves a path: std::path::absolute removes the `..` on Windows
+        // and keeps it on Unix.
+        let root = std::path::absolute(
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/service-test-fixtures"),
+        )
+        .unwrap();
         std::fs::create_dir_all(&root).unwrap();
         let dir = tempfile::tempdir_in(root).unwrap();
         std::fs::write(

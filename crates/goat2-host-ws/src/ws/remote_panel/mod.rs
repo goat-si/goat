@@ -12,6 +12,7 @@
 //! execute a peer's panel frame on the owning host take a whole `Host` and stay in goat2-host's
 //! `ws/remote_panel/mod.rs`, which re-exports this module (PART_HOT_W2 §3 rule 2).
 
+mod git_action_stream;
 mod stream;
 // The peer workspace and terminal checks live in goat2-host-ports (PART_HOT Wave 2 W2-ports): the MCP remote
 // dispatch and the host functions below both validate with them.

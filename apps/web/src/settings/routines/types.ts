@@ -1,4 +1,4 @@
-import type { WebLocale } from "../../i18n/index.ts";
+import { t, type WebLocale } from "../../i18n/index.ts";
 
 export const MIN_ROUTINE_INTERVAL_MS = 60_000;
 
@@ -52,6 +52,11 @@ export interface RoutineEntry {
   readonly createdByThreadId: string | null;
   readonly createdByThreadTitle: string | null;
   readonly createdAt: string;
+  /**
+   * The thread every run posts into (ScheduledTaskView.boundThreadId), or null when each run starts a new thread.
+   * A bot owns a routine when this is its sessionThreadId (GOAT 1 botRoutines.ts: task.threadId === botThreadId).
+   */
+  readonly boundThreadId: string | null;
 }
 
 export interface CreateRoutineInput {
@@ -61,6 +66,23 @@ export interface CreateRoutineInput {
   readonly schedule: RoutineSchedule;
   readonly notificationPolicy: RoutineNotificationPolicy;
   readonly projectTitle?: string | null;
+  /** The bot chat (sessionThreadId) runs post into; null or omitted starts a new thread per run. */
+  readonly boundThreadId?: string | null;
+}
+
+/** A partial update; an omitted field keeps its stored value. */
+export interface UpdateRoutineInput {
+  /** A thread id binds the routine to that chat; null unbinds it (update_scheduled_task present_nullable). */
+  readonly boundThreadId?: string | null;
+  readonly notificationPolicy?: RoutineNotificationPolicy;
+}
+
+/** A bot a routine can belong to: its runs post into the bot's own chat. */
+export interface RoutineBotOption {
+  readonly botId: string;
+  readonly name: string;
+  /** The bot's sessionThreadId. */
+  readonly threadId: string;
 }
 
 export type RoutinesListResult =
@@ -82,9 +104,49 @@ export type RoutinesMutationResult<T = void> =
 export interface RoutinesStorePort {
   listRoutines(): Promise<RoutinesListResult>;
   createRoutine(input: CreateRoutineInput): Promise<RoutinesMutationResult<RoutineEntry>>;
+  updateRoutine(id: string, input: UpdateRoutineInput): Promise<RoutinesMutationResult<RoutineEntry>>;
   setRoutineEnabled(id: string, enabled: boolean): Promise<RoutinesMutationResult<RoutineEntry>>;
   runRoutineNow(id: string): Promise<RoutinesMutationResult<RoutineEntry>>;
   deleteRoutine(id: string): Promise<RoutinesMutationResult>;
+}
+
+/**
+ * The policies a routine may use: "important_updates" posts into a chat, so the host refuses it on a routine with no
+ * bound thread (scheduled_tasks/runner.rs create_task and update_task).
+ */
+export function allowedNotificationPolicies(boundThreadId: string | null): readonly RoutineNotificationPolicy[] {
+  return boundThreadId ? ["important_updates", "all_runs", "failed_runs_only"] : ["all_runs", "failed_runs_only"];
+}
+
+/** Active bots for the routine owner picker: the main bot first, then members by name. */
+export function routineBotOptions(
+  bots: Readonly<Record<string, { readonly botId: string; readonly name: string; readonly role: string; readonly sessionThreadId: string; readonly archivedAt?: string | undefined }>>,
+): RoutineBotOption[] {
+  return Object.values(bots)
+    .filter((bot) => !bot.archivedAt && bot.sessionThreadId.trim().length > 0)
+    .sort((a, b) => (a.role === "main") !== (b.role === "main") ? (a.role === "main" ? -1 : 1) : a.name.localeCompare(b.name))
+    .map((bot) => ({ botId: bot.botId, name: bot.name, threadId: bot.sessionThreadId }));
+}
+
+export interface RoutineBotChoice {
+  /** The bound thread id; "" stands for no bot (a new thread per run). */
+  readonly value: string;
+  readonly label: string;
+}
+
+/**
+ * The owner picker's options: every active bot, then "Another thread" when the routine is bound to a thread that is no
+ * bot's chat (an agent's own cron), then no bot.
+ */
+export function routineBotChoices(
+  bots: readonly RoutineBotOption[],
+  current: string | null,
+  labels: { readonly none: string; readonly otherThread: string },
+): RoutineBotChoice[] {
+  const choices: RoutineBotChoice[] = bots.map((bot) => ({ value: bot.threadId, label: bot.name }));
+  if (current && !bots.some((bot) => bot.threadId === current)) choices.push({ value: current, label: labels.otherThread });
+  choices.push({ value: "", label: labels.none });
+  return choices;
 }
 
 export function validateTimeOfDay(raw: string): string | null {
@@ -103,11 +165,11 @@ export function normalizeWeekdays(days: readonly number[] | null | undefined): n
   return unique.length > 0 && unique.length < 7 ? unique : undefined;
 }
 
-const WEEKDAY_SHORT_EN = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
-const WEEKDAY_SHORT_KO = ["일", "월", "화", "수", "목", "금", "토"] as const;
-
+/** Short weekday names, Sunday first (index = Date#getDay()), in the given language. */
 export function getWeekdayLabels(locale: WebLocale): readonly string[] {
-  return locale === "ko" ? WEEKDAY_SHORT_KO : WEEKDAY_SHORT_EN;
+  const format = new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "UTC" });
+  // 2023-01-01 was a Sunday.
+  return [0, 1, 2, 3, 4, 5, 6].map((day) => format.format(new Date(Date.UTC(2023, 0, 1 + day))));
 }
 
 export function formatRoutineSchedule(schedule: RoutineSchedule, locale: WebLocale): string {
@@ -115,41 +177,44 @@ export function formatRoutineSchedule(schedule: RoutineSchedule, locale: WebLoca
     const totalMinutes = Math.max(1, Math.round(schedule.everyMs / 60_000));
     if (totalMinutes % (60 * 24) === 0) {
       const days = totalMinutes / (60 * 24);
-      if (locale === "ko") return `${days}일마다`;
-      return days === 1 ? "Every day" : `Every ${days} days`;
+      return days === 1
+        ? t("settings.routines.schedule.everyDay", undefined, locale)
+        : t("settings.routines.schedule.everyDays", { count: days }, locale);
     }
     if (totalMinutes % 60 === 0) {
       const hours = totalMinutes / 60;
-      if (locale === "ko") return `${hours}시간마다`;
-      return hours === 1 ? "Every hour" : `Every ${hours} hr`;
+      return hours === 1
+        ? t("settings.routines.schedule.everyHour", undefined, locale)
+        : t("settings.routines.schedule.everyHours", { count: hours }, locale);
     }
-    return locale === "ko" ? `${totalMinutes}분마다` : `Every ${totalMinutes} min`;
+    return t("settings.routines.schedule.everyMinutes", { count: totalMinutes }, locale);
   }
 
   if (schedule.type === "fixed_time") {
+    const time = schedule.timeOfDay;
     const days = normalizeWeekdays(schedule.weekdays);
     if (!days) {
-      return locale === "ko" ? `매일 ${schedule.timeOfDay}` : `Daily at ${schedule.timeOfDay}`;
+      return t("settings.routines.schedule.dailyAt", { time }, locale);
     }
     const isWeekdays =
       days.length === 5 && days[0] === 1 && days[1] === 2 && days[2] === 3 && days[3] === 4 && days[4] === 5;
     if (isWeekdays) {
-      return locale === "ko" ? `평일 ${schedule.timeOfDay}` : `Weekdays at ${schedule.timeOfDay}`;
+      return t("settings.routines.schedule.weekdaysAt", { time }, locale);
     }
     const labels = getWeekdayLabels(locale);
     const dayText = days.map((d) => labels[d] ?? String(d)).join(", ");
-    return locale === "ko" ? `${dayText} ${schedule.timeOfDay}` : `${dayText} at ${schedule.timeOfDay}`;
+    return t("settings.routines.schedule.daysAt", { days: dayText, time }, locale);
   }
 
-  return locale === "ko" ? "웹훅" : "Webhook";
+  return t("settings.routines.schedule.webhook", undefined, locale);
 }
 
 export function formatRoutineTimestamp(iso: string | null | undefined, locale: WebLocale): string {
-  if (!iso) return locale === "ko" ? "기록 없음" : "Never";
+  if (!iso) return t("settings.routines.never", undefined, locale);
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return iso;
   try {
-    return new Intl.DateTimeFormat(locale === "ko" ? "ko-KR" : "en-US", {
+    return new Intl.DateTimeFormat(locale, {
       month: "short",
       day: "numeric",
       hour: "2-digit",

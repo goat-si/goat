@@ -124,6 +124,16 @@ export interface DeviceStreamTarget {
 export type DeviceHardwareButton = "home" | "back" | "recents" | "power" | "appSwitcher";
 
 const RETRY_DELAY_MS = 1_000;
+const FAST_RETRY_DELAY_MS = 100;
+
+export function raiseWebRtcH264OfferLevel(sdp: string): string {
+  return sdp.split(/(?=^m=)/m).map((section) => {
+    const payloads = new Set([...section.matchAll(/^a=rtpmap:(\d+)\s+H264\//gim)].map((match) => match[1]));
+    return section.replace(/^(a=fmtp:(\d+)\s+[^\r\n]*?\bprofile-level-id=)([0-9a-f]{4})([0-9a-f]{2})/gim,
+      (full, prefix: string, payload: string, profile: string, level: string) =>
+        payloads.has(payload) && parseInt(level, 16) < 0x34 ? `${prefix}${profile}34` : full);
+  }).join("");
+}
 const FIRST_FRAME_TIMEOUT_MS = 15_000;
 // A WebRTC feed that shows no frame for this long is reconnected; checked
 // every WEBRTC_STALL_CHECK_MS, so a transient `disconnected` peer that
@@ -413,12 +423,44 @@ export function createDeviceStreamClient(
     withDeviceHubQuery(`${access.httpBase}${vendor}${path}`, access);
   const wsUrl = (path: string) => withDeviceHubQuery(`${access.wsBase}${vendor}${path}`, access);
   const useWebCodecs = isWebCodecsSupported() && !(platform === "ios" && target.preferMjpeg);
+  const MAX_GOP_CHUNKS = 120;
+  const MAX_GOP_BYTES = 8 * 1024 * 1024;
+  type GopChunk = { readonly isKey: boolean; readonly timestamp: number; readonly data: Uint8Array };
+  let gopConfig: VideoDecoderConfig | null = null;
+  let gopChunks: GopChunk[] = [];
+  let gopBytes = 0;
+  let gopOverflowed = false;
+  let gopId = 0;
+  let gopReplayAttemptedId = -1;
+  let gopDecodedId = -1;
+  let replayingGop = false;
+  let gopReplayToken = 0;
+  let replayPendingChunks: GopChunk[] = [];
+  const isDocumentHidden = () => typeof document !== "undefined" && document.hidden === true;
+  const clearGopBuffer = () => {
+    gopReplayToken++;
+    gopConfig = null; gopChunks = []; gopBytes = 0; gopOverflowed = false;
+    gopReplayAttemptedId = -1; gopDecodedId = -1; replayingGop = false; replayPendingChunks = [];
+  };
+  const recordGopChunk = (isKey: boolean, data: Uint8Array, chunkTimestamp: number) => {
+    if (isKey) { gopId++; gopChunks = []; gopBytes = 0; gopOverflowed = false; gopReplayAttemptedId = -1; }
+    if (gopOverflowed || (!isKey && gopChunks.length === 0)) return;
+    const copy = new Uint8Array(data);
+    if (gopChunks.length + 1 > MAX_GOP_CHUNKS || gopBytes + copy.byteLength > MAX_GOP_BYTES) {
+      gopChunks = []; gopBytes = 0; gopOverflowed = true; return;
+    }
+    gopChunks.push({ isKey, timestamp: chunkTimestamp, data: copy });
+    gopBytes += copy.byteLength;
+  };
 
   let stopped = true;
   let socket: WebSocket | null = null;
   let controller: AbortController | null = null;
   const retryTimers = new Map<"video" | "input", ReturnType<typeof setTimeout>>();
   let primeController: AbortController | null = null;
+  let primeTimer: ReturnType<typeof setTimeout> | null = null;
+  let probeController: AbortController | null = null;
+  let probeTimer: ReturnType<typeof setTimeout> | null = null;
   let videoDecoder: VideoDecoder | null = null;
   let decodedVideoGeneration: number | null = null;
   let iosInputAdmitted = false;
@@ -436,6 +478,7 @@ export function createDeviceStreamClient(
   let decoderEpoch = 0;
   let frameTimer: ReturnType<typeof setTimeout> | null = null;
   let videoReadTimer: ReturnType<typeof setTimeout> | null = null;
+  let rearmVideoReadTimer: (() => void) | null = null;
   let mjpegImage: HTMLImageElement | null = null;
   let releaseImage: (() => void) | null = null;
   let videoGeneration = 0;
@@ -444,8 +487,15 @@ export function createDeviceStreamClient(
   let rotationCursor: DeviceScreenSize["orientation"] | null = null;
   let pendingOrientation: { requestId: number } | null = null;
   let iceGatheringDeadlineMs = ICE_GATHERING_TIMEOUT_MS;
-  let peer: { connection: RTCPeerConnection; sessionId: string; video: HTMLVideoElement } | null =
-    null;
+  let peer: {
+    connection: RTCPeerConnection;
+    sessionId: string;
+    video: HTMLVideoElement;
+    offerController: AbortController;
+    clearWatchdog: () => void;
+    clearIceGathering: () => void;
+    clearVideoFrameCallback: () => void;
+  } | null = null;
   const duoControl = createDuoControl({
     send(request) {
       if (
@@ -499,7 +549,7 @@ export function createDeviceStreamClient(
 
   const connecting = (detail?: string) => {
     firstFrame = false;
-    if (frameTimer === null) {
+    if (frameTimer === null && !isDocumentHidden()) {
       frameTimer = setTimeout(
         () =>
           mjpegIfWebRtcStalls
@@ -565,6 +615,7 @@ export function createDeviceStreamClient(
 
   const fallBackToMjpeg = () => {
     if (stopped || mjpeg) return;
+    clearGopBuffer();
     mjpeg = true;
     controller?.abort();
     controller = null;
@@ -587,8 +638,20 @@ export function createDeviceStreamClient(
     frameReceived();
   };
 
+  let pendingFrame: VideoFrame | null = null;
+  let pendingFrameRaf: number | null = null;
+  const clearPendingFrame = () => {
+    if (pendingFrameRaf !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(pendingFrameRaf);
+    }
+    pendingFrameRaf = null;
+    pendingFrame?.close();
+    pendingFrame = null;
+  };
+
   const closeDecoder = () => {
     decoderEpoch++;
+    clearPendingFrame();
     try {
       videoDecoder?.close();
     } catch {}
@@ -596,8 +659,17 @@ export function createDeviceStreamClient(
     awaitingKeyframe = true;
   };
 
+  let transientIosErrors = 0;
+  let fastIosRetry = false;
   const recoverDecoder = () => {
-    if (platform === "ios") fallBackToMjpeg();
+    if (platform === "ios") {
+      if (++transientIosErrors > 2) fallBackToMjpeg();
+      else {
+        fastIosRetry = true;
+        controller?.abort();
+        closeDecoder();
+      }
+    }
     else {
       closeDecoder();
       connecting("Video decoder restarted.");
@@ -609,41 +681,113 @@ export function createDeviceStreamClient(
     const feedGeneration = videoGeneration;
     const decoder = new VideoDecoder({
       output: (frame) => {
-        try {
-          if (
-            videoDecoder === decoder &&
-            (platform !== "ios" || feedGeneration === videoGeneration)
-          ) {
-            decodedVideoGeneration = feedGeneration;
-            paint(frame, frame.displayWidth, frame.displayHeight);
-          }
-        } finally {
+        if (
+          videoDecoder !== decoder ||
+          (platform === "ios" && feedGeneration !== videoGeneration)
+        ) {
           frame.close();
+          return;
+        }
+        decodedVideoGeneration = feedGeneration;
+        gopDecodedId = gopId;
+        transientIosErrors = 0;
+        if (isDocumentHidden()) { frame.close(); return; }
+        if (typeof requestAnimationFrame !== "function") {
+          try {
+            paint(frame, frame.displayWidth, frame.displayHeight);
+          } finally {
+            frame.close();
+          }
+          return;
+        }
+        // 1-slot latest-frame mailbox: drop any older unpainted frame immediately.
+        pendingFrame?.close();
+        pendingFrame = frame;
+        if (pendingFrameRaf === null) {
+          pendingFrameRaf = requestAnimationFrame(() => {
+            pendingFrameRaf = null;
+            const latest = pendingFrame;
+            pendingFrame = null;
+            if (!latest) return;
+            try {
+              if (
+                !stopped &&
+                videoDecoder === decoder &&
+                (platform !== "ios" || feedGeneration === videoGeneration)
+              ) {
+                paint(latest, latest.displayWidth, latest.displayHeight);
+              }
+            } finally {
+              latest.close();
+            }
+          });
         }
       },
-      error: () => {
+      error: (err) => {
         if (
           stopped ||
           videoDecoder !== decoder ||
           (platform === "ios" && feedGeneration !== videoGeneration)
         )
           return;
+        if ((err?.name === "QuotaExceededError" || err?.name === "InvalidStateError" || err?.name === "AbortError" || gopDecodedId === gopId) && tryReplayGop()) return;
         recoverDecoder();
       },
     });
     return decoder;
   };
 
+  const tryReplayGop = (): boolean => {
+    if (stopped || mjpeg || !gopConfig || gopOverflowed || !gopChunks.length || gopReplayAttemptedId === gopId || replayingGop) return false;
+    const replayToken = ++gopReplayToken;
+    replayingGop = true;
+    gopReplayAttemptedId = gopId;
+    replayPendingChunks = [];
+    closeDecoder();
+    const lifecycle = generation, feedGen = videoGeneration;
+    const snapshot = gopChunks.slice(), config = gopConfig;
+    const isCurrent = () =>
+      !stopped &&
+      generation === lifecycle &&
+      videoGeneration === feedGen &&
+      replayingGop &&
+      gopReplayToken === replayToken;
+    void configureDecoder(config, isCurrent, true).then((configured) => {
+      if (!isCurrent()) return;
+      if (!configured) { replayingGop = false; replayPendingChunks = []; recoverDecoder(); return; }
+      if (gopOverflowed) { replayingGop = false; replayPendingChunks = []; recoverDecoder(); return; }
+      const pending = replayPendingChunks;
+      replayPendingChunks = [];
+      replayingGop = false;
+      awaitingKeyframe = false;
+      try {
+        for (const chunk of pending[0]?.isKey ? pending : [...snapshot, ...pending]) {
+          if (!videoDecoder || videoDecoder.state !== "configured") throw new Error("Decoder closed during replay");
+          videoDecoder.decode(new EncodedVideoChunk({ type: chunk.isKey ? "key" : "delta", timestamp: chunk.timestamp, data: chunk.data }));
+        }
+      } catch {
+        gopReplayAttemptedId = gopId;
+        recoverDecoder();
+      }
+    });
+    return true;
+  };
+
   const configureDecoder = async (
     config: VideoDecoderConfig,
     isCurrent = () => !stopped,
+    replay = false,
   ): Promise<boolean> => {
     const epoch = decoderEpoch;
-    const full: VideoDecoderConfig = { ...config, optimizeForLatency: true };
-    const support = await VideoDecoder.isConfigSupported(full).catch(() => ({ supported: false }));
+    let full: VideoDecoderConfig = { ...config, optimizeForLatency: true, hardwareAcceleration: "prefer-hardware" };
+    let support = await VideoDecoder.isConfigSupported(full).catch(() => ({ supported: false }));
+    if (!support.supported) {
+      full = { ...config, optimizeForLatency: true };
+      support = await VideoDecoder.isConfigSupported(full).catch(() => ({ supported: false }));
+    }
     if (!isCurrent() || epoch !== decoderEpoch) return false;
     if (!support.supported) {
-      if (platform === "android") fail(`This browser cannot decode ${config.codec}.`);
+      if (platform === "android" && !replay) fail(`This browser cannot decode ${config.codec}.`);
       return false;
     }
     try {
@@ -651,13 +795,27 @@ export function createDeviceStreamClient(
       videoDecoder.configure(full);
       return true;
     } catch (cause) {
-      if (platform === "android") fail(`Video decoder: ${(cause as Error).message}`);
+      if (platform === "android" && !replay) fail(`Video decoder: ${(cause as Error).message}`);
       return false;
     }
   };
 
   const decode = (isKey: boolean, data: Uint8Array, pts?: number | null) => {
-    if (!videoDecoder || videoDecoder.state !== "configured") return;
+    const chunkTimestamp = pts ?? timestamp;
+    timestamp += FRAME_DURATION_US;
+    recordGopChunk(isKey, data, chunkTimestamp);
+    if (replayingGop) {
+      if (isKey) replayPendingChunks = [];
+      if (!gopOverflowed) replayPendingChunks.push({ isKey, timestamp: chunkTimestamp, data: new Uint8Array(data) });
+      else replayPendingChunks = [];
+      return;
+    }
+    if (!videoDecoder || videoDecoder.state === "closed") {
+      if (!gopConfig) return;
+      if (!tryReplayGop()) recoverDecoder();
+      return;
+    }
+    if (videoDecoder.state !== "configured") return;
     if (awaitingKeyframe) {
       if (!isKey) return;
       awaitingKeyframe = false;
@@ -669,6 +827,7 @@ export function createDeviceStreamClient(
       }
       // Native IDRs are spaced by frame count, so an idle simulator may take
       // minutes to produce one. A new AVCC subscription forces a fresh IDR.
+      fastIosRetry = true;
       controller?.abort();
       closeDecoder();
       return;
@@ -677,13 +836,12 @@ export function createDeviceStreamClient(
       videoDecoder.decode(
         new EncodedVideoChunk({
           type: isKey ? "key" : "delta",
-          timestamp: pts ?? timestamp,
+          timestamp: chunkTimestamp,
           data,
         }),
       );
-      timestamp += FRAME_DURATION_US;
     } catch {
-      recoverDecoder();
+      if (!tryReplayGop()) recoverDecoder();
     }
   };
 
@@ -693,14 +851,14 @@ export function createDeviceStreamClient(
     }
   };
 
-  const scheduleRetry = (channel: "video" | "input", run: () => void) => {
+  const scheduleRetry = (channel: "video" | "input", run: () => void, delay = RETRY_DELAY_MS) => {
     if (stopped || retryTimers.has(channel)) return;
     retryTimers.set(
       channel,
       setTimeout(() => {
         retryTimers.delete(channel);
         run();
-      }, RETRY_DELAY_MS),
+      }, delay),
     );
   };
 
@@ -712,6 +870,7 @@ export function createDeviceStreamClient(
 
   const readIosVideo = async () => {
     const lifecycle = generation;
+    clearGopBuffer();
     const feedGeneration = ++videoGeneration;
     const demuxer = new AvccDemuxer();
     const videoController = new AbortController();
@@ -722,6 +881,7 @@ export function createDeviceStreamClient(
       videoGeneration === feedGeneration &&
       controller === videoController;
     let retryDetail: string | undefined;
+    fastIosRetry = false;
     try {
       const response = await fetch(httpUrl(videoPath), {
         signal: videoController.signal,
@@ -743,73 +903,110 @@ export function createDeviceStreamClient(
       }
       if (target.panelId && [400, 404, 405, 410].includes(response.status)) {
         await response.body?.cancel();
-        setStatus("error", "This Device Hub does not provide fixed Duo display feeds.");
+        fail("This Device Hub does not provide fixed Duo display feeds.");
         return;
       }
       if (!response.ok || !response.body) throw new Error(`stream ${response.status}`);
       const reader = response.body.getReader();
-      for (;;) {
-        // An AVCC body can stay open after its helper stops producing frames.
-        const timer = setTimeout(() => {
-          if (!isCurrent()) return;
-          retryDetail = "Device stream stopped receiving video. Reconnecting…";
-          videoController.abort();
-        }, FIRST_FRAME_TIMEOUT_MS);
-        videoReadTimer = timer;
-        let result: ReadableStreamReadResult<Uint8Array>;
-        try {
-          result = await reader.read();
-        } finally {
-          clearTimeout(timer);
-          if (videoReadTimer === timer) videoReadTimer = null;
-        }
-        const { done, value } = result;
-        if (!isCurrent()) return;
-        if (done) break;
-        for (const chunk of demuxer.push(value)) {
+      const cancelReaderOnAbort = () => {
+        void reader.cancel().catch(() => {});
+      };
+      videoController.signal.addEventListener("abort", cancelReaderOnAbort, { once: true });
+      try {
+        for (;;) {
           if (videoController.signal.aborted) break;
-          switch (chunk.type) {
-            case "seed":
-              void createImageBitmap(new Blob([chunk.payload as BlobPart], { type: "image/jpeg" }))
-                .then((bitmap) => {
-                  try {
-                    if (isCurrent() && decodedVideoGeneration !== feedGeneration)
-                      paint(bitmap, bitmap.width, bitmap.height);
-                  } finally {
-                    bitmap.close();
-                  }
-                })
-                .catch(() => {});
-              break;
-            case "description": {
-              awaitingKeyframe = true;
-              const configured = await configureDecoder(
-                {
-                  codec: avcCodecString(chunk.payload),
-                  description: chunk.payload,
-                },
-                isCurrent,
-              );
-              if (!isCurrent()) return;
-              if (!configured) {
-                await reader.cancel().catch(() => {});
-                if (!isCurrent()) return;
-                if (target.videoOnly)
-                  setStatus(
-                    "error",
-                    `This browser cannot decode the Duo panel's ${avcCodecString(chunk.payload)} stream.`,
-                  );
-                else fallBackToMjpeg();
-                return;
-              }
-              break;
+          // An AVCC body can stay open after its helper stops producing frames.
+          // Pause the watchdog while hidden, and rearm it immediately on visibility resume.
+          let ownReadTimer: ReturnType<typeof setTimeout> | null = null;
+          const armReadTimer = () => {
+            if (ownReadTimer !== null) {
+              clearTimeout(ownReadTimer);
+              if (videoReadTimer === ownReadTimer) videoReadTimer = null;
+              ownReadTimer = null;
             }
-            case "keyframe":
-            case "delta":
-              decode(chunk.type === "keyframe", chunk.payload);
-              break;
+            if (!isCurrent() || isDocumentHidden()) return;
+            const timer = setTimeout(() => {
+              if (ownReadTimer === timer) ownReadTimer = null;
+              if (videoReadTimer === timer) videoReadTimer = null;
+              if (!isCurrent() || isDocumentHidden()) return;
+              retryDetail = "Device stream stopped receiving video. Reconnecting…";
+              videoController.abort();
+            }, FIRST_FRAME_TIMEOUT_MS);
+            ownReadTimer = timer;
+            videoReadTimer = timer;
+          };
+          rearmVideoReadTimer = armReadTimer;
+          armReadTimer();
+          let result: ReadableStreamReadResult<Uint8Array>;
+          try {
+            result = await reader.read();
+          } finally {
+            if (rearmVideoReadTimer === armReadTimer) rearmVideoReadTimer = null;
+            if (ownReadTimer !== null) {
+              clearTimeout(ownReadTimer);
+              if (videoReadTimer === ownReadTimer) videoReadTimer = null;
+              ownReadTimer = null;
+            }
           }
+          const { done, value } = result;
+          if (!isCurrent()) return;
+          if (done || videoController.signal.aborted) break;
+          const chunks = demuxer.push(value);
+          let lastKeyframe = -1;
+          chunks.forEach((chunk, index) => {
+            if (chunk.type === "description") lastKeyframe = -1;
+            else if (chunk.type === "keyframe") lastKeyframe = index;
+          });
+          for (const [index, chunk] of chunks.entries()) {
+            if (videoController.signal.aborted) break;
+            if (index < lastKeyframe && (chunk.type === "keyframe" || chunk.type === "delta")) continue;
+            switch (chunk.type) {
+              case "seed":
+                void createImageBitmap(new Blob([chunk.payload as BlobPart], { type: "image/jpeg" }))
+                  .then((bitmap) => {
+                    try {
+                      if (isCurrent() && decodedVideoGeneration !== feedGeneration)
+                        paint(bitmap, bitmap.width, bitmap.height);
+                    } finally {
+                      bitmap.close();
+                    }
+                  })
+                  .catch(() => {});
+                break;
+              case "description": {
+                awaitingKeyframe = true;
+                clearGopBuffer();
+                gopConfig = { codec: avcCodecString(chunk.payload), description: new Uint8Array(chunk.payload) };
+                const configured = await configureDecoder(
+                  gopConfig,
+                  isCurrent,
+                );
+                if (!isCurrent()) return;
+                if (!configured) {
+                  await reader.cancel().catch(() => {});
+                  if (!isCurrent()) return;
+                  if (target.videoOnly)
+                    fail(
+                      `This browser cannot decode the Duo panel's ${avcCodecString(chunk.payload)} stream.`,
+                    );
+                  else fallBackToMjpeg();
+                  return;
+                }
+                break;
+              }
+              case "keyframe":
+              case "delta":
+                decode(chunk.type === "keyframe", chunk.payload);
+                break;
+            }
+          }
+          if (videoController.signal.aborted) break;
         }
+      } finally {
+        videoController.signal.removeEventListener("abort", cancelReaderOnAbort);
+      }
+      if (videoController.signal.aborted) {
+        retryDetail ??= "Video decoder fell behind. Reconnecting…";
       }
     } catch (cause) {
       if (!isCurrent()) return;
@@ -822,7 +1019,7 @@ export function createDeviceStreamClient(
       videoController.abort();
       closeDecoder();
       connecting(retryDetail);
-      scheduleRetry("video", () => void readIosVideo());
+      scheduleRetry("video", () => void readIosVideo(), fastIosRetry ? FAST_RETRY_DELAY_MS : RETRY_DELAY_MS);
     }
   };
 
@@ -835,6 +1032,7 @@ export function createDeviceStreamClient(
     const controller = new AbortController();
     primeController = controller;
     const timeout = setTimeout(() => controller.abort(), 2_000);
+    primeTimer = timeout;
     try {
       const response = await fetch(httpUrl(`/helper/${device}/stream.mjpeg`), {
         signal: controller.signal,
@@ -846,14 +1044,19 @@ export function createDeviceStreamClient(
     } catch {
     } finally {
       clearTimeout(timeout);
+      if (primeTimer === timeout) primeTimer = null;
       controller.abort();
       if (primeController === controller) primeController = null;
     }
   };
 
   const probeStreamSettings = async (): Promise<WebRtcSettings | null> => {
+    probeController?.abort();
+    if (probeTimer !== null) clearTimeout(probeTimer);
     const probe = new AbortController();
     const timeout = setTimeout(() => probe.abort(), TRANSPORT_PROBE_TIMEOUT_MS);
+    probeController = probe;
+    probeTimer = timeout;
     try {
       const response = await fetch(httpUrl(`/api?device=${device}`), {
         signal: probe.signal,
@@ -868,6 +1071,8 @@ export function createDeviceStreamClient(
       return null;
     } finally {
       clearTimeout(timeout);
+      if (probeController === probe) probeController = null;
+      if (probeTimer === timeout) probeTimer = null;
     }
   };
 
@@ -892,6 +1097,10 @@ export function createDeviceStreamClient(
     const current = peer;
     if (!current) return;
     peer = null;
+    current.offerController.abort();
+    current.clearWatchdog();
+    current.clearIceGathering();
+    current.clearVideoFrameCallback();
     current.connection.close();
     current.video.srcObject = null;
     current.video.remove();
@@ -907,6 +1116,7 @@ export function createDeviceStreamClient(
 
   const readWebRtc = async (settings: WebRtcSettings) => {
     const lifecycle = generation;
+    clearGopBuffer();
     const feedGeneration = ++videoGeneration;
     closePeer();
     const connection = new RTCPeerConnection({
@@ -929,7 +1139,27 @@ export function createDeviceStreamClient(
     video.style.cssText =
       "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;left:0;top:0";
     document.body.append(video);
-    const current = { connection, sessionId: webRtcSessionId(), video };
+    let checksWithoutFrame = 0;
+    let watchdog: ReturnType<typeof setInterval> | null = null;
+    const clearWatchdog = () => {
+      if (watchdog !== null) clearInterval(watchdog);
+      watchdog = null;
+    };
+    const offerController = new AbortController();
+    let clearIceGathering = () => {};
+    let videoFrameCallbackId: number | null = null;
+    const current = {
+      connection,
+      sessionId: webRtcSessionId(),
+      video,
+      offerController,
+      clearWatchdog,
+      clearIceGathering: () => clearIceGathering(),
+      clearVideoFrameCallback: () => {
+        if (videoFrameCallbackId !== null) video.cancelVideoFrameCallback?.(videoFrameCallbackId);
+        videoFrameCallbackId = null;
+      },
+    };
     peer = current;
     const isCurrent = () =>
       !stopped &&
@@ -939,12 +1169,6 @@ export function createDeviceStreamClient(
     // After the first frame nothing else bounds a feed that stops: the peer
     // can sit `disconnected` with the last frame on the canvas. A long gap
     // between frames reconnects through the same path as a failed connection.
-    let checksWithoutFrame = 0;
-    let watchdog: ReturnType<typeof setInterval> | null = null;
-    const clearWatchdog = () => {
-      if (watchdog !== null) clearInterval(watchdog);
-      watchdog = null;
-    };
     const retry = (detail: string) => {
       clearWatchdog();
       if (!isCurrent()) return;
@@ -953,6 +1177,7 @@ export function createDeviceStreamClient(
       scheduleRetry("video", () => void readWebRtc(settings));
     };
     const presentFrame = () => {
+      videoFrameCallbackId = null;
       if (!isCurrent()) {
         clearWatchdog();
         return;
@@ -962,13 +1187,14 @@ export function createDeviceStreamClient(
         checksWithoutFrame = 0;
         watchdog ??= setInterval(() => {
           if (!isCurrent()) return clearWatchdog();
+          if (isDocumentHidden()) return;
           checksWithoutFrame++;
           if (checksWithoutFrame * WEBRTC_STALL_CHECK_MS >= WEBRTC_STALL_TIMEOUT_MS) {
             retry("Device stream stalled. Reconnecting…");
           }
         }, WEBRTC_STALL_CHECK_MS);
       }
-      video.requestVideoFrameCallback(presentFrame);
+      videoFrameCallbackId = video.requestVideoFrameCallback(presentFrame);
     };
     const transceiver = connection.addTransceiver("video", { direction: "recvonly" });
     const codecs = RTCRtpReceiver.getCapabilities("video")?.codecs ?? [];
@@ -984,7 +1210,7 @@ export function createDeviceStreamClient(
       iceGatheringDeadlineMs = ICE_GATHERING_TIMEOUT_MS;
       video.srcObject = event.streams[0] ?? new MediaStream([event.track]);
       void video.play().catch(() => {});
-      video.requestVideoFrameCallback(presentFrame);
+      videoFrameCallbackId = video.requestVideoFrameCallback(presentFrame);
     };
     connection.onconnectionstatechange = () => {
       if (connection.connectionState === "failed")
@@ -998,12 +1224,14 @@ export function createDeviceStreamClient(
         function done(complete: boolean) {
           clearTimeout(timer);
           connection.removeEventListener("icegatheringstatechange", changed);
+          clearIceGathering = () => {};
           resolve(complete);
         }
         function changed() {
           if (connection.iceGatheringState === "complete") done(true);
         }
         connection.addEventListener("icegatheringstatechange", changed);
+        clearIceGathering = () => done(false);
       });
       if (!isCurrent()) return;
       // serve-sim takes all candidates in the offer; later candidates never trickle.
@@ -1020,10 +1248,11 @@ export function createDeviceStreamClient(
       }
       const response = await fetch(webRtcUrl("offer"), {
         method: "POST",
+        signal: offerController.signal,
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           type: "offer",
-          sdp: connection.localDescription?.sdp,
+          sdp: raiseWebRtcH264OfferLevel(sdp),
           sessionId: current.sessionId,
           codec: "h264",
         }),
@@ -1052,6 +1281,7 @@ export function createDeviceStreamClient(
 
   const webRtcToMjpeg = () => {
     mjpegIfWebRtcStalls = false;
+    clearGopBuffer();
     videoGeneration++;
     closePeer();
     clearTimeout(retryTimers.get("video"));
@@ -1249,6 +1479,7 @@ export function createDeviceStreamClient(
         // The encoder restarts at a new size when the device rotates; the
         // next keyframe carries a fresh SPS, so the decoder is rebuilt from it.
         if (isVideoSessionMessage(event.data)) {
+          clearGopBuffer();
           closeDecoder();
           configuring = false;
           connecting();
@@ -1263,12 +1494,17 @@ export function createDeviceStreamClient(
         (packet.isKey && (!videoDecoder || videoDecoder.state !== "configured"));
       const scanned = needsScan ? scanAccessUnit(packet.data) : null;
       const isKey = packet.isKey ?? scanned?.isKey ?? false;
+      if (replayingGop) { decode(isKey, packet.data, packet.timestamp); return; }
       if (scanned?.sps && (!videoDecoder || videoDecoder.state !== "configured")) {
-        if (configuring) return;
+        if (gopConfig && gopChunks.length && !configuring) { decode(isKey, packet.data, packet.timestamp); return; }
+        if (configuring) { recordGopChunk(isKey, packet.data, packet.timestamp ?? timestamp); timestamp += FRAME_DURATION_US; return; }
         configuring = true;
+        gopConfig = { codec: avcCodecString(scanned.sps) };
+        recordGopChunk(isKey, packet.data, packet.timestamp ?? timestamp);
+        timestamp += FRAME_DURATION_US;
         const epoch = decoderEpoch;
         const isCurrent = () => !stopped && socket === ws;
-        void configureDecoder({ codec: avcCodecString(scanned.sps) }, isCurrent).then(
+        void configureDecoder(gopConfig, isCurrent).then(
           (configured) => {
             if (!isCurrent() || epoch !== decoderEpoch) return;
             configuring = false;
@@ -1279,6 +1515,12 @@ export function createDeviceStreamClient(
         return;
       }
       if (!videoDecoder || videoDecoder.state !== "configured") {
+        if (configuring) {
+          recordGopChunk(isKey, packet.data, packet.timestamp ?? timestamp);
+          timestamp += FRAME_DURATION_US;
+          return;
+        }
+        if (gopConfig && gopChunks.length) { decode(isKey, packet.data, packet.timestamp); return; }
         if (!isKey) requestKeyframe();
         return;
       }
@@ -1287,6 +1529,7 @@ export function createDeviceStreamClient(
     ws.onclose = (event) => {
       if (socket !== ws) return;
       socket = null;
+      if (!inputOnly) clearGopBuffer();
       closeDecoder();
       if (stopped) return;
       events.onInputConnected(false, event.reason || `closed ${event.code}`);
@@ -1322,21 +1565,33 @@ export function createDeviceStreamClient(
   const start = () => {
     if (!stopped) return;
     stopped = false;
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibilityChange);
     generation++;
     configuring = false;
+    transientIosErrors = 0;
+    fastIosRetry = false;
     iosInputAdmitted = false;
     iosInputUnavailable = false;
     connecting();
     if (platform === "ios") {
       if (!target.videoOnly) void connectIosInput();
-      if (useWebCodecs) void readIosVideo();
-      else void startIosWithoutWebCodecs();
+      if (useWebCodecs) {
+        events.onCanvasVideo?.();
+        void readIosVideo();
+      } else void startIosWithoutWebCodecs();
     } else void startAndroid();
   };
 
   const stop = () => {
     if (stopped) return;
     stopped = true;
+    if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibilityChange);
+    clearGopBuffer();
+    probeController?.abort(); probeController = null;
+    if (probeTimer !== null) clearTimeout(probeTimer);
+    probeTimer = null;
+    if (primeTimer !== null) clearTimeout(primeTimer);
+    primeTimer = null;
     generation++;
     videoGeneration++;
     duoControl.clear();
@@ -1346,7 +1601,10 @@ export function createDeviceStreamClient(
     panelSinks = null;
     mjpeg = false;
     mjpegIfWebRtcStalls = false;
+    transientIosErrors = 0;
+    fastIosRetry = false;
     clearFrameTimer();
+    rearmVideoReadTimer = null;
     if (videoReadTimer !== null) clearTimeout(videoReadTimer);
     videoReadTimer = null;
     releaseImage?.();
@@ -1359,10 +1617,28 @@ export function createDeviceStreamClient(
     controller?.abort();
     controller = null;
     closePeer();
+    clearPendingTouchMove();
     const discarded = socket;
     socket = null;
     discarded?.close();
     closeDecoder();
+    if (!("present" in output)) sink.reclaim?.();
+  };
+
+  const onVisibilityChange = () => {
+    if (isDocumentHidden()) {
+      clearPendingFrame();
+      clearFrameTimer();
+      if (videoReadTimer !== null) {
+        clearTimeout(videoReadTimer);
+        videoReadTimer = null;
+      }
+      return;
+    }
+    if (stopped || mjpeg) return;
+    if (!firstFrame && frameTimer === null) connecting();
+    rearmVideoReadTimer?.();
+    if (useWebCodecs && (!videoDecoder || videoDecoder.state === "closed")) tryReplayGop();
   };
 
   const send = (payload: Uint8Array<ArrayBuffer> | string) => {
@@ -1390,6 +1666,24 @@ export function createDeviceStreamClient(
     }
   };
 
+  let pendingTouchMove: { x: number; y: number } | null = null;
+  let pendingTouchMoveRaf: number | null = null;
+  const clearPendingTouchMove = () => {
+    if (pendingTouchMoveRaf !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(pendingTouchMoveRaf);
+    }
+    pendingTouchMoveRaf = null;
+    pendingTouchMove = null;
+  };
+  const emitTouch = (phase: "begin" | "move" | "end", x: number, y: number) => {
+    if (platform === "ios") {
+      send(taggedJson(IOS_MSG_TOUCH, { type: phase, ...rawPoint(x, y) }));
+      return;
+    }
+    const action = phase === "begin" ? "down" : phase === "move" ? "move" : "up";
+    send(JSON.stringify({ type: "touch", action, x, y }));
+  };
+
   return {
     start,
     stop,
@@ -1401,6 +1695,7 @@ export function createDeviceStreamClient(
     setDuoPanels(panels) {
       if (platform !== "ios" || target.videoOnly || stopped || panelSinks === panels) return;
       if (panels && !screen?.supportsHingeAngle) return;
+      clearGopBuffer();
       panelSinks = panels;
       videoGeneration++;
       controller?.abort();
@@ -1424,12 +1719,26 @@ export function createDeviceStreamClient(
       startDuoVideo(panels);
     },
     sendTouch: (phase, x, y) => {
-      if (platform === "ios") {
-        send(taggedJson(IOS_MSG_TOUCH, { type: phase, ...rawPoint(x, y) }));
+      if (phase === "move" && typeof requestAnimationFrame === "function") {
+        pendingTouchMove = { x, y };
+        if (pendingTouchMoveRaf === null) {
+          pendingTouchMoveRaf = requestAnimationFrame(() => {
+            pendingTouchMoveRaf = null;
+            const latest = pendingTouchMove;
+            pendingTouchMove = null;
+            if (latest) emitTouch("move", latest.x, latest.y);
+          });
+        }
         return;
       }
-      const action = phase === "begin" ? "down" : phase === "move" ? "move" : "up";
-      send(JSON.stringify({ type: "touch", action, x, y }));
+      if (phase === "end" && pendingTouchMove) {
+        const latest = pendingTouchMove;
+        clearPendingTouchMove();
+        if (latest.x !== x || latest.y !== y) emitTouch("move", latest.x, latest.y);
+      } else {
+        clearPendingTouchMove();
+      }
+      emitTouch(phase, x, y);
     },
     sendKey: (event, phase) => {
       if (platform === "ios") {

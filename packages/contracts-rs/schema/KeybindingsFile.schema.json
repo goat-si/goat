@@ -1,7 +1,7 @@
 {
   "$defs": {
     "KeybindingEntry": {
-      "description": "One custom keyboard shortcut entry in `<dataDir>/settings/keybindings.json`.",
+      "description": "One custom keyboard shortcut entry in `<dataDir>/keybindings.json` (GOAT 1 `KeybindingRule`:\n`key` like `mod+shift+k`, a command id, an optional `when` condition). The UI owns the grammar\nof `key` and `when`; the host keeps rules in order and checks only the bounds\n([keybindings_bounds_error]).",
       "properties": {
         "command": {
           "type": "string"
@@ -24,7 +24,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Versioned envelope for `<dataDir>/settings/keybindings.json`.",
+  "description": "Versioned envelope for `<dataDir>/keybindings.json`.",
   "properties": {
     "bindings": {
       "default": [],

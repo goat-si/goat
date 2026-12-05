@@ -26,6 +26,10 @@ pub const MESH_CAP_REMOTE_SEND_MODE: &str = "remote_dispatch.send_mode/1";
 /// Peer serves `PeerRpcBody::StopThread` and `PeerRpcBody::InterruptThread`: an agent stops a
 /// thread it launched there without sending it another input.
 pub const MESH_CAP_REMOTE_STOP: &str = "remote_dispatch.stop/1";
+/// Peer serves `PeerRpcBody::DecisionList`, `DecisionRead` and `DecisionAnswer`: an agent lists,
+/// reads and answers the decisions and questions of the threads it launched there, with the
+/// authority a local parent has over its workers' items.
+pub const MESH_CAP_REMOTE_DECISIONS: &str = "remote_dispatch.decisions/1";
 pub const MESH_CAP_UI_START_THREAD: &str = "ui_start_thread/1";
 /// Peer preserves interaction mode on person-origin remote starts.
 pub const MESH_CAP_UI_START_INTERACTION: &str = "ui_start_thread.interaction_mode/1";
@@ -63,21 +67,35 @@ pub const MESH_CAP_MUX: &str = "mux/1";
 pub const MESH_CAP_SEARCH_THREADS: &str = "search_threads/1";
 /// Peer serves this host's thread views without forwarding to another machine.
 pub const MESH_CAP_UI_THREAD_VIEW: &str = "ui_thread_view/1";
+/// Peer answers `ui_thread_child_machines` on `/mesh/rpc`: the machines one of its threads launched
+/// children on (its dispatch ledger), so a host showing that thread to a person keeps card links to
+/// them. Older peers decode `PeerRpcBody` with `deny_unknown_fields`, so it is asked only of a peer
+/// that advertises this.
+pub const MESH_CAP_UI_THREAD_CHILD_MACHINES: &str = "ui_thread_view.child_machines/1";
 /// Peer populates host-owned `ThreadCard.effectiveCwd` and refuses missing worktrees fail-closed.
 pub const MESH_CAP_EFFECTIVE_CWD: &str = "effective_cwd/1";
 /// Peer serves thread-scoped remote Files, terminal and Git/Version Control operations.
 pub const MESH_CAP_UI_REMOTE_PANELS: &str = "ui_remote_panels/1";
+/// Peer streams live `HostFrame::GitActionProgress` frames for `ClientFrame::GitRunAction` over
+/// [PEER_PANEL_STREAM_PATH].
+pub const MESH_CAP_UI_REMOTE_GIT_ACTION_STREAM: &str = "ui_remote_git_action_stream/1";
+/// Peer serves live `subscribe_vcs_status` / `subscribe_vcs_branch` streams over
+/// [PEER_PANEL_STREAM_PATH] and `vcs_refresh_upstream` panel RPCs.
+pub const MESH_CAP_UI_REMOTE_VCS_STATUS: &str = "ui_remote_vcs_status/1";
 /// Peer serves remote settings and provider instance reads, subscriptions and mutations.
 pub const MESH_CAP_UI_REMOTE_SETTINGS: &str = "ui_remote_settings/1";
 /// Peer takes a person's attachments for its own threads (`ui_attachment_offer` and
 /// `ui_attachment_chunk` on `/mesh/rpc`), then a `send_input` naming them through
 /// [MESH_CAP_UI_THREAD_CONTROL].
 pub const MESH_CAP_UI_ATTACHMENTS: &str = "ui_thread_control.attachments/1";
+/// Peer runs a fenced, link-bound OpenCodex Child sync for its Home (`opencodex_child_sync` on `/mesh/rpc`, P1-03.1):
+/// it closes admission of new work, checks that none runs, and runs `ocx sync --expect-link` under that hold.
+pub const MESH_CAP_OPENCODEX_CHILD_SYNC: &str = "opencodex.child_sync/1";
 /// Peer reads `botWorkKind` on a `launch_thread` RPC and records it on the new thread's card
 /// (`ThreadCard.botWorkKind`, S1b). Older `remote_dispatch/1` peers decode `PeerRpcBody` with
 /// `deny_unknown_fields`, so the field is sent only to a peer that advertises this.
 pub const MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND: &str = "remote_dispatch.bot_work_kind/1";
-pub const MESH_CAPABILITIES: [&str; 30] = [
+pub const MESH_CAPABILITIES: [&str; 35] = [
     "cards",
     "host_status",
     "usage",
@@ -87,6 +105,7 @@ pub const MESH_CAPABILITIES: [&str; 30] = [
     MESH_CAP_REMOTE_DISPATCH_INTERACTION,
     MESH_CAP_REMOTE_SEND_MODE,
     MESH_CAP_REMOTE_STOP,
+    MESH_CAP_REMOTE_DECISIONS,
     MESH_CAP_UI_START_THREAD,
     MESH_CAP_UI_START_INTERACTION,
     MESH_CAP_UI_NEW_THREAD_OPTIONS,
@@ -104,10 +123,14 @@ pub const MESH_CAPABILITIES: [&str; 30] = [
     MESH_CAP_MUX,
     MESH_CAP_SEARCH_THREADS,
     MESH_CAP_UI_THREAD_VIEW,
+    MESH_CAP_UI_THREAD_CHILD_MACHINES,
     MESH_CAP_EFFECTIVE_CWD,
     MESH_CAP_UI_REMOTE_PANELS,
+    MESH_CAP_UI_REMOTE_GIT_ACTION_STREAM,
+    MESH_CAP_UI_REMOTE_VCS_STATUS,
     MESH_CAP_UI_REMOTE_SETTINGS,
     MESH_CAP_UI_ATTACHMENTS,
+    MESH_CAP_OPENCODEX_CHILD_SYNC,
 ];
 
 /// Card subscriptions one peer stream may hold (a linking host needs one; lane E P2 on 190566ffbf).

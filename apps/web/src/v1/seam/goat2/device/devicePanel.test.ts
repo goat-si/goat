@@ -127,10 +127,9 @@ describe("Stage 1 Device 3D model resolution & layout", () => {
     expect(proMax?.id).toBe("iphone-18-pro-max");
     expect(proMax?.url).toContain("iphone-18-pro-max.glb");
 
-    // Stage 2+ models stay excluded in Stage 1.
-    expect(deviceModel("ios", "iPhone Duo")).toBeNull();
-    expect(deviceModel("ios", "iPad Pro 13-inch (M5)")).toBeNull();
-    expect(deviceKeyboard("ios", "iPad Pro 13-inch (M5)")).toBeNull();
+    expect(deviceModel("ios", "iPhone Duo")).toMatchObject({ id: "iphone-duo", url: expect.stringContaining("iphone-duo.glb") });
+    expect(deviceModel("ios", "iPad Pro 13-inch (M5)")).toMatchObject({ id: "ipad-pro-13-m5", url: expect.stringContaining("ipad-pro-13-m5.glb") });
+    expect(deviceKeyboard("ios", "iPad Pro 13-inch (M5)")).toMatchObject({ id: "ipad-pro-13-m5-magic-keyboard", modelId: "ipad-pro-13-m5", url: expect.stringContaining("ipad-pro-13-m5-magic-keyboard.glb") });
   });
 
   it("fits portrait and landscape frames inside available container bounds with rail inset", () => {

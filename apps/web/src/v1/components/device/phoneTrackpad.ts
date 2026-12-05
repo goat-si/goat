@@ -9,7 +9,7 @@ export function bindPhoneTrackpad(
   canvas: Pick<
     HTMLCanvasElement,
     "addEventListener" | "removeEventListener" | "getBoundingClientRect"
-  >,
+  > & Partial<Pick<HTMLCanvasElement, "clientWidth" | "clientHeight">>,
   interaction: Pick<ReturnType<typeof createPhoneInteraction>, "navigate" | "endWheel">,
   pinch?: {
     begin: (x: number, y: number) => boolean;
@@ -59,7 +59,7 @@ export function bindPhoneTrackpad(
         event.deltaMode === 1
           ? 16
           : event.deltaMode === 2
-            ? canvas.getBoundingClientRect().height
+            ? canvas.clientHeight || canvas.getBoundingClientRect().height
             : 1;
       pinch?.move((-event.deltaY * unit) / 100);
       if (timer) clearTimeout(timer);
@@ -71,7 +71,7 @@ export function bindPhoneTrackpad(
       endOrbit();
       return;
     }
-    const rect = canvas.getBoundingClientRect();
+    const rect = canvas.clientWidth && canvas.clientHeight ? { width: canvas.clientWidth, height: canvas.clientHeight } : canvas.getBoundingClientRect();
     const navigation = phoneWheelNavigation({
       width: rect.width,
       height: rect.height,

@@ -357,6 +357,22 @@ describe("ComputerUseMiniHud pure helpers & markup", () => {
 });
 
 describe("ComputerUseMiniHud window lifecycle, non-focus-stealing, and IPC", () => {
+  it("destroys a hidden window after the grace period", async (context) => {
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    const fake = createFakeElectron();
+    const hud = new ComputerUseMiniHud({ electron: fake.electron, preload: "/tmp/preload.cjs", handlers: { onPause() {}, onResume() {}, onTakeOver() {}, onStop() {} } });
+    hud.update(makeActiveState());
+    await flushMicrotasks();
+    const win = fake.windows[0];
+    assert.ok(win);
+    hud.hide();
+    context.mock.timers.tick(2_999);
+    assert.equal(win.isDestroyed(), false);
+    context.mock.timers.tick(1);
+    assert.equal(win.isDestroyed(), true);
+    assert.equal(fake.ipcListeners.get(IPC_CHANNELS.CUA_MINI_HUD_ACTION)?.size ?? 0, 0);
+    hud.destroy();
+  });
   it("shows with macOS floating panel flags, never steals focus, updates live, and hides cleanly", async () => {
     const fake = createFakeElectron();
     const calls: string[] = [];
@@ -417,20 +433,30 @@ describe("ComputerUseMiniHud window lifecycle, non-focus-stealing, and IPC", () 
     assert.equal(win.sent.length, 2);
     assert.equal((win.sent[1]?.payload as MiniHudState).actionSummary, "Reading total");
 
-    // Hide destroys the HUD window cleanly (matching GOAT 1 PreviewSessionPopout) so zero hidden
-    // windows linger to block window-all-closed on Windows/Linux or app quit on macOS.
+    // An already open HUD follows a new catalog, including its status and controls.
+    const { setDesktopUiStrings } = await import("../i18n/desktopText.ts");
+    hud.update(makeActiveState({ phase: "thinking", actionSummary: "Thinking" }));
+    await flushMicrotasks();
+    assert.equal(setDesktopUiStrings({ locale: "ko", strings: { hudThinking: "생각 중", hudPause: "일시정지" } }), true);
+    await flushMicrotasks();
+    const localized = win.sent.at(-1)?.payload as MiniHudState & { uiStrings: { pause: string } };
+    assert.equal(localized.actionSummary, "생각 중");
+    assert.equal(localized.uiStrings.pause, "일시정지");
+    assert.equal(fake.windows.length, 1);
+    setDesktopUiStrings({ locale: "en", strings: {} });
+    await flushMicrotasks();
+
+    // Hide parks the window briefly so a new session can reuse it.
     hud.update(HIDDEN_MINI_HUD_STATE);
-    assert.equal(win.destroyCount, 1);
+    assert.equal(win.destroyCount, 0);
     assert.equal(hud.isVisible(), false);
-    assert.equal(fake.ipcListeners.get(IPC_CHANNELS.CUA_MINI_HUD_ACTION)?.size ?? 0, 0);
-    assert.equal(fake.displayListeners.get("display-metrics-changed")?.size ?? 0, 0);
 
     // Subsequent show recreates the floating window cleanly via showInactive (never steals focus)
     hud.update(makeActiveState({ phase: "needs_you", actionSummary: "Waiting for you" }));
     await flushMicrotasks();
-    assert.equal(fake.windows.length, 2);
-    const win2 = fake.windows[1]!;
-    assert.equal(win2.showInactiveCount, 1);
+    assert.equal(fake.windows.length, 1);
+    const win2 = win;
+    assert.equal(win2.showInactiveCount, 2);
     assert.equal(win2.showCount, 0);
     assert.equal(win2.focusCount, 0);
 
@@ -518,28 +544,24 @@ describe("ComputerUseMiniHud window lifecycle, non-focus-stealing, and IPC", () 
     win.finishLoad();
     await flushMicrotasks();
     assert.equal(win.showInactiveCount, 0);
-    assert.equal(win.isDestroyed(), true);
+    assert.equal(win.isDestroyed(), false);
 
     // Re-show creates a fresh window and displays via showInactive
     hud.update(makeActiveState());
     await flushMicrotasks();
-    assert.equal(fake.windows.length, 2);
-    const win2 = fake.windows[1]!;
-    win2.finishLoad();
-    await flushMicrotasks();
+    assert.equal(fake.windows.length, 1);
+    const win2 = win;
     assert.equal(win2.showInactiveCount, 1);
 
     // Disabling via preference tears down the window; re-enabling restores while state is active
     hud.setEnabled(false);
-    assert.equal(win2.isDestroyed(), true);
+    assert.equal(win2.isDestroyed(), false);
     assert.equal(hud.isVisible(), false);
     hud.setEnabled(true);
     await flushMicrotasks();
-    assert.equal(fake.windows.length, 3);
-    const win3 = fake.windows[2]!;
-    win3.finishLoad();
-    await flushMicrotasks();
-    assert.equal(win3.showInactiveCount, 1);
+    assert.equal(fake.windows.length, 1);
+    const win3 = win2;
+    assert.equal(win3.showInactiveCount, 2);
     assert.equal(hud.isVisible(), true);
     hud.destroy();
   });
@@ -605,6 +627,10 @@ describe("ComputerUseMiniHud window lifecycle, non-focus-stealing, and IPC", () 
     ]) {
       makeEl(id);
     }
+
+    // Real HUD markup initializes these attributes from the desktop catalog.
+    Object.assign(elements.get("btn-toggle")!.dataset, { pauseLabel: "Pause computer use", resumeLabel: "Resume computer use" });
+    Object.assign(elements.get("btn-toggle-label")!.dataset, { pauseLabel: "Pause", resumeLabel: "Resume" });
 
     const docListeners = new Map<string, Array<(event: unknown) => void>>();
     const winListeners = new Map<string, Array<(event: unknown) => void>>();
@@ -674,6 +700,14 @@ describe("ComputerUseMiniHud window lifecycle, non-focus-stealing, and IPC", () 
     assert.equal(elements.get("timer")?.textContent, "0:08");
     for (const fn of elements.get("btn-toggle")?.listeners.get("click") ?? []) fn({});
     assert.deepEqual(lastSent(), [IPC_CHANNELS.CUA_MINI_HUD_ACTION, { kind: "resume" }]);
+
+    pushState({}, { ...makeActiveState({ phase: "paused", canResume: true, startedAtMs: 10_000 }), uiStrings: {
+      controls: "컴퓨터 사용 제어", elapsed: "경과 시간", pauseAria: "일시정지", resumeAria: "컴퓨터 사용 재개",
+      pause: "일시정지", resume: "재개", takeoverAria: "직접 제어", takeover: "직접 제어", stopAria: "컴퓨터 사용 중지", stop: "중지",
+    } });
+    assert.equal(elements.get("btn-toggle-label")?.textContent, "재개");
+    assert.equal(elements.get("btn-toggle")?.attrs["aria-label"], "컴퓨터 사용 재개");
+    assert.equal(elements.get("btn-takeover")?.textContent, "직접 제어");
 
     // Click Take over & press Escape -> Stop
     for (const fn of elements.get("btn-takeover")?.listeners.get("click") ?? []) fn({});

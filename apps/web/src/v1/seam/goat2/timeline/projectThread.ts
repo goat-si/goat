@@ -24,6 +24,7 @@ import { askAnswer } from "../../../../host/askAnswer.ts";
 import { upgradeLegacyContextMessage } from "../../../packages/shared/src/composerContextLegacy.ts";
 import { extractCapabilityContextForDisplay } from "../composer/composerCapabilityContext.ts";
 import { userMessageIdForRequest } from "./outboxTimeline.tsx";
+import { createBotNotifyDeduper } from "../../../../host/botNotifyDedup.ts";
 import {
   createComputerUseHistoryTracker,
   cuaHistoryEntryAttachmentId,
@@ -53,6 +54,8 @@ export interface Goat2ThreadInput {
   readonly running?: Readonly<Record<string, TurnItem>>;
   /** Direct child card metadata for enriching `child.started` / `child.reported` rows and delegated-task wake notices. */
   readonly childCards?: ChildCardsById | undefined;
+  /** When true (or auto-detected from bot thread metadata), projects `user.notified` lines as deduped assistant bubbles. */
+  readonly isBotThread?: boolean | undefined;
 }
 
 export interface Goat2RunSummary {
@@ -83,6 +86,36 @@ type Encoded = EncodedTurnItem;
 
 // v1 wire JSON (ISO date strings) -> v1 types, the same codec v1 uses for JSON payloads.
 const decode = Schema.decodeUnknownExit(Schema.toCodecJson(OrchestrationV2ProjectedTurnItem));
+
+/**
+ * Decoded items of one timeline by item key, reused while the item's encoded form is unchanged. Projecting the lines
+ * runs once per new log line and used to decode every item again with v1's schema: with 2,000 items loaded that was
+ * most of an appended turn's cost (docs/lanes/goat2_ts_web_perf.md). A reused item also keeps its identity, so v1's
+ * incremental timeline entries rebuild only the rows that changed.
+ */
+export type DecodeCache = Map<string, { readonly encoded: Encoded; readonly sourceThreadId: string; readonly value: OrchestrationV2ProjectedTurnItem }>;
+export const createDecodeCache = (): DecodeCache => new Map();
+
+/** Structural equality of wire JSON (plain objects, arrays, primitives); anything else compares by identity. */
+function sameWireData(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!sameWireData(a[i], b[i])) return false;
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const pa = Object.getPrototypeOf(a);
+  const pb = Object.getPrototypeOf(b);
+  if ((pa !== Object.prototype && pa !== null) || (pb !== Object.prototype && pb !== null)) return false;
+  const ra = a as Record<string, unknown>;
+  const rb = b as Record<string, unknown>;
+  const keys = Object.keys(ra);
+  if (keys.length !== Object.keys(rb).length) return false;
+  for (const key of keys) if (!Object.hasOwn(rb, key) || !sameWireData(ra[key], rb[key])) return false;
+  return true;
+}
 
 function base(threadId: string, id: string, runId: string | null, at: string, status: string, ordinal: number) {
   return {
@@ -199,7 +232,7 @@ export interface ProjectedLines extends ProjectedThread {
 
 /** A whole thread: its lines, then the items still streaming. */
 export function projectGoat2Thread(input: Goat2ThreadInput): ProjectedThread {
-  return withStreaming(projectGoat2Lines(input.threadId, input.lines, input.childCards), input);
+  return withStreaming(projectGoat2Lines(input.threadId, input.lines, input.childCards, undefined, input.isBotThread), input);
 }
 
 export interface HistoryAddress {
@@ -266,6 +299,8 @@ export function projectGoat2Lines(
   threadId: string,
   lines: ReadonlyArray<LogLine>,
   childCards?: ChildCardsById,
+  decodeCache?: DecodeCache,
+  isBotThread?: boolean,
 ): ProjectedLines {
   const input = { lines };
   const order: Encoded[] = [];
@@ -304,6 +339,8 @@ export function projectGoat2Lines(
   const itemRunsBeforeCheckpoint = new Set<string>();
   let ordinal = 0;
   const owners = new ItemIdOwners();
+  let botThread = isBotThread ?? false;
+  const notifyDeduper = createBotNotifyDeduper();
   // One quiet line per ask (structure/70): "Asked: <summary> · waiting", then the answer; answering is the dock's.
   // Computer Use requests stay in the Composer Dock while open and emit single-line chronological receipts once resolved.
   const cuaHistory = createComputerUseHistoryTracker();
@@ -443,7 +480,11 @@ export function projectGoat2Lines(
 
   for (const line of input.lines) {
     switch (line.type) {
+      case "thread.created":
+        if (isBotThread === undefined && line.kind === "bot") botThread = true;
+        break;
       case "checkpoint":
+        if (isBotThread === undefined && line.card.kind === "bot") botThread = true;
         replayCheckpointAt = line.at;
         for (const runId of itemRunsBeforeCheckpoint) {
           if (runId !== line.fold.activeRunId && !runs.has(runId)) {
@@ -564,7 +605,24 @@ export function projectGoat2Lines(
           place(enc);
           break;
         }
+        if (isKnownTurnItem(item) && item.type === "assistant_message" && !item.streaming && botThread) {
+          if (!notifyDeduper.acceptAssistantMessage(line.runId, item.text)) break;
+        }
         place(keyed(fromTurnItem(item), owners, line.runId, owners.claim(item.id, line.runId)));
+        break;
+      }
+      case "user.notified": {
+        if (!botThread || !notifyDeduper.acceptUserNotified(line.runId, line.kind, line.text)) break;
+        const id = `notify:${line.seq}`;
+        place({
+          ...base(threadId, id, line.runId, line.at, "completed", ordinal++),
+          type: "assistant_message",
+          messageId: id,
+          text: line.text,
+          streaming: false,
+          // Person-facing `user.notified` bubbles are explicit replies, never folded into v1's turn-fold.
+          phase: "final_answer",
+        } as Encoded);
         break;
       }
       case "child.started": {
@@ -630,7 +688,14 @@ export function projectGoat2Lines(
   }
   const visibleTurnItems: OrchestrationV2ProjectedTurnItem[] = [];
   const undecodable: { itemId: string; message: string }[] = [];
-  decodeInto(threadId, order, 0, visibleTurnItems, undecodable);
+  decodeInto(threadId, order, 0, visibleTurnItems, undecodable, decodeCache);
+  // Items no longer projected (trimmed, a reset, a row that failed to decode this time) leave the cache.
+  if (decodeCache && decodeCache.size > 0) {
+    const kept = new Set(order.map((item) => item.id));
+    let present = 0;
+    for (const key of kept) if (decodeCache.has(key)) present++;
+    if (decodeCache.size > present) for (const key of decodeCache.keys()) if (!kept.has(key)) decodeCache.delete(key);
+  }
   // Only the latest preparation failure, when the host says it can be retried (v1 workspacePreparationRetryRunIds,
   // turnItemPresentation.ts:20-44, keyed by the failure's run).
   const retryablePreparationRunIds = new Set(latestPreparation?.canRetry && latestPreparation.runId ? [latestPreparation.runId] : []);
@@ -685,10 +750,24 @@ function decodeInto(
   firstPosition: number,
   visibleTurnItems: OrchestrationV2ProjectedTurnItem[],
   undecodable: { itemId: string; message: string }[],
+  cache?: DecodeCache,
 ) {
   order.forEach((item, i) => {
-    const exit = decode({ position: firstPosition + i, visibility: "local", sourceThreadId: threadId, sourceItemId: item.id, item });
-    if (exit._tag === "Success") visibleTurnItems.push(exit.value);
-    else undecodable.push({ itemId: item.id, message: String(exit.cause) });
+    const position = firstPosition + i;
+    const hit = cache?.get(item.id);
+    if (cache && hit && hit.sourceThreadId === threadId && sameWireData(hit.encoded, item)) {
+      const value = hit.value.position === position ? hit.value : { ...hit.value, position } as OrchestrationV2ProjectedTurnItem;
+      if (value !== hit.value) cache.set(item.id, { ...hit, value });
+      visibleTurnItems.push(value);
+      return;
+    }
+    const exit = decode({ position, visibility: "local", sourceThreadId: threadId, sourceItemId: item.id, item });
+    if (exit._tag === "Success") {
+      visibleTurnItems.push(exit.value);
+      cache?.set(item.id, { encoded: item, sourceThreadId: threadId, value: exit.value });
+    } else {
+      cache?.delete(item.id);
+      undecodable.push({ itemId: item.id, message: String(exit.cause) });
+    }
   });
 }

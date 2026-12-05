@@ -125,7 +125,13 @@ export function PendingMessageWaitReason(props: { readonly messageId: MessageId 
   if (reason === undefined) return null;
   return (
     <View className="mt-1 items-end">
-      <Text className="pr-0.5 text-right text-xs text-foreground-secondary">{reason}</Text>
+      <Text className="pr-0.5 text-right text-xs text-foreground-secondary">
+        {typeof reason === "string"
+          ? reason
+          : gt("Plan mode isn't available for this engine on {Machine}. Switch to Build, then send again.", {
+              Machine: reason.machine,
+            })}
+      </Text>
       {reason === UPLOAD_RETRY_EXHAUSTED_REASON ? (
         <Button tone="text" label={gt("Retry")} onPress={() => retryQueuedMessage(props.messageId)} />
       ) : null}

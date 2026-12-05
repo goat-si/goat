@@ -141,6 +141,8 @@ function makeHostSettings(overrides?: Partial<HostSettings>): HostSettings {
     snoozePresets: [],
     snoozeLimitedThreads: false,
     autoResumeLimitedThreads: false,
+    sidebarAutoSettleOnMerge: true,
+    sidebarAutoSettleKeepPullRequests: false,
     keepAwakeWhileAgentsWork: true,
     ...overrides,
   };
@@ -244,6 +246,22 @@ function findMachineRow(container: HTMLElement, name: string): HTMLButtonElement
 }
 
 describe("Settings › Machines", () => {
+  it("shows a Mac's memory as Activity Monitor's available memory, cached files included", () => {
+    // macmini-ts, 2026-12-05 (crates/goat2-fleet/src/memory/fixtures/macos-active-cache.txt): 32 GB, 22 GB of build
+    // output cached on the active list. The host now reports Memory Used as app + wired + compressed (7.0 GiB), so
+    // 25 GB shows as available; the old free + inactive reading showed 13 GB.
+    const sample: HostSample = { ...baseSample, memoryUsedBytes: 7_538_950_144, memoryTotalBytes: 34_359_738_368 };
+    const { container } = mountMachines(
+      { machines: [makeMachine("mac-mini", "Mac mini", { sample })] },
+      { initialMachineId: "mac-mini" },
+    );
+    const card = [...container.querySelectorAll("div")].find(
+      (el) => el.firstElementChild?.textContent === "Memory available" && el.childElementCount === 2,
+    );
+    expect(card?.textContent).toBe("Memory available25 GBof 32 GB");
+    expect(container.textContent).not.toContain("Memory free");
+  });
+
   it("turns Add a machine on when the host can add machines over SSH and opens the dialog", () => {
     const { container, emitHostStatusPhones } = mountMachines({ machines: [makeMachine("local-0", "Studio Box")] });
     expect(container.querySelector('[data-planned="machines-add"]')).not.toBeNull();
@@ -415,6 +433,7 @@ describe("Settings › Machines", () => {
       machines: [
         makeMachine("local-0", "Studio Box"),
         makeMachine("remote-mesh", "Mesh Peer", { path: "direct", directRoute: "tailscale" }),
+        makeMachine("remote-guess", "Guess Peer", { path: "direct" }),
         makeMachine("remote-offline", "Unreachable Box", { state: "offline", sample: null }),
       ],
       home: {
@@ -449,6 +468,17 @@ describe("Settings › Machines", () => {
     expect(remotePanel.textContent).toContain("Direct mesh");
     expect(remotePanel.textContent).not.toContain("tailscale");
     expect(remotePanel.textContent).not.toContain("Now");
+
+    // A peer whose path the host only assumed (path "direct", no route) reads Connected, never Direct.
+    const guessBtn = [...(container.querySelector('nav[aria-label="Machines"]')?.querySelectorAll("button") ?? [])].find(
+      (b) => b.textContent?.includes("Guess Peer"),
+    );
+    act(() => {
+      guessBtn?.click();
+    });
+    const guessPanel = container.querySelector("[data-machine-details-panel]")!;
+    expect(guessPanel.textContent).toContain("Connected");
+    expect(guessPanel.textContent).not.toContain("Direct");
 
     // Offline peer keeps distinct "Offline" copy (not collapsed into "Switched off").
     const offlineBtn = [...(container.querySelector('nav[aria-label="Machines"]')?.querySelectorAll("button") ?? [])].find(

@@ -3,8 +3,10 @@
 // Oldest first, as v1 shows them (approvals before questions is the dock's choice).
 // - approval: request.opened kind approval + its approval_request item (kind, prompt, reason, the engine's options).
 // - question: kind question + its user_input_request item (v1's question shape, copied from v1 in the contracts).
-// - decision (bot): a one-question, choice-only user input; each option's consequence is its description and the
-//   recommended one is marked. Answers go back as decided + optionId.
+// - decision (bot): a one-question user input; each option's consequence is its description and the recommended one
+//   is marked. Answers go back as decided + optionId. When the host takes typed answers (host_status decisionFreeText,
+//   lane goat2_decision_free_text) the question also takes the person's own words, v1's "Or write your own answer"
+//   (DecisionUserInputForm.tsx:108-129 @916b5ccc1b2; v1's DecisionDurableForm.tsx is choice-only), sent as answered + text.
 // - signin: an interactive sign-in confirmation drawer answered with outcome accept or cancel and NO answers payload
 //   (so credentials are never persisted into RequestResolved in the thread log; typed credentials belong strictly in
 //   provider_auth_respond / answer_secret_request).
@@ -71,6 +73,8 @@ export interface Goat2DockRequests {
   readonly computerUseResumes: ReadonlyArray<ComputerUseResumeDockItem>;
   /** Bot decisions: request id -> the option ids offered (each option's value is its id). */
   readonly decisionOptionIds: ReadonlyMap<string, ReadonlyMap<string, string>>;
+  /** Bot decisions that also take a typed answer (the host's decisionFreeText). */
+  readonly decisionFreeText: ReadonlySet<string>;
   /** Bot decisions that declare a requiredProfile (e.g. "person", "owner"). */
   readonly decisionRequiredProfiles: ReadonlyMap<string, string>;
   /** Code Mode (`goat_run`) approval metadata: request id -> blocked call / script blob context. */
@@ -102,21 +106,27 @@ export const SINGLE_CALL_APPROVAL_DECISIONS: ReadonlySet<string> = new Set([
   "decline",
   "cancel",
 ]);
-const DEFAULT_APPROVAL_OPTIONS: ReadonlyArray<ProviderApprovalOption> = [
-  { decision: "cancel", label: "Cancel" },
-  { decision: "decline", label: "Decline" },
-  { decision: "acceptForSession", label: "Always allow this session" },
-  { decision: "accept", label: "Approve" },
-];
-const DEFAULT_SINGLE_CALL_APPROVAL_OPTIONS: ReadonlyArray<ProviderApprovalOption> = [
-  { decision: "cancel", label: "Cancel" },
-  { decision: "decline", label: "Decline" },
-  { decision: "accept", label: "Approve" },
-];
+// Built at call time so the button labels follow the current language.
+function defaultApprovalOptions(): ReadonlyArray<ProviderApprovalOption> {
+  return [
+    { decision: "cancel", label: webT("dock.approval.option.cancel") },
+    { decision: "decline", label: webT("dock.approval.option.decline") },
+    { decision: "acceptForSession", label: webT("dock.approval.option.acceptForSession") },
+    { decision: "accept", label: webT("dock.approval.option.accept") },
+  ];
+}
+function defaultSingleCallApprovalOptions(): ReadonlyArray<ProviderApprovalOption> {
+  return [
+    { decision: "cancel", label: webT("dock.approval.option.cancel") },
+    { decision: "decline", label: webT("dock.approval.option.decline") },
+    { decision: "accept", label: webT("dock.approval.option.accept") },
+  ];
+}
 export const RESEND_QUESTION_ID = "resend";
 export const SIGNIN_QUESTION_ID = "signin";
 export const SECRET_QUESTION_ID = "secret";
 export const HANDOFF_QUESTION_ID = "handoff";
+// Stable answer values (sent as the option value); the visible labels come from the catalog.
 const RESEND_LABEL = "Resend";
 const DROP_LABEL = "Drop";
 export const SIGNIN_ACCEPT_LABEL = "Continue";
@@ -161,7 +171,7 @@ function extractComputerUseTarget(r: Goat2OpenRequest): { readonly target: strin
     CUA_APPROVAL_TEXT_PATTERN.test(r.summary.trim()) ||
     (r.context ? CUA_APPROVAL_TEXT_PATTERN.test(r.context.trim()) : false)
   ) {
-    return { target: "Desktop", isAppTarget: true };
+    return { target: webT("cua.target.desktop"), isAppTarget: true };
   }
   return null;
 }
@@ -192,12 +202,12 @@ function question(q: {
 }
 
 function extractMissingPermissions(text: string): string | null {
-  const missing: string[] = [];
-  if (/accessibility/i.test(text)) missing.push("Accessibility");
-  if (/screen\s*(?:&|and)?\s*(?:system\s+audio\s+)?recording|screen\s*capture/i.test(text)) {
-    missing.push("Screen Recording");
-  }
-  return missing.length > 0 ? missing.join(" and ") : null;
+  const accessibility = /accessibility/i.test(text);
+  const screenRecording = /screen\s*(?:&|and)?\s*(?:system\s+audio\s+)?recording|screen\s*capture/i.test(text);
+  if (accessibility && screenRecording) return webT("cua.permissionName.accessibilityAndScreenRecording");
+  if (accessibility) return webT("cua.permissionName.accessibility");
+  if (screenRecording) return webT("cua.permissionName.screenRecording");
+  return null;
 }
 
 function classifyComputerUseCategory(input: {
@@ -240,7 +250,7 @@ function buildComputerUseApprovalMeta(
   const resolvedInferred = inferredTarget === undefined ? extractComputerUseTarget(r) : inferredTarget;
   if (!appName && !isCuaKind && !resolvedInferred) return null;
 
-  const target = appName || (isCuaKind ? a.prompt?.trim() : undefined) || resolvedInferred?.target || a.prompt?.trim() || r.summary.trim() || "Desktop";
+  const target = appName || (isCuaKind ? a.prompt?.trim() : undefined) || resolvedInferred?.target || a.prompt?.trim() || r.summary.trim() || webT("cua.target.desktop");
   const hasAppField =
     appName.length > 0 ||
     a.requestKind === "computer_use_app" ||
@@ -292,6 +302,7 @@ function buildComputerUseApprovalMeta(
 export function dockRequests(
   open: ReadonlyArray<Goat2OpenRequest>,
   items: Readonly<Record<string, TurnItem>>,
+  settings: { readonly decisionFreeText?: boolean } = {},
 ): Goat2DockRequests {
   const approvals: ThreadPendingApproval[] = [];
   const userInputs: ThreadPendingUserInput[] = [];
@@ -299,6 +310,7 @@ export function dockRequests(
   const computerUsePermissions: ComputerUsePermissionDockItem[] = [];
   const computerUseResumes: ComputerUseResumeDockItem[] = [];
   const decisionOptionIds = new Map<string, ReadonlyMap<string, string>>();
+  const decisionFreeText = new Set<string>();
   const decisionRequiredProfiles = new Map<string, string>();
   const codeCellApprovals = new Map<string, CodeCellApprovalMeta>();
   const resendRequests = new Set<string>();
@@ -365,7 +377,7 @@ export function dockRequests(
               createdAt,
               detail: r.summary,
               ...(r.context ? { reason: r.context } : {}),
-              options: codeCellMeta ? DEFAULT_SINGLE_CALL_APPROVAL_OPTIONS : DEFAULT_APPROVAL_OPTIONS,
+              options: codeCellMeta ? defaultSingleCallApprovalOptions() : defaultApprovalOptions(),
               responseCapability: "live",
               supportsFeedback: false,
             });
@@ -376,7 +388,7 @@ export function dockRequests(
           computerUseResumes.push({
             requestId,
             createdAt,
-            summary: r.summary.trim() || "Paused, you used the screen",
+            summary: r.summary.trim() || webT("cua.resumeDock.headline"),
             detail: r.context?.trim() || null,
           });
           continue;
@@ -422,7 +434,7 @@ export function dockRequests(
             createdAt,
             detail: r.summary,
             ...(r.context ? { reason: r.context } : {}),
-            options: codeCellMeta ? DEFAULT_SINGLE_CALL_APPROVAL_OPTIONS : DEFAULT_APPROVAL_OPTIONS,
+            options: codeCellMeta ? defaultSingleCallApprovalOptions() : defaultApprovalOptions(),
             responseCapability: "live",
             supportsFeedback: false,
           });
@@ -436,7 +448,7 @@ export function dockRequests(
         computerUseResumes.push({
           requestId,
           createdAt,
-          summary: r.summary.trim() || a.prompt?.trim() || "Paused, you used the screen",
+          summary: r.summary.trim() || a.prompt?.trim() || webT("cua.resumeDock.headline"),
           detail: a.reason?.trim() || r.context?.trim() || null,
         });
         continue;
@@ -463,8 +475,8 @@ export function dockRequests(
         Array.isArray(a.options) && a.options.length > 0
           ? knownOptions(a.options, codeCellMeta ? SINGLE_CALL_APPROVAL_DECISIONS : KNOWN_APPROVAL_DECISIONS)
           : codeCellMeta
-            ? DEFAULT_SINGLE_CALL_APPROVAL_OPTIONS
-            : DEFAULT_APPROVAL_OPTIONS;
+            ? defaultSingleCallApprovalOptions()
+            : defaultApprovalOptions();
       approvals.push({
         requestId,
         requestKind: a.requestKind as ProviderRequestKind,
@@ -503,6 +515,8 @@ export function dockRequests(
         decisionRequiredProfiles.set(r.requestId, requiredProfile);
       }
       decisionOptionIds.set(r.requestId, new Map(options.map((o) => [o.id, o.id])));
+      const freeText = settings.decisionFreeText === true;
+      if (freeText) decisionFreeText.add(r.requestId);
       userInputs.push({
         requestId,
         createdAt,
@@ -522,7 +536,7 @@ export function dockRequests(
                   ? webT("dock.decision.recommended", { consequence: o.consequence })
                   : o.consequence,
             })),
-            allowCustomAnswer: false,
+            allowCustomAnswer: freeText,
           }),
         ],
         responseCapability: "live",
@@ -539,8 +553,8 @@ export function dockRequests(
             header: webT("dock.resend.header"),
             question: r.summary,
             options: [
-              { label: RESEND_LABEL, description: webT("dock.resend.resendDescription") },
-              { label: DROP_LABEL, description: webT("dock.resend.dropDescription") },
+              { label: webT("dock.resend.resend"), value: RESEND_LABEL, description: webT("dock.resend.resendDescription") },
+              { label: webT("dock.resend.drop"), value: DROP_LABEL, description: webT("dock.resend.dropDescription") },
             ],
             allowCustomAnswer: false,
           }),
@@ -559,8 +573,8 @@ export function dockRequests(
             header: webT("dock.signin.header"),
             question: r.context ? `${r.summary}\n\n${r.context}` : r.summary,
             options: [
-              { label: SIGNIN_ACCEPT_LABEL, description: webT("dock.signin.acceptDescription") },
-              { label: SIGNIN_CANCEL_LABEL, description: webT("dock.signin.cancelDescription") },
+              { label: webT("dock.signin.continue"), value: SIGNIN_ACCEPT_LABEL, description: webT("dock.signin.acceptDescription") },
+              { label: webT("dock.signin.cancel"), value: SIGNIN_CANCEL_LABEL, description: webT("dock.signin.cancelDescription") },
             ],
             allowCustomAnswer: false,
           }),
@@ -622,6 +636,7 @@ export function dockRequests(
     computerUsePermissions,
     computerUseResumes,
     decisionOptionIds,
+    decisionFreeText,
     decisionRequiredProfiles,
     codeCellApprovals,
     resendRequests,
@@ -634,15 +649,22 @@ export function dockRequests(
 
 export type Goat2Resolve =
   | { readonly outcome: "answered"; readonly answers: Record<string, string | string[]> }
+  | { readonly outcome: "answered"; readonly text: string }
   | { readonly outcome: "decided"; readonly optionId: string }
   | { readonly outcome: "resend" | "dropped" }
   | { readonly outcome: "accept" | "cancel" };
 
-/** The resolve_request body for v1's built answers (buildPendingUserInputAnswers), or null if a decision's choice is unknown. */
+/**
+ * The resolve_request body for v1's built answers (buildPendingUserInputAnswers), or null if a decision's choice is
+ * unknown. A decision that takes typed answers sends the person's own words as answered + text: the dock passes its
+ * drafts, so typed words are words even when they equal an option id; without drafts (the inbox's built answers) an
+ * answer that is not an option id is the person's words.
+ */
 export function resolveBody(
   requestId: string,
   answers: Record<string, unknown>,
   dock: Goat2DockRequests,
+  drafts?: Readonly<Record<string, { readonly customAnswer?: string | undefined } | undefined>>,
 ): Goat2Resolve | null {
   if (dock.unloaded.has(requestId)) return null;
   // Secret requests (including decline) are handled exclusively via answer_secret_request, never resolve_request.
@@ -663,9 +685,14 @@ export function resolveBody(
   }
   const decision = dock.decisionOptionIds.get(requestId);
   if (decision) {
+    const freeText = dock.decisionFreeText.has(requestId);
+    const typedDraft = drafts?.[DECISION_QUESTION_ID]?.customAnswer?.trim() ?? "";
+    if (freeText && typedDraft.length > 0) return { outcome: "answered", text: typedDraft };
     const chosen = answers[DECISION_QUESTION_ID];
     const optionId = typeof chosen === "string" ? decision.get(chosen) : undefined;
-    return optionId ? { outcome: "decided", optionId } : null;
+    if (optionId) return { outcome: "decided", optionId };
+    const typed = drafts === undefined && typeof chosen === "string" ? chosen.trim() : "";
+    return freeText && typed.length > 0 ? { outcome: "answered", text: typed } : null;
   }
   const out: Record<string, string | string[]> = {};
   for (const [k, v] of Object.entries(answers)) {

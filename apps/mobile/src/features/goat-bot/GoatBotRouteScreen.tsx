@@ -1,6 +1,6 @@
 import { MobileBotTemplateRetry } from "./MobileBotTemplateRetry";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
-import { BotId, ChannelTaskId, EnvironmentId, MAIN_BOT_ID } from "@goat/contracts";
+import { BotId, ChannelTaskId, EnvironmentId, MAIN_BOT_ID, RunId, ThreadId } from "@goat/contracts";
 import { decodeBotAttentionRequest, goatBotName } from "@goat/client-runtime/goatBot";
 import { useIsFocused, type StaticScreenProps } from "@react-navigation/native";
 import { lazy, Suspense, useEffect } from "react";
@@ -86,6 +86,7 @@ export function GoatBotRouteScreen({
     newestAt,
   });
   const visit = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
+  const interrupt = useAtomCommand(threadEnvironment.interruptTurn, "bot turn stop");
   const chatEnvironmentId = chat?.environmentId;
   const chatThreadId = chat?.threadId;
   // A visit waits for the computer; it is written once the computer is back if the chat is still seen.
@@ -181,6 +182,12 @@ export function GoatBotRouteScreen({
       taskTitle={route.params?.taskTitle}
       attentionRequest={route.params?.attentionRequest}
       readSnapshot={chat !== null ? readSnapshot : null}
+      onStopBotTurn={(target) =>
+        interrupt({
+          environmentId: target.environmentId,
+          input: { threadId: ThreadId.make(target.threadId), runId: RunId.make(target.runId) },
+        })
+      }
     />
   );
 }

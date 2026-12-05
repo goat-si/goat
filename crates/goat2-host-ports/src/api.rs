@@ -18,6 +18,13 @@ use tokio::sync::broadcast;
 
 use crate::store::ThreadStore;
 
+/// One open view of a thread on another machine ([WsHost::open_remote_thread_view]).
+pub trait RemoteThreadView: Send + Sync {
+    /// The viewed thread started a child on `machine` (a `thread_created` item's `targetMachine`);
+    /// `at` is the line's RFC 3339 time (an unreadable one counts as the oldest launch).
+    fn launched_on(&self, machine: &goat2_contracts::MachineRef, at: &str);
+}
+
 /// What the WebSocket module needs from the host.
 #[async_trait]
 pub trait WsHost: Send + Sync + 'static {
@@ -53,6 +60,36 @@ pub trait WsHost: Send + Sync + 'static {
         &self,
         thread_id: &ThreadId,
     ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>);
+    /// A person opened `thread_id` (a live thread subscription on this host); the view stays open
+    /// until the returned value is dropped. The host keeps card links to the machines the thread
+    /// launched children on while it is open. The default is a host without that bookkeeping.
+    fn open_thread_view(&self, _thread_id: &ThreadId) -> Option<Box<dyn Send + Sync>> {
+        None
+    }
+    /// A person opened a thread that runs on another machine through this host (a forwarded
+    /// thread subscription); the view stays open until the returned value is dropped. The relay
+    /// reports each machine the thread started a child on (its `thread_created` items), and this
+    /// host keeps card links to them while the view is open, as [Self::open_thread_view] does for
+    /// its own threads. The default is a host without that bookkeeping.
+    fn open_remote_thread_view(&self) -> Option<Box<dyn RemoteThreadView>> {
+        None
+    }
+    /// The machines `thread_id` (a thread of this host) launched children on that are among
+    /// `devices` (the asking peer's bound machines), newest first, each as
+    /// `{"machine": MachineRef, "at": RFC 3339}`: the answer to a peer that shows the thread and asks on
+    /// its thread stream (`ui_thread_view.child_machines/1`). The default is a host that launched none.
+    fn thread_child_machines(
+        &self,
+        _thread_id: &ThreadId,
+        _devices: &[String],
+    ) -> Vec<serde_json::Value> {
+        Vec::new()
+    }
+    /// The device ids this host's mesh is bound to (at most 64, sorted): the machines it could link,
+    /// named in a child_machines ask so the owner answers only with those. The default is none.
+    fn mesh_bound_devices(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// Which of `streams` (stream ids of the thread) are still live now. A stream leaves the
     /// live set before the line that ends it (its item.completed, or the run's run.finished) is
     /// appended, so text sent for a stream found live here always reaches the subscriber before
@@ -77,6 +114,23 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> CommandReply {
         let _ = (conn_id, conn_alive);
         self.command(command).await
+    }
+    /// Phone commands carry a trusted transport identity, never a client-supplied flag.
+    /// Hosts that do not implement phone workspace authorization fail closed for rebinds.
+    async fn command_from_phone_connection(
+        &self,
+        conn_id: u64,
+        conn_alive: Arc<std::sync::atomic::AtomicBool>,
+        command: Command,
+    ) -> CommandReply {
+        if matches!(command, Command::ChangeThreadWorkspace { .. }) {
+            return Err(command_error(
+                Reason::NotAvailable,
+                "Phone workspace changes are unavailable.",
+            ));
+        }
+        self.command_from_connection(conn_id, conn_alive, command)
+            .await
     }
     /// Release per-connection UI state (machine interests and opened pins) when a UI socket closes.
     fn disconnect_ui(&self, conn_id: u64) {
@@ -142,6 +196,30 @@ pub trait WsHost: Send + Sync + 'static {
         &self,
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::ClientAppearanceSettings>> {
         None
+    }
+    /// This machine's custom keyboard shortcuts (`<dataDir>/keybindings.json`), current rules and every
+    /// saved change; None = this host keeps no keybindings (`host_status.keybindings` false).
+    fn watch_keybindings(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<Vec<goat2_contracts::KeybindingEntry>>> {
+        None
+    }
+    /// Where the keybindings file lives on this machine, shown in Settings > Shortcuts; None together
+    /// with `watch_keybindings`.
+    fn keybindings_config_path(&self) -> Option<String> {
+        None
+    }
+    /// Replace this machine's custom keyboard shortcuts (`keybindings_save`; with `if_absent` only when
+    /// the file does not exist yet): the rules now saved, or why nothing was written.
+    fn save_keybindings(
+        &self,
+        _rules: Vec<goat2_contracts::KeybindingEntry>,
+        _if_absent: bool,
+    ) -> Result<Vec<goat2_contracts::KeybindingEntry>, Box<CommandError>> {
+        Err(Box::new(command_error(
+            Reason::NotAvailable,
+            "keyboard shortcuts are not kept by this host",
+        )))
     }
     /// Live host-wide computer-use control state, current value and every change.
     fn watch_computer_use_state(
@@ -303,6 +381,19 @@ pub trait WsHost: Send + Sync + 'static {
     fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
         None
     }
+    /// Every machine's provider limits for `subscribe_fleet_usage` (lane goat2_p6_fleet_usage):
+    /// this machine's providers list and each bound machine's last status, machines without a
+    /// reading left out, sorted by node id. None = not known yet (the feed waits); Err = the feed
+    /// is off on this host, with the reason. Wakes with [WsHost::watch_host_status] and
+    /// [WsHost::watch_providers]. A host that returns Some here also answers
+    /// [WsHost::serves_fleet_usage] true.
+    fn fleet_usage(&self) -> Option<Result<Vec<goat2_contracts::FleetMachineUsage>, String>> {
+        None
+    }
+    /// `host_status.fleetUsage`: this host serves `subscribe_fleet_usage`.
+    fn serves_fleet_usage(&self) -> bool {
+        false
+    }
     /// Remote cards (R-D): what a `subscribe_cards` with `includeRemote` gets besides the local
     /// cards. None = this host holds no remote cards (that subscription then gets local cards only).
     fn remote_cards(&self) -> Option<Arc<goat2_mesh::remote::RemoteCards>> {
@@ -407,6 +498,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn serves_ssh_connect(&self) -> bool {
         false
     }
+    /// This host answers `identity_read` and `identity_set` (owner and machine name, first run): sent as
+    /// `host_status.machineIdentity`.
+    fn serves_machine_identity(&self) -> bool {
+        false
+    }
     /// Thread files for frames and the URLs that serve them (P3-R asset service); none in hosts
     /// built without it (test doubles).
     fn assets(&self) -> Option<Arc<crate::assets::AssetService>> {
@@ -480,33 +576,37 @@ pub trait WsHost: Send + Sync + 'static {
         ))
     }
 }
-/// `html.render` / `html_render` (v1 apps/server/src/mcp/toolkits/html/tools.ts:66-99 @916b5ccc1b2):
-/// exactly one of `html` and `path` (checked by the host, as v1's handler does).
+/// `html.render` / `html_render` (Part 12 Visualize, Clean-Slate):
+/// exactly one of `html` (fragment <= 256 KiB) and `path` (full-access threads only).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HtmlRenderArgs {
     /// An absolute .html file, at most 4096 UTF-16 units; only a full-access thread may pass one.
     #[serde(default)]
     pub path: Option<String>,
-    /// Inline HTML, 1 to 512000 UTF-16 units.
+    /// Inline HTML fragment, 1 to 262144 UTF-8 bytes (256 KiB).
     #[serde(default)]
     pub html: Option<String>,
     /// 1 to 200 UTF-16 units; trimmed when kept ("HTML" when only spaces).
     pub title: String,
-    /// An integer; clamped to 80-2000 when kept.
-    pub height: f64,
+    /// Optional initial height hint in CSS pixels (clamped to 80-2000 when kept); omit to auto-measure.
+    #[serde(default)]
+    pub height: Option<f64>,
+    /// Optional display width mode (`inline` | `wide`). Defaults to `inline`.
+    #[serde(default)]
+    pub mode: Option<goat2_contracts::WidgetDisplayMode>,
     #[serde(default)]
     pub client_request_id: Option<String>,
 }
 
 impl HtmlRenderArgs {
-    /// v1's Schema checks (tools.ts:18-20, 72-82): lengths in UTF-16 units, height an integer.
+    /// Validate lengths, UTF-8 fragment cap (256 KiB), and optional finite height.
     pub fn check(&self) -> Result<(), String> {
         let units = |s: &str| s.encode_utf16().count();
         if let Some(html) = &self.html
-            && !(1..=crate::html_render::MAX_HTML_LENGTH).contains(&units(html))
+            && (html.is_empty() || html.len() > goat2_contracts::limits::WIDGET_STREAM_MAX_BYTES)
         {
-            return Err("html must be 1 to 512000 characters".into());
+            return Err("html must be 1 to 262144 bytes (256 KiB)".into());
         }
         if let Some(path) = &self.path
             && units(path) > crate::html_render::MAX_PATH_LENGTH
@@ -516,11 +616,10 @@ impl HtmlRenderArgs {
         if !(1..=crate::html_render::MAX_TITLE_LENGTH).contains(&units(&self.title)) {
             return Err("title must be 1 to 200 characters".into());
         }
-        if !self.height.is_finite()
-            || self.height.fract() != 0.0
-            || self.height.abs() > 9_007_199_254_740_991.0
+        if let Some(height) = self.height
+            && (!height.is_finite() || height.abs() > 9_007_199_254_740_991.0)
         {
-            return Err("height must be an integer".into());
+            return Err("height must be a finite number".into());
         }
         Ok(())
     }
@@ -542,6 +641,8 @@ pub struct HostDiagnosticsArgs {
     pub rescan_strays: Option<bool>,
     #[serde(default)]
     pub rescan_storage: Option<bool>,
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 /// What the MCP module needs from the host. The MCP module owns the registry, `goat_describe`,

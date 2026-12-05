@@ -174,6 +174,36 @@ pub struct PullRequestSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub rebase_required: Option<bool>,
+    /// True when the authenticated viewer is requested as a reviewer (v1 `PullRequestListEntry.viewerReviewRequested`,
+    /// `packages/contracts/src/pullRequest.ts:379` @ `064e2b2814d`). Absent when unknown; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "bool")]
+    #[ts(optional)]
+    pub viewer_review_requested: Option<bool>,
+    /// RFC 3339 timestamp when the pull request was merged (v1 `ThreadPullRequestSnapshot.mergedAt`,
+    /// `packages/contracts/src/threadPullRequest.ts:47` @ `064e2b2814d`). Absent when not merged or unknown; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "String")]
+    #[ts(optional)]
+    pub merged_at: Option<String>,
+    /// RFC 3339 timestamp when the pull request was closed (v1 `ThreadPullRequestSnapshot.closedAt`,
+    /// `packages/contracts/src/threadPullRequest.ts:46` @ `064e2b2814d`). Absent when not closed or unknown; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "String")]
+    #[ts(optional)]
+    pub closed_at: Option<String>,
 }
 
 crate::open_enum! {
@@ -449,11 +479,41 @@ pub struct GitWorkingTreeStatus {
     pub deletions: u32,
 }
 
+/// Branch-vs-base diff totals in `GitStatusResult` (v1 `packages/contracts/src/git.ts:245-251`
+/// @ `9a305e95e5b`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GitBranchChanges {
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub base_ref: Option<String>,
+    pub insertions: u32,
+    pub deletions: u32,
+}
+
+/// Source-control provider derived from the repository's primary remote URL
+/// (v1 `packages/contracts/src/sourceControl.ts:12-16` @ `9a305e95e5b`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceControlProviderInfo {
+    pub kind: String,
+    pub name: String,
+    pub base_url: String,
+}
+
 /// Answer to `git_status` (v1 `VcsStatusResult`, `packages/contracts/src/git.ts:216-265` @ 916b5ccc1b2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GitStatusResult {
     pub is_repo: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "SourceControlProviderInfo")]
+    #[ts(optional)]
+    pub source_control_provider: Option<SourceControlProviderInfo>,
     pub has_primary_remote: bool,
     #[serde(
         default,
@@ -481,6 +541,14 @@ pub struct GitStatusResult {
     pub ahead_of_default_count: u32,
     pub has_working_tree_changes: bool,
     pub working_tree: GitWorkingTreeStatus,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "GitBranchChanges")]
+    #[ts(optional)]
+    pub branch_changes: Option<GitBranchChanges>,
     #[serde(deserialize_with = "crate::serde_util::required_nullable")]
     #[schemars(with = "crate::serde_util::Nullable<PullRequestSummary>")]
     pub pr: Option<PullRequestSummary>,
@@ -642,6 +710,71 @@ pub struct GitActionResult {
     pub pr: GitPrStep,
 }
 
+/// Phase of a stacked Git action (v1 `GitActionProgressPhase`, `packages/contracts/src/git.ts:27` @ 9a305e95e5b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GitActionProgressPhase {
+    Branch,
+    Commit,
+    Push,
+    Pr,
+}
+
+/// Output stream for hook progress lines (v1 `GitActionProgressStream`, `packages/contracts/src/git.ts:28` @ 9a305e95e5b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GitActionProgressStream {
+    Stdout,
+    Stderr,
+}
+
+/// Live progress event streamed while `git_run_action` is running
+/// (v1 `GitActionProgressEvent`, `packages/contracts/src/git.ts:460-490` @ 9a305e95e5b).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum GitActionProgressEvent {
+    ActionStarted {
+        phases: Vec<GitActionProgressPhase>,
+    },
+    PhaseStarted {
+        phase: GitActionProgressPhase,
+        label: String,
+    },
+    HookStarted {
+        hook_name: String,
+    },
+    HookOutput {
+        #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+        #[schemars(with = "crate::serde_util::Nullable<String>")]
+        hook_name: Option<String>,
+        stream: GitActionProgressStream,
+        text: String,
+    },
+    HookFinished {
+        hook_name: String,
+        #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+        #[schemars(with = "crate::serde_util::Nullable<i32>")]
+        exit_code: Option<i32>,
+        #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+        #[schemars(with = "crate::serde_util::Nullable<u32>")]
+        duration_ms: Option<u32>,
+    },
+}
+
+/// What triggered a `HostFrame::VcsStatusChanged` emission (v1 `VcsStatusStreamEvent.type`,
+/// `packages/contracts/src/git.ts:281-297` @ 9a305e95e5b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VcsStatusUpdateKind {
+    Snapshot,
+    Local,
+    Remote,
+}
+
 /// Answer to `git_create_branch` (v1 `VcsCreateRefResult`, `packages/contracts/src/git.ts:196-199`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -758,4 +891,136 @@ pub struct ThreadPullRequestStatus {
     #[schemars(with = "Vec<PullRequestSummary>")]
     #[ts(optional)]
     pub pull_requests: Option<Vec<PullRequestSummary>>,
+}
+
+/// Wire-only compact pull request and watch summary projected onto [crate::ThreadCard::pull_requests].
+/// Never written to card.json, checkpoints, goat.jsonl or cards.sqlite (the store strips it).
+/// Derived from GOAT v1 `ThreadPullRequestLink` + `ThreadPullRequestSnapshot` +
+/// `ThreadPullRequestWatch` (`packages/contracts/src/threadPullRequest.ts:38-153` @ `064e2b2814d`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadCardPullRequest {
+    pub host: String,
+    pub repository: String,
+    pub number: NonZeroU32,
+    pub url: String,
+    pub state: PullRequestState,
+    /// At most [crate::limits::CARD_TITLE_MAX_CHARS] characters.
+    pub title: String,
+    pub head_branch: String,
+    pub base_branch: String,
+    pub is_draft: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub updated_at: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub merged_at: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub closed_at: Option<String>,
+    /// When the PR was linked to this thread (RFC 3339). Used by auto-settle rules to ignore
+    /// links attached after merge/close (v1 `ThreadSettlementService.ts:92-100`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub linked_at: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "PullRequestReviewDecision")]
+    pub review_decision: Option<PullRequestReviewDecision>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "PullRequestChecksState")]
+    pub checks_state: Option<PullRequestChecksState>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "PullRequestMergeability")]
+    pub mergeability: Option<PullRequestMergeability>,
+    /// True when an explicit PR watch is active for this thread + PR (blocks auto-settlement,
+    /// v1 `ThreadSettlementService.ts:163`). Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub watching: bool,
+    /// True when an active explicit PR watch holds the thread in Working/Waiting while checks
+    /// have not finished (v1 `checksPending !== false`, `orchestrationV2PendingBackgroundWork.ts:347`).
+    /// Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub watch_holding: bool,
+    /// When the active PR watch started (RFC 3339). Absent when not watching; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub watch_started_at: Option<String>,
+}
+
+/// Serde adapter for `ThreadCard.pull_requests`: absent when empty, rejects explicit `null`, and
+/// enforces `CARD_PULL_REQUESTS_MAX` (32) on both serialize and deserialize.
+pub(crate) mod card_pull_requests_serde {
+    use serde::{Deserialize, Deserializer, Serializer, de, ser};
+
+    use crate::{ThreadCardPullRequest, limits::CARD_PULL_REQUESTS_MAX};
+
+    pub fn serialize<S: Serializer>(
+        value: &Option<Vec<ThreadCardPullRequest>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match value {
+            Some(list) if list.len() > CARD_PULL_REQUESTS_MAX => {
+                Err(<S::Error as ser::Error>::custom(format!(
+                    "pullRequests exceeds max length {CARD_PULL_REQUESTS_MAX}"
+                )))
+            }
+            Some(list) => serializer.serialize_some(list),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Vec<ThreadCardPullRequest>>, D::Error> {
+        let list = Vec::<ThreadCardPullRequest>::deserialize(deserializer)?;
+        if list.len() > CARD_PULL_REQUESTS_MAX {
+            return Err(<D::Error as de::Error>::custom(format!(
+                "pullRequests exceeds max length {CARD_PULL_REQUESTS_MAX}"
+            )));
+        }
+        Ok(Some(list))
+    }
 }

@@ -194,6 +194,9 @@ Newest at the bottom.
   desktop bot home and the mobile Bots tab, one row of up to 3 compact cards across all machines: things that need you first
   (blue dot, the question in one line, Answer), then running threads (live "Working 3m", machine, provider logo). Tap opens it.
   Hidden when nothing needs you and nothing runs. No new data: it reads the existing cards/inbox feeds.
+  **Superseded (2026-12-05, D3):** desktop Bot Home (`a9f8fda6dcb`, `b6c0e721123`) and the mobile Bots tab (`a1836ee6cf1`)
+  show bots only: no "Now" strip and no "Bot activity" list of coding threads. Decisions live in Inbox, and a bot with
+  something for you wears a blue dot.
 - **Model picker lists the whole catalog** (owner 2026-11-30, from Jun's screenshot of picker v2 showing only the selected
   rail provider's models): with an empty search the list holds every enabled provider's models in one scrolling list, a
   header per provider in rail order (Favorites first, then providers; a locked-out provider only when it needs sign-in).

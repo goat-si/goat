@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index";
 // The unified two-row composer drawn from GOAT v1 (docs/DECISIONS.md 2026-12-01 03:15, 3ac19063e90; lane F gap G5/G24).
 // The frame, body, and footer are v1 ChatComposer's own two-row markup at goat 916b5ccc1b2: ComposerSurface.Shell / Host
 // (ChatView.tsx:3672-3679), the form, the surface (ChatComposer.tsx:3491-3512), row 1 body (:3555-3561) with a 1-line
@@ -175,6 +176,7 @@ export function V1ThreadComposer(props: {
   /** The new thread's v1 BranchToolbar (context strip under the composer, ChatView.tsx:3907-3973). */
   readonly contextStrip?: ReactNode;
 }) {
+  useWebT();
   const variant = props.variant ?? "thread";
   const showRuntimeMode = variant !== "bot" && props.runtimeMode !== undefined;
   const resolvedRuntimeMode = (props.runtimeMode ?? "full-access") as RuntimeMode;

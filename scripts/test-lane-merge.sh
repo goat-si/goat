@@ -59,7 +59,7 @@ fixture() {
 3
 4
 5
-' > crates/k/src/lib.rs; git add base.txt apps crates; git commit -q -m base
+' > crates/k/src/lib.rs; cp apps/web/shared.ts apps/web/more.ts; git add base.txt apps crates; git commit -q -m base
     git push -q origin goat2
     lane() { git checkout -q -b "$1" goat2; shift; "$@"; git push -q origin HEAD; }
     lane goat2_a sh -c 'echo a > a.txt && git add a.txt && git commit -q -m a1 && echo a2 >> a.txt && git commit -qam a2'
@@ -77,6 +77,27 @@ fixture() {
     git checkout -q -b goat2_rst goat2; sed -i.bak 's/^5$/five/' crates/k/src/lib.rs; rm crates/k/src/lib.rs.bak; git commit -qam rst
     git checkout -q -b goat2_other goat2
     echo other > other.txt; git add other.txt; git commit -q -m other
+    # Manifest classes (Desk B 2026-12-05): a Rust manifest against a Node one is no shared risk; two Node ones are.
+    git checkout -q goat2
+    lane goat2_rman sh -c 'printf "[workspace]\n" > Cargo.toml && git add Cargo.toml && git commit -q -m rman'
+    lane goat2_nlock sh -c 'echo "lockfileVersion: 9" > pnpm-lock.yaml && git add pnpm-lock.yaml && git commit -q -m nlock'
+    lane goat2_tsm2 sh -c "sed -i.bak 's/^1\$/one/' apps/web/more.ts && rm apps/web/more.ts.bak && git commit -qam tsm2"
+    git checkout -q -b goat2_nman goat2; echo '{}' > package.json; git add package.json; git commit -q -m nman
+    git checkout -q -b goat2_nws goat2; echo 'packages: []' > pnpm-workspace.yaml; git add pnpm-workspace.yaml; git commit -q -m nws
+    git checkout -q goat2
+    lane goat2_cman sh -c 'printf "[package]\n" > crates/k/Cargo.toml && git add crates/k/Cargo.toml && git commit -q -m cman'
+    git checkout -q -b goat2_npkg2 goat2; mkdir -p packages/foo; echo '{}' > packages/foo/package.json
+    git add packages/foo/package.json; git commit -q -m npkg2
+    # The reverse direction (a Node train, a Rust manifest move) and a Node manifest Rust tests read.
+    git checkout -q goat2
+    lane goat2_wpkg sh -c 'mkdir -p apps/web && echo "{}" > apps/web/package.json && git add apps/web/package.json && git commit -q -m wpkg'
+    lane goat2_rtool sh -c 'printf "[toolchain]\n" > rust-toolchain.toml && git add rust-toolchain.toml && git commit -q -m rtool'
+    git checkout -q -b goat2_rlock goat2; echo '# lock' > Cargo.lock; git add Cargo.lock; git commit -q -m rlock
+    git checkout -q -b goat2_hpkg goat2; mkdir -p apps/engine-helper; echo '{}' > apps/engine-helper/package.json
+    git add apps/engine-helper/package.json; git commit -q -m hpkg
+    # A data-only scripts/ path (the v1 lift lists) next to a TS edit: no Rust input changes.
+    git checkout -q -b goat2_v1d goat2; sed -i.bak 's/^5$/five/' apps/web/more.ts; rm apps/web/more.ts.bak
+    mkdir -p scripts/v1-lift.d; echo lifted > scripts/v1-lift.d/lift.txt; git add -A; git commit -q -m v1d
   )
   git clone -q "$d/origin.git" "$d/desk" 2>/dev/null
   git -C "$d/desk" checkout -q goat2
@@ -228,6 +249,31 @@ GOAT2_MERGE_TEST_BASE=$G6 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_rsm@$R
 expect "overlap: Rust goat2 move re-gates in full" 0 "with overlap \(paths: crates/k/src/lib.rs \): re-gating on the new goat2$"
 expect "overlap: Rust re-gate lands the train" 0 "^MERGED train of 1 squashes \(goat2_rsm@$RSM\)"
 grep -q "without cargo" <<<"$OUT" && fail "overlap: Rust move skipped cargo" || ok "overlap: Rust move never skips cargo"
+# A Rust-manifest train while goat2 moved only in a Node manifest: different classes, so the fast path applies.
+RMAN=$(sha "$D" goat2_rman); G7=$(sha "$D" goat2); land_on_goat2 goat2_nman
+GOAT2_MERGE_TEST_BASE=$G7 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_rman@$RMAN" "rman"
+expect "manifests: Cargo.toml train vs package.json move takes the fast path" 0 "fast path: origin moved without overlap"
+# A crate's Cargo.toml in the train while goat2 moved pnpm-workspace.yaml (Rust tests install through it): re-gate.
+CMAN=$(sha "$D" goat2_cman); G8=$(sha "$D" goat2); land_on_goat2 goat2_nws
+GOAT2_MERGE_TEST_BASE=$G8 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_cman@$CMAN" "cman"
+expect "manifests: crate Cargo.toml train vs pnpm-workspace.yaml move re-gates" 0 "both touch a Rust manifest or a Node manifest Rust tests read.*: re-gating on the new goat2"
+# Two Node manifests (pnpm-lock.yaml in the train, packages/foo/package.json on goat2) still re-gate.
+NLOCK=$(sha "$D" goat2_nlock); G8b=$(sha "$D" goat2); land_on_goat2 goat2_npkg2
+GOAT2_MERGE_TEST_BASE=$G8b run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_nlock@$NLOCK" "nlock"
+expect "manifests: two Node manifests re-gate" 0 "both touch a Node manifest.*: re-gating on the new goat2"
+# A Node train (apps/web/package.json) while goat2 moved only in Cargo.lock: the fast path, too.
+WPKG=$(sha "$D" goat2_wpkg); G10=$(sha "$D" goat2); land_on_goat2 goat2_rlock
+GOAT2_MERGE_TEST_BASE=$G10 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_wpkg@$WPKG" "wpkg"
+expect "manifests: package.json train vs Cargo.lock move takes the fast path" 0 "fast path: origin moved without overlap"
+# A Rust-manifest train while goat2 moved a helper's package.json (Rust tests install from it): re-gate.
+RTOOL=$(sha "$D" goat2_rtool); G11=$(sha "$D" goat2); land_on_goat2 goat2_hpkg
+GOAT2_MERGE_TEST_BASE=$G11 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_rtool@$RTOOL" "rtool"
+expect "manifests: rust-toolchain.toml train vs engine-helper package.json move re-gates" 0 "both touch a Rust manifest or a Node manifest Rust tests read.*: re-gating on the new goat2"
+# goat2 moved in a TS file the train also edits plus scripts/v1-lift.d/: the re-gate skips cargo.
+TSM2=$(sha "$D" goat2_tsm2); G9=$(sha "$D" goat2); land_on_goat2 goat2_v1d
+GOAT2_MERGE_TEST_BASE=$G9 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_tsm2@$TSM2" "tsm2"
+expect "overlap: TS + scripts/v1-lift.d/ move re-gates without cargo" 0 "re-gating on the new goat2 without cargo"
+expect "overlap: TS + v1-lift.d re-gate lands the train" 0 "^MERGED train of 1 squashes \(goat2_tsm2@$TSM2\)"
 
 # ---- gate budget (P1 backlog: host-test OOM kills on 48/64 GB Macs) ---------------------------------------------
 # The real gate runs against a fake cargo and pnpm that record what they were given. A Rust squash (crates/k) must reach
@@ -272,6 +318,270 @@ PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_MERGE_DRY=1 GOAT2_MERGE_GB_PE
   run "$D" "$NEW_SCRIPT" "$D/desk" goat2_rsm "rsm"
 expect "budget: a bad GOAT2_MERGE_GB_PER_JOB stops the gate with a message" 1 "^gate budget: GOAT2_MERGE_GB_PER_JOB"
 unset CARGO_LOG
+
+# ---- cheap combined stage and train precheck (owner 2026-12-05) -------------------------------------------------
+# A fake cargo and pnpm log every call. goat2 gets a goat2-contracts crate that crate k depends on. goat2_ca adds a
+# contracts method (m.txt) and goat2_cb a k fixture (f.txt): each is green alone, but cargo test -p goat2-contracts
+# goes red when both are in the tree (train 29's fixture inventory missing identity_read). The combination must be
+# caught by the cheap stage before clippy and the long cargo test, the bisect must run the cheap stage only, and the
+# precheck must name goat2_cb, drop it and pass the rest without taking the lock or pushing.
+D=$WORK/cheap; mkdir -p "$D"; fixture "$D"
+(
+  cd "$D/seed"
+  git checkout -q goat2; mkdir -p crates/goat2-contracts; echo '[package]' > crates/goat2-contracts/Cargo.toml
+  git add crates; git commit -q -m contracts; git push -q origin goat2
+  lane() { git checkout -q -b "$1" goat2; shift; "$@"; git push -q origin HEAD; }
+  lane goat2_ca sh -c 'echo m > crates/goat2-contracts/m.txt && git add crates && git commit -q -m ca'
+  lane goat2_cb sh -c 'echo f > crates/k/f.txt && git add crates && git commit -q -m cb'
+  lane goat2_cc sh -c 'echo cc > cc.txt && git add cc.txt && git commit -q -m cc'
+  # Not a lane: a later goat2 (pushed as a branch), for "goat2 moves between precheck iterations".
+  git checkout -q -b goat2_moved goat2; echo moved > moved.txt; git add moved.txt; git commit -q -m moved; git push -q origin HEAD
+)
+git -C "$D/desk" fetch -q origin
+FAKE="$D/fakebin"; mkdir -p "$FAKE"
+cat > "$FAKE/cargo" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1" = metadata ]; then
+  printf '{"workspace_root":"%s","packages":[{"name":"goat2-contracts","manifest_path":"%s/crates/goat2-contracts/Cargo.toml","dependencies":[]},{"name":"k","manifest_path":"%s/crates/k/Cargo.toml","dependencies":[{"name":"goat2-contracts","kind":null}]}]}\n' "$PWD" "$PWD" "$PWD"; exit 0
+fi
+echo "cargo $*" >> "$CARGO_LOG"
+if [ "$1 $2 $3" = "test -p goat2-contracts" ] && [ -f crates/goat2-contracts/m.txt ] && [ -f crates/k/f.txt ]; then
+  # FAKE_MOVE_ONCE: on the first red, another desk lands (goat2 moves to FAKE_MOVED).
+  if [ -n "${FAKE_MOVE_ONCE:-}" ] && [ -f "$FAKE_MOVE_ONCE" ]; then rm -f "$FAKE_MOVE_ONCE"; git -C "$FAKE_ORIGIN" update-ref refs/heads/goat2 "$FAKE_MOVED"; fi
+  echo "fixture inventory: m has no fixture"; exit 101
+fi
+exit 0
+EOF
+printf '#!/bin/sh\necho "pnpm $*" >> "$CARGO_LOG"\nexit 0\n' > "$FAKE/pnpm"
+chmod +x "$FAKE/cargo" "$FAKE/pnpm"
+export CARGO_LOG="$D/cargo.log"
+CA=$(sha "$D" goat2_ca); CB=$(sha "$D" goat2_cb); CC=$(sha "$D" goat2_cc); RSM=$(sha "$D" goat2_rsm); G0=$(sha "$D" goat2)
+# Green order: compile, then the cheap stage (contracts tests, typecheck, ratchets), then clippy and the long tests.
+: > "$CARGO_LOG"
+PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_MERGE_DRY=1 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_ca@$CA" "ca" "goat2_rsm@$RSM" "rsm"
+expect "cheap: green train with fake cargo merges (dry run)" 0 "^MERGED train of 2 squashes .*\[DRY RUN\]"
+ORDER=$(grep -E '^(cargo (fmt|check|clippy|test)|pnpm (-r typecheck|check:ratchets))' "$CARGO_LOG" | sed 's/ --.*//; s/ -p goat2-contracts -p k/ -p both/' | tr '\n' ',')
+[ "$ORDER" = "cargo fmt,cargo check,cargo test -p goat2-contracts,pnpm -r typecheck,pnpm check:ratchets,cargo clippy -p both,cargo test -p both," ] &&
+  ok "cheap: compile, then contracts tests + typecheck + ratchets, then clippy and the long tests" ||
+  { fail "cheap: gate order is '$ORDER'"; sed 's/^/    /' "$CARGO_LOG"; }
+# Red combination in a real train: found by the cheap stage, bisected with the cheap stage only.
+: > "$CARGO_LOG"
+PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_ca@$CA" "ca" "goat2_cc@$CC" "cc" "goat2_cb@$CB" "cb"
+expect "cheap: combined contracts failure stops the train" 1 "^cheap check red: cargo test -p goat2-contracts$"
+expect "cheap: exit 4 makes the bisect run the cheap stage only" 1 "^cheap combined checks failed: the bisect runs the compile and the cheap checks only$"
+expect "cheap: the bisect names the later squash of the pair" 1 "^BROKEN BY squash 3 of 3: goat2_cb@$CB "
+grep -Eq '^cargo (clippy|test -p k|test -p goat2-contracts -p k)' "$CARGO_LOG" &&
+  { fail "cheap: clippy or the long tests ran on a cheap-stage red:"; sed 's/^/    /' "$CARGO_LOG"; } ||
+  ok "cheap: clippy and the long tests never ran (train or bisect)"
+[ "$(sha "$D" goat2)" = "$G0" ] && ok "cheap: red train leaves goat2 untouched" || fail "cheap: goat2 moved"
+# Precheck: names the offender, drops it, checks the rest; no lock, no push, no long stage.
+: > "$CARGO_LOG"
+PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_PRECHECK_LANE_MERGE="$NEW_SCRIPT" \
+  run "$D" "$ROOT/scripts/train-precheck.sh" "$D/desk" "goat2_ca@$CA" "goat2_cb@$CB" "goat2_cc@$CC"
+expect "precheck: offender found, exit 4" 4 "^  drop: goat2_cb@$CB: breaks the combination with the squashes before it$"
+expect "precheck: the rest of the train is green" 4 "^  train: goat2_ca@$CA goat2_cc@$CC \(green\)$"
+expect "precheck: summary names the goat2 it checked" 4 "^PRECHECK SUMMARY on goat2 $G0 "
+grep -Eq '^cargo (clippy|test -p k)' "$CARGO_LOG" && fail "precheck: ran clippy or the long tests" || ok "precheck: compile and cheap stage only"
+[ "$(sha "$D" goat2)" = "$G0" ] && [ -z "$(git -C "$D/origin.git" for-each-ref refs/locks)" ] &&
+  ok "precheck: goat2 untouched, no lock ref" || fail "precheck: pushed or left a lock"
+[ ! -e /tmp/goat2-merge.lock/owner ] || [ "$(cut -d' ' -f1 /tmp/goat2-merge.lock/owner)" != "batch(goat2_ca" ] &&
+  ok "precheck: no machine lock left behind" || fail "precheck: machine lock left behind"
+[ "$(git -C "$D/desk" symbolic-ref -q --short HEAD)" = goat2 ] && [ -z "$(git -C "$D/desk" status --porcelain)" ] &&
+  ok "precheck: worktree back on its branch and clean" || fail "precheck: worktree left dirty or detached"
+# Precheck: a conflicting squash is dropped too, and a green train exits 0.
+X=$(sha "$D" goat2_x); Y=$(sha "$D" goat2_y)
+PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_PRECHECK_LANE_MERGE="$NEW_SCRIPT" \
+  run "$D" "$ROOT/scripts/train-precheck.sh" "$D/desk" "goat2_x@$X" "goat2_y@$Y" "goat2_cc@$CC"
+expect "precheck: conflicting squash is dropped" 4 "^  drop: goat2_y@$Y: does not apply on goat2 plus the squashes before it$"
+expect "precheck: train without the conflict" 4 "^  train: goat2_x@$X goat2_cc@$CC \(green\)$"
+expect "precheck: a conflict outcome still names the goat2 it built on" 4 "^precheck base: goat2 $G0$"
+PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_PRECHECK_LANE_MERGE="$NEW_SCRIPT" \
+  run "$D" "$ROOT/scripts/train-precheck.sh" "$D/desk" "goat2_ca@$CA" "goat2_cc@$CC"
+expect "precheck: green train exits 0" 0 "^  train: goat2_ca@$CA goat2_cc@$CC \(green\)$"
+run "$D" "$ROOT/scripts/train-precheck.sh" "$D/desk" "goat2_ca"
+expect "precheck: entry without @sha is refused" 2 "^bad train entry 'goat2_ca'"
+run "$D" "$NEW_SCRIPT" "$D/desk" --precheck goat2_ca "ca"
+expect "precheck: --precheck without --batch is a usage error" 2 "^usage: --precheck goes with --batch"
+# goat2 moves while the precheck runs: drops found on the old goat2 are not trusted; it starts over on the new one.
+MOVED=$(sha "$D" goat2_moved); touch "$D/move_once"
+PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_PRECHECK_LANE_MERGE="$NEW_SCRIPT" \
+  FAKE_MOVE_ONCE="$D/move_once" FAKE_ORIGIN="$D/origin.git" FAKE_MOVED="$MOVED" \
+  run "$D" "$ROOT/scripts/train-precheck.sh" "$D/desk" "goat2_ca@$CA" "goat2_cb@$CB" "goat2_cc@$CC"
+expect "precheck: goat2 moved between iterations -> start over" 4 "^== goat2 moved from ${G0:0:11} to ${MOVED:0:11} between iterations: starting over with the whole train$"
+expect "precheck: the summary is for the new goat2 only" 4 "^PRECHECK SUMMARY on goat2 $MOVED "
+[ "$(grep -c '^  drop: ' <<<"$OUT")" = 1 ] && grep -q "^  train: goat2_ca@$CA goat2_cc@$CC (green)$" <<<"$OUT" &&
+  ok "precheck: one drop and the green rest, all on the new goat2" || { fail "precheck: summary after the move"; sed 's/^/    /' <<<"$OUT"; }
+unset CARGO_LOG
+
+# ---- speculative pre-gate: Desk A publishes its candidate, Desk B gates on it (owner 2026-12-05) -----------------
+# Real gate path with a fake cargo (no crates) and a fake pnpm whose "install" (the first gate step) runs
+# $FAKE_ON_INSTALL: that is how a test makes Desk A land, withdraw or replace its candidate while Desk B gates.
+FAKE2="$WORK/fakebin2"; mkdir -p "$FAKE2"
+cat > "$FAKE2/cargo" <<'EOF'
+#!/usr/bin/env bash
+[ "$1" = metadata ] && printf '{"workspace_root":"%s","packages":[]}\n' "$PWD"
+exit 0
+EOF
+cat > "$FAKE2/pnpm" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1" = install ] && [ -n "${FAKE_ON_INSTALL:-}" ]; then bash -c "$FAKE_ON_INSTALL" >/dev/null 2>&1; fi
+exit 0
+EOF
+chmod +x "$FAKE2/cargo" "$FAKE2/pnpm"
+# cand_case <name>: fresh fixture in $D; Desk A's in-flight candidate CT = goat2_a's tip (two commits on goat2),
+# published as refs/goat2-candidates/deskA; G0 = goat2.
+cand_case() {
+  D=$WORK/cand_$1; mkdir -p "$D"; fixture "$D"
+  git -C "$D/seed" push -q origin goat2_other   # a goat2 Desk A did not gate (the "moved elsewhere" case)
+  G0=$(sha "$D" goat2); CT=$(sha "$D" goat2_a); B=$(sha "$D" goat2_b); C=$(sha "$D" goat2_c); OTHER=$(sha "$D" goat2_other)
+  git -C "$D/origin.git" update-ref refs/goat2-candidates/deskA "$CT"
+}
+deskb() { PATH="$FAKE2:$PATH" GOAT2_MERGE_SKIP_GATES="" run "$D" "$NEW_SCRIPT" "$D/desk" --batch --on-candidate "$@"; }
+land_cand() { echo "git -C '$D/origin.git' update-ref refs/heads/goat2 $CT && git -C '$D/origin.git' update-ref -d refs/goat2-candidates/deskA"; }
+
+cand_case land
+FAKE_ON_INSTALL=$(land_cand) deskb deskA "goat2_b@$B" "b"
+expect "candidate: goat2 became the candidate -> Desk B lands without re-gating" 0 "^MERGED train of 1 squashes \(goat2_b@$B\) -> goat2 .*gated on candidate ${CT:0:11}, which goat2 became: fast-forward, not re-gated"
+expect "candidate: gated on top of the candidate" 0 "^round 1: gating 1 squashes \(tip [0-9a-f]+\) on candidate $CT "
+[ "$(sha "$D" goat2~1)" = "$CT" ] && git -C "$D/origin.git" cat-file -e goat2:b.txt && git -C "$D/origin.git" cat-file -e goat2:a.txt &&
+  ok "candidate: Desk B's squash sits on the candidate" || fail "candidate: landed tree"
+grep -Eq "re-gating on the new goat2|^round 2" <<<"$OUT" && fail "candidate: re-gated" || ok "candidate: no re-gate round"
+[ -z "$(git -C "$D/origin.git" for-each-ref refs/locks)" ] && ok "candidate: lock released" || fail "candidate: lock left"
+
+cand_case moved
+FAKE_ON_INSTALL="git -C '$D/origin.git' update-ref refs/heads/goat2 $OTHER && git -C '$D/origin.git' update-ref -d refs/goat2-candidates/deskA" \
+  deskb deskA "goat2_b@$B" "b"
+expect "candidate: goat2 moved elsewhere -> DISCARDED, exit 5" 5 "^DISCARDED: goat2 moved to ${OTHER:0:11}, which is not the candidate"
+[ "$(sha "$D" goat2)" = "$OTHER" ] && [ -z "$(git -C "$D/origin.git" for-each-ref refs/locks)" ] &&
+  ok "candidate: discard pushes nothing and leaves no lock" || fail "candidate: discard pushed or left a lock"
+[ "$(git -C "$D/desk" symbolic-ref -q --short HEAD)" = goat2 ] && [ -z "$(git -C "$D/desk" status --porcelain)" ] &&
+  ok "candidate: worktree back on its branch after a discard" || fail "candidate: worktree left dirty or detached"
+
+cand_case withdrawn
+FAKE_ON_INSTALL="git -C '$D/origin.git' update-ref -d refs/goat2-candidates/deskA" deskb deskA "goat2_b@$B" "b"
+expect "candidate: withdrawn while goat2 stayed -> DISCARDED" 5 "^DISCARDED: refs/goat2-candidates/deskA was withdrawn and goat2 is still ${G0:0:11}"
+[ "$(sha "$D" goat2)" = "$G0" ] && ok "candidate: goat2 untouched after a withdrawn candidate" || fail "candidate: goat2 moved"
+
+cand_case replaced
+FAKE_ON_INSTALL="git -C '$D/origin.git' update-ref refs/goat2-candidates/deskA $C" deskb deskA "goat2_b@$B" "b"
+expect "candidate: replaced by a new round -> DISCARDED" 5 "^DISCARDED: refs/goat2-candidates/deskA now names ${C:0:11}: Desk A replaced the candidate"
+
+cand_case wait
+FAKE_ON_INSTALL="( sleep 2; $(land_cand) ) &" GOAT2_MERGE_CANDIDATE_POLL=1 GOAT2_MERGE_CANDIDATE_WAIT=60 deskb deskA "goat2_b@$B" "b"
+expect "candidate: waits while Desk A is in flight" 0 "^gate green on the candidate; waiting for Desk A to land ${CT:0:11}"
+expect "candidate: lands after Desk A lands" 0 "^MERGED train of 1 squashes \(goat2_b@$B\)"
+
+cand_case timeout
+GOAT2_MERGE_CANDIDATE_WAIT=0 deskb deskA "goat2_b@$B" "b"
+expect "candidate: wait runs out -> DISCARDED" 5 "^DISCARDED: waited 0s and goat2 is still ${G0:0:11}, behind the candidate"
+
+cand_case sha
+FAKE_ON_INSTALL="git -C '$D/origin.git' update-ref refs/heads/goat2 $CT" deskb "$CT" "goat2_b@$B" "b"
+expect "candidate: a raw sha works when goat2 becomes it" 0 "^MERGED train of 1 squashes .*gated on candidate"
+
+cand_case missing
+git -C "$D/origin.git" update-ref -d refs/goat2-candidates/deskA
+deskb deskA "goat2_b@$B" "b"
+expect "candidate: no published ref -> exit 5 before any gate" 5 "^DISCARDED: origin has no refs/goat2-candidates/deskA: no round in flight"
+grep -q '^round 1' <<<"$OUT" && fail "candidate: gated without a candidate" || ok "candidate: nothing gated without a candidate"
+run "$D" "$NEW_SCRIPT" "$D/desk" --on-candidate deskA goat2_b "b"
+expect "candidate: --on-candidate without --batch is a usage error" 2 "^usage: --on-candidate and --publish-candidate go with --batch"
+run "$D" "$NEW_SCRIPT" "$D/desk" --batch --precheck --publish-candidate deskA "goat2_b@$B" "b"
+expect "candidate: --precheck never publishes" 2 "^usage: --precheck never publishes a candidate"
+
+# Desk A: the candidate is published while the round gates and withdrawn when the round ends (pushed or red).
+cand_case publish
+git -C "$D/origin.git" update-ref -d refs/goat2-candidates/deskA
+FAKE_ON_INSTALL="git -C '$D/origin.git' rev-parse refs/goat2-candidates/deskA > '$D/seen'" \
+  PATH="$FAKE2:$PATH" GOAT2_MERGE_SKIP_GATES="" run "$D" "$NEW_SCRIPT" "$D/desk" --batch --publish-candidate deskA "goat2_c@$C" "c"
+expect "publish: green train merges" 0 "^MERGED train of 1 squashes \(goat2_c@$C\)"
+expect "publish: the round's tip is published" 0 "^candidate published: refs/goat2-candidates/deskA = "
+[ "$(cat "$D/seen" 2>/dev/null)" = "$(sha "$D" goat2)" ] && ok "publish: the ref named the gated tip during the gate (= the pushed goat2)" ||
+  fail "publish: ref during the gate was '$(cat "$D/seen" 2>/dev/null)', goat2 is $(sha "$D" goat2)"
+[ -z "$(git -C "$D/origin.git" for-each-ref refs/goat2-candidates)" ] && ok "publish: withdrawn after the push" || fail "publish: candidate ref left behind"
+BAD=$(sha "$D" goat2_bad)
+PATH="$FAKE2:$PATH" GOAT2_MERGE_SKIP_GATES="" run "$D" "$NEW_SCRIPT" "$D/desk" --batch --publish-candidate deskA "goat2_a@$CT" "a" "goat2_bad@$BAD" "bad"
+expect "publish: red train withdraws before the bisect" 1 "^candidate withdrawn: refs/goat2-candidates/deskA"
+[ -z "$(git -C "$D/origin.git" for-each-ref refs/goat2-candidates)" ] && ok "publish: no candidate ref after a red train" || fail "publish: candidate ref left after red"
+# The withdrawal is refused once (origin hook): the ref is kept in mind and withdrawn again when the script exits.
+cat > "$D/origin.git/hooks/pre-receive" <<EOF
+#!/bin/sh
+while read -r old new ref; do
+  case "\$ref" in refs/goat2-candidates/*)
+    if [ "\$new" = 0000000000000000000000000000000000000000 ] && [ -f '$D/refuse_once' ]; then rm -f '$D/refuse_once'; echo refused; exit 1; fi ;;
+  esac
+done
+exit 0
+EOF
+chmod +x "$D/origin.git/hooks/pre-receive"; touch "$D/refuse_once"
+PATH="$FAKE2:$PATH" GOAT2_MERGE_SKIP_GATES="" run "$D" "$NEW_SCRIPT" "$D/desk" --batch --publish-candidate deskA "goat2_b@$B" "b"
+expect "publish: a refused withdrawal is retried at exit" 0 "^note: could not withdraw refs/goat2-candidates/deskA now; retrying when the script exits$"
+expect "publish: the exit retry withdraws it" 0 "^candidate withdrawn: refs/goat2-candidates/deskA$"
+[ -z "$(git -C "$D/origin.git" for-each-ref refs/goat2-candidates)" ] && ok "publish: no candidate ref after the retry" || fail "publish: candidate ref left after a refused withdrawal"
+
+# ---- a check this machine cannot run blames no squash (cc-12 replay 2026-12-05: GOAT 1 not fetchable there) -------
+D=$WORK/v1env; mkdir -p "$D"; fixture "$D"
+(
+  cd "$D/seed"
+  git checkout -q goat2; mkdir -p scripts; printf 'V1_REF = "%s"\n' 0123456789abcdef0123456789abcdef01234567 > scripts/v1-lift.py
+  git add scripts; git commit -q -m v1lift; git push -q origin goat2
+  git checkout -q -b goat2_v1 goat2; mkdir -p apps/web/src/v1; echo x > apps/web/src/v1/x.ts; git add apps; git commit -q -m v1; git push -q origin HEAD
+)
+git -C "$D/desk" fetch -q origin
+C=$(sha "$D" goat2_c); V1=$(sha "$D" goat2_v1); G0=$(sha "$D" goat2)
+PATH="$FAKE2:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT_V1_LIFT_SOURCE="$D/no-goat1" \
+  run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_c@$C" "c" "goat2_v1@$V1" "v1"
+expect "env: v1 lift source missing -> GATE COULD NOT RUN, exit 1" 1 "^GATE COULD NOT RUN on "
+expect "env: the reason is printed" 1 "^cheap check could not run on this machine: v1 lift check$"
+grep -Eq '^(BROKEN BY|bisect:|GATE FAILED)' <<<"$OUT" && { fail "env: a machine problem was bisected or blamed on a squash"; sed 's/^/    /' <<<"$OUT"; } ||
+  ok "env: nothing bisected, no squash blamed"
+[ "$(sha "$D" goat2)" = "$G0" ] && ok "env: goat2 untouched" || fail "env: goat2 moved"
+PATH="$FAKE2:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT_V1_LIFT_SOURCE="$D/no-goat1" GOAT2_PRECHECK_LANE_MERGE="$NEW_SCRIPT" \
+  run "$D" "$ROOT/scripts/train-precheck.sh" "$D/desk" "goat2_c@$C" "goat2_v1@$V1"
+expect "env: the precheck reports an error, not an offender" 1 "^PRECHECK ERROR: lane-merge.sh --precheck exited 1 without naming a squash"
+
+ # Trailer preservation on both entry points, with duplicate branch and WHAT credit.
+D=$WORK/trailers; mkdir -p "$D"; fixture "$D"
+TRAILER='Co-authored-by: Example <example@example.invalid>'
+(
+  cd "$D/seed"
+  git checkout -q goat2_b
+  echo credit >> b.txt; git add b.txt; git commit -q -m 'credit' -m "$TRAILER"; git push -q origin HEAD
+)
+git -C "$D/desk" fetch -q origin
+run "$D" "$NEW_SCRIPT" "$D/desk" goat2_a "description\n\n$TRAILER"
+expect "trailers: single WHAT merges" 0 '^MERGED goat2_a'
+[ "$(git -C "$D/origin.git" log -1 --format=%B goat2 | git interpret-trailers --parse)" = "$TRAILER" ] &&
+  ok "trailers: WHAT trailer is last" || fail "trailers: WHAT trailer is last"
+run "$D" "$NEW_SCRIPT" "$D/desk" goat2_b 'plain description'
+expect "trailers: single branch merges" 0 '^MERGED goat2_b'
+[ "$(git -C "$D/origin.git" log -1 --format=%B goat2 | git interpret-trailers --parse)" = "$TRAILER" ] &&
+  ok "trailers: branch trailer is last" || fail "trailers: branch trailer is last"
+D=$WORK/trailers_batch; mkdir -p "$D"; fixture "$D"
+(
+  cd "$D/seed"
+  git checkout -q goat2_b
+  echo credit >> b.txt; git add b.txt; git commit -q -m credit -m "$TRAILER"; git push -q origin HEAD
+)
+git -C "$D/desk" fetch -q origin
+A=$(sha "$D" goat2_a); B=$(sha "$D" goat2_b)
+run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_a@$A" "description\n\n$TRAILER" "goat2_b@$B" "description\n\n$TRAILER"
+expect "trailers: batch merges" 0 '^MERGED train of 2'
+for ref in goat2 goat2~1; do
+  [ "$(git -C "$D/origin.git" log -1 --format=%B "$ref" | git interpret-trailers --parse)" = "$TRAILER" ] &&
+    ok "trailers: batch $ref preserves and deduplicates" || fail "trailers: batch $ref preserves and deduplicates"
+done
+
+D=$WORK/trailers_crlf; mkdir -p "$D"; fixture "$D"
+run "$D" "$NEW_SCRIPT" "$D/desk" goat2_a "$(printf 'description\r\n\r\n%s' "$TRAILER")"
+expect "trailers: CRLF WHAT merges" 0 '^MERGED goat2_a'
+[ "$(git -C "$D/origin.git" log -1 --format=%B goat2 | git interpret-trailers --parse)" = "$TRAILER" ] &&
+  ok "trailers: CRLF trailer is last" || fail "trailers: CRLF trailer is last"
+run "$D" "$NEW_SCRIPT" "$D/desk" goat2_c 'description\n\nNote: keep in body'
+expect "trailers: note description merges" 0 '^MERGED goat2_c'
+NOTE_SHA=$(sha "$D" goat2_c)
+[ "$(git -C "$D/origin.git" log -1 --format=%B goat2)" = "$(printf 'goat2_c: description\n\nNote: keep in body (squash of goat2_c@%s)' "${NOTE_SHA:0:11}")" ] &&
+  ok "trailers: plain note retains original message" || fail "trailers: plain note retains original message"
 
 echo
 if [ "$FAILS" -gt 0 ]; then echo "test-lane-merge: $FAILS failure(s)"; exit 1; fi

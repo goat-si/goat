@@ -11,6 +11,8 @@ import { OfflineTransport } from "../../../../host/transport.ts";
 import { setWebLocaleForTest } from "../../../../i18n/index.ts";
 import { resolveAdjacentThreadId, visibleSidebarThreadIds } from "../../../../ui-state/shortcuts.ts";
 import { dismissContextMenu } from "../../../contextMenuFallback.ts";
+import { toastManager } from "../../../components/ui/toast.tsx";
+import { __resetNewThreadDraftForTests, readNewThreadDraft } from "../newThreadDraft.ts";
 import { V1I18n } from "../i18n.tsx";
 import { clearSidebarUndo, pushSidebarUndo } from "../../components/sidebar/sidebarUndoStore.ts";
 import { clearPalettePortStateForTests, installPalettePort } from "../palette/palettePort.ts";
@@ -742,5 +744,69 @@ describe("remote rows (owner remote parity sweep, 2026-12-04)", () => {
     act(() => localRow?.querySelector<HTMLButtonElement>('button[aria-label="Mark done"]')?.click());
     expect(settled).toEqual(["same-id"]);
   });
-});
 
+  it("a remote row's menu runs Pin, Mark done, Archive and Rename on its machine when the host forwards them (owner 2026-12-05)", async () => {
+    vi.spyOn(HostClient.prototype, "remoteThreadCommands").mockReturnValue(true);
+    const machine = { nodeId: "studio-node", name: "mac-studio" };
+    const remote = makeCard("remote-1", "Remote thread", 0, { settledOverride: "active", machine } as Partial<Goat2SidebarCard>);
+    const key = threadKey("remote-1", machine);
+    const calls: string[] = [];
+    const toasts: string[] = [];
+    vi.spyOn(toastManager, "add").mockImplementation((toast) => { toasts.push(String((toast as { title?: unknown }).title)); return "t"; });
+    const view = renderList({
+      cards: { [key]: remote },
+      foldOpen: true,
+      onPin: (id) => calls.push("pin " + id),
+      onSettle: (id) => calls.push("settle " + id),
+      onRename: (id, title) => calls.push("rename " + id + " " + title),
+      onArchive: (id) => calls.push("archive " + id),
+    });
+    const row = () => [...view.container.querySelectorAll<HTMLElement>("[data-sidebar-row]")].find((r) => r.textContent?.includes("Remote thread"))!;
+    const pick = async (label: string) => {
+      await act(async () => {
+        row().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      });
+      const button = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent?.trim().startsWith(label));
+      expect(button, label).toBeDefined();
+      // What the person sees: the action is live, without the old "isn't available yet" note.
+      expect(button!.disabled || button!.getAttribute("aria-disabled") === "true", label).toBe(false);
+      expect(button!.textContent, label).not.toContain("isn't available yet");
+      await act(async () => { button!.click(); });
+    };
+    await pick("Pin thread");
+    await pick("Mark done");
+    await pick("Archive thread");
+    await pick("Rename");
+    const input = view.container.querySelector<HTMLInputElement>('input[aria-label="Thread title"]');
+    expect(input, "the inline title editor opens on the remote row").not.toBeNull();
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Renamed on studio");
+      input!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => { input!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+    expect(calls).toEqual(["pin " + key, "settle " + key, "archive " + key, "rename " + key + " Renamed on studio"]);
+    expect(toasts.filter((t) => t.includes("isn't available"))).toEqual([]);
+  });
+
+  it("a remote row's New thread on <branch> opens the new-thread draft on that machine, project and branch (S3)", async () => {
+    const machine = { nodeId: "studio-node", name: "mac-studio" };
+    const remote = makeCard("remote-b", "Remote branch thread", 0, { machine, projectId: "proj-r", workspace: { branch: "feature/remote", worktreePath: null, preparation: null } } as Partial<Goat2SidebarCard>);
+    const view = renderList({ cards: { [threadKey("remote-b", machine)]: remote }, foldOpen: true });
+    const row = [...view.container.querySelectorAll<HTMLElement>("[data-sidebar-row]")].find((r) => r.textContent?.includes("Remote branch thread"))!;
+    await act(async () => {
+      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    });
+    const item = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent?.trim().startsWith("New thread on feature/remote"));
+    expect(item).toBeDefined();
+    expect(item!.disabled || item!.getAttribute("aria-disabled") === "true").toBe(false);
+    expect(item!.textContent).not.toContain("isn't available");
+    await act(async () => { item!.click(); });
+    const draft = readNewThreadDraft();
+    expect(draft.machine?.nodeId).toBe("studio-node");
+    expect(draft.projectId).toBe("proj-r");
+    expect(draft.workspace.branch).toBe("feature/remote");
+    __resetNewThreadDraftForTests();
+  });
+});

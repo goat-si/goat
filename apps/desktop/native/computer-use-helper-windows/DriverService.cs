@@ -697,7 +697,7 @@ public sealed record HelperReadinessReport(
 /// structured readiness/grant queries, validates bundled driver Authenticode signatures with
 /// certificate-renewal acceptance, and monitors desktop lock / UAC secure-desktop state.
 /// </summary>
-public sealed class DriverService
+public sealed class DriverService : IDisposable
 {
     public const int ProtocolVersion = 1;
 
@@ -711,6 +711,46 @@ public sealed class DriverService
 
     private string? _watchId;
     private DesktopSafetyState? _lastSafetyState;
+    private long _watchGeneration;
+    private bool _disposed;
+    private CancellationTokenSource? _watchTimerCancellation;
+    private TaskCompletionSource _watchActive = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public bool HasActiveWatch { get { lock (_watchLock) return _watchId is not null; } }
+
+    public Task WaitForWatchActiveAsync(CancellationToken cancellationToken)
+    {
+        lock (_watchLock)
+        {
+            if (_disposed)
+            {
+                return Task.FromCanceled(
+                    cancellationToken.IsCancellationRequested
+                        ? cancellationToken
+                        : new CancellationToken(canceled: true));
+            }
+            return _watchActive.Task.WaitAsync(cancellationToken);
+        }
+    }
+
+    public async Task<bool> WaitForWatchPollAsync(CancellationToken cancellationToken)
+    {
+        Task delay;
+        lock (_watchLock)
+        {
+            if (_watchTimerCancellation is null) return false;
+            delay = Task.Delay(TimeSpan.FromMilliseconds(250), _watchTimerCancellation.Token);
+        }
+        try
+        {
+            await delay.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
 
     public DriverService(
         string version,
@@ -897,8 +937,13 @@ public sealed class DriverService
                     string watchId = watchIdEl.GetString()!;
                     lock (_watchLock)
                     {
+                        _watchTimerCancellation?.Cancel();
+                        _watchTimerCancellation?.Dispose();
+                        _watchTimerCancellation = new CancellationTokenSource();
                         _watchId = watchId;
+                        _watchGeneration++;
                         _lastSafetyState = null;
+                        _watchActive.TrySetResult();
                     }
 
                     EmitResult(id, new { watchId });
@@ -914,10 +959,15 @@ public sealed class DriverService
                         : null;
                     lock (_watchLock)
                     {
-                        if (targetWatchId is null || targetWatchId == _watchId)
+                        if (_watchId is not null && (targetWatchId is null || targetWatchId == _watchId))
                         {
+                            _watchTimerCancellation?.Cancel();
+                            _watchTimerCancellation?.Dispose();
+                            _watchTimerCancellation = null;
                             _watchId = null;
+                            _watchGeneration++;
                             _lastSafetyState = null;
+                            _watchActive = new(TaskCreationOptions.RunContinuationsAsynchronously);
                         }
                     }
 
@@ -933,30 +983,39 @@ public sealed class DriverService
 
     public void PollSafetyWatch()
     {
-        string? watchId;
-        DesktopSafetyState? previous;
-        DesktopSafetyState current = _readDesktopSafety();
-
+        string watchId;
+        long generation;
         lock (_watchLock)
         {
+            if (_watchId is null) return;
             watchId = _watchId;
-            if (watchId is null)
-            {
-                return;
-            }
-
-            previous = _lastSafetyState;
-            if (previous == current)
-            {
-                return;
-            }
-
-            _lastSafetyState = current;
+            generation = _watchGeneration;
         }
-
-        if (current.BlocksAutomation || (previous is not null && previous.BlocksAutomation))
+        DesktopSafetyState current = _readDesktopSafety();
+        string? payload = null;
+        lock (_watchLock)
         {
-            _emitLine(SafetySignalSerializer.SerializeDesktopSafetyEvent(watchId, current));
+            if (_watchId != watchId || _watchGeneration != generation) return;
+            DesktopSafetyState? previous = _lastSafetyState;
+            if (previous == current) return;
+            _lastSafetyState = current;
+            if (current.BlocksAutomation || (previous is not null && previous.BlocksAutomation))
+                payload = SafetySignalSerializer.SerializeDesktopSafetyEvent(watchId, current);
+        }
+        if (payload is not null) _emitLine(payload);
+    }
+
+    public void Dispose()
+    {
+        lock (_watchLock)
+        {
+            _disposed = true;
+            _watchTimerCancellation?.Cancel();
+            _watchTimerCancellation?.Dispose();
+            _watchTimerCancellation = null;
+            _watchId = null;
+            _watchGeneration++;
+            _watchActive.TrySetCanceled();
         }
     }
 

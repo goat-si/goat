@@ -697,6 +697,7 @@ mod tests {
         through.helper = Some(super::super::driver::HelperHello {
             pid: 4242,
             bundle_id: "si.goat.goat2.dev.computer-use".into(),
+            features: Vec::new(),
         });
         let v = wire(&answer(
             &Probe::Answered(through),
@@ -723,6 +724,7 @@ mod tests {
         from_terminal.helper = Some(super::super::driver::HelperHello {
             pid: 4242,
             bundle_id: "si.goat.goat2.dev.computer-use".into(),
+            features: Vec::new(),
         });
         let terminal = wire(&answer(
             &Probe::Answered(from_terminal),
@@ -841,6 +843,7 @@ mod tests {
         through.helper = Some(super::super::driver::HelperHello {
             pid: 4242,
             bundle_id: "si.goat.desktop.nightly.computer-use".into(),
+            features: Vec::new(),
         });
         let helper_app = HelperApp {
             app: PathBuf::from(

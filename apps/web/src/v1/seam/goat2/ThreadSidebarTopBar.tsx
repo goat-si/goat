@@ -21,6 +21,7 @@ import { HistoryNavigationButtons } from "../../components/sidebar/HistoryNaviga
 import { GoatWordmark } from "../../components/GoatWordmark.tsx";
 import { observeResize } from "../../lib/observeResize.ts";
 import { cn } from "../../lib/utils.ts";
+import { useWebT } from "../../../i18n/index.ts";
 import {
   clampThreadSidebarWidth,
   resolveInitialThreadSidebarWidth,
@@ -30,6 +31,7 @@ import {
 } from "../../components/threadSidebarWidth.ts";
 
 function SidebarTrigger({ isOpen, onToggle, className, onClick, disabled, ...props }: ComponentProps<typeof Button> & { isOpen: boolean; onToggle: () => void }) {
+  const t = useWebT();
   return (
     <Button
       className={cn(
@@ -49,7 +51,7 @@ function SidebarTrigger({ isOpen, onToggle, className, onClick, disabled, ...pro
       {...props}
     >
       {isOpen ? <PanelLeftCloseIcon className="size-4" /> : <PanelLeftIcon className="size-4" />}
-      <span className="sr-only">Toggle Sidebar</span>
+      <span className="sr-only">{t("sidebar.topBar.toggleSidebar")}</span>
     </Button>
   );
 }
@@ -108,6 +110,7 @@ export function ThreadTitlebarControls(props: {
   readonly probe?: boolean | undefined;
 }) {
   const showWordmark = props.wordmark ?? props.sidebarOpen;
+  const t = useWebT();
   if (props.probe) {
     return (
       <div className="flex h-[var(--workspace-topbar-height)] min-w-0 items-center gap-1">
@@ -138,11 +141,11 @@ export function ThreadTitlebarControls(props: {
               isOpen={props.sidebarOpen}
               disabled={props.sidebarToggleDisabled}
               onToggle={props.onToggleSidebar}
-              aria-label="Toggle main sidebar"
+              aria-label={t("sidebar.topBar.toggleMainSidebar")}
             />
           }
         />
-        <TooltipPopup side="bottom">Toggle main sidebar (⌘B)</TooltipPopup>
+        <TooltipPopup side="bottom">{t("sidebar.topBar.toggleMainSidebarTooltip")}</TooltipPopup>
       </Tooltip>
       {/* The lifted navigationHistory reads the Navigation API (Electron's Chromium has it); without it there is no
           back / forward (v1: "Only for Electron"). */}
@@ -153,7 +156,7 @@ export function ThreadTitlebarControls(props: {
       ) : null}
       <a
         href="#"
-        aria-label="Open GOAT Bot"
+        aria-label={t("sidebar.topBar.openGoatBot")}
         data-goat-brand=""
         onClick={(event) => {
           event.preventDefault();
@@ -179,7 +182,8 @@ function ThreadSidebarBell(props: {
   readonly tooltip?: string | undefined;
   readonly probe?: boolean | undefined;
 }) {
-  const countLabel = props.count === 1 ? "1 waiting on you" : `${props.count} waiting on you`;
+  const t = useWebT();
+  const countLabel = props.count === 1 ? t("sidebar.topBar.waitingOne") : t("sidebar.topBar.waitingOther", { count: props.count });
   if (props.probe) {
     return (
       <div className="ml-auto flex shrink-0 items-center gap-1">
@@ -193,7 +197,7 @@ function ThreadSidebarBell(props: {
       size="icon-sm"
       variant="ghost"
       className="relative top-auto translate-y-0"
-      aria-label="Notifications"
+      aria-label={t("sidebar.topBar.notifications")}
       {...props.bell}
       aria-describedby={props.count > 0 ? "thread-sidebar-bell-count" : undefined}
     >

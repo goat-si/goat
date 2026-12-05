@@ -60,15 +60,16 @@ export function runtimeLocales(runtimeSource: string): string[] | null {
 }
 
 const KEY_SHAPE = /^[A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z0-9_-]+)+$/;
-const CALL = /(?<![.\w])(?:webT|webTForLocale|tr|t)\(\s*"([^"]+)"/g;
-const LABEL_KEY = /labelKey:\s*"([^"]+)"/g;
-const RELATIVE_IMPORT = /from\s+"(\.{1,2}\/[^"]+)"/g;
+// Single, double or backtick quotes (a backtick literal with ${} is not a fixed key and is skipped by KEY_SHAPE).
+const CALL = /(?<![.\w])(?:webT|webTForLocale|tr|t)\(\s*(["'`])([^"'`]+)\1/g;
+const LABEL_KEY = /labelKey:\s*(["'`])([^"'`]+)\1/g;
+const RELATIVE_IMPORT = /from\s+(["'])(\.{1,2}\/[^"']+)\1/g;
 
 /** Whether a file (path relative to the repo) imports the GOAT 2 web runtime (apps/web/src/i18n/index.ts). */
 export function importsWebRuntime(file: string, source: string): boolean {
   const runtime = NodePath.posix.join(WEB_SRC, "i18n");
   for (const match of source.matchAll(RELATIVE_IMPORT)) {
-    const target = NodePath.posix.normalize(NodePath.posix.join(NodePath.posix.dirname(file), match[1] ?? ""));
+    const target = NodePath.posix.normalize(NodePath.posix.join(NodePath.posix.dirname(file), match[2] ?? ""));
     if (target === runtime || target === runtime + "/index" || target === runtime + "/index.ts") return true;
   }
   return false;
@@ -80,7 +81,7 @@ export function referencedKeys(file: string, source: string): string[] {
   const keys: string[] = [];
   for (const pattern of [CALL, LABEL_KEY]) {
     for (const match of source.matchAll(pattern)) {
-      const key = match[1] ?? "";
+      const key = match[2] ?? "";
       if (KEY_SHAPE.test(key)) keys.push(key);
     }
   }
@@ -145,6 +146,53 @@ export function checkWebI18n(repoRoot: string): WebI18nReport {
   }
 
   return { locales, keyCount: Object.keys(english).length, problems };
+}
+
+export const V1_SEAM = WEB_SRC + "/v1/seam";
+export const V1_CATALOGS = WEB_SRC + "/v1/i18n/translations";
+
+// gt("..."), gt('...'), gt(`...`) and the same for msg(); the quote that opens the text closes it.
+const GT_CALL = /\b(?:gt|msg)\s*\(\s*(["'`])((?:\\.|(?!\1)[^\\])*)\1/g;
+// <T> with or without props (<T id="x">); a generic <T extends ...> never closes with </T>.
+const T_ELEMENT = /<T(?:\s[^>]*)?>([\s\S]*?)<\/T>/g;
+
+/**
+ * The gt-react text in one GOAT 2 seam source that GOAT 1's catalog (its English values, known) cannot translate. Text
+ * with values or markup (a template literal with ${...}, <T> with {..} or child elements) cannot be matched to a catalog
+ * entry here, so it counts too: GOAT 2 text with values goes through webT and its {placeholders}.
+ */
+export function untranslatableGtText(source: string, known: ReadonlySet<string>): string[] {
+  const out: string[] = [];
+  for (const match of source.matchAll(GT_CALL)) {
+    const quote = match[1] ?? "";
+    // Undo the JS string escapes so the text matches GOAT 1's catalog value.
+    const text = (match[2] ?? "").replace(/\\(["'`\\])/g, "$1");
+    if (quote === "`" && text.includes("${")) out.push(text);
+    else if (/[A-Za-z]{2,}/.test(text) && !known.has(text)) out.push(text);
+  }
+  for (const match of source.matchAll(T_ELEMENT)) {
+    const inner = (match[1] ?? "").replace(/\s+/g, " ").trim();
+    if (/[{<]/.test(inner)) out.push(inner);
+    else if (/[A-Za-z]{2,}/.test(inner) && !known.has(inner)) out.push(inner);
+  }
+  return out;
+}
+
+/**
+ * English that GOAT 2 seam code (apps/web/src/v1/seam) hands to GOAT 1's gt-react (gt("..."), msg("..."), <T>...</T>)
+ * although GOAT 1's lifted catalog has no entry for it: such text stays English in every language. New GOAT 2 text
+ * belongs in the GOAT 2 catalog (webT); web-i18n.test.ts caps this list so it only shrinks.
+ */
+export function untranslatableGtStrings(repoRoot: string): Array<{ readonly file: string; readonly text: string }> {
+  const known = new Set(
+    Object.values(JSON.parse(NodeFS.readFileSync(NodePath.join(repoRoot, V1_CATALOGS, "en.json"), "utf8")) as Record<string, string>),
+  );
+  const out: Array<{ readonly file: string; readonly text: string }> = [];
+  for (const file of sourceFiles(NodePath.join(repoRoot, V1_SEAM))) {
+    const relative = NodePath.relative(repoRoot, file).split(NodePath.sep).join("/");
+    for (const text of untranslatableGtText(NodeFS.readFileSync(file, "utf8"), known)) out.push({ file: relative, text });
+  }
+  return out;
 }
 
 export function formatWebI18nReport(report: WebI18nReport): string {

@@ -179,7 +179,7 @@ export function GitBranchesSheet(_props: GitBranchesSheetProps) {
               label="Create worktree"
               tone="primary"
               disabled={
-                !canManageBranchRefs ||
+                !(gitActions.canCreateWorktree ?? canManageBranchRefs) ||
                 busy ||
                 worktreeBaseBranch.trim().length === 0 ||
                 worktreeBranchName.trim().length === 0

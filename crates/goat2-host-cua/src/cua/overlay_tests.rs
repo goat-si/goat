@@ -15,6 +15,65 @@ fn binding(window_id: u64, app: &str, cursor_label: &str) -> OverlayTargetBindin
     }
 }
 
+#[test]
+fn target_tracking_is_bounded_and_preserves_visible_target() {
+    let mut bridge = NativeOverlayBridge::new();
+    let thread = ThreadId::new("t1");
+    bridge.bind_target(thread.clone(), "visible", binding(1, "app", "bot"));
+    bridge.set_target_tool(&thread, "visible", Some("click"));
+    assert!(
+        bridge
+            .on_cursor_event(
+                &event(
+                    "t1",
+                    "visible",
+                    1,
+                    1,
+                    AgentCursorPhase::Acting,
+                    Some((0.5, 0.5))
+                ),
+                &HostCursorConfig::default()
+            )
+            .is_some()
+    );
+    for i in 0..200 {
+        let target = format!("target:{i}");
+        bridge.bind_target(thread.clone(), &target, binding(i, "app", "bot"));
+        bridge.set_target_tool(&thread, &target, Some("click"));
+    }
+    assert!(bridge.bindings.len() <= 64);
+    assert!(bridge.active_tools.len() <= 64);
+    assert!(
+        bridge
+            .active_tools
+            .keys()
+            .all(|key| bridge.bindings.contains_key(key))
+    );
+    assert!(
+        bridge
+            .bindings
+            .contains_key(&(thread.clone(), "visible".into()))
+    );
+    assert_eq!(
+        bridge.unbind_target(&thread, "visible").unwrap()["op"],
+        "hide"
+    );
+}
+
+#[test]
+fn tool_only_targets_are_bounded_and_unbinding_cleans_order() {
+    let mut bridge = NativeOverlayBridge::new();
+    let thread = ThreadId::new("tools");
+    for i in 0..200 {
+        bridge.set_target_tool(&thread, &format!("target:{i}"), Some("click"));
+    }
+    assert_eq!(bridge.active_tools.len(), 64);
+    assert_eq!(bridge.target_order.len(), 64);
+    assert!(bridge.unbind_thread(&thread).is_none());
+    assert!(bridge.active_tools.is_empty());
+    assert!(bridge.target_order.is_empty());
+}
+
 fn event(
     thread: &str,
     target: &str,

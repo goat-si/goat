@@ -13,7 +13,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use super::operations::{bound_diagnostics, validate_udid};
-use super::toolchain::{DeviceHelperPaths, device_host_env_overrides};
+use super::toolchain::{DeviceHelperPaths, device_host_env_overrides_os};
 use super::{
     DeviceActionInput, DeviceAppearance, DeviceColorFilter, DeviceDetail, DeviceError,
     DeviceLiquidGlass, DevicePermission, DevicePermissionDecision, DevicePlatform, DeviceSettings,
@@ -22,7 +22,7 @@ use super::{
 
 pub(crate) const ACTION_TIMEOUT: Duration = Duration::from_secs(20);
 
-fn validate_app_id(app_id: &str) -> Result<(), DeviceError> {
+pub(crate) fn validate_app_id(app_id: &str) -> Result<(), DeviceError> {
     if app_id.is_empty()
         || app_id.len() > 256
         || app_id.starts_with('-')
@@ -37,7 +37,7 @@ fn validate_app_id(app_id: &str) -> Result<(), DeviceError> {
     Ok(())
 }
 
-fn validate_open_url(raw: &str) -> Result<(), DeviceError> {
+pub(crate) fn validate_open_url(raw: &str) -> Result<(), DeviceError> {
     if raw.is_empty()
         || raw.len() > 4096
         || raw.starts_with('-')
@@ -58,15 +58,15 @@ pub async fn read_detail(
     device_id: &str,
 ) -> Result<DeviceDetail, DeviceError> {
     validate_udid(device_id)?;
-    let settings = match platform {
-        DevicePlatform::Ios => read_ios_settings(helpers, device_id).await,
-        DevicePlatform::Android => DeviceSettings::default(),
+    let (settings, foreground_app) = match platform {
+        DevicePlatform::Ios => (read_ios_settings(helpers, device_id).await, None),
+        DevicePlatform::Android => super::actions_android::read_android_detail(device_id).await,
     };
     Ok(DeviceDetail {
         host_id: host_id.to_owned(),
         device_id: device_id.to_owned(),
         settings,
-        foreground_app: None,
+        foreground_app,
         read_at: crate::util::now_rfc3339(),
     })
 }
@@ -209,12 +209,8 @@ pub async fn run_action(
     input: &DeviceActionInput,
 ) -> Result<(), DeviceError> {
     validate_udid(input.device_id())?;
-    if platform != DevicePlatform::Ios {
-        return Err(DeviceError::action_unavailable(
-            input.action_type(),
-            platform,
-            "unsupported",
-        ));
+    if platform == DevicePlatform::Android {
+        return super::actions_android::run_android_action(input).await;
     }
     match input {
         DeviceActionInput::SetAppearance {
@@ -459,7 +455,10 @@ async fn run_serve_sim_permissions(
     check_command_ok("permission", output)
 }
 
-fn check_command_ok(operation: &str, output: std::process::Output) -> Result<(), DeviceError> {
+pub(crate) fn check_command_ok(
+    operation: &str,
+    output: std::process::Output,
+) -> Result<(), DeviceError> {
     if output.status.success() {
         return Ok(());
     }
@@ -493,7 +492,7 @@ pub(crate) async fn run_direct_command(
 ) -> Result<std::process::Output, String> {
     let mut cmd = Command::new(program);
     cmd.args(args)
-        .envs(device_host_env_overrides())
+        .envs(device_host_env_overrides_os())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .stdin(if stdin_bytes.is_some() {

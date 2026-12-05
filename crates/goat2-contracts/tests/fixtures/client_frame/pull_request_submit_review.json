@@ -1,0 +1,1 @@
+{"type":"pull_request_submit_review","reqId":"r","clientRequestId":"c","cwd":"/work/repo","pullRequest":{"host":"github.com","repository":"owner/repo","number":42},"input":{"verdict":"comment","body":"hello","comments":[]}}

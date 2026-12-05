@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { loadWebLocale, setWebLocaleForTest } from "../../../../i18n/index.ts";
 import { item, line } from "../../../../host/fakeHost.ts";
 import { deriveMessagesTimelineRows } from "../../../components/chat/MessagesTimeline.logic.ts";
 import { deriveTimelineEntriesFromVisibleTurnItems } from "../../../session-logic.ts";
@@ -406,5 +407,20 @@ describe("Computer Use chronological timeline receipts", () => {
     );
     expect(withResume).toContain("data-cua-esc-history-resume");
     expect(withResume).toContain("Resume");
+  });
+});
+
+describe("Computer Use receipt targets in another language", () => {
+  it("names an unknown target from the ko catalog", async () => {
+    setWebLocaleForTest("ko");
+    try {
+      await loadWebLocale("ko");
+      const receipts = extractComputerUseHistoryEntries([
+        line(1, TS_1, { type: "request.resolved", requestId: "cua_unknown_1", outcome: "accept" }),
+      ]);
+      expect(receipts[0]).toMatchObject({ kind: "approval_receipt", target: "데스크톱" });
+    } finally {
+      setWebLocaleForTest(null);
+    }
   });
 });

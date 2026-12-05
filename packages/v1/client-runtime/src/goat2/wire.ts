@@ -2,9 +2,10 @@ import { Cause, Data, Effect, Queue, Stream } from "effect";
 import type * as Socket from "effect/socket/Socket";
 import { HOST_FRAME_MAX_BYTES, type UsageLedgerSnapshot } from "@goat2/contracts-rs";
 import { decodePhoneHello } from "./frames.ts";
+import { ConnectionTransientError } from "../connection/model.ts";
 import { utf8ByteLength } from "./utf8.ts";
 import { decodeRemoteMachineThreadId, wireThread } from "./remoteThreadIdentity.ts";
-import { remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
+import { hostStatusBotModelPolicy, remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
 import type { ClientFrame, HostFrame, PhoneHello, CommandBody, ReadBody, SubscribeBody } from "./frames.ts";
 
 export const PHONE_WIRE_PROTOCOL_VERSION = 1;
@@ -16,6 +17,12 @@ export class Goat2CommandError extends Data.TaggedError("Goat2CommandError")<{ c
 export class Goat2ResultUnknownError extends Data.TaggedError("Goat2ResultUnknownError")<{ code: number; reason: string }> {}
 export class Goat2SubscriptionError extends Data.TaggedError("Goat2SubscriptionError")<{ code: string; message: string }> {}
 export class Goat2ReadError extends Data.TaggedError("Goat2ReadError")<{ code: string; message: string }> {}
+export class Goat2HostStatusTimeoutError extends ConnectionTransientError {
+  readonly retryable = true;
+  constructor() {
+    super({ reason: "session-pending", detail: "Host status has not arrived yet. Try again." });
+  }
+}
 
 // Recognized host variants; unknown types are counted but never dispatched.
 // Every HostFrame variant must be listed: a missing key is a type error (an unlisted frame type is
@@ -38,9 +45,13 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   fleet: true,
   fleet_delta: true,
   fleet_summary: true,
+  fleet_usage: true,
+  fleet_usage_delta: true,
+  git_action_progress: true,
   host_status: true,
   inbox: true,
   item_started: true,
+  keybindings_updated: true,
   launch_fold: true,
   memory_status: true,
   mesh_hello: true,
@@ -54,6 +65,7 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   projects: true,
   providers: true,
   pull_request_changed: true,
+  pull_request_refreshes: true,
   screen_tab_cancel: true,
   screen_tab_request: true,
   settings: true,
@@ -68,9 +80,11 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   thread_reset: true,
   thread_usage: true,
   usage: true,
+  vcs_branch_changed: true,
   vcs_diff: true,
   vcs_diff_file_contents: true,
   vcs_patch: true,
+  vcs_status_changed: true,
   workspace_changed: true,
   workspace_watching: true,
 };
@@ -105,19 +119,25 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   const pendingSubscriptions = new Set<string>();
   const helloWaiters = new Set<(value: PhoneHello | Failure) => void>();
   const closeWaiters = new Set<(value: Goat2WireClosedError) => void>();
+  const statusWaiters = new Set<() => void>();
   let greeting: PhoneHello | undefined;
   let latestComputerUseState: ComputerUseStateFrame | undefined;
   let remoteMarkReadSupported: boolean | null = null;
+  let pullRequestMethods = new Set<string>();
+  let receivedHostStatus = false;
   /** Host status remoteThreadCommands: the paired host forwards change_thread, queue edits, rename, settle... */
   let remoteThreadCommandsSupported: boolean | null = null;
   let remoteDeleteArchiveSupported: boolean | null = null;
   let remotePanelsSupported: boolean | null = null;
   let softDeleteReceipts: boolean | null = null;
+  let vcsLiveStatusSupported: boolean | null = null;
   /** Host status remoteSecretAnswers: the paired host carries a remote thread's secret answer to its machine. */
   let remoteSecretAnswersSupported: boolean | null = null;
   /** Host status remoteAssets: the paired host serves images and files of a remote thread. */
   let remoteAssetsSupported: boolean | null = null;
   let remoteSkillsSupported: boolean | null = null;
+  /** S5c-C1b host_status.botModelPolicy: one-reply model overrides and approved fallbacks; null before a status. */
+  let botModelPolicySupported: boolean | null = null;
   let closedError: Goat2WireClosedError | undefined;
   let firstError: Goat2WireError | undefined;
   let count = 0;
@@ -148,13 +168,18 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     }
     closedError = error;
     remoteMarkReadSupported = null;
+    pullRequestMethods.clear();
+    for (const waiter of statusWaiters) waiter();
+    statusWaiters.clear();
     remoteThreadCommandsSupported = null;
     remoteDeleteArchiveSupported = null;
     remotePanelsSupported = null;
     softDeleteReceipts = null;
+    vcsLiveStatusSupported = null;
     remoteSecretAnswersSupported = null;
     remoteAssetsSupported = null;
     remoteSkillsSupported = null;
+    botModelPolicySupported = null;
     for (const cb of helloWaiters) cb(firstError ?? error);
     for (const cb of closeWaiters) cb(error);
     for (const p of requests.values()) p.close(error);
@@ -197,13 +222,19 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     const frame = raw as HostFrame;
     if (frame.type === "host_status") {
       remoteMarkReadSupported = frame.remoteMarkRead === true;
+      pullRequestMethods = new Set(Array.isArray(frame.pullRequestMethods) ? frame.pullRequestMethods.filter((method): method is string => typeof method === "string") : []);
+      receivedHostStatus = true;
+      for (const waiter of statusWaiters) waiter();
+      statusWaiters.clear();
       remoteThreadCommandsSupported = frame.remoteThreadCommands === true;
       remoteDeleteArchiveSupported = frame.remoteDeleteArchive === true;
       remotePanelsSupported = frame.remotePanels === true;
       softDeleteReceipts = typeof frame.softDeleteReceipts === "boolean" ? frame.softDeleteReceipts : null;
+      vcsLiveStatusSupported = frame.vcsLiveStatus === true;
       remoteSecretAnswersSupported = frame.remoteSecretAnswers === true;
       remoteAssetsSupported = frame.remoteAssets === true;
       remoteSkillsSupported = frame.remoteSkills === true;
+      botModelPolicySupported = hostStatusBotModelPolicy(frame);
     }
     if (frame.type === "ping") { const error = sendNow({ type: "pong", at: frame.at }); if (error) fail("Could not send pong"); return; }
     if (frame.type === "computer_use_state") {
@@ -235,12 +266,19 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     const e = sendNow(scoped as ClientFrame); return e ? Effect.fail(e) : Effect.void;
   }));
   // Never automatically resend a command whose result is unknown; it may already have taken effect.
-  const command = (raw: CommandBody, options?: { clientRequestId?: string }) => Effect.flatMap(hello, () => Effect.callback<Extract<HostFrame, { type: "command_result" }>["value"], Failure | Goat2CommandError | Goat2ResultUnknownError>(resume => {
+  const command = (
+    raw: CommandBody,
+    options?: {
+      clientRequestId?: string;
+      onProgress?: (frame: Extract<HostFrame, { type: "git_action_progress" }>) => void;
+    },
+  ) => Effect.flatMap(hello, () => Effect.callback<Extract<HostFrame, { type: "command_result" }>["value"], Failure | Goat2CommandError | Goat2ResultUnknownError>(resume => {
     const scoped = scopeRemoteThreadCommand(raw, self ?? undefined);
     if (scoped instanceof Goat2CommandError) { resume(Effect.fail(scoped)); return; }
     const body = scoped;
     const reqId = newId();
     requests.set(reqId, { receive: frame => {
+      if (frame.type === "git_action_progress") { options?.onProgress?.(frame); return; }
       if (frame.type !== "command_result" && frame.type !== "error") return;
       requests.delete(reqId);
       if (frame.type === "error") return resume(Effect.fail(new Goat2CommandError({ code: frame.code, reason: frame.code, message: frame.message })));
@@ -373,7 +411,23 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       () => Effect.sync(() => { computerUseStateWatchers.delete(watcher); }),
     );
   }), { bufferSize: Infinity });
-  const wireObject = { hello, closed, command, read, queryUsage, subscribe, probe, send, onComputerUseState, computerUseStates, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, remoteThreadCommands: () => remoteThreadCommandsSupported, remoteSecretAnswers: () => remoteSecretAnswersSupported, remoteAssets: () => remoteAssetsSupported, remoteSkills: () => remoteSkillsSupported, remoteDeleteArchive: () => remoteDeleteArchiveSupported, remotePanels: () => remotePanelsSupported, softDeleteReceipts: () => softDeleteReceipts, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
+  const awaitPullRequestMethod = (method: string) => Effect.callback<boolean, Failure | Goat2HostStatusTimeoutError>(resume => {
+    if (closedError) return resume(Effect.fail(closedError));
+    if (receivedHostStatus) return resume(Effect.succeed(pullRequestMethods.has(method)));
+    // An unanswered status is unknown, not an unsupported method; retry on this session after
+    // the bounded wait. A received old-host status without the list proves non-support.
+    const finishWait = () => {
+      clearTimeout(deadline);
+      statusWaiters.delete(finishWait);
+      resume(closedError ? Effect.fail(closedError) : receivedHostStatus
+        ? Effect.succeed(pullRequestMethods.has(method))
+        : Effect.fail(new Goat2HostStatusTimeoutError()));
+    };
+    const deadline = setTimeout(finishWait, 2_000);
+    statusWaiters.add(finishWait);
+    return Effect.sync(() => { clearTimeout(deadline); statusWaiters.delete(finishWait); });
+  });
+  const wireObject = { hello, closed, command, read, queryUsage, subscribe, probe, send, onComputerUseState, computerUseStates, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, remoteThreadCommands: () => remoteThreadCommandsSupported, remoteSecretAnswers: () => remoteSecretAnswersSupported, remoteAssets: () => remoteAssetsSupported, remoteSkills: () => remoteSkillsSupported, botModelPolicy: () => botModelPolicySupported, remoteDeleteArchive: () => remoteDeleteArchiveSupported, remotePanels: () => remotePanelsSupported, softDeleteReceipts: () => softDeleteReceipts, vcsLiveStatus: () => vcsLiveStatusSupported, supportsPullRequestMethod: (method: string) => pullRequestMethods.has(method), awaitPullRequestMethod, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
     finish(new Goat2WireClosedError({ code: 1000, reason: "Scope closed" }));
     socket.removeEventListener("message", onMessage); socket.removeEventListener("close", onClose); socket.removeEventListener("error", onError); socket.close(1000);
   } };
@@ -393,6 +447,19 @@ const REMOTE_PANEL_TYPES = new Set([
   "terminal_list", "terminal_close", "terminal_clear", "terminal_restart", "terminal_input", "terminal_resize",
   "subscribe_terminal", "vcs_diff", "vcs_patch", "list_refs", "git_status", "git_run_action", "git_pull",
   "git_create_branch", "git_checkout_branch", "git_delete_branch", "forge_providers", "pull_request_list",
+  "pull_request_run_action",
+  "pull_request_update",
+  "pull_request_comment",
+  "pull_request_update_comment",
+  "pull_request_submit_review",
+  "pull_request_reply_thread",
+  "pull_request_set_thread_resolution",
+  "pull_request_set_reaction",
+  "pull_request_request_reviewers",
+  "pull_request_set_labels",
+  "pull_request_capabilities",
+  "pull_request_reviewer_candidates",
+  "pull_request_label_candidates",
   "pull_request_get", "thread_pull_request", "subscribe_pull_request",
 ]);
 

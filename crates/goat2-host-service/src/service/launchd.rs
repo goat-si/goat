@@ -223,7 +223,7 @@ mod tests {
 mod manager {
     use super::{Job, parse_job, verify_loaded};
     use crate::service::{
-        self, Spec,
+        self, Spec, stable_install,
         systemd::{self, ManagerRunner, ProcessRunner, RunError, ServiceCommand},
     };
     use serde_json::{Value, json};
@@ -723,7 +723,14 @@ mod manager {
         uid: u32,
     ) -> Result<Value, String> {
         let new_exe = managed_exe(prefix, exe, Some(version))?;
+        let new_dir = new_exe
+            .parent()
+            .ok_or("managed executable has no version folder")?
+            .to_path_buf();
         let label = service::label(dir);
+        // The service runs from <prefix>/current/<label>/goat2-host so macOS TCC grants survive
+        // updates (stable_install.rs).
+        let layout = stable_install::Layout::new(prefix, &label)?;
         let ctx = Context {
             runner,
             dir,
@@ -739,7 +746,17 @@ mod manager {
         let old = ctx
             .snapshot()?
             .ok_or("service is not installed; update will not install it")?;
-        let old_exe = managed_exe(prefix, &old.spec.exe, None)?;
+        let old_stable = old.spec.exe == layout.exe();
+        let old_exe = if old_stable {
+            let canonical = std::fs::canonicalize(&old.spec.exe)
+                .map_err(|e| format!("canonicalize installed executable: {e}"))?;
+            if !std::fs::metadata(&canonical).is_ok_and(|m| m.is_file()) {
+                return Err("installed stable executable is not a file".into());
+            }
+            canonical
+        } else {
+            managed_exe(prefix, &old.spec.exe, None)?
+        };
         if old_exe != old.spec.exe {
             return Err("installed executable path is not canonical; refusing update".into());
         }
@@ -775,6 +792,12 @@ mod manager {
                     .ok_or("running service has no version; refusing update")?
                     .to_owned(),
             )
+        } else if old_stable {
+            Some(
+                layout
+                    .version()?
+                    .ok_or("installed stable copy has no version; refusing update")?,
+            )
         } else {
             Some(
                 old_exe
@@ -786,12 +809,21 @@ mod manager {
             )
         };
         let spec = Spec {
-            exe: new_exe,
+            exe: layout.exe(),
             data_dir: old.spec.data_dir.clone(),
             port: old.spec.port,
             path_env: old.spec.path_env.clone(),
         };
         let body = service::render_plist(&spec)?;
+        // Copy the new version beside the stable folder while the old one still runs.
+        let mut staged = Some(layout.prepare(&new_dir, version)?);
+        let mut warnings: Vec<String> = staged
+            .as_ref()
+            .and_then(stable_install::Staged::note)
+            .map(str::to_owned)
+            .into_iter()
+            .collect();
+        let mut activation: Option<stable_install::Activation> = None;
         if !ctx.unchanged(&old) || ctx.loaded(Some(&old))? != job {
             return Err("service changed before update; refusing stop".into());
         }
@@ -819,6 +851,12 @@ mod manager {
                 return Err("a host is running after service stop; refusing replacement".into());
             }
             runner.ensure_host_absent(dir)?;
+            activation = Some(
+                staged
+                    .take()
+                    .ok_or("stable copy was already used")?
+                    .activate()?,
+            );
             let tmp = ctx.temp(body.as_bytes())?;
             ctx.replace(&tmp, Some(&old))?;
             runner.ensure_host_absent(dir)?;
@@ -833,7 +871,19 @@ mod manager {
             Ok(report)
         })();
         let Err(update_error) = update_result else {
-            return update_result;
+            let mut report = update_result?;
+            if let Some(activation) = activation.take()
+                && let Err(error) = activation.commit()
+            {
+                warnings.push(format!(
+                    "updated, but the replaced copy was not moved to {} (the next update keeps it there): {error}",
+                    layout.previous().display()
+                ));
+            }
+            if !warnings.is_empty() {
+                report["warnings"] = json!(warnings);
+            }
+            return Ok(report);
         };
         let old_version = old_version.expect("old version was established before stopping");
         // Recovery gets its own deadline, but retains the same unit lock.
@@ -869,6 +919,10 @@ mod manager {
                 ));
             }
         }
+        let mut restore_files = || match activation.take() {
+            Some(activation) => activation.revert(),
+            None => Ok(()),
+        };
         let recovery_result = if stop_failed {
             (|| {
                 if !recovery.unchanged(&old) {
@@ -894,14 +948,35 @@ mod manager {
                     return Err("host state is uncertain after stop".into());
                 }
                 recovery.runner.ensure_host_absent(dir)?;
-                rollback(&recovery, &old, body.as_bytes(), pid, &old_version)
+                rollback(
+                    &recovery,
+                    &old,
+                    body.as_bytes(),
+                    pid,
+                    &old_version,
+                    &mut restore_files,
+                )
             })()
         } else {
-            rollback(&recovery, &old, body.as_bytes(), pid, &old_version)
+            rollback(
+                &recovery,
+                &old,
+                body.as_bytes(),
+                pid,
+                &old_version,
+                &mut restore_files,
+            )
         };
+        let kept = activation.as_ref().map_or_else(String::new, |a| {
+            format!(
+                "; the replaced version's files are kept at {}",
+                a.aside().display()
+            )
+        });
+        let noted: String = warnings.iter().map(|w| format!("; {w}")).collect();
         match recovery_result {
             Ok(()) => Err(format!(
-                "update failed: {update_error}; rolled back to {old_version}"
+                "update failed: {update_error}; rolled back to {old_version}{noted}"
             )),
             Err(rollback_error) => {
                 let backup = recovery.temp(&old.bytes);
@@ -938,7 +1013,7 @@ mod manager {
                     ),
                 };
                 Err(format!(
-                    "update failed: {update_error}; rollback failed: {rollback_error}; {recovery_instructions}"
+                    "update failed: {update_error}; rollback failed: {rollback_error}; {recovery_instructions}{kept}{noted}"
                 ))
             }
         }
@@ -954,6 +1029,7 @@ mod manager {
         new_bytes: &[u8],
         previous_pid: Option<u32>,
         old_version: &str,
+        restore_files: &mut dyn FnMut() -> Result<(), String>,
     ) -> Result<(), String> {
         let current = ctx.snapshot()?.ok_or("plist disappeared during update")?;
         if current.bytes != old.bytes && current.bytes != new_bytes {
@@ -1003,6 +1079,8 @@ mod manager {
             return Err("host is running after rollback stop".into());
         }
         ctx.runner.ensure_host_absent(ctx.dir)?;
+        // Put the old version's files back at the stable path before its definition returns.
+        restore_files()?;
         if current.bytes != old.bytes {
             let tmp = ctx.temp(&old.bytes)?;
             ctx.replace(&tmp, Some(&current))?;
@@ -1055,8 +1133,26 @@ mod manager {
                 if exe.file_name().and_then(|n| n.to_str()) != Some("goat2-host") {
                     return Err("executable must be named goat2-host".into());
                 }
+                // A managed install registers its stable copy (stable_install.rs), so TCC grants
+                // given to the service keep applying after updates. Any other binary (a dev build,
+                // an app bundle's) is registered where it is.
+                let (registered, mut staged) = match stable_install::managed_source(exe) {
+                    Some(source) => {
+                        let layout = stable_install::Layout::new(&source.prefix, &ctx.label)?;
+                        // Reuse the stable copy only when its goat2-host is this version's.
+                        let staged = if source.dir == layout.dir()
+                            || layout.holds(&source.dir, &source.version)
+                        {
+                            None
+                        } else {
+                            Some(layout.prepare(&source.dir, &source.version)?)
+                        };
+                        (layout.exe(), staged)
+                    }
+                    None => (exe.to_path_buf(), None),
+                };
                 let spec = Spec {
-                    exe: exe.into(),
+                    exe: registered,
                     data_dir: dir.into(),
                     port: 0,
                     path_env: path.into(),
@@ -1066,7 +1162,8 @@ mod manager {
                 let job = ctx.loaded(old.as_ref())?;
                 if no_start
                     && job.is_some()
-                    && old.as_ref().is_some_and(|s| s.bytes != body.as_bytes())
+                    && (staged.is_some()
+                        || old.as_ref().is_some_and(|s| s.bytes != body.as_bytes()))
                 {
                     return Err(
                         "loaded service would change; refusing --no-start replacement".into(),
@@ -1078,6 +1175,9 @@ mod manager {
                 }
                 if old.as_ref().is_some_and(|s| !ctx.unchanged(s)) {
                     return Err("plist changed before replacement".into());
+                }
+                if let Some(staged) = staged.take() {
+                    staged.activate()?.commit()?;
                 }
                 let tmp = ctx.temp(body.as_bytes())?;
                 ctx.replace(&tmp, old.as_ref())?;
@@ -1282,12 +1382,46 @@ mod manager {
             *runner.job.borrow_mut() = Some(stopped);
             *runner.host.borrow_mut() = json!({"running": false});
             let mut updated = spec.clone();
-            updated.exe = std::fs::canonicalize(&new).unwrap();
+            // The updated service runs from its stable copy (stable_install.rs), not versions/new.
+            updated.exe = stable(&prefix, &dir).exe();
             runner.bootstrap_job = fake(&updated).bootstrap_job;
             runner.bootstrap_host = Some(
                 json!({"running":true,"owner":"service","pid":42,"dataDir":dir,"version":"new"}),
             );
             (tmp, dir, agents, prefix, new, spec, runner)
+        }
+        fn stable(prefix: &Path, dir: &Path) -> crate::service::stable_install::Layout {
+            crate::service::stable_install::Layout::new(prefix, &service::label(dir)).unwrap()
+        }
+        /// A stopped service registered as `spec` that starts as `started` reporting `version`.
+        fn stopped_runner(spec: &Spec, dir: &Path, started: &Spec, version: &str) -> Fake {
+            let mut runner = fake(spec);
+            let stopped = runner
+                .job
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .replace("state = running", "state = not running")
+                .replace("\tpid = 42\n", "");
+            *runner.job.borrow_mut() = Some(stopped);
+            *runner.host.borrow_mut() = json!({"running": false});
+            runner.bootstrap_job = fake(started).bootstrap_job;
+            runner.bootstrap_host = Some(
+                json!({"running":true,"owner":"service","pid":42,"dataDir":dir,"version":version}),
+            );
+            runner
+        }
+        /// After a first update the service runs `new` from its stable copy; `newer` is published.
+        fn stable_update_fixture() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf, PathBuf, Spec)
+        {
+            let (tmp, dir, agents, prefix, new, spec, runner) = stopped_update_fixture();
+            update_with(&runner, &dir, &agents, &prefix, &new, "new", 501).unwrap();
+            let newer = prefix.join("versions/newer/goat2-host");
+            std::fs::create_dir_all(newer.parent().unwrap()).unwrap();
+            std::fs::write(&newer, b"newer").unwrap();
+            let mut stable_spec = spec;
+            stable_spec.exe = stable(&prefix, &dir).exe();
+            (tmp, dir, agents, prefix, newer, stable_spec)
         }
 
         struct RollbackRunner {
@@ -1635,12 +1769,163 @@ mod manager {
                     .position(|s| s.starts_with("launchctl kickstart gui/"))
                     .unwrap();
                 assert!(bootstrap < kickstart);
-                assert!(
-                    std::fs::read_to_string(plist(&agents, &spec))
-                        .unwrap()
-                        .contains(new.to_str().unwrap())
-                );
+                let body = std::fs::read_to_string(plist(&agents, &spec)).unwrap();
+                let layout = stable(&prefix, &dir);
+                assert!(body.contains(layout.exe().to_str().unwrap()));
+                assert!(!body.contains(new.to_str().unwrap()));
+                assert_eq!(std::fs::read(layout.exe()).unwrap(), b"new");
+                assert_eq!(layout.version().unwrap().as_deref(), Some("new"));
             }
+        }
+
+        /// TCC keys grants by path: once on its stable path, an update keeps the registered path,
+        /// swaps the files under it and keeps the replaced copy.
+        #[test]
+        fn update_keeps_the_stable_path_and_keeps_the_replaced_copy() {
+            let (_tmp, dir, agents, prefix, newer, spec) = stable_update_fixture();
+            let layout = stable(&prefix, &dir);
+            let registered = std::fs::read(plist(&agents, &spec)).unwrap();
+            assert_eq!(registered, service::render_plist(&spec).unwrap().as_bytes());
+            let runner = stopped_runner(&spec, &dir, &spec, "newer");
+            let report =
+                update_with(&runner, &dir, &agents, &prefix, &newer, "newer", 501).unwrap();
+            assert_eq!(report["server"]["version"], "newer");
+            assert_eq!(report["registeredExe"].as_str(), layout.exe().to_str());
+            assert_eq!(std::fs::read(plist(&agents, &spec)).unwrap(), registered);
+            assert_eq!(std::fs::read(layout.exe()).unwrap(), b"newer");
+            assert_eq!(layout.version().unwrap().as_deref(), Some("newer"));
+            assert_eq!(
+                std::fs::read(layout.previous().join("goat2-host")).unwrap(),
+                b"new"
+            );
+        }
+
+        #[test]
+        fn failed_update_puts_the_old_stable_copy_back() {
+            let (_tmp, dir, agents, prefix, newer, spec) = stable_update_fixture();
+            let layout = stable(&prefix, &dir);
+            let original = std::fs::read(plist(&agents, &spec)).unwrap();
+            let runner = RollbackRunner {
+                inner: stopped_runner(&spec, &dir, &spec, "newer"),
+                old_job: String::new(),
+                old_host: json!({}),
+                bootstraps: RefCell::new(0),
+                foreign_on_failure: false,
+            };
+            let error =
+                update_with(&runner, &dir, &agents, &prefix, &newer, "newer", 501).unwrap_err();
+            assert!(error.contains("scripted bootstrap failure"), "{error}");
+            assert!(error.contains("rolled back to new"), "{error}");
+            assert_eq!(std::fs::read(plist(&agents, &spec)).unwrap(), original);
+            assert_eq!(std::fs::read(layout.exe()).unwrap(), b"new");
+            assert_eq!(layout.version().unwrap().as_deref(), Some("new"));
+            assert!(!layout.previous().exists());
+        }
+
+        #[test]
+        fn failed_first_update_leaves_no_stable_copy() {
+            let (_tmp, dir, agents, prefix, new, spec, runner) = running_rollback_fixture(false);
+            let error = update_with(&runner, &dir, &agents, &prefix, &new, "new", 501).unwrap_err();
+            assert!(error.contains("rolled back to old"), "{error}");
+            assert!(!stable(&prefix, &dir).dir().exists());
+            assert_eq!(
+                std::fs::read(plist(&agents, &spec)).unwrap(),
+                service::render_plist(&spec).unwrap().as_bytes()
+            );
+        }
+
+        /// The updater dies (here: panics) after the swap, at the bootstrap.
+        struct DiesAtBootstrap(Fake);
+        impl ManagerRunner for DiesAtBootstrap {
+            fn run(
+                &self,
+                program: &str,
+                args: &[&str],
+                timeout: Duration,
+            ) -> Result<Output, RunError> {
+                assert!(
+                    !(program == "launchctl" && args.first() == Some(&"bootstrap")),
+                    "updater killed at bootstrap"
+                );
+                self.0.run(program, args, timeout)
+            }
+            fn host_status(&self, dir: &Path, timeout: Duration) -> Value {
+                self.0.host_status(dir, timeout)
+            }
+        }
+        impl LaunchdRunner for DiesAtBootstrap {}
+
+        /// Review P1: after an update killed between the swap and its verification, a retry that
+        /// fails again must still leave the last known-good copy on disk.
+        #[test]
+        fn an_update_killed_after_the_swap_keeps_the_known_good_copy() {
+            let (_tmp, dir, agents, prefix, newer, spec) = stable_update_fixture();
+            let layout = stable(&prefix, &dir);
+            let dying = DiesAtBootstrap(stopped_runner(&spec, &dir, &spec, "newer"));
+            let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                update_with(&dying, &dir, &agents, &prefix, &newer, "newer", 501)
+            }));
+            assert!(killed.is_err());
+            assert_eq!(std::fs::read(layout.exe()).unwrap(), b"newer");
+
+            let retry = RollbackRunner {
+                inner: stopped_runner(&spec, &dir, &spec, "newer"),
+                old_job: String::new(),
+                old_host: json!({}),
+                bootstraps: RefCell::new(0),
+                foreign_on_failure: false,
+            };
+            let error =
+                update_with(&retry, &dir, &agents, &prefix, &newer, "newer", 501).unwrap_err();
+            assert!(error.contains("rolled back to newer"), "{error}");
+            assert!(error.contains("had replaced version new"), "{error}");
+            assert_eq!(
+                std::fs::read(layout.previous().join("goat2-host")).unwrap(),
+                b"new"
+            );
+            assert_eq!(std::fs::read(layout.exe()).unwrap(), b"newer");
+        }
+
+        #[test]
+        fn install_from_a_managed_version_registers_the_stable_path() {
+            let (_tmp, dir, agents, prefix, new, spec, runner) = stopped_update_fixture();
+            std::fs::remove_file(plist(&agents, &spec)).unwrap();
+            *runner.job.borrow_mut() = None;
+            let new = std::fs::canonicalize(new).unwrap();
+            let install = ServiceCommand::Install {
+                no_start: true,
+                allow_dev_binary: true,
+            };
+            let report = execute(&runner, install, &dir, &agents, &new, "/bin", 501).unwrap();
+            let layout = stable(&prefix, &dir);
+            assert_eq!(report["registeredExe"].as_str(), layout.exe().to_str());
+            assert_eq!(std::fs::read(layout.exe()).unwrap(), b"new");
+            // Installing again from the stable copy itself changes nothing.
+            let install = ServiceCommand::Install {
+                no_start: true,
+                allow_dev_binary: true,
+            };
+            let again =
+                execute(&runner, install, &dir, &agents, &layout.exe(), "/bin", 501).unwrap();
+            assert_eq!(again["registeredExe"].as_str(), layout.exe().to_str());
+            assert!(!layout.previous().exists());
+        }
+
+        #[test]
+        fn no_start_install_never_swaps_files_under_a_loaded_service() {
+            let (_tmp, dir, agents, prefix, newer, spec) = stable_update_fixture();
+            let layout = stable(&prefix, &dir);
+            let original = std::fs::read(plist(&agents, &spec)).unwrap();
+            let runner = fake(&spec);
+            let newer = std::fs::canonicalize(newer).unwrap();
+            let install = ServiceCommand::Install {
+                no_start: true,
+                allow_dev_binary: true,
+            };
+            let error = execute(&runner, install, &dir, &agents, &newer, "/bin", 501).unwrap_err();
+            assert!(error.contains("refusing --no-start replacement"), "{error}");
+            assert_eq!(std::fs::read(layout.exe()).unwrap(), b"new");
+            assert_eq!(std::fs::read(plist(&agents, &spec)).unwrap(), original);
         }
 
         #[test]

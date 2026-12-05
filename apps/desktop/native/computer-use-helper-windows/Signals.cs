@@ -275,6 +275,129 @@ public static class SafetySignalSerializer
 }
 
 /// <summary>
+/// Coalesces high-frequency pointer movement dispatch into a single timer flush per interval
+/// (eliminating per-pixel Task.Run storms) while deduplicating only sub-millisecond duplicates
+/// and preserving distinct millisecond timestamps across attribution boundaries.
+/// </summary>
+public sealed class MouseMoveCoalescer : IDisposable
+{
+    private readonly object _gate = new();
+    private readonly Action<long> _emit;
+    private readonly TimeSpan _interval;
+    private readonly long _minDistinctTicks;
+    private readonly int _maxBuffered;
+    private Timer? _timer;
+    private bool _inWindow;
+    private long _lastRecorded;
+    private bool _hasLastRecorded;
+    private List<long> _pending = new();
+    private volatile bool _disposed;
+
+    public MouseMoveCoalescer(
+        Action<long> emit,
+        TimeSpan interval,
+        long? minDistinctTicks = null,
+        int maxBuffered = 256)
+    {
+        _emit = emit;
+        _interval = interval;
+        _minDistinctTicks = Math.Max(1L, minDistinctTicks ?? Math.Max(1L, Stopwatch.Frequency / 1000L));
+        _maxBuffered = Math.Max(2, maxBuffered);
+    }
+
+    public void Move(long timestamp)
+    {
+        bool emitNow = false;
+        List<long>? overflowBatch = null;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            if (!_inWindow)
+            {
+                _inWindow = true;
+                _lastRecorded = timestamp;
+                _hasLastRecorded = true;
+                emitNow = true;
+                if (_timer is null)
+                    _timer = new Timer(Flush, null, _interval, Timeout.InfiniteTimeSpan);
+                else
+                    _timer.Change(_interval, Timeout.InfiniteTimeSpan);
+            }
+            else
+            {
+                if (_hasLastRecorded && timestamp >= _lastRecorded && (timestamp - _lastRecorded) < _minDistinctTicks)
+                    return;
+                _lastRecorded = timestamp;
+                _hasLastRecorded = true;
+                if (_pending.Count >= _maxBuffered)
+                {
+                    overflowBatch = _pending;
+                    _pending = new List<long>();
+                }
+                _pending.Add(timestamp);
+            }
+        }
+        if (emitNow)
+        {
+            _ = Task.Run(() =>
+            {
+                if (_disposed) return;
+                _emit(timestamp);
+            });
+        }
+        else if (overflowBatch is not null)
+        {
+            _ = Task.Run(() => EmitBatch(overflowBatch));
+        }
+    }
+
+    private void Flush(object? state)
+    {
+        List<long>? batch = null;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            if (_pending.Count > 0)
+            {
+                batch = _pending;
+                _pending = new List<long>();
+                _timer?.Change(_interval, Timeout.InfiniteTimeSpan);
+            }
+            else
+            {
+                _inWindow = false;
+                _hasLastRecorded = false;
+                _timer?.Dispose();
+                _timer = null;
+            }
+        }
+        if (batch is not null) EmitBatch(batch);
+    }
+
+    private void EmitBatch(List<long> batch)
+    {
+        foreach (long timestamp in batch)
+        {
+            if (_disposed) return;
+            _emit(timestamp);
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            _disposed = true;
+            _inWindow = false;
+            _hasLastRecorded = false;
+            _timer?.Dispose();
+            _timer = null;
+            _pending.Clear();
+        }
+    }
+}
+
+/// <summary>
 /// Installs Windows low-level keyboard and mouse hooks on a dedicated message-loop thread
 /// to emit immediate physical Esc emergency stops and human-input reports.
 /// </summary>
@@ -288,6 +411,7 @@ public sealed class WindowsInputSignals : IDisposable
     private readonly Action _onEscapeStop;
     private readonly Func<bool> _isActive;
     private readonly object _gate = new();
+    private readonly MouseMoveCoalescer _moves;
 
     private LowLevelHookProc? _keyboardProc;
     private LowLevelHookProc? _mouseProc;
@@ -302,11 +426,15 @@ public sealed class WindowsInputSignals : IDisposable
     public WindowsInputSignals(
         Action<HumanInputSource, long> onHumanInput,
         Action onEscapeStop,
-        Func<bool> isActive)
+        Func<bool> isActive,
+        TimeSpan? moveInterval = null)
     {
         _onHumanInput = onHumanInput;
         _onEscapeStop = onEscapeStop;
         _isActive = isActive;
+        _moves = new MouseMoveCoalescer(timestamp =>
+            _onHumanInput(HumanInputSource.Pointer, (long)Stopwatch.GetElapsedTime(timestamp).TotalMilliseconds),
+            moveInterval ?? TimeSpan.FromMilliseconds(50));
     }
 
     public void Start()
@@ -374,6 +502,31 @@ public sealed class WindowsInputSignals : IDisposable
         }
 
         _thread?.Join(TimeSpan.FromSeconds(1));
+        _moves.Dispose();
+    }
+
+    // Shared dispatch paths keep classification identical for native hooks and deterministic tests.
+    public void DispatchKeyboard(uint message, uint virtualKeyCode, uint flags, nuint extraInfo)
+    {
+        if (EscapeStopDetector.ShouldStop(message, virtualKeyCode, flags, extraInfo, _isActive()))
+            _ = Task.Run(_onEscapeStop);
+        else if (HumanInputClassifier.IsHumanKeyboardMessage(message, flags, extraInfo))
+        {
+            long timestamp = Stopwatch.GetTimestamp();
+            _ = Task.Run(() => _onHumanInput(HumanInputSource.Keyboard,
+                (long)Stopwatch.GetElapsedTime(timestamp).TotalMilliseconds));
+        }
+    }
+
+    public void DispatchMouse(uint message, uint flags, nuint extraInfo)
+    {
+        if (!HumanInputClassifier.IsHumanPointerMessage(message, flags, extraInfo)) return;
+        long timestamp = Stopwatch.GetTimestamp();
+        if (message == HumanInputClassifier.WmMouseMove)
+            _moves.Move(timestamp);
+        else
+            _ = Task.Run(() => _onHumanInput(HumanInputSource.Pointer,
+                (long)Stopwatch.GetElapsedTime(timestamp).TotalMilliseconds));
     }
 
     private IntPtr KeyboardCallback(int nCode, IntPtr wParam, IntPtr lParam)
@@ -381,22 +534,8 @@ public sealed class WindowsInputSignals : IDisposable
         if (nCode >= 0 && !_stopped)
         {
             var info = Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam);
-            uint message = unchecked((uint)wParam.ToInt64());
-            if (EscapeStopDetector.ShouldStop(message, info.vkCode, info.flags, info.dwExtraInfo, _isActive()))
-            {
-                Task.Run(_onEscapeStop);
-            }
-            else if (HumanInputClassifier.IsHumanKeyboardMessage(message, info.flags, info.dwExtraInfo))
-            {
-                long timestamp = Stopwatch.GetTimestamp();
-                Task.Run(() =>
-                {
-                    long ageMs = (long)Stopwatch.GetElapsedTime(timestamp).TotalMilliseconds;
-                    _onHumanInput(HumanInputSource.Keyboard, ageMs);
-                });
-            }
+            DispatchKeyboard(unchecked((uint)wParam.ToInt64()), info.vkCode, info.flags, info.dwExtraInfo);
         }
-
         return CallNextHookEx(_keyboardHook, nCode, wParam, lParam);
     }
 
@@ -405,18 +544,8 @@ public sealed class WindowsInputSignals : IDisposable
         if (nCode >= 0 && !_stopped)
         {
             var info = Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
-            uint message = unchecked((uint)wParam.ToInt64());
-            if (HumanInputClassifier.IsHumanPointerMessage(message, info.flags, info.dwExtraInfo))
-            {
-                long timestamp = Stopwatch.GetTimestamp();
-                Task.Run(() =>
-                {
-                    long ageMs = (long)Stopwatch.GetElapsedTime(timestamp).TotalMilliseconds;
-                    _onHumanInput(HumanInputSource.Pointer, ageMs);
-                });
-            }
+            DispatchMouse(unchecked((uint)wParam.ToInt64()), info.flags, info.dwExtraInfo);
         }
-
         return CallNextHookEx(_mouseHook, nCode, wParam, lParam);
     }
 

@@ -390,26 +390,43 @@ fn evict_expired_streams(
     }
 }
 
+pub(crate) const DEFAULT_WS_PING_INTERVAL: Duration = Duration::from_secs(30);
+pub(crate) const DEFAULT_WS_PONG_TIMEOUT: Duration = Duration::from_secs(15);
+
 #[derive(Clone)]
 pub(crate) struct ProxyState {
+    pub(crate) serve_emu_idle: super::serve_emu_idle::ServeEmuViewerTracker,
+    pub(crate) adb_rate_limiter: super::android_routes::AdbRateLimiter,
     pub(crate) service: Arc<DeviceService>,
     pub(crate) http_guard: HttpGuard,
     pub(crate) tickets: MediaTicketStore,
     pub(crate) peers: WebRtcPeerRegistry,
     pub(crate) http: reqwest::Client,
+    pub(crate) ws_ping_interval: Duration,
+    pub(crate) ws_pong_timeout: Duration,
+}
+
+pub(crate) fn build_hub_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .tcp_nodelay(true)
+        .pool_max_idle_per_host(16)
+        .build()
+        .expect("build device hub HTTP client")
 }
 
 /// Build the Axum router serving `/api/device/*`, `/api/device-hub/ticket`, and `/api/device-hub/{*path}`.
 pub fn router(service: Arc<DeviceService>, http_guard: HttpGuard) -> Router {
     let state = ProxyState {
+        serve_emu_idle: Default::default(),
+        adb_rate_limiter: Default::default(),
         service,
         http_guard,
         tickets: MediaTicketStore::default(),
         peers: WebRtcPeerRegistry::new(),
-        http: reqwest::Client::builder()
-            .no_proxy()
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new()),
+        http: build_hub_http_client(),
+        ws_ping_interval: DEFAULT_WS_PING_INTERVAL,
+        ws_pong_timeout: DEFAULT_WS_PONG_TIMEOUT,
     };
     router_with_state(state)
 }
@@ -420,6 +437,24 @@ pub(crate) fn router_with_state(state: ProxyState) -> Router {
         .route("/api/device/state", get(get_state).options(preflight_get))
         .route("/api/device/events", get(sse_events).options(preflight_get))
         .route("/api/device/list", post(post_list).options(preflight_post))
+        .route(
+            "/api/device/adb/pair",
+            post(super::android_routes::post_adb_pair)
+                .options(preflight_post)
+                .layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/device/adb/connect",
+            post(super::android_routes::post_adb_connect)
+                .options(preflight_post)
+                .layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/device/adb/disconnect",
+            post(super::android_routes::post_adb_disconnect)
+                .options(preflight_post)
+                .layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
         .route(
             "/api/device/configure",
             post(post_configure).options(preflight_post),
@@ -498,11 +533,14 @@ async fn preflight_get(State(state): State<ProxyState>, headers: HeaderMap) -> R
     preflight_response(&state.http_guard, &headers, "GET, OPTIONS")
 }
 
-async fn preflight_post(State(state): State<ProxyState>, headers: HeaderMap) -> Response {
+pub(crate) async fn preflight_post(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+) -> Response {
     preflight_response(&state.http_guard, &headers, "POST, OPTIONS")
 }
 
-fn is_bearer_authorized(service: &DeviceService, headers: &HeaderMap) -> bool {
+pub(crate) fn is_bearer_authorized(service: &DeviceService, headers: &HeaderMap) -> bool {
     headers
         .get(AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -539,7 +577,7 @@ pub(crate) fn authenticate_media_or_bearer(
     )
 }
 
-fn json_ok<T: Serialize>(guard: &HttpGuard, headers: &HeaderMap, body: T) -> Response {
+pub(crate) fn json_ok<T: Serialize>(guard: &HttpGuard, headers: &HeaderMap, body: T) -> Response {
     let mut resp = (StatusCode::OK, Json(body)).into_response();
     attach_no_store(resp.headers_mut());
     attach_origin_cors(guard, headers, &mut resp);
@@ -798,7 +836,7 @@ async fn post_shutdown(
     }
     match state
         .service
-        .shutdown_device(input.host_id.as_deref(), &input.device_id)
+        .shutdown_device_explicit(input.host_id.as_deref(), &input.device_id)
         .await
     {
         Ok(()) => json_ok(&state.http_guard, &headers, json!({ "ok": true })),

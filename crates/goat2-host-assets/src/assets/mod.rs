@@ -18,6 +18,8 @@
 
 pub mod app_icons;
 mod html_list;
+mod thread_media;
+pub use thread_media::is_absolute_media_path;
 pub mod remote;
 pub mod uploads;
 
@@ -93,8 +95,9 @@ impl Drop for OwnedWorkspaceRead {
 
 /// Claims kept at once; the oldest go first when full.
 const MAX_CLAIMS: usize = 4096;
-/// v1 http.ts:80-81: scripts run, but the document gets an opaque origin and no modals.
-pub const HTML_CSP: &str = "sandbox allow-scripts allow-forms allow-popups allow-downloads";
+/// Strict opaque-origin CSP for served HTML widgets (Part 12 Visualize): zero external network
+/// egress, no `allow-same-origin`, no popups/downloads/frames/objects/workers.
+pub const HTML_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src blob: data:; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts allow-forms";
 /// v1 http.ts:75.
 pub const XML_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 const INDEX_FILE: &str = "assets.json";
@@ -303,6 +306,10 @@ pub enum AssetError {
 /// What a URL serves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AssetSource {
+    ThreadMediaFile {
+        thread_id: ThreadId,
+        path: String,
+    },
     ThreadBlob {
         thread_id: ThreadId,
         attachment_id: String,
@@ -1075,6 +1082,14 @@ impl AssetService {
     /// again when served.
     pub fn mint(&self, source: AssetSource) -> Result<AssetUrl, AssetError> {
         let name = match &source {
+            AssetSource::ThreadMediaFile { thread_id, path } => {
+                self.open_thread_media_file(thread_id, path)?;
+                Path::new(path)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .ok_or(AssetError::Outside)?
+                    .to_owned()
+            }
             AssetSource::ThreadBlob {
                 thread_id,
                 attachment_id,
@@ -1205,6 +1220,10 @@ impl AssetService {
             claim.source.clone()
         };
         let (file, content_type, enforce_workspace_cap) = match source {
+            AssetSource::ThreadMediaFile { thread_id, path } => {
+                let (file, mime) = self.open_thread_media_file(&thread_id, &path)?;
+                (file, mime, true)
+            }
             AssetSource::ThreadBlob {
                 thread_id,
                 attachment_id,

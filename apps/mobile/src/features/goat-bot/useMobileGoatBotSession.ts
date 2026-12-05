@@ -28,6 +28,7 @@ import {
   type GoatBotPendingInput,
 } from "@goat/client-runtime/goatBot";
 import { goatBotIngestInput } from "@goat/client-runtime/state/channels";
+import { hasGoat2ConfirmedClientRequestId } from "@goat/client-runtime/goat2/thread-confirmation";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import {
   isAtomCommandInterrupted,
@@ -69,6 +70,7 @@ import { useThreadVisibleTurnItems } from "../../state/use-thread-detail";
 import { useServerConfigs, useThreadShell } from "../../state/entities";
 import { useEnvironmentShellReadiness } from "../../state/shell";
 import { useReplying } from "./useReplying";
+import { deriveSessionLiveStatus } from "./mobileBotLiveStatus";
 import { goatBotWorkRevision } from "./goatBotWorkRevision";
 import { markMobileGoatBotMember, mobileGoatBotMemberActive } from "./mobileGoatBotMembers";
 import { useMobileGoatBotHomeMode } from "./useMobileGoatBotHomeMode";
@@ -124,6 +126,51 @@ function sendTarget(
 const sessions = new Map<EnvironmentId, Session>();
 const listeners = new Set<() => void>();
 const EMPTY_PENDING: ReadonlyArray<GoatBotPendingInput> = [];
+const NO_KEYS: ReadonlySet<string> = new Set();
+/** Upper bound on confirmed keys matched per displayed snapshot so cache checks stay bounded. */
+const MAX_GOAT2_SHOWN_KEYS_PER_SNAPSHOT = 128;
+
+/**
+ * The pending sends for the displayed thread whose rows the shown conversation snapshot already
+ * holds, by the key each send used as its idempotency key. Strictly scoped to the displayed
+ * `(environmentId, threadId)`, bound to the resident projection when present, and gated on the
+ * current snapshot actually holding `user_message` rows so stale/cross-thread ids never leak.
+ */
+function goat2HostShownKeys(
+  environmentId: string | null,
+  threadId: string | null,
+  pending: ReadonlyArray<GoatBotPendingInput>,
+  items: ReadonlyArray<{ readonly item: { readonly type: string } }>,
+  projection: { readonly messages?: object } | null,
+): ReadonlySet<string> {
+  if (environmentId === null || threadId === null || pending.length === 0 || items.length === 0) {
+    return NO_KEYS;
+  }
+  let userMessageCount = 0;
+  for (const entry of items) {
+    if (entry.item.type === "user_message") userMessageCount += 1;
+  }
+  if (userMessageCount === 0) return NO_KEYS;
+  const maxMatches = Math.min(userMessageCount, MAX_GOAT2_SHOWN_KEYS_PER_SNAPSHOT);
+  const shown = new Set<string>();
+  for (const entry of pending) {
+    if (shown.size >= maxMatches) break;
+    // Never confirm or acknowledge another bot thread's pending sends from this thread's snapshot.
+    if (entry.threadId !== undefined && entry.threadId !== threadId) continue;
+    const clientRequestId = entry.clientKey;
+    if (
+      hasGoat2ConfirmedClientRequestId({
+        environmentId,
+        threadId,
+        ...(projection === null ? {} : { projection }),
+        clientRequestId,
+      })
+    ) {
+      shown.add(clientRequestId);
+    }
+  }
+  return shown.size === 0 ? NO_KEYS : shown;
+}
 const NO_PERMISSION = Atom.make(false);
 const NO_CONNECTION = Atom.make(null);
 const subscribe = (listener: () => void) => {
@@ -409,7 +456,16 @@ export function useMobileGoatBotSession(
   const capabilities =
     environmentId === null ? undefined : configs.get(environmentId)?.environment.capabilities;
   const supportsTaskThreads = capabilities?.goatBotTaskThreads === true;
+  // A host that takes no input tied to a task (GOAT 2: no ledger tasks) refuses it. Home opens such
+  // a task's thread instead of its screen; a task screen reached anyway sends nothing, so a follow-up
+  // never reaches the bot without the work it meant.
+  const canIngestTask = useAtomValue(
+    environmentId === null || !supportsTaskThreads || requestedTaskId == null
+      ? NO_PERMISSION
+      : channelEnvironment.ingest.permissionAtom(environmentId, { taskId: requestedTaskId }),
+  );
   const taskId = supportsTaskThreads ? requestedTaskId : null;
+  const taskInputRefused = taskId != null && !canIngestTask;
   const threads = useEnvironmentQuery(
     environmentId !== null && environment?.connected && supportsTaskThreads
       ? channelEnvironment.listBotThreads({
@@ -677,6 +733,9 @@ export function useMobileGoatBotSession(
         : scopeThreadRef(historyEnvironmentId, historyThreadId),
     [historyEnvironmentId, historyThreadId],
   );
+  // The shown conversation's thread: its running turn and the provider that turn runs on.
+  const chatShell = useThreadShell(historyRef);
+  const historyProjection = useResidentThreadProjection(historyRef);
   const historyStatus = useAtomValue(
     historyRef === null ? NO_HISTORY_STATUS : environmentThreadDetails.statusAtom(historyRef),
   );
@@ -685,9 +744,24 @@ export function useMobileGoatBotSession(
     historyRef === null ? NO_HISTORY_ERROR : environmentThreadDetails.errorAtom(historyRef),
   );
   const queue = session?.queue;
+  const allPending = session?.pending ?? EMPTY_PENDING;
+  // A GOAT 2 host can show a send's row before its receipt names the row's input id. The host's
+  // projection of these same items records the send's key (its idempotency key), so the bubble
+  // leaves on the render that shows the row.
+  const hostShownKeys = useMemo(
+    () =>
+      goat2HostShownKeys(
+        historyEnvironmentId,
+        historyThreadId,
+        allPending,
+        visibleTurnItems,
+        historyProjection,
+      ),
+    [historyEnvironmentId, historyThreadId, allPending, visibleTurnItems, historyProjection],
+  );
   useEffect(() => {
     if (!visible || !queue) return;
-    const keys = new Set<string>();
+    const keys = new Set<string>(hostShownKeys);
     for (const { item } of visibleTurnItems) {
       if (item.type !== "user_message") continue;
       const presentation = goatBotItemReaders.message(item);
@@ -695,7 +769,7 @@ export function useMobileGoatBotSession(
       if (presentation?.clientKey) keys.add(presentation.clientKey);
     }
     queue.acknowledge(keys);
-  }, [visible, queue, visibleTurnItems]);
+  }, [visible, queue, visibleTurnItems, hostShownKeys]);
   // The bot's work list (its home sheet and known task ids) follows its own conversation, main
   // bot and members alike; a streaming answer does not refetch it.
   const workRevision = useMemo(
@@ -709,13 +783,14 @@ export function useMobileGoatBotSession(
     if (workRevision !== null) refreshThreads();
   }, [workRevision, refreshThreads]);
   const targetThreadId = target?.threadId ?? null;
-  const allPending = session?.pending ?? EMPTY_PENDING;
   const pendingInputs = useMemo(
     () =>
       allPending.filter(
-        (input) => input.threadId === undefined || input.threadId === targetThreadId,
+        (input) =>
+          (input.threadId === undefined || input.threadId === targetThreadId) &&
+          !hostShownKeys.has(input.clientKey),
       ),
-    [allPending, targetThreadId],
+    [allPending, targetThreadId, hostShownKeys],
   );
   const rows = useMemo(
     () =>
@@ -772,6 +847,11 @@ export function useMobileGoatBotSession(
             : { shell: workerShell?.source ?? null, projection: workerProjection },
       })
     : null;
+  const liveStatus = deriveSessionLiveStatus({
+    visible, chatShell, historyProjection, visibleTurnItems,
+    streamingReplyCount: streamingReplyIds.size, reading,
+    turnsWaitingCount: turnsWaiting.length, keptWork, taskChips, activity,
+  });
   const resolved: GoatBotAvailability =
     !selection.supported && environment === null && home.botRef !== null
       ? { kind: "offline", environmentId: home.botRef.environmentId }
@@ -783,13 +863,14 @@ export function useMobileGoatBotSession(
   const refusedBy = goatBotRefusedBy(resolved);
   const availability: GoatBotAvailability["kind"] | "permission" =
     resolved.kind === "ready" || resolved.kind === "connecting"
-      ? connected && capable && (!canEnsure || !canIngest)
+      ? connected && capable && (!canEnsure || !canIngest || taskInputRefused)
         ? "permission"
         : resolved.kind
       : resolved.kind;
   const canSend =
     visible &&
     homeReady &&
+    !taskInputRefused &&
     canSendToGoatBot(resolved, canOperate) &&
     confirmedBot !== null &&
     (member === null || memberActive);
@@ -869,6 +950,8 @@ export function useMobileGoatBotSession(
     historyEnvironmentId: target?.environmentId ?? null,
     /** The conversation shown: the member's own, else the main bot's. */
     threadId: target?.threadId ?? null,
+    /** The shown conversation's thread shell (running turn, its model); null until known. */
+    chatShell,
     /** Where a message goes now; null until this connection confirms the bot, unlike the history. */
     sendEnvironmentId: sendBot?.environmentId ?? null,
     sendThreadId: sendBot?.threadId ?? null,
@@ -890,6 +973,7 @@ export function useMobileGoatBotSession(
     historyFailed: connected && historyRef !== null && rows.length === 0 && historyError !== null,
     replyingSince,
     activity,
+    liveStatus,
     /** The bot's own turns asking a question in this chat, which the task list never shows. */
     turnsWaiting,
     canSend,

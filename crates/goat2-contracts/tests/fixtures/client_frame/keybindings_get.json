@@ -1,0 +1,5 @@
+{
+  "type": "keybindings_get",
+  "reqId": "req-kb-1",
+  "clientRequestId": "kb-get-1"
+}

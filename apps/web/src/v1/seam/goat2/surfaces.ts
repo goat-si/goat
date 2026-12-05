@@ -10,7 +10,7 @@ import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts/settings";
 import type * as Api from "./surfaces.types.ts";
 export { addComposerFolders, notifyFileAttachmentsUnavailable } from "./composer/folderDrop.ts";
 import { ProviderInstanceId } from "@goat/contracts";
-import { resolveProviderSlashCommandsForCwd } from "../../packages/client-runtime/src/providerSkills.ts";
+import { resolveProviderSkillsForCwd, resolveProviderSlashCommandsForCwd } from "../../packages/client-runtime/src/providerSkills.ts";
 import { useProviderWorkspaceSnapshotRefresh } from "../../components/chat/useProviderWorkspaceSnapshotRefresh.ts";
 import { GOAT2_ENVIRONMENT_ID } from "./environment.ts";
 import { tryToServerProvider } from "./providerPort.ts";
@@ -57,6 +57,7 @@ import {
   isDefaultKeybindingCommand as isDefaultKeybindingCommandFn,
   resolveCommandForKeyboardEvent as resolveKeybindingCommandFn,
 } from "./keybindingsStore";
+import { connectKeybindingsHost as connectKeybindingsHostFn } from "./keybindingsHostSync";
 import { setTheme as setThemeFn, useTheme as useThemeFn } from "../hooks/useTheme";
 import {
   connectAppearanceHost as connectAppearanceHostFn,
@@ -83,9 +84,15 @@ import {
   V1SettingsSwitch as SettingsSwitchComp,
 } from "./generalSettingsBridge.tsx";
 import { V1ThreadTimeline as ThreadTimeline } from "./timeline/V1ThreadTimeline.tsx";
-export { openThreadFindForId } from "./timeline/openThreadFind.ts";
+export {
+  closeThreadFindForSurface,
+  openThreadFindForId,
+  openThreadFindQueryForId,
+  useThreadFindQueryForId,
+} from "./timeline/openThreadFind.ts";
 import { V1ThreadProjectScripts as ThreadProjectScripts, V1ThreadTerminal as ThreadTerminal, useThreadTerminalDrawer as useTerminalDrawer } from "./V1ThreadTerminal.tsx";
-import { closeThreadRightPanelTab as closeRightPanelTab, openThreadPullRequest as openPrTab, openThreadPullRequestsList as openPrListTab, toggleThreadDiffPanel as toggleDiffPanel, toggleThreadRightPanel as toggleRightPanel, V1ThreadRightPanel as ThreadRightPanel, useThreadRightPanel as useRightPanel } from "./rightPanel/V1ThreadRightPanel.tsx";
+import { closeThreadRightPanelTab as closeRightPanelTab, openThreadPullRequest as openPrTab, openThreadPullRequestsList as openPrListTab, toggleThreadBrowser as toggleBrowser, toggleThreadDiffPanel as toggleDiffPanel, toggleThreadRightPanel as toggleRightPanel, V1ThreadRightPanel as ThreadRightPanel, useThreadRightPanel as useRightPanel } from "./rightPanel/V1ThreadRightPanel.tsx";
+import { hasClosedRightPanelViews as hasClosedViews, reopenClosedRightPanelView as reopenClosedView } from "./rightPanel/reopenClosedTab.ts";
 import { V1AgentsDetailsSection as AgentsDetailsSection } from "./agents/V1AgentsDetailsSection.tsx";
 import { useV1RequestDock as useRequestDock } from "./dock/useRequestDock.tsx";
 import { GoatWordmark as Wordmark } from "../../components/GoatWordmark.tsx";
@@ -218,7 +225,7 @@ export const useV1ProviderCommands: typeof Api.useV1ProviderCommands = (entry, c
   const { refresh } = useProviderWorkspaceSnapshotRefresh({ environmentId: GOAT2_ENVIRONMENT_ID,
     gitCwd: cwd, instanceId: entry ? ProviderInstanceId.make(entry.instanceId) : undefined });
   const decoded = entry ? tryToServerProvider(entry) : null;
-  return { commands: decoded ? resolveProviderSlashCommandsForCwd(decoded, cwd) : [], refresh };
+  return { commands: decoded ? resolveProviderSlashCommandsForCwd(decoded, cwd) : [], skills: decoded ? resolveProviderSkillsForCwd(decoded, cwd) : [], refresh };
 };
 export const V1BotFace: typeof Api.V1BotFace = BotFaceForCards;
 export const V1BotFaceAt: typeof Api.V1BotFaceAt = BotFaceDrawing;
@@ -298,6 +305,7 @@ export const onOpenCommandPalette: typeof Api.onOpenCommandPalette = (listener) 
   });
 export const initializeAppearance: typeof Api.initializeAppearance = initializeAppearanceFn;
 export const connectAppearanceHost: typeof Api.connectAppearanceHost = connectAppearanceHostFn;
+export const connectKeybindingsHost: typeof Api.connectKeybindingsHost = connectKeybindingsHostFn;
 export const V1I18n: typeof Api.V1I18n = I18n;
 export const DEFAULT_GENERAL_CLIENT_SETTINGS: typeof Api.DEFAULT_GENERAL_CLIENT_SETTINGS = { ...GENERAL_CLIENT_DEFAULTS, projectsSidebarEnabled: DEFAULT_CLIENT_SETTINGS.projectsSidebarEnabled };
 export const useGeneralClientSettings: typeof Api.useGeneralClientSettings = () => {
@@ -332,6 +340,9 @@ export const useThreadRightPanel: typeof Api.useThreadRightPanel = useRightPanel
 export const toggleThreadRightPanel: typeof Api.toggleThreadRightPanel = toggleRightPanel;
 export const toggleThreadDiffPanel: typeof Api.toggleThreadDiffPanel = toggleDiffPanel;
 export const closeThreadRightPanelTab: typeof Api.closeThreadRightPanelTab = closeRightPanelTab;
+export const toggleThreadBrowser: typeof Api.toggleThreadBrowser = toggleBrowser;
+export const reopenClosedRightPanelView: typeof Api.reopenClosedRightPanelView = reopenClosedView;
+export const hasClosedRightPanelViews: typeof Api.hasClosedRightPanelViews = hasClosedViews;
 export const V1AgentsDetailsSection: typeof Api.V1AgentsDetailsSection = AgentsDetailsSection;
 export const Goat2BrowserHost: typeof Api.Goat2BrowserHost = lazy(() => import("./browser/Goat2BrowserHost.tsx").then((m) => ({ default: m.Goat2BrowserHost })));
 export const useV1RequestDock: typeof Api.useV1RequestDock = useRequestDock as typeof Api.useV1RequestDock;
@@ -370,6 +381,8 @@ export { installForgePort, useForgeCapability } from "./forge/forgePort.ts";
 export { V1GitActionsControl } from "./forge/V1GitActionsControl.tsx";
 import { V1ThreadPrChip } from "./forge/V1ThreadPrChip.tsx";
 export { V1ThreadPrChip };
+// Lane goat2_pr_presentation_parity S3: GOAT 1's work-row pull request chips on the bot home task rows.
+export { BotTaskPullRequestChips as V1BotTaskPullRequestChips, botTaskPullRequestsSpokenLabel } from "./botHome/BotTaskPullRequestChips.tsx";
 export const openThreadPullRequest: typeof Api.openThreadPullRequest = openPrTab;
 export const openThreadPullRequestsList: typeof Api.openThreadPullRequestsList = openPrListTab;
 

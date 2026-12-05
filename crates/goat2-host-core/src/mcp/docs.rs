@@ -320,14 +320,20 @@ fn invalid_params(message: impl Into<String>) -> SurfaceResult {
 }
 
 /// Resolves the caller's workspace root directory from their thread card, if any.
-pub(crate) fn caller_workspace_root(host: &Host, caller: &Caller) -> Option<PathBuf> {
+pub(crate) async fn caller_workspace_root(host: &Host, caller: &Caller) -> Option<PathBuf> {
     let card = host.store().card(&caller.thread_id)?;
-    let raw = crate::worktree::wiring::resolve_existing_thread_cwd(&card).ok()?;
+    let raw = crate::worktree::wiring::resolve_thread_cwd(&card)
+        .await
+        .ok()?;
     if raw.trim().is_empty() {
         return None;
     }
     let path = PathBuf::from(raw);
-    path.is_dir().then_some(path)
+    let probe = path.clone();
+    goat2_host_worktree::fs_gate::probe(path.clone(), move || probe.is_dir())
+        .await
+        .ok()?
+        .then_some(path)
 }
 
 /// Resolves and validates `<workspace>/docs/` so it must exist as a real directory inside the
@@ -803,6 +809,12 @@ pub(crate) fn search_docs(
 }
 
 /// Validates a caller-provided documentation path strictly against traversal or OS escapes.
+///
+/// A backslash is refused on every OS. On Windows it is a separator (`..\x.md` would traverse), on
+/// Unix it is a filename character; refusing it everywhere means one `path` names the same page on
+/// every host. GOAT 1 never opened a caller path at all: `docs.read` looked the page up by exact name
+/// among its bundled guides (v1 `userDocs/UserDocs.ts:219-222`), so no separator of either kind ever
+/// reached the file system there.
 fn validate_doc_path(raw: &str) -> Result<String, &'static str> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -1493,7 +1505,7 @@ pub(crate) async fn handle_search(host: &Host, caller: &Caller, args: Value) -> 
         Ok(v) => v,
         Err(err) => return invalid_params(err.to_string()),
     };
-    let workspace_root = caller_workspace_root(host, caller);
+    let workspace_root = caller_workspace_root(host, caller).await;
     let data_dir = host.options().data_dir.clone();
     tokio::task::spawn_blocking(move || {
         search_docs(args, workspace_root.as_deref(), Some(&data_dir))
@@ -1515,7 +1527,7 @@ pub(crate) async fn handle_read(host: &Host, caller: &Caller, args: Value) -> Su
         Ok(v) => v,
         Err(err) => return invalid_params(err.to_string()),
     };
-    let workspace_root = caller_workspace_root(host, caller);
+    let workspace_root = caller_workspace_root(host, caller).await;
     let data_dir = host.options().data_dir.clone();
     tokio::task::spawn_blocking(move || read_doc(args, workspace_root.as_deref(), Some(&data_dir)))
         .await

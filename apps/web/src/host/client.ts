@@ -5,20 +5,20 @@ import { findThreadCard, threadKey, threadKeyParts } from "./threadIdentity.ts";
 import { effectiveThreadCwd, isLegacyWorktreeCard, LEGACY_WORKTREE_UPDATE_REASON } from "./threadCwd.ts";
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
 import type { StorageCleanupReport, StorageCleanupSettingsPatch } from "./wire.ts";
-import type { ProjectCloneSnapshot, SourceControlCloneProtocol, SshConnectResult, SshForgetResult, SshHostList } from "@goat2/contracts-rs";
-import { remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
+import type { MachineIdentity, ProjectCloneSnapshot, SourceControlCloneProtocol, SshConnectResult, SshForgetResult, SshHostList } from "@goat2/contracts-rs";
+import { hostStatusBotModelPolicy, remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
 import { goat2PerfHook } from "./perfHook.ts";
 import { apply, botRows, clearEndedThreadTransient, presentFenced, dropToolOutput, emptyState, emptyThread, isEndedCardStatus, isToolOutputFrame, type HostState, type ThreadView } from "./store.ts";
 import { Outbox, type OutboxEntry, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
 import { hasRemoteThreadContextRecord, remoteThreadContextUnsupportedError } from "./remoteThreadContextCapability.ts";
 import { getWebLocale } from "../i18n/index.ts";
 import { recordCardsReset, recordSendTrace, sendTraceDigest } from "./sendTrace.ts";
-import type { ConnectionState, Transport } from "./transport.ts";
+import type { AccessRefusal, ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, CommandBody, CommandResult, DiffFileContents, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard, ThreadId, UsageLedgerSnapshot } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
 import { sanitizeProviderEntries } from "../providers/sanitize.ts";
-import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, EnvironmentThemeRecord, FleetSnapshot, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadLocation, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
+import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, KeybindingEntry, EnvironmentThemeRecord, FleetSnapshot, GitActionProgressEvent, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadLocation, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 
 export type WorkspaceFileScope = { readonly threadId?: string | undefined; readonly machine?: MachineRef | undefined };
 import { MachineInterestCoordinator, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "./machineInterest.ts";
@@ -126,6 +126,8 @@ export interface CommandOptions {
   readonly readOnly?: boolean;
   /** Retain the pending waiter while connected (same mechanism as `fork_thread`, c443bf9c673) so slow host answers are never discarded. */
   readonly retainWhileConnected?: boolean;
+  /** Optional listener receiving live `git_action_progress` frames for this command's `reqId`. */
+  readonly onGitActionProgress?: (event: GitActionProgressEvent) => void;
 }
 
 /** list_refs's answer: v1 VcsListRefsResult, or the host's command error. */
@@ -165,8 +167,15 @@ export interface CacheSnapshot extends Pick<HostState, "cards" | "bots"> {
 export interface CacheStorage {
   load(): CacheSnapshot | null;
   save(snapshot: CacheSnapshot): void;
+  /** Drops what is cached (a host that refused this device, P1-01.5). */
+  clear?(): void;
+  /** The refusal remembered across restarts, offline too, until the host accepts this device again. */
+  refusal?(): AccessRefusal | null;
+  setRefusal?(reason: AccessRefusal | null): void;
 }
 const CACHE_LINES = 60;
+/** A remote thread's subscribe waits for its card to name the machine (subscribeThreadView). */
+const REMOTE_MACHINE_UNAVAILABLE = "Remote machine is unavailable.";
 
 /** What changed in the cards since a card watcher last ran (HostClient.watchCards): the ids of cards the host changed or
  * removed one by one, or all = true when anything else moved (a reset, a full sync, the bots, the connection or the
@@ -197,7 +206,7 @@ interface CardWatcher {
 
 /** Trailing debounce window for synchronous localStorage cache writes (avoids main-thread stalls on reconnect bursts). */
 export const LOCAL_STORAGE_CACHE_DEBOUNCE_MS = 2_000;
-/** Maximum cards persisted to localStorage cache (keeps waiting, pinned, bot, and most recently updated cards). */
+/** Maximum cards persisted to localStorage cache (keeps waiting, running, pinned, bot, and most recently updated cards). */
 export const CACHE_CARDS_MAX = 200;
 /** Maximum thread transcripts persisted to localStorage cache (never serializes up-to-200 InboxBridge watches). */
 export const CACHE_THREADS_MAX = 8;
@@ -225,6 +234,17 @@ export const localStorageCache = (key = "goat2.cards.v1", debounceMs = LOCAL_STO
 
   return {
     load() { try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : null; } catch { return null; } },
+    clear() {
+      pending = null;
+      writeNow();
+      try { localStorage.removeItem(key); } catch { /* ignore */ }
+    },
+    refusal() {
+      try { const v = localStorage.getItem(key + ".refused"); return v === "authentication" || v === "permission" ? v : null; } catch { return null; }
+    },
+    setRefusal(reason) {
+      try { if (reason) localStorage.setItem(key + ".refused", reason); else localStorage.removeItem(key + ".refused"); } catch { /* ignore */ }
+    },
     save(s) {
       pending = s;
       if (debounceMs <= 0) {
@@ -272,11 +292,15 @@ export interface HostSnapshot {
   intentionallyClosed?: boolean;
   /** Cards shown come from the last session's cache until cards_caught_up. */
   fromCache: boolean;
+  /** The host refused this device (P1-01.5): nothing it sent or the cache held is shown until it accepts it again. */
+  accessRefused?: AccessRefusal | null;
   outbox: ReturnType<Outbox["list"]>;
   /** Fake host in use (verification / demo); the UI marks it. */
   demo: string | null;
   /** Local CLI usage ledger snapshot (subscribe_usage / query_usage); null until received or when unsupported. */
   usageLedger?: UsageLedgerSnapshot | null;
+  /** The host refused or failed subscribe_usage (or sent a snapshot this client cannot read): Usage says so. */
+  usageLedgerUnavailable?: boolean;
   /** Host-wide computer-use emergency stop state (updated by computer_use_state frames). */
   computerUseState?: ComputerUseStateSnapshot;
 }
@@ -314,6 +338,37 @@ type PullRequestWatch = {
   readonly machine?: MachineRef;
   subId: string | null;
   readonly cb: (detail: import("@goat2/contracts-rs").PullRequestDetail) => void;
+  readonly onError?: (error: { readonly code: string; readonly message: string }) => void;
+};
+export interface VcsStatusUpdateEvent {
+  readonly cwd: string;
+  readonly revision: number;
+  readonly updateKind?: import("@goat2/contracts-rs").VcsStatusUpdateKind;
+  readonly status: import("@goat2/contracts-rs").GitStatusResult;
+  readonly machine?: MachineRef;
+}
+export interface VcsBranchUpdateEvent {
+  readonly cwd: string;
+  readonly refName: string | null;
+  readonly isRepo: boolean;
+  readonly machine?: MachineRef;
+}
+type VcsStatusWatch = {
+  readonly cwd: string;
+  readonly includePr?: boolean;
+  readonly includeBranchChanges?: boolean;
+  readonly threadId?: import("@goat2/contracts-rs").ThreadId;
+  readonly machine?: MachineRef;
+  subId: string | null;
+  readonly cb: (event: VcsStatusUpdateEvent) => void;
+  readonly onError?: (error: { readonly code: string; readonly message: string }) => void;
+};
+type VcsBranchWatch = {
+  readonly cwd: string;
+  readonly threadId?: import("@goat2/contracts-rs").ThreadId;
+  readonly machine?: MachineRef;
+  subId: string | null;
+  readonly cb: (event: VcsBranchUpdateEvent) => void;
   readonly onError?: (error: { readonly code: string; readonly message: string }) => void;
 };
 export type PreviewFrameSubscribeInput = {
@@ -411,12 +466,30 @@ export class HostClient {
     "git_run_action",
     "git_create_branch",
     "git_checkout_branch",
+    "git_prepare_pull_request_thread",
     "git_delete_branch",
     "git_init",
     "publish_repository",
     "forge_providers",
     "pull_request_list",
     "pull_request_get",
+    "pull_request_run_action",
+    "pull_request_update",
+    "pull_request_comment",
+    "pull_request_update_comment",
+    "pull_request_submit_review",
+    "pull_request_reply_thread",
+    "pull_request_set_thread_resolution",
+    "pull_request_set_reaction",
+    "pull_request_request_reviewers",
+    "pull_request_set_labels",
+    "pull_request_capabilities",
+    "pull_request_reviewer_candidates",
+    "pull_request_label_candidates",
+    "pull_request_timeline",
+    "pull_request_diff",
+    "pull_request_diff_file_contents",
+    "pull_request_linked_threads",
     "thread_pull_request",
     "link_thread_pull_request",
     "unlink_thread_pull_request",
@@ -429,9 +502,12 @@ export class HostClient {
   ]);
   private remotePanels = false;
   private remotePanelsSupported: boolean | null = null;
+  private vcsLiveStatusSupported: boolean | null = null;
   private remoteSettings = false;
   private remoteSettingsSupported: boolean | null = null;
   private remoteThreadContextSupported: boolean | null = null;
+  /** S5c-C1b host_status.botModelPolicy: one-reply overrides, approved fallbacks, actualExecution; null before a status. */
+  private botModelPolicySupported: boolean | null = null;
   /** The host forwards mark_read for another machine's thread (host_status remoteMarkRead); null until a status. */
   private remoteMarkReadSupported: boolean | null = null;
   /** The host forwards the other thread commands naming another machine (host_status remoteThreadCommands). */
@@ -450,6 +526,8 @@ export class HostClient {
   private checkpointRevertMarkersSupported: boolean | null = null;
   /** The host relays a remote thread's live preview frames from its machine (host_status remotePreview). */
   private remotePreviewSupported: boolean | null = null;
+  /** The host takes a typed answer to a durable decision (host_status decisionFreeText). */
+  private decisionFreeTextSupported: boolean | null = null;
   private readonly hostCapability = new HostCapabilityFeed(this.hostStatusFeed);
   /** In-flight forward-compatible read reqIds settled immediately if an older host replies with unscoped `bad_frame`. */
   private readonly forwardReadReqIds = new Set<string>();
@@ -459,6 +537,10 @@ export class HostClient {
   private readonly fleetUpdateReqIds = new Map<string, FleetUpdateCommandType>();
   private readonly pullRequestWatches = new Set<PullRequestWatch>();
   private readonly pullRequestSubs = new Map<string, PullRequestWatch>();
+  private readonly vcsStatusWatches = new Set<VcsStatusWatch>();
+  private readonly vcsStatusSubs = new Map<string, VcsStatusWatch>();
+  private readonly vcsBranchWatches = new Set<VcsBranchWatch>();
+  private readonly vcsBranchSubs = new Map<string, VcsBranchWatch>();
   private readonly previewFrameWatches = new Set<PreviewFrameWatch>();
   private readonly previewFrameSubs = new Map<string, PreviewFrameWatch>();
   private previewDisconnectEpoch = 0;
@@ -500,6 +582,8 @@ export class HostClient {
   /** Host settings feed (subscribe_settings): watchers, the live subscription, and its last answer or refusal. */
   private settingsWatchers = new Set<(settings: HostSettings | null) => void>();
   private settingsSubId: string | null = null;
+  /** This machine's custom keybindings pushed by the host after every saved change (`keybindings_updated`). */
+  private keybindingsWatchers = new Set<(rules: ReadonlyArray<KeybindingEntry>) => void>();
   /** Live appearance updates pushed by the host (`appearance_updated` frame). */
   private appearanceWatchers = new Set<(appearance: ClientAppearanceSettings) => void>();
   private lastAppearance: ClientAppearanceSettings | null = null;
@@ -526,6 +610,7 @@ export class HostClient {
    * the host's own answer (an offline machine) normally arrives first; this one covers a host that never answers. */
   remoteGitStatusTimeoutMs = 40000;
   private pendingReadOnly = new Set<string>();
+  private gitActionProgressListeners = new Map<string, (event: GitActionProgressEvent) => void>();
   /** The current subscribe_cards was sent without a cursor (a cold start from the cache): the host answers "from the
    * start" with every current card and no cards_reset. Its cards replace the cached ones whatever their cardSeq (after
    * a host crash the index starts a new epoch whose cardSeqs begin low again), and cached cards and bots it does not
@@ -536,7 +621,10 @@ export class HostClient {
     this.transport = transport;
     this.cache = opts.cache;
     this.outbox = new Outbox(opts.outbox, newId);
-    const cached = opts.cache?.load() ?? null;
+    // A refusal remembered from an earlier run hides the cache, offline too (GOAT 1 #3473).
+    const refusedAtStart = opts.cache?.refusal?.() ?? null;
+    if (refusedAtStart) opts.cache?.clear?.();
+    const cached = refusedAtStart ? null : (opts.cache?.load() ?? null);
     const state = emptyState();
     if (cached) {
       // A cache written before machine-scoped keys (L1 S2) holds remote cards under their bare id: re-key them so a
@@ -560,7 +648,7 @@ export class HostClient {
       for (const id of byAge.slice(0, Math.max(0, byAge.length - CLOSED_THREADS_KEPT))) delete state.threads[id];
       this.closedThreads = byAge.slice(-CLOSED_THREADS_KEPT);
     }
-    this.snapshot = { state, connection: transport.state, everConnected: transport.state === "open", disconnectCount: 0, intentionallyClosed: false, fromCache: cached !== null, outbox: this.outbox.list(), demo: opts.demo, usageLedger: null, computerUseState: INITIAL_COMPUTER_USE_STATE };
+    this.snapshot = { state, connection: transport.state, everConnected: transport.state === "open", disconnectCount: 0, intentionallyClosed: false, fromCache: cached !== null, accessRefused: refusedAtStart, outbox: this.outbox.list(), demo: opts.demo, usageLedger: null, computerUseState: INITIAL_COMPUTER_USE_STATE };
     this.outbox.subscribe(() => {
       const sending = this.outbox.list().some((entry) => entry.status === "sending");
       if (this.outboxSending && !sending) this.outboxLastSendEnd = Date.now();
@@ -568,8 +656,14 @@ export class HostClient {
       this.set({ outbox: this.outbox.list() });
     });
     this.hostStatusFeed.watch((status, event) => {
-      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteSettings?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteAssets?: boolean; remoteSkills?: boolean; checkpointRevertMarkers?: boolean; remotePreview?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; softDeleteReceipts?: boolean }) | null;
+      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteSettings?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteAssets?: boolean; remoteSkills?: boolean; checkpointRevertMarkers?: boolean; remotePreview?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; softDeleteReceipts?: boolean; vcsLiveStatus?: boolean; decisionFreeText?: boolean }) | null;
       this.workspaceFilesThreadScope = typed?.workspaceFilesThreadScope === true;
+      this.vcsLiveStatusSupported =
+        event === "status"
+          ? typed?.vcsLiveStatus === true
+          : event === "error"
+            ? false
+            : null;
       const prevRemotePanelsSupported = this.remotePanelsSupported;
       this.remotePanelsSupported =
         event === "status"
@@ -607,18 +701,21 @@ export class HostClient {
       if (this.remotePreviewSupported === true && this.snapshot.connection === "open") {
         for (const watch of this.previewFrameWatches) if (watch.subId === null && watch.remoteMachine) this.subscribePreviewFrameWatch(watch);
       }
+      this.decisionFreeTextSupported = event === "status" ? typed?.decisionFreeText === true : null;
       this.remoteThreadContextSupported =
         event === "status"
           ? typed?.remoteThreadContext === true
           : event === "error"
             ? false
             : null;
-      if (this.remoteThreadContextSupported !== null) {
+      this.botModelPolicySupported = event === "status" ? hostStatusBotModelPolicy(status) : event === "error" ? false : null;
+      if (this.remoteThreadContextSupported !== null || this.botModelPolicySupported !== null) {
         this.flushOutbox();
       }
     });
     transport.onState((s) => this.onState(s));
     transport.onFrame((f) => this.onFrame(f));
+    transport.onRefusal?.((reason) => this.onRefusal(reason));
     if (transport.state === "open") this.onState("open");
     else if (transport.state === "closed") this.memoryFeed.onClosed();
   }
@@ -817,10 +914,29 @@ export class HostClient {
 
   private send(frame: ClientFrame) { this.transport.send(frame); }
 
+  /** P1-01.5 (GOAT 1 #3472): the host refused this device. What it showed (cards, Bot chats, roster previews) leaves the
+   * screen now and the cache, and the refusal is remembered until the host accepts this device (onState "open"). Like
+   * v1's refuseConnection (keptPerComputerStore.ts:170-178): purge what was kept and start the reads over. */
+  private onRefusal(reason: AccessRefusal) {
+    if (this.cardPublishTimer !== null) { clearTimeout(this.cardPublishTimer); this.cardPublishTimer = null; }
+    if (this.cardPublishFrame !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(this.cardPublishFrame);
+    this.cardPublishFrame = null;
+    this.cardDraft = null;
+    this.fullSync = null;
+    this.closedThreads = [];
+    this.cache?.setRefusal?.(reason);
+    this.cache?.clear?.();
+    this.set({ state: emptyState(), fromCache: false, accessRefused: reason });
+  }
+
   private onState(s: ConnectionState) {
     if (this.cardDraft) this.publishCards();
     if (s === "open" || s === "connecting") {
       this.intentionallyClosed = false;
+    }
+    if (s === "open" && this.snapshot.accessRefused) {
+      this.cache?.setRefusal?.(null);
+      this.set({ accessRefused: null });
     }
     const prev = this.snapshot;
     const everConnected = prev.everConnected === true || s === "open";
@@ -873,6 +989,8 @@ export class HostClient {
       for (const watch of this.terminalWatches) this.subscribeTerminal(watch);
       for (const watch of this.workspaceWatches) this.subscribeWorkspace(watch);
       for (const watch of this.pullRequestWatches) this.subscribePullRequestWatch(watch);
+      for (const watch of this.vcsStatusWatches) this.subscribeVcsStatusWatch(watch);
+      for (const watch of this.vcsBranchWatches) this.subscribeVcsBranchWatch(watch);
       for (const watch of this.previewFrameWatches) this.subscribePreviewFrameWatch(watch);
     } else if (s === "closed") {
       this.cleanupSubId = null;
@@ -900,6 +1018,10 @@ export class HostClient {
       for (const watch of this.workspaceWatches) watch.subId = null;
       this.pullRequestSubs.clear();
       for (const watch of this.pullRequestWatches) watch.subId = null;
+      this.vcsStatusSubs.clear();
+      for (const watch of this.vcsStatusWatches) watch.subId = null;
+      this.vcsBranchSubs.clear();
+      for (const watch of this.vcsBranchWatches) watch.subId = null;
       this.previewDisconnectEpoch += 1;
       this.previewFrameSubs.clear();
       for (const watch of this.previewFrameWatches) {
@@ -921,6 +1043,7 @@ export class HostClient {
       }
       this.pending.clear();
       this.pendingReadOnly.clear();
+      this.gitActionProgressListeners.clear();
       this.forwardReadReqIds.clear();
       this.appearanceReqIds.clear();
       this.fleetUpdateReqIds.clear();
@@ -936,11 +1059,14 @@ export class HostClient {
   }
 
   private onFrame(frame: HostFrame) {
+    // A refused device takes nothing from that host until it is accepted again (a late frame of the old socket).
+    if (this.snapshot.accessRefused) return;
     if (this.hostStatusFeed.onFrame(frame)) return;
     if (frame.type === "error" && (frame.code === "bad_frame" || frame.code === "unknown_frame") && frame.reqId === undefined && frame.subId === undefined) {
       const msg = typeof frame.message === "string" ? frame.message : "";
       if (this.usageSubId !== null && msg.includes("subscribe_usage")) {
         this.usageSubId = null;
+        this.set({ usageLedgerUnavailable: true });
         return;
       }
       if (this.usagePending.size > 0 && (msg.includes("query_usage") || (this.forwardReadReqIds.size === 0 && this.appearanceReqIds.size === 0 && this.fleetUpdateReqIds.size === 0))) {
@@ -1176,6 +1302,10 @@ export class HostClient {
       this.notifySettingsWatchers(frame.settings);
       return;
     }
+    if (frame.type === "keybindings_updated") {
+      for (const cb of [...this.keybindingsWatchers]) cb(frame.rules);
+      return;
+    }
     if (frame.type === "appearance_updated") {
       this.lastAppearance = frame.appearance;
       for (const cb of [...this.appearanceWatchers]) cb(frame.appearance);
@@ -1225,12 +1355,13 @@ export class HostClient {
     if (frame.type === "usage") {
       if (frame.subId === this.usageSubId) {
         const parsed = extractUsageLedgerSnapshot(frame.snapshot);
-        if (parsed) this.set({ usageLedger: parsed });
+        this.set(parsed ? { usageLedger: parsed, usageLedgerUnavailable: false } : { usageLedgerUnavailable: true });
       }
       return;
     }
     if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.usageSubId) {
       this.usageSubId = null;
+      this.set({ usageLedgerUnavailable: true });
       return;
     }
     if (frame.type === "error" && frame.reqId !== undefined) {
@@ -1319,6 +1450,43 @@ export class HostClient {
       this.pullRequestSubs.get(frame.subId)?.cb(frame.detail);
       return;
     }
+    if (frame.type === "error" && frame.subId !== undefined && this.vcsStatusSubs.has(frame.subId)) {
+      const watch = this.vcsStatusSubs.get(frame.subId);
+      this.vcsStatusSubs.delete(frame.subId);
+      if (watch) {
+        if (watch.subId === frame.subId) watch.subId = null;
+        watch.onError?.({ code: frame.code, message: frame.message || frame.code });
+      }
+      return;
+    }
+    if (frame.type === "vcs_status_changed") {
+      this.vcsStatusSubs.get(frame.subId)?.cb({
+        cwd: frame.cwd,
+        revision: frame.revision,
+        ...(frame.updateKind !== undefined ? { updateKind: frame.updateKind } : {}),
+        status: frame.status,
+        ...(frame.machine !== undefined ? { machine: frame.machine } : {}),
+      });
+      return;
+    }
+    if (frame.type === "error" && frame.subId !== undefined && this.vcsBranchSubs.has(frame.subId)) {
+      const watch = this.vcsBranchSubs.get(frame.subId);
+      this.vcsBranchSubs.delete(frame.subId);
+      if (watch) {
+        if (watch.subId === frame.subId) watch.subId = null;
+        watch.onError?.({ code: frame.code, message: frame.message || frame.code });
+      }
+      return;
+    }
+    if (frame.type === "vcs_branch_changed") {
+      this.vcsBranchSubs.get(frame.subId)?.cb({
+        cwd: frame.cwd,
+        refName: frame.refName,
+        isRepo: frame.isRepo,
+        ...(frame.machine !== undefined ? { machine: frame.machine } : {}),
+      });
+      return;
+    }
     if (frame.type === "error" && frame.subId !== undefined && this.previewFrameSubs.has(frame.subId)) {
       const watch = this.previewFrameSubs.get(frame.subId);
       this.previewFrameSubs.delete(frame.subId);
@@ -1350,13 +1518,18 @@ export class HostClient {
       this.previewFrameSubs.get(frame.subId)?.cb(frame.event);
       return;
     }
+    if (frame.type === "git_action_progress") {
+      this.gitActionProgressListeners.get(frame.reqId)?.(frame.event);
+      return;
+    }
     if (frame.type === "command_result") {
+      this.gitActionProgressListeners.delete(frame.reqId);
       const usageWaiter = this.usagePending.get(frame.reqId);
       if (usageWaiter) {
         this.usagePending.delete(frame.reqId);
         clearTimeout(usageWaiter.timer);
         const parsed = frame.ok ? extractUsageLedgerFromCommandValue(frame.value) : null;
-        if (parsed) this.set({ usageLedger: parsed });
+        if (parsed) this.set({ usageLedger: parsed, usageLedgerUnavailable: false });
         usageWaiter.resolve(parsed);
         return;
       }
@@ -1396,7 +1569,22 @@ export class HostClient {
       if (perf) perf("cards_caught_up", { cards: Object.keys(this.getSnapshot().state.cards).length });
       this.saveCache();
       this.flushOutbox();
+      this.subscribeViewsWaitingForTheirMachine();
     }
+  }
+
+  /** Watched remote threads whose subscribe waited for their card's machine (a refusal emptied the cards, P1-01.5):
+   * their cards are back once the feed has caught up, so they subscribe on their machine now. */
+  private subscribeViewsWaitingForTheirMachine() {
+    if (this.cardDraft) this.publishCards();
+    const s = this.snapshot.state;
+    let threads: Record<string, ThreadView> | null = null;
+    for (const [threadId, view] of Object.entries(s.threads)) {
+      if (view.subscriptionError !== REMOTE_MACHINE_UNAVAILABLE || !view.subId || !this.watched.has(threadId)) continue;
+      if (!s.cards[threadId]?.machine) continue;
+      (threads ??= { ...s.threads })[threadId] = this.subscribeThreadView({ ...view, subscriptionError: null });
+    }
+    if (threads) this.setState({ ...this.snapshot.state, threads });
   }
 
   /** The no-cursor subscription's answer (see fullSync). True when the frame is handled here. */
@@ -1458,7 +1646,7 @@ export class HostClient {
   }
 
   private saveCache() {
-    if (!this.cache) return;
+    if (!this.cache || this.snapshot.accessRefused) return;
     const allCards = this.snapshot.state.cards;
     const cardList = Object.values(allCards);
     let cards: Record<string, ThreadCard>;
@@ -1467,20 +1655,24 @@ export class HostClient {
       this.cardsShared = true;
     } else {
       const priority: ThreadCard[] = [];
+      const running: ThreadCard[] = [];
       const rest: ThreadCard[] = [];
       for (const c of cardList) {
         if (c.kind === "bot" || Boolean(c.pinnedAt) || c.status === "needs_you" || (c.openAsks ?? 0) > 0 || (c.openResends ?? 0) > 0) {
           priority.push(c);
+        } else if (c.status === "running") {
+          // Running work next (docs/lanes/goat2_fleet_scale_100.md W5): at 100 machines the first paint after a
+          // restart shows the threads in flight, not only the newest idle ones; waiting ones still come first.
+          running.push(c);
         } else {
           rest.push(c);
         }
       }
       const byRecent = (a: ThreadCard, b: ThreadCard) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id);
       priority.sort(byRecent);
+      running.sort(byRecent);
       rest.sort(byRecent);
-      const selected = priority.length >= CACHE_CARDS_MAX
-        ? priority.slice(0, CACHE_CARDS_MAX)
-        : [...priority, ...rest.slice(0, CACHE_CARDS_MAX - priority.length)];
+      const selected = [...priority, ...running, ...rest].slice(0, CACHE_CARDS_MAX);
       cards = Object.fromEntries(selected.map((c) => [threadKey(c.id, c.machine), c]));
     }
     const lines: Record<string, LogLine[]> = {};
@@ -1515,7 +1707,7 @@ export class HostClient {
     if (next.cursor) this.resumedSubs.add(view.subId);
     const parts = threadKeyParts(next.threadId);
     const machine = parts ? this.snapshot.state.cards[next.threadId]?.machine : undefined;
-    if (parts && !machine) return { ...next, subscriptionError: "Remote machine is unavailable." };
+    if (parts && !machine) return { ...next, subscriptionError: REMOTE_MACHINE_UNAVAILABLE };
     // Replay in batches (up to 128 lines a frame): one store update per batch instead of one per line.
     this.send({ type: "subscribe_thread", subId: view.subId, threadId: parts?.threadId ?? next.threadId, after: next.cursor, includeInherited: true, acceptBatches: true, ...(machine ? { machine } : {}) });
     return next;
@@ -1583,6 +1775,12 @@ export class HostClient {
   };
 
   private checkOutboxEntryCapability = (entry: OutboxEntry): "defer" | string | null => {
+    // S5c-C2: a one-reply model override goes only to a host that runs the bot model policy; an older host would
+    // ignore the field and answer on the thread's own model, the silent switch B1 forbids.
+    if (entry.modelOverride) {
+      if (this.botModelPolicySupported === null) return "defer";
+      if (!this.botModelPolicySupported) return "This host can't switch the model for one reply. Update GOAT on it to use this.";
+    }
     if (!hasRemoteThreadContextRecord(entry.contextRecords)) return null;
     if (this.remoteThreadContextSupported === null) return "defer";
     return remoteThreadContextUnsupportedError(
@@ -1609,8 +1807,9 @@ export class HostClient {
     mode: InputModeKnown,
     attachments?: ReadonlyArray<import("@goat2/contracts-rs").ChatAttachmentInput>,
     contextRecords?: ReadonlyArray<ComposerContextRecord>,
+    modelOverride?: import("@goat2/contracts-rs").PolicyReplyOverride,
   ) {
-    const entry = this.outbox.add(target, text, mode, attachments, contextRecords);
+    const entry = this.outbox.add(target, text, mode, attachments, contextRecords, modelOverride);
     this.flushOutbox();
     return entry;
   }
@@ -1719,6 +1918,28 @@ export class HostClient {
         watch.onError?.({ code: err.reason, message: err.message });
       }
     }
+    for (const watch of this.vcsStatusWatches) {
+      if (watch.subId !== null) continue;
+      const scope = this.panelThreadFields(watch.threadId, watch.machine);
+      if (!scope.machine) continue;
+      if (this.remotePanels) {
+        this.subscribeVcsStatusWatch(watch);
+      } else if (this.remotePanelsSupported === false) {
+        const err = this.remotePanelsOutdatedError(scope.machine);
+        watch.onError?.({ code: err.reason, message: err.message });
+      }
+    }
+    for (const watch of this.vcsBranchWatches) {
+      if (watch.subId !== null) continue;
+      const scope = this.panelThreadFields(watch.threadId, watch.machine);
+      if (!scope.machine) continue;
+      if (this.remotePanels) {
+        this.subscribeVcsBranchWatch(watch);
+      } else if (this.remotePanelsSupported === false) {
+        const err = this.remotePanelsOutdatedError(scope.machine);
+        watch.onError?.({ code: err.reason, message: err.message });
+      }
+    }
   }
 
   /** Any other command; resolves with its command_result (or a local failure when not connected). */
@@ -1759,6 +1980,7 @@ export class HostClient {
       const timer = retain ? null : setTimeout(() => {
         if (!this.pending.delete(reqId)) return;
         this.pendingReadOnly.delete(reqId);
+        this.gitActionProgressListeners.delete(reqId);
         resolve({
           type: "command_result",
           reqId,
@@ -1769,9 +1991,13 @@ export class HostClient {
         });
       }, effectiveTimeoutMs);
       if (readOnly) this.pendingReadOnly.add(reqId);
+      if (options?.onGitActionProgress) {
+        this.gitActionProgressListeners.set(reqId, options.onGitActionProgress);
+      }
       this.pending.set(reqId, (r) => {
         if (timer !== null) clearTimeout(timer);
         this.pendingReadOnly.delete(reqId);
+        this.gitActionProgressListeners.delete(reqId);
         resolve(r);
       });
       this.send({ ...body, reqId, clientRequestId } as unknown as ClientFrame);
@@ -2053,6 +2279,14 @@ export class HostClient {
   /** Whether this host marks checkpoint-reverted turns in vcs_diff (host_status checkpointRevertMarkers); null before a status. */
   checkpointRevertMarkers(): boolean | null {
     return this.checkpointRevertMarkersSupported;
+  }
+
+  /**
+   * Whether this host takes a typed answer to a durable decision (host_status decisionFreeText): the dock and the inbox
+   * then offer "write your own answer" beside the options. null before a host status.
+   */
+  decisionFreeText(): boolean | null {
+    return this.decisionFreeTextSupported;
   }
 
   /**
@@ -2568,7 +2802,7 @@ export class HostClient {
    * reconnected host cannot prove whether the first request applied. */
   private mutationAttempts = new Map<string, { id: string; pending: Promise<CommandResult> | null; uncertain: boolean }>();
 
-  private trackedMutation(body: CommandBody, requestedId?: string): Promise<CommandResult> {
+  private trackedMutation(body: CommandBody, requestedId?: string, options?: CommandOptions): Promise<CommandResult> {
     const fingerprint = JSON.stringify(body);
     const attempt = this.mutationAttempts.get(fingerprint) ?? { id: requestedId ?? newId(), pending: null, uncertain: false };
     if (attempt.pending) return attempt.pending;
@@ -2576,7 +2810,7 @@ export class HostClient {
       return Promise.resolve({ type: "command_result", reqId: newId(), ok: false, error: { code: "unknown_outcome", reason: "unknown_outcome", message: `The previous action may have completed. Check its state before trying again. Request key: ${attempt.id}`, retryable: false } });
     }
     this.mutationAttempts.set(fingerprint, attempt);
-    const pending = this.command(body, attempt.id).then((result) => {
+    const pending = this.command(body, attempt.id, options).then((result) => {
       attempt.pending = null;
       if (!result.ok && (result.error?.code === "unknown_outcome" || result.error?.reason === "unknown_outcome")) attempt.uncertain = true;
       else this.mutationAttempts.delete(fingerprint);
@@ -2916,6 +3150,10 @@ export class HostClient {
   watchKeepAwakeCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "keepAwakeWhileAgentsWork"); }
   /** True when the host advertises forge + git-actions support on `host_status.forge` (S12 / P3-G). */
   watchForgeCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "forge"); }
+  /** True when the host advertises live VCS status/branch subscriptions and isolated upstream refresh. */
+  watchVcsLiveStatusCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "vcsLiveStatus"); }
+  /** Returns whether the current host status advertised `vcsLiveStatus: true`. */
+  hasVcsLiveStatusCapability(): boolean { return this.vcsLiveStatusSupported === true; }
   /** True when the host advertises remote-thread Files, terminal, and Git/Version Control routing (`host_status.remotePanels`). */
   watchRemotePanelsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "remotePanels"); }
   /** Returns whether the current host status advertised `remotePanels: true`. */
@@ -2926,9 +3164,29 @@ export class HostClient {
   hasRemoteSettingsCapability(): boolean { return this.remoteSettings; }
   /** True when the host resolves remote `@thread` composer context records via cross-host peer reads. */
   watchRemoteThreadContextCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "remoteThreadContext"); }
+  /** host_status.keybindings: this host keeps Settings > Shortcuts' rules in <dataDir>/keybindings.json (P6-K). */
+  watchKeybindingsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "keybindings"); }
+  /** This machine's custom keybindings and the file that holds them (`keybindings_get`). */
+  getKeybindings(clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "keybindings_get" }, clientRequestId, { readOnly: true });
+  }
+  /** Replaces this machine's custom keybindings (`keybindings_save`); every local window then hears `keybindings_updated`.
+   * `ifAbsent`: only when the host has no keybindings file yet; otherwise it answers the rules it keeps. */
+  saveKeybindings(rules: ReadonlyArray<KeybindingEntry>, options?: { readonly ifAbsent?: boolean }, clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "keybindings_save", rules: rules.map((rule) => ({ ...rule })), ...(options?.ifAbsent === true ? { ifAbsent: true } : {}) }, clientRequestId);
+  }
+  /** Subscribes to `keybindings_updated` pushes (a save from any window on this machine). */
+  watchKeybindingsUpdated(cb: (rules: ReadonlyArray<KeybindingEntry>) => void): () => void {
+    this.keybindingsWatchers.add(cb);
+    return () => { this.keybindingsWatchers.delete(cb); };
+  }
   /** host_status.sshConnect: this host answers ssh_hosts_list / ssh_connect / ssh_forget (Add a machine). */
   watchSshConnectCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "sshConnect"); }
+  /** host_status.machineIdentity: this host answers identity_read / identity_set (owner and machine name). */
+  watchMachineIdentityCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "machineIdentity"); }
   getRemoteThreadContextSupported(): boolean | null { return this.remoteThreadContextSupported; }
+  /** S5c-C1b host_status.botModelPolicy: send modelOverride / approvedFallbacks only while this is true. */
+  watchBotModelPolicyCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "botModelPolicy"); }
   /** Live `subscribe_pull_request` / `pull_request_changed` subscription (P3-G / S12). */
   subscribePullRequest(
     input: {
@@ -2978,6 +3236,112 @@ export class HostClient {
       subId,
       cwd: watch.cwd,
       pullRequest: watch.pullRequest,
+      ...(scope.threadId !== undefined ? { threadId: scope.threadId } : {}),
+      ...(scope.machine !== undefined ? { machine: scope.machine } : {}),
+    });
+  }
+  /** Live `subscribe_vcs_status` / `vcs_status_changed` subscription (OS watchers + automatic upstream fetch). */
+  subscribeVcsStatus(
+    input: {
+      readonly cwd: string;
+      readonly includePr?: boolean;
+      readonly includeBranchChanges?: boolean;
+      readonly threadId?: import("@goat2/contracts-rs").ThreadId;
+      readonly machine?: MachineRef;
+    },
+    cb: (event: VcsStatusUpdateEvent) => void,
+    onError?: (error: { readonly code: string; readonly message: string }) => void,
+  ): () => void {
+    const scope = this.panelThreadFields(input.threadId, input.machine);
+    const watch: VcsStatusWatch = {
+      cwd: input.cwd,
+      ...(input.includePr !== undefined ? { includePr: input.includePr } : {}),
+      ...(input.includeBranchChanges !== undefined ? { includeBranchChanges: input.includeBranchChanges } : {}),
+      ...(scope.threadId !== undefined ? { threadId: scope.threadId } : {}),
+      ...(scope.machine !== undefined ? { machine: scope.machine } : {}),
+      subId: null,
+      cb,
+      ...(onError !== undefined ? { onError } : {}),
+    };
+    this.vcsStatusWatches.add(watch);
+    if (this.snapshot.connection === "open") this.subscribeVcsStatusWatch(watch);
+    return () => {
+      this.vcsStatusWatches.delete(watch);
+      if (watch.subId !== null) {
+        this.vcsStatusSubs.delete(watch.subId);
+        if (this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: watch.subId });
+        watch.subId = null;
+      }
+    };
+  }
+  private subscribeVcsStatusWatch(watch: VcsStatusWatch) {
+    const scope = this.panelThreadFields(watch.threadId, watch.machine);
+    if (scope.machine && !this.remotePanels) {
+      if (this.remotePanelsSupported === false) {
+        const err = this.remotePanelsOutdatedError(scope.machine);
+        watch.onError?.({ code: err.reason, message: err.message });
+      }
+      return;
+    }
+    const subId = `vcs-${++this.subCounter}`;
+    watch.subId = subId;
+    this.vcsStatusSubs.set(subId, watch);
+    this.send({
+      type: "subscribe_vcs_status",
+      subId,
+      cwd: watch.cwd,
+      ...(watch.includePr !== undefined ? { includePr: watch.includePr } : {}),
+      ...(watch.includeBranchChanges !== undefined ? { includeBranchChanges: watch.includeBranchChanges } : {}),
+      ...(scope.threadId !== undefined ? { threadId: scope.threadId } : {}),
+      ...(scope.machine !== undefined ? { machine: scope.machine } : {}),
+    });
+  }
+  /** Live `subscribe_vcs_branch` / `vcs_branch_changed` subscription (lightweight `.git/HEAD` watch). */
+  subscribeVcsBranch(
+    input: {
+      readonly cwd: string;
+      readonly threadId?: import("@goat2/contracts-rs").ThreadId;
+      readonly machine?: MachineRef;
+    },
+    cb: (event: VcsBranchUpdateEvent) => void,
+    onError?: (error: { readonly code: string; readonly message: string }) => void,
+  ): () => void {
+    const scope = this.panelThreadFields(input.threadId, input.machine);
+    const watch: VcsBranchWatch = {
+      cwd: input.cwd,
+      ...(scope.threadId !== undefined ? { threadId: scope.threadId } : {}),
+      ...(scope.machine !== undefined ? { machine: scope.machine } : {}),
+      subId: null,
+      cb,
+      ...(onError !== undefined ? { onError } : {}),
+    };
+    this.vcsBranchWatches.add(watch);
+    if (this.snapshot.connection === "open") this.subscribeVcsBranchWatch(watch);
+    return () => {
+      this.vcsBranchWatches.delete(watch);
+      if (watch.subId !== null) {
+        this.vcsBranchSubs.delete(watch.subId);
+        if (this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: watch.subId });
+        watch.subId = null;
+      }
+    };
+  }
+  private subscribeVcsBranchWatch(watch: VcsBranchWatch) {
+    const scope = this.panelThreadFields(watch.threadId, watch.machine);
+    if (scope.machine && !this.remotePanels) {
+      if (this.remotePanelsSupported === false) {
+        const err = this.remotePanelsOutdatedError(scope.machine);
+        watch.onError?.({ code: err.reason, message: err.message });
+      }
+      return;
+    }
+    const subId = `vcsb-${++this.subCounter}`;
+    watch.subId = subId;
+    this.vcsBranchSubs.set(subId, watch);
+    this.send({
+      type: "subscribe_vcs_branch",
+      subId,
+      cwd: watch.cwd,
       ...(scope.threadId !== undefined ? { threadId: scope.threadId } : {}),
       ...(scope.machine !== undefined ? { machine: scope.machine } : {}),
     });
@@ -3440,7 +3804,8 @@ export class HostClient {
         ...(input.dryRun !== undefined ? { dryRun: input.dryRun } : {}),
         ...(input.hostIds !== undefined ? { hostIds: input.hostIds } : {}),
       },
-      120_000,
+      // The host may wait up to 5.5 minutes on one OpenCodex Child (P1-03.1): wait longer than it.
+      480_000,
       clientRequestId,
     );
     if (!result.ok) {
@@ -3491,6 +3856,23 @@ export class HostClient {
   async sshForget(alias: string): Promise<{ readonly ok: true; readonly value: SshForgetResult } | { readonly ok: false; readonly message: string }> {
     const result = await this.command({ type: "ssh_forget", alias } as CommandBody);
     const value = (result.value as { sshForget?: SshForgetResult } | undefined)?.sshForget;
+    if (!result.ok || value === undefined) return { ok: false, message: result.error?.message ?? "The host did not answer." };
+    return { ok: true, value };
+  }
+
+  /** This machine's owner name, machine name and Tailscale-only state (identity_read; never replayed by the host). */
+  async identityRead(): Promise<{ readonly ok: true; readonly value: MachineIdentity } | { readonly ok: false; readonly message: string; readonly retryable: boolean }> {
+    const result = await this.command({ type: "identity_read" } as CommandBody, newId(), { readOnly: true });
+    const value = (result.value as { identity?: MachineIdentity } | undefined)?.identity;
+    if (!result.ok || value === undefined) return { ok: false, message: result.error?.message ?? "The host did not answer.", retryable: result.error?.retryable === true };
+    return { ok: true, value };
+  }
+
+  /** Confirm or change the owner name and this machine's name (identity_set); an absent field keeps its value. */
+  async identitySet(input: { readonly ownerName?: string; readonly machineName?: string }): Promise<{ readonly ok: true; readonly value: MachineIdentity } | { readonly ok: false; readonly message: string }> {
+    // Two Pen writes (up to 30 s each on the host) and a read: wait longer than the default command timeout.
+    const result = await this.command({ type: "identity_set", ...input } as CommandBody, newId(), { timeoutMs: 90_000 });
+    const value = (result.value as { identity?: MachineIdentity } | undefined)?.identity;
     if (!result.ok || value === undefined) return { ok: false, message: result.error?.message ?? "The host did not answer." };
     return { ok: true, value };
   }
@@ -3577,13 +3959,32 @@ export class HostClient {
     });
   }
 
-  /** Run a stacked git commit / push / create-PR action (P3-G / S12). */
+  /** Run an explicit non-interactive isolated upstream fetch and return fresh `gitStatus`. */
+  vcsRefreshUpstream(
+    input: Omit<CommandBody<"vcs_refresh_upstream">, "type">,
+    clientRequestId = newId(),
+    options?: Pick<CommandOptions, "timeoutMs" | "retainWhileConnected">,
+  ): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "vcs_refresh_upstream", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, {
+      readOnly: true,
+      retainWhileConnected: options?.retainWhileConnected ?? true,
+      ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    });
+  }
+
+  /** Run a stacked git commit / push / create-PR action (P3-G / S12), streaming live hook progress. */
   gitRunAction(
     input: Omit<CommandBody<"git_run_action">, "type">,
     clientRequestId?: string,
+    options?: { readonly onProgress?: (event: GitActionProgressEvent) => void },
   ): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
-    return this.trackedMutation({ type: "git_run_action", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+    return this.trackedMutation(
+      { type: "git_run_action", ...rest, ...this.panelThreadFields(threadId, machine) },
+      clientRequestId,
+      options?.onProgress ? { onGitActionProgress: options.onProgress } : undefined,
+    );
   }
 
   gitPull(input: Omit<CommandBody<"git_pull">, "type">, clientRequestId = newId()): Promise<CommandResult> {
@@ -3642,6 +4043,91 @@ export class HostClient {
     return this.command({ type: "pull_request_get", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
   }
 
+  pullRequestRunAction(input: Omit<CommandBody<"pull_request_run_action">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_run_action", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestUpdate(input: Omit<CommandBody<"pull_request_update">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_update", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestComment(input: Omit<CommandBody<"pull_request_comment">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_comment", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestUpdateComment(input: Omit<CommandBody<"pull_request_update_comment">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_update_comment", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestSubmitReview(input: Omit<CommandBody<"pull_request_submit_review">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_submit_review", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestReplyThread(input: Omit<CommandBody<"pull_request_reply_thread">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_reply_thread", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestSetThreadResolution(input: Omit<CommandBody<"pull_request_set_thread_resolution">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_set_thread_resolution", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestSetReaction(input: Omit<CommandBody<"pull_request_set_reaction">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_set_reaction", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestRequestReviewers(input: Omit<CommandBody<"pull_request_request_reviewers">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_request_reviewers", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestSetLabels(input: Omit<CommandBody<"pull_request_set_labels">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_set_labels", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestCapabilities(input: Omit<CommandBody<"pull_request_capabilities">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_capabilities", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
+  pullRequestReviewerCandidates(input: Omit<CommandBody<"pull_request_reviewer_candidates">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_reviewer_candidates", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
+  pullRequestLabelCandidates(input: Omit<CommandBody<"pull_request_label_candidates">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_label_candidates", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
+  pullRequestTimeline(input: Omit<CommandBody<"pull_request_timeline">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_timeline", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
+  pullRequestDiff(input: Omit<CommandBody<"pull_request_diff">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_diff", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
+  pullRequestDiffFileContents(input: Omit<CommandBody<"pull_request_diff_file_contents">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_diff_file_contents", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
+  pullRequestLinkedThreads(input: Omit<CommandBody<"pull_request_linked_threads">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_linked_threads", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
   /** Read discovered forge providers and auth status (P3-G / S12). */
   forgeProviders(
     input: Omit<CommandBody<"forge_providers">, "type"> = {},
@@ -3681,6 +4167,15 @@ export class HostClient {
   ): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
     return this.command({ type: "git_checkout_branch", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  /** Prepare a pull request checkout for a thread. */
+  gitPreparePullRequestThread(
+    input: Omit<CommandBody<"git_prepare_pull_request_thread">, "type">,
+    clientRequestId = newId(),
+  ): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "git_prepare_pull_request_thread", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
   }
 
   /** Initialize a Git repository in the workspace. */
@@ -3818,17 +4313,43 @@ export class HostClient {
   }
 }
 
+const USAGE_LEDGER_AGGREGATE_NUMBERS = [
+  "eventCount", "inputTokens", "cacheReadTokens", "cacheWriteTokens", "outputTokens", "reasoningTokens", "totalTokens",
+  "cacheHitRate", "estimatedCostUsd", "effectiveCostUsd", "pricedEventCount", "unpricedEventCount",
+] as const;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function isUsageLedgerAggregateLike(value: unknown): boolean {
+  if (!isPlainRecord(value)) return false;
+  if (!USAGE_LEDGER_AGGREGATE_NUMBERS.every((key) => typeof value[key] === "number" && Number.isFinite(value[key]))) return false;
+  return value.reportedCostUsd === undefined || (typeof value.reportedCostUsd === "number" && Number.isFinite(value.reportedCostUsd));
+}
+
+function isUsageLedgerRowList(value: unknown, row: (rec: Record<string, unknown>) => boolean): boolean {
+  return Array.isArray(value) && value.every((item) => isPlainRecord(item) && typeof item.provider === "string" && isUsageLedgerAggregateLike(item.aggregate) && row(item));
+}
+
+/** Every row the Usage page reads is checked, so a malformed frame reads as "could not report usage", never a crash. */
 function isUsageLedgerBucketLike(value: unknown): boolean {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const rec = value as Record<string, unknown>;
+  if (!isPlainRecord(value)) return false;
   return (
-    typeof rec.window === "string" &&
-    rec.totals !== null &&
-    typeof rec.totals === "object" &&
-    Array.isArray(rec.byProvider) &&
-    Array.isArray(rec.byModel) &&
-    Array.isArray(rec.byDay) &&
-    Array.isArray(rec.bySession)
+    typeof value.window === "string" &&
+    isUsageLedgerAggregateLike(value.totals) &&
+    isUsageLedgerRowList(value.byProvider, () => true) &&
+    isUsageLedgerRowList(value.byModel, (rec) => typeof rec.model === "string") &&
+    isUsageLedgerRowList(value.byDay, (rec) => typeof rec.day === "string") &&
+    isUsageLedgerRowList(
+      value.bySession,
+      (rec) =>
+        typeof rec.sessionId === "string" &&
+        Array.isArray(rec.models) &&
+        rec.models.every((model) => typeof model === "string") &&
+        (rec.firstSeen === undefined || typeof rec.firstSeen === "string") &&
+        (rec.lastSeen === undefined || typeof rec.lastSeen === "string"),
+    )
   );
 }
 
