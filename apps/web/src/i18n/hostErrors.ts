@@ -5,6 +5,7 @@ const EXACT: Readonly<Record<string, WebTranslationKey>> = {
   "Lost the connection to the host before it answered.": "hostError.disconnected",
   "Lost the connection before the host answered. The action may have completed; check its state before trying again.": "hostError.disconnectedUnknown",
   "Not connected to the host.": "context.offline",
+  "The host did not take this.": "app.hostRefused",
   "Timed out waiting for the host to respond.": "hostError.timeout",
   "No answer from the host yet; it may still apply. Check before trying again.": "hostError.timeoutUnknown",
   "The previous thread start is still pending. Wait for its result before starting another.": "hostError.startPending",
@@ -29,11 +30,15 @@ const PATTERNS: ReadonlyArray<{ readonly pattern: RegExp; readonly key: WebTrans
   { pattern: /^Update the GOAT 2 host this app is connected to before deleting or archiving threads on ([\s\S]+)\.$/, key: "hostError.updateDelete", variable: "machine" },
 ];
 
-export function localizeHostError(message: string, locale?: WebLocale): string {
+export function localizeHostError(message: string, locale?: WebLocale, context?: { readonly remoteMachineName: string }): string {
   const unexpected = /^Host returned an unexpected (fleet_update_check|fleet_update_apply|opencodex_sync|ssh_host_prepare) response\.$/.exec(message);
   if (unexpected?.[1]) return webT("hostError.unexpectedResponse", { operation: unexpected[1] }, locale);
-  const machineTimeout = /^([\s\S]+) did not answer in (\d+) s\.$/.exec(message);
-  if (machineTimeout?.[1] && machineTimeout[2]) return webT(Number(machineTimeout[2]) === 1 ? "hostError.machineTimeoutOne" : "hostError.machineTimeoutOther", { machine: machineTimeout[1], seconds: machineTimeout[2] }, locale);
+  const remoteMachineName = context?.remoteMachineName;
+  const prefix = remoteMachineName ? `${remoteMachineName} did not answer in ` : null;
+  if (remoteMachineName && prefix && message.startsWith(prefix)) {
+    const timeout = /^(0|[1-9]\d*) s\.$/.exec(message.slice(prefix.length));
+    if (timeout?.[1]) return webT(Number(timeout[1]) === 1 ? "hostError.machineTimeoutOne" : "hostError.machineTimeoutOther", { machine: remoteMachineName, seconds: timeout[1] }, locale);
+  }
   const key = Object.hasOwn(EXACT, message) ? EXACT[message] : undefined;
   if (key !== undefined) return webT(key, undefined, locale);
   for (const entry of PATTERNS) {

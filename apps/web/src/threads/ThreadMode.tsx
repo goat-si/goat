@@ -1185,7 +1185,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     const r = clientRequestId === undefined && card?.machine && REMOTE_FORWARDED_WRITES.has(body.type)
       ? await commandKeepingUncertainKey(client, body)
       : await client.command(body, clientRequestId);
-    if (!r.ok) setError((r.error?.message ? localizeHostError(r.error.message) : null) ?? "The host did not take this.");
+    if (!r.ok) setError(r.error?.message ?? "The host did not take this.");
     return r;
   };
   // P5-W Retry: one retry_thread per failed preparation run until the host answers (v1 retryingWorkspacePreparationRunIds,
@@ -1478,7 +1478,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
       }
       else if (mounted.current) { replaceNextPlace(); onStarted(r.value.threadId); }
     } else if (!r.ok) {
-      if (mounted.current) setError((r.error?.message ? localizeHostError(r.error.message) : null) ?? "The host did not take this.");
+      if (mounted.current) setError(r.error?.message ?? "The host did not take this.");
       composer.restoreAfterFailedSend(snapshot);
     }
   };
@@ -1756,7 +1756,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
       const r = await run({ type: "stop_held_turn", threadId: card.id, nativeTurnId });
       if (!mounted.current) return;
       if (!r.ok) {
-        setError((r.error?.message ? localizeHostError(r.error.message) : null) || "Could not stop the Codex turn.");
+        setError(r.error?.message || "Could not stop the Codex turn.");
         return;
       }
       const outcome = r.value?.stopHeldTurnOutcome;
@@ -1796,7 +1796,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
           setCheckoutBranchState({ cwd: localBranchCwd, branch });
           setError(null);
         } else {
-          setError((res.error?.message ? localizeHostError(res.error.message) : null) ?? "Failed to restore branch.");
+          setError(res.error?.message ?? "Failed to restore branch.");
         }
       })
       .finally(() => {

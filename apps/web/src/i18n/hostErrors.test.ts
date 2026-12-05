@@ -23,3 +23,15 @@ it("does not translate an unrelated server timeout that resembles a remote git t
   const original = "The server did not answer in 4 s.";
   expect(localizeHostError(original, "ko")).toBe(original);
 });
+
+it("translates remote git timeout only for the supplied machine identity", async () => {
+  const { loadWebLocale } = await import("./index");
+  const ko = (await import("./translations/ko.json")).default;
+  await loadWebLocale("ko");
+  const original = "Studio did not answer in 4 s.";
+  expect(localizeHostError(original, "ko", { remoteMachineName: "Studio" })).toBe(
+    ko["hostError.machineTimeoutOther"].replace("{machine}", "Studio").replace("{seconds}", "4"),
+  );
+  expect(localizeHostError(original, "ko", { remoteMachineName: "Other" })).toBe(original);
+  expect(localizeHostError("Studio did not answer in 04 s.", "ko", { remoteMachineName: "Studio" })).toBe("Studio did not answer in 04 s.");
+});

@@ -22,7 +22,7 @@ function localizedElapsed(iso: string, nowMs: number, locale: WebLocale): string
   const minutes = Math.floor(seconds / 60);
   const unit = minutes < 60 ? "minute" : minutes < 1440 ? "hour" : "day";
   const amount = unit === "minute" ? minutes : unit === "hour" ? Math.floor(minutes / 60) : Math.floor(minutes / 1440);
-  return new Intl.RelativeTimeFormat(locale, { style: "narrow", numeric: "auto" }).format(-amount, unit);
+  return new Intl.RelativeTimeFormat(locale, { style: "narrow", numeric: "always" }).format(-amount, unit);
 }
 
 function localizedSnoozeDuration(label: string, locale: WebLocale): string {
