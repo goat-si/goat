@@ -709,6 +709,19 @@ export function togglePinFleetMachine(environmentId: EnvironmentId) {
   );
 }
 
+/** A machine picked for one screen only (Library): it joins Recent without changing the shared selection. */
+export function recordRecentFleetMachine(environmentId: EnvironmentId) {
+  const nextRecent = [
+    environmentId,
+    ...currentFleetUiState.recentIds.filter((id) => id !== environmentId),
+  ].slice(0, MAX_RECENT_MACHINES);
+  if (sameEnvironmentIdList(currentFleetUiState.recentIds, nextRecent)) return;
+  emitFleetUiState(
+    { ...currentFleetUiState, recentIds: nextRecent },
+    { persist: true, syncSteadyShells: false },
+  );
+}
+
 export function setFleetSwitcherOpen(open: boolean) {
   if (currentFleetUiState.switcherOpen === open) return;
   emitFleetUiState({

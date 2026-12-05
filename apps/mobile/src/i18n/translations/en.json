@@ -675,5 +675,8 @@
   "162d9c37ad247ab2": "Loading decisions…",
   "13af5489f852d8a4": "No decisions yet.",
   "3953fa3a717a94cd": "No open decisions.",
-  "2dd4e7a2d23ef17d": "Some decisions are not shown."
+  "2dd4e7a2d23ef17d": "Some decisions are not shown.",
+  "969dfcd5895e718d": "Switching to {provider} next turn",
+  "45e34f3dd9d1d96a": "Stop the current turn and switch to {provider} now",
+  "cd4f72ac92156a60": "Switch now"
 }

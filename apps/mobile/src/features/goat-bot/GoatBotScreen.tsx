@@ -71,6 +71,7 @@ import {
   type GoatBotAnswerTarget,
   useGoatBotAnswering,
 } from "./GoatBotAnsweringChip";
+import { GoatBotDeferredSwitch } from "./GoatBotDeferredSwitch";
 import { goatBotModelPillMenu } from "./goatBotModelPillMenu";
 import { GoatBotReplyCards } from "./GoatBotReplyCards";
 import { GoatBotDocumentCard } from "./GoatBotDocumentCard";
@@ -921,6 +922,14 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           {editing.nameRow}
           {props.templateRetry}
           {modelPolicy.dock}
+          <GoatBotDeferredSwitch
+            environmentId={session.historyEnvironmentId}
+            threadId={session.threadId}
+            shell={session.chatShell ?? null}
+            next={modelMenu?.next ?? null}
+            onStopTurn={props.onStopBotTurn ?? null}
+            mayStop={session.canSend}
+          />
           {answering.target !== null ? (
             <GoatBotAnsweringChip
               target={answering.target}

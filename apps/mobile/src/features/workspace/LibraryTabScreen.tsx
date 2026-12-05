@@ -23,6 +23,7 @@ import { FleetSwitcherSheet } from "../fleet/FleetSwitcherSheet";
 import {
   fleetMachineIsOnline,
   fleetMachineSortRank,
+  recordRecentFleetMachine,
   togglePinFleetMachine,
   useFleetUiState,
 } from "../fleet/fleetModel";
@@ -175,6 +176,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
 
   const chooseMachine = (id: EnvironmentId) => {
     setOverride({ shared: sharedId, id });
+    recordRecentFleetMachine(id);
     // Only a browsable machine counts as Library's last-used one; a remote pick must not erase it.
     if (parseRemoteMachineKey(id) !== null) return;
     setLastMachine(id);

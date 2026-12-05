@@ -897,6 +897,14 @@ describe("LibraryTabScreen live production data", () => {
       expect(host.querySelector('[data-testid="host-memory-browser"]')?.textContent).toBe("mini");
       // A Library pick stays Library's own: the other tabs keep their machine filter.
       expect(getFleetUiState().selectedEnvironmentId).toBeNull();
+      // ...and it is a recent machine in every tab's sheet.
+      expect(getFleetUiState().recentIds[0]).toBe("mini");
+      act(() =>
+        (host.querySelector('[data-testid="library-machine-pill"]') as HTMLButtonElement).click(),
+      );
+      expect(
+        host.querySelector('[data-testid="fleet-section-recent"]')?.textContent,
+      ).toContain("Recent");
     } finally {
       unmount();
     }

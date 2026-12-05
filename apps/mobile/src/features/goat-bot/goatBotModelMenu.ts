@@ -1,6 +1,8 @@
 import type { deriveGoatBotModelSettings } from "@goat/client-runtime/goatBot";
 import type { ModelSelection, ServerSettingsPatch } from "@goat/contracts";
 
+import type { GoatBotNextModel } from "./deferredProviderSwitch";
+
 type GoatBotModelSettings = ReturnType<typeof deriveGoatBotModelSettings>;
 
 const AUTOMATIC = "automatic";
@@ -11,6 +13,22 @@ export interface GoatBotModelMenuItem {
   readonly title: string;
   readonly subtitle: string;
   readonly selected: boolean;
+}
+
+/** The provider name a person knows for a selection: its ready choice's, else its provider entry's. */
+function providerLabelOf(state: GoatBotModelSettings, selection: ModelSelection): string {
+  return (
+    state.choices.find((choice) => choice.instanceId === selection.instanceId)?.providerLabel ??
+    state.entries.find((entry) => entry.instanceId === selection.instanceId)?.displayName ??
+    selection.instanceId
+  );
+}
+
+/** The main bot's chosen model for its next turn; null while it follows Automatic. */
+function mainNextModel(state: GoatBotModelSettings): GoatBotNextModel | null {
+  return state.separate
+    ? { selection: state.selection, providerLabel: providerLabelOf(state, state.selection) }
+    : null;
 }
 
 /** The header menu: Automatic first, then every ready model, with the current one marked. */
@@ -38,6 +56,7 @@ export function goatBotModelMenu(state: GoatBotModelSettings, botName = "GOAT Bo
     label: modelName,
     accessibilityLabel: `${botName} model: ${modelName}${state.separate ? "" : " (automatic)"}`,
     items,
+    next: mainNextModel(state),
   };
 }
 
@@ -91,6 +110,10 @@ export function goatBotMemberModelMenu(
     label,
     accessibilityLabel: `${member.name} model: ${label}${own === null ? ` (same as ${mainName})` : ""}`,
     items,
+    next:
+      own === null
+        ? mainNextModel(state)
+        : { selection: own, providerLabel: providerLabelOf(state, own) },
   };
 }
 

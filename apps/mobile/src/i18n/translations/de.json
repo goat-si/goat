@@ -675,5 +675,8 @@
   "162d9c37ad247ab2": "Entscheidungen werden geladen …",
   "13af5489f852d8a4": "Noch keine Entscheidungen.",
   "3953fa3a717a94cd": "Keine offenen Entscheidungen.",
-  "2dd4e7a2d23ef17d": "Einige Entscheidungen werden nicht angezeigt."
+  "2dd4e7a2d23ef17d": "Einige Entscheidungen werden nicht angezeigt.",
+  "969dfcd5895e718d": "Wechsel zu {provider} in der nächsten Runde",
+  "45e34f3dd9d1d96a": "Aktuelle Runde unterbrechen und jetzt zu {provider} wechseln",
+  "cd4f72ac92156a60": "Jetzt wechseln"
 }

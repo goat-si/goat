@@ -5,6 +5,7 @@ import { goatBotModelPillMenu } from "./goatBotModelPillMenu";
 const main = {
   label: "gpt-6-luna",
   accessibilityLabel: "GOAT Bot model: gpt-6-luna",
+  next: null,
   items: [],
   disabled: false,
   select: vi.fn(),

@@ -675,5 +675,8 @@
   "162d9c37ad247ab2": "Carregando decisões…",
   "13af5489f852d8a4": "Ainda não há decisões.",
   "3953fa3a717a94cd": "Nenhuma decisão aberta.",
-  "2dd4e7a2d23ef17d": "Algumas decisões não são exibidas."
+  "2dd4e7a2d23ef17d": "Algumas decisões não são exibidas.",
+  "969dfcd5895e718d": "Mudando para {provider} no próximo turno",
+  "45e34f3dd9d1d96a": "Interromper o turno atual e mudar para {provider} agora",
+  "cd4f72ac92156a60": "Mudar agora"
 }

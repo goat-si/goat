@@ -677,6 +677,8 @@ export function useMobileGoatBotSession(
         : scopeThreadRef(historyEnvironmentId, historyThreadId),
     [historyEnvironmentId, historyThreadId],
   );
+  // The shown conversation's thread: its running turn and the provider that turn runs on.
+  const chatShell = useThreadShell(historyRef);
   const historyStatus = useAtomValue(
     historyRef === null ? NO_HISTORY_STATUS : environmentThreadDetails.statusAtom(historyRef),
   );
@@ -869,6 +871,8 @@ export function useMobileGoatBotSession(
     historyEnvironmentId: target?.environmentId ?? null,
     /** The conversation shown: the member's own, else the main bot's. */
     threadId: target?.threadId ?? null,
+    /** The shown conversation's thread shell (running turn, its model); null until known. */
+    chatShell,
     /** Where a message goes now; null until this connection confirms the bot, unlike the history. */
     sendEnvironmentId: sendBot?.environmentId ?? null,
     sendThreadId: sendBot?.threadId ?? null,
