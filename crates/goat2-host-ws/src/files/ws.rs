@@ -96,7 +96,7 @@ pub(crate) fn handle(
     spawn_sub: &mut dyn FnMut(String, JoinHandle<()>, Option<Arc<AtomicBool>>),
 ) -> Option<ClientFrame> {
     if matches!(&frame, ClientFrame::BrowseDirectory { machine: Some(machine), .. }
-        if !host.this_machine().is_some_and(|local| local.node_id == machine.node_id))
+        if host.this_machine().is_none_or(|local| local.node_id != machine.node_id))
     {
         return Some(frame);
     }

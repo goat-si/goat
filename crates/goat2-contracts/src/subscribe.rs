@@ -11696,19 +11696,18 @@ fn browse_path(raw: String) -> Option<String> {
         .then(|| trimmed.to_owned())
 }
 
+type BrowseDirectoryFields = (
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<crate::MachineRef>,
+);
+
 /// `browse_directory` is closed; both paths are trimmed and bounded (no value is echoed on refusal).
 fn closed_browse_directory<'de, D: serde::Deserializer<'de>>(
     d: D,
-) -> Result<
-    (
-        String,
-        String,
-        String,
-        Option<String>,
-        Option<crate::MachineRef>,
-    ),
-    D::Error,
-> {
+) -> Result<BrowseDirectoryFields, D::Error> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Raw {
