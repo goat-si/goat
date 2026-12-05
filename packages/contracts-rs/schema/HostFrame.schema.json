@@ -676,12 +676,114 @@
       ],
       "type": "string"
     },
+    "BotWorkDeliverables": {
+      "description": "[BotWorkRow::deliverables]: how many of the work's deliverables are done.",
+      "properties": {
+        "done": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "done",
+        "total"
+      ],
+      "type": "object"
+    },
     "BotWorkKind": {
       "anyOf": [
         {
           "enum": [
             "coding",
             "general"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "BotWorkRow": {
+      "description": "One piece of a bot's delegated work, from the host's work ledger (`bot_work_changed`,\n`list_bot_work`): the rows of the bot's Work list.",
+      "properties": {
+        "deliverables": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotWorkDeliverables"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Deliverables done of total, when the work names them (not produced yet)."
+        },
+        "machine": {
+          "description": "The machine the work runs on (its name), when known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resumeAt": {
+          "description": "`waiting_reset`: when the provider's limit resets and the work resumes, when known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "since": {
+          "description": "RFC 3339: when the row entered `state` (for `no_progress`, the last activity).",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/BotWorkState"
+        },
+        "threadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The worker thread; absent while the work is queued or its worker is being made."
+        },
+        "title": {
+          "type": "string"
+        },
+        "workKey": {
+          "description": "The ledger's key for the work (normalized title).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workKey",
+        "title",
+        "state",
+        "since"
+      ],
+      "type": "object"
+    },
+    "BotWorkState": {
+      "anyOf": [
+        {
+          "enum": [
+            "queued",
+            "working",
+            "waiting_for_you",
+            "waiting_reset",
+            "no_progress",
+            "done"
           ],
           "type": "string"
         },
@@ -1670,6 +1772,16 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "botWork": {
+          "description": "Result of `list_bot_work`.",
+          "items": {
+            "$ref": "#/$defs/BotWorkRow"
+          },
+          "type": [
+            "array",
+            "null"
           ]
         },
         "checkpointRevert": {
@@ -24744,6 +24856,10 @@
           "description": "True when this host's bot work watchdog runs (`GOAT2_BOT_WATCHDOG`): a bot's worker quiet\nfor 20 minutes is told on the bot's thread (`user.notified` `stall`) and `work_stall_wait`\nis answered. The Stop/Wait line shows only then. Omitted when false.",
           "type": "boolean"
         },
+        "botWorkLedger": {
+          "description": "True when this host keeps the bot work ledger (`GOAT2_BOT_WATCHDOG`) and serves its rows\n(`list_bot_work`, `bot_work_changed`). Omitted when false.",
+          "type": "boolean"
+        },
         "checkpointRevertMarkers": {
           "description": "This host marks the turns a checkpoint file restore undid (`TurnCheckpoint.reverted` in\n`vcs_diff` turns), so the UI reads them from the host instead of browser storage. Omitted\nwhen false, as a host before this field sends.",
           "type": "boolean"
@@ -26106,6 +26222,34 @@
         "type",
         "subId",
         "botId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "A bot's work rows changed (on the `subscribe_cards` stream; host work ledger).",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/BotWorkRow"
+          },
+          "type": "array"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "bot_work_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "botId",
+        "rows"
       ],
       "type": "object"
     },

@@ -315,6 +315,11 @@ pub enum CardUpdate {
     BotRemoved {
         bot_id: goat2_contracts::BotId,
     },
+    /// A bot's work rows changed (the host's work ledger; `bot_work_changed`).
+    BotWorkChanged {
+        bot_id: goat2_contracts::BotId,
+        rows: Arc<Vec<goat2_contracts::BotWorkRow>>,
+    },
 }
 
 /// A live thread change, broadcast to every `subscribe_thread` of that thread.

@@ -40,6 +40,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn store(&self) -> Arc<dyn ThreadStore>;
     /// Current bot profiles.
     fn bots(&self) -> Vec<BotProfile>;
+    /// The bot's work rows (S5, `bot_work_changed`): sent with every cards answer too, so a
+    /// subscription that lagged or reset gets the rows it may have missed. Empty by default.
+    fn bot_work_rows(&self, _bot_id: &goat2_contracts::BotId) -> Vec<goat2_contracts::BotWorkRow> {
+        Vec::new()
+    }
     /// A card as clients see it: the stored card with host-derived state overlaid (`unread`, and
     /// `fenced` from the host's memory). Every card a cards subscription hands out goes through this.
     fn serve_card(&self, card: ThreadCard) -> ThreadCard {
@@ -500,6 +505,10 @@ pub trait WsHost: Send + Sync + 'static {
     /// The bot work watchdog runs and tells the person about stalled workers (lane
     /// goat2_p7_host_events S2): sent as `host_status.botStallAlerts`.
     fn serves_bot_stall_alerts(&self) -> bool {
+        false
+    }
+    /// The bot work ledger runs and its rows are served (S5): sent as `host_status.botWorkLedger`.
+    fn serves_bot_work_ledger(&self) -> bool {
         false
     }
     /// This host answers `ssh_hosts_list`, `ssh_connect` and `ssh_forget` (Add a machine over SSH): sent as

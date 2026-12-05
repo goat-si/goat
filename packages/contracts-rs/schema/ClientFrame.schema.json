@@ -5914,6 +5914,35 @@
       "type": "object"
     },
     {
+      "description": "The bot's work rows from the host's work ledger (`CommandValue.botWork`); live changes\ncome as `bot_work_changed` on the cards subscription. Empty while the ledger does not run\n(`host_status.botWorkLedger` false).",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "list_bot_work",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "botId"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Wait on a stalled worker (the person's Wait next to Stop on the watchdog's notice): its\nwork row leaves \"no progress\" and that quiet stretch is not reported again. Answers\n`not_found` when the host tracks no such worker run.",
       "properties": {
         "clientRequestId": {

@@ -1800,6 +1800,18 @@ pub enum ClientFrame {
         client_request_id: String,
         bot_id: BotId,
     },
+    /// The bot's work rows from the host's work ledger (`CommandValue.botWork`); live changes
+    /// come as `bot_work_changed` on the cards subscription. Empty while the ledger does not run
+    /// (`host_status.botWorkLedger` false).
+    ListBotWork {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        bot_id: BotId,
+    },
     /// Wait on a stalled worker (the person's Wait next to Stop on the watchdog's notice): its
     /// work row leaves "no progress" and that quiet stretch is not reported again. Answers
     /// `not_found` when the host tracks no such worker run.
@@ -6732,6 +6744,9 @@ impl ClientFrame {
             | Self::ListBotNotes {
                 client_request_id, ..
             }
+            | Self::ListBotWork {
+                client_request_id, ..
+            }
             | Self::WorkStallWait {
                 client_request_id, ..
             }
@@ -7205,6 +7220,10 @@ pub struct CommandValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub notes: Option<ChannelListBotNotesResult>,
+    /// Result of `list_bot_work`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub bot_work: Option<Vec<crate::bot::BotWorkRow>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub turn_item: Option<TurnItem>,
@@ -8361,6 +8380,11 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         bot_stall_alerts: bool,
+        /// True when this host keeps the bot work ledger (`GOAT2_BOT_WATCHDOG`) and serves its rows
+        /// (`list_bot_work`, `bot_work_changed`). Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        bot_work_ledger: bool,
         /// True when this host answers `ssh_hosts_list`, `ssh_connect` and `ssh_forget` (Add a machine over SSH).
         /// The UI draws Add a machine only then. Omitted when false, as a host before this field sends.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -9198,6 +9222,12 @@ pub enum HostFrame {
     },
     /// A bot was removed (on the `subscribe_cards` stream).
     BotRemoved { sub_id: String, bot_id: BotId },
+    /// A bot's work rows changed (on the `subscribe_cards` stream; host work ledger).
+    BotWorkChanged {
+        sub_id: String,
+        bot_id: BotId,
+        rows: Vec<crate::bot::BotWorkRow>,
+    },
     /// Terminal output. `cursor.position` is the buffer position after this frame; frames of one
     /// subscription are contiguous unless `gap` (older output was dropped, or the client fell behind)
     /// or `reset` (a new attach: clear the view first). `data` never splits a UTF-8 character; bytes

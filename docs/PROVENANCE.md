@@ -14,6 +14,12 @@ For example, `apps/mobile/src/features/goat-bot/MobileRequiredResults.tsx` match
 
 GOAT 1 `apps/web/src/components/sidebar/SidebarUpdatePill.tsx:264-298` and `useUpdateEverything.ts:133-166,209-216,447-451` @ `916b5ccc1b2` group connected environments and show update details by tab. GOAT 2 adapts the sidebar badge to count distinct discovered targets with selectable updates after the first probe round settles; tab counts remain rows. SSH targets without an answering `goat2-host status` in the login's configured/default data directory are reported unavailable and supply no update rows. Routes and target merging remain unchanged.
 
+## P7 bot work rows on the wire (lane goat2_p7_host_events S5, 2026-12-05)
+
+| GOAT 2 | GOAT 1 source @ `916b5ccc1b2` | How |
+| --- | --- | --- |
+| `goat2-contracts` `BotWorkRow`, `BotWorkState`, `HostFrame::BotWorkChanged`, `ClientFrame::ListBotWork`, `host_status.botWorkLedger`; `bot/watchdog.rs` `work_rows`, `publish_rows` | none (GOAT 1 shows channel tasks, not a work ledger) | written new from PRD part7/multi-bot "screens": the S3b work ledger's entries with their state read from the ledger (queued, ended, stall and Wait) and the worker's card (an open usage-limit request is `waiting_reset`, any other open request `waiting_for_you`); `resumeAt` and `deliverables` are on the wire but not produced yet |
+
 ## P7 stall watchdog surfaced to the person (lane goat2_p7_host_events S2, 2026-12-05)
 
 | GOAT 2 | GOAT 1 source @ `916b5ccc1b2` | How |

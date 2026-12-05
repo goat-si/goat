@@ -400,6 +400,13 @@ pub fn enabled() -> bool {
     std::env::var(SWITCH_ENV).ok().as_deref() == Some("1")
 }
 
+/// Whether this host serves bot work rows (`host_status.botWorkLedger`, `list_bot_work`, rows on
+/// cards answers): only while the watchdog runs. Switched off, a ledger saved by an earlier run is
+/// never read for them (S5 review R2 P1).
+pub(crate) fn serves_rows(host: &Host) -> bool {
+    super::work_ledger::admission_on(host)
+}
+
 pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
@@ -577,7 +584,11 @@ fn open_asks(host: &Host, card: &ThreadCard) -> Vec<String> {
 /// tracked running one whose card went idle are caught up from the log first ([catch_up]);
 /// the card alone decides only when the log shows no run end at all.
 pub fn observe(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
-    observe_checked(host, card, now_ms).0
+    let queued = observe_checked(host, card, now_ms).0;
+    if worker_bot(host, card).is_some() {
+        publish_rows(host);
+    }
+    queued
 }
 
 /// [observe], also answering whether its catch-up could read the log (false: nothing about
@@ -748,6 +759,7 @@ pub fn removed(host: &Host, thread: &ThreadId, now_ms: i64) {
     if changed {
         persist(host, true);
     }
+    publish_rows(host);
 }
 
 /// Write the ledger after a decision; a progress-only change waits for the next tick.
@@ -1074,6 +1086,7 @@ pub fn tick(host: &Host, now_ms: i64) -> Vec<WatchdogAlert> {
     });
     let dirty = host.inner.bot.work.lock().expect("work ledger").dirty;
     persist(host, dirty || !alerts.is_empty());
+    publish_rows(host);
     alerts
 }
 
@@ -1327,6 +1340,7 @@ pub fn stall_wait(host: &Host, thread: &ThreadId, run_id: &RunId, last_activity_
     });
     if found {
         persist(host, true);
+        publish_rows(host);
     }
     found
 }
@@ -1405,5 +1419,106 @@ pub(crate) fn shutdown(host: &Host) {
     let dirty = host.inner.bot.work.lock().expect("work ledger").dirty;
     if dirty && let Err(err) = work_ledger::save(host) {
         tracing::warn!(%err, "bot work ledger not written at shutdown");
+    }
+}
+
+/// The bot's work rows (`list_bot_work`, `bot_work_changed`), oldest first: each ledger entry
+/// of the bot with its state read from the ledger and its worker's card (PRD part7/multi-bot
+/// "screens"). `no_progress` comes from the watchdog's stall (and leaves on Wait); `waiting_reset`
+/// from an open usage-limit request; `waiting_for_you` from any other open request or ask.
+pub fn work_rows(host: &Host, bot_id: &BotId) -> Vec<goat2_contracts::BotWorkRow> {
+    use goat2_contracts::{BotWorkRow, BotWorkState, RequestKind};
+    let entries: Vec<work_ledger::WorkEntry> = work_ledger::with(host, |l| {
+        l.entries
+            .iter()
+            .filter(|e| &e.bot_id == bot_id)
+            .cloned()
+            .collect()
+    });
+    let here = crate::api::WsHost::this_machine(host).map(|m| m.name);
+    entries
+        .into_iter()
+        .map(|e| {
+            let card = e.thread_id.as_ref().and_then(|t| host.store().card(t));
+            let (state, since_ms, since_text) = match e.state {
+                WorkState::Queued => (BotWorkState::Queued, e.requested_at_ms, None),
+                WorkState::Ended => (
+                    BotWorkState::Done,
+                    e.ended_at_ms.unwrap_or(e.last_progress_at_ms),
+                    None,
+                ),
+                WorkState::Running if e.stall_alerted && !e.stall_waited => {
+                    (BotWorkState::NoProgress, e.last_progress_at_ms, None)
+                }
+                WorkState::Running => {
+                    let needs = card.as_ref().and_then(|c| c.needs_you.as_ref());
+                    let started = e.started_at_ms.unwrap_or(e.requested_at_ms);
+                    match needs {
+                        Some(n) if n.kind == RequestKind::UsageLimit => (
+                            BotWorkState::WaitingReset,
+                            started,
+                            card.as_ref().and_then(|c| c.needs_you_at.clone()),
+                        ),
+                        Some(_) => (
+                            BotWorkState::WaitingForYou,
+                            started,
+                            card.as_ref().and_then(|c| c.needs_you_at.clone()),
+                        ),
+                        None if !e.asks.is_empty() => {
+                            let opened = e.asks.values().map(|a| a.opened_at_ms).min();
+                            (BotWorkState::WaitingForYou, opened.unwrap_or(started), None)
+                        }
+                        None => (BotWorkState::Working, started, None),
+                    }
+                }
+            };
+            BotWorkRow {
+                work_key: e.work_key.clone(),
+                thread_id: e.thread_id.clone(),
+                title: card
+                    .as_ref()
+                    .map(|c| c.title.clone())
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or_else(|| e.work_key.clone()),
+                state,
+                since: since_text.unwrap_or_else(|| activity_text(since_ms)),
+                machine: card
+                    .as_ref()
+                    .and_then(|c| c.machine.as_ref().map(|m| m.name.clone()))
+                    .or_else(|| e.target_machine.clone())
+                    .or_else(|| here.clone()),
+                // The usage-limit request names no reset time yet.
+                resume_at: None,
+                deliverables: None,
+            }
+        })
+        .collect()
+}
+
+/// Send `bot_work_changed` for every bot whose rows differ from the ones last sent (a bot whose
+/// work left the ledger gets its empty list once).
+pub(crate) fn publish_rows(host: &Host) {
+    let mut bots: std::collections::BTreeSet<BotId> = work_ledger::with(host, |l| {
+        l.entries.iter().map(|e| e.bot_id.clone()).collect()
+    });
+    let mut sent = host.inner.bot.work_rows_sent.lock().expect("work rows");
+    bots.extend(sent.keys().cloned());
+    for bot in bots {
+        let rows = work_rows(host, &bot);
+        if sent.get(&bot) == Some(&rows) {
+            continue;
+        }
+        if rows.is_empty() {
+            sent.remove(&bot);
+        } else {
+            sent.insert(bot.clone(), rows.clone());
+        }
+        let _ = host
+            .inner
+            .cards_tx
+            .send(crate::api::CardUpdate::BotWorkChanged {
+                bot_id: bot,
+                rows: std::sync::Arc::new(rows),
+            });
     }
 }

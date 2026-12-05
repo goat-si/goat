@@ -480,6 +480,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         slack_channel: false,
         remote_thread_context: false,
         bot_stall_alerts: false,
+        bot_work_ledger: false,
         ssh_connect: false,
         machine_identity: false,
         dev_import: None,

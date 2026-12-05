@@ -2790,3 +2790,209 @@ async fn work_stall_wait_is_answered_on_the_command_path() {
     assert!(refused.is_err(), "{refused:?}");
     host.shutdown().await;
 }
+
+fn open_request(host: &Host, thread: &ThreadId, id: &str, kind: RequestKind) {
+    let request = RequestOpened {
+        response_mode: None,
+        restart_questions: None,
+        resumed_after_restart: None,
+        computer_use_app: None,
+        code_cell_approval: None,
+        opened_at: None,
+        request_id: RequestId::new(id),
+        run_id: None,
+        item_id: None,
+        kind,
+        summary: "Waiting".into(),
+        context: None,
+        options: None,
+        recommended: None,
+        item: None,
+        origin: Some(RequestOrigin::Agent),
+        expires_at: None,
+        secret: None,
+        handoff: None,
+    };
+    host.append(thread, vec![LogEvent::RequestOpened(request)])
+        .unwrap();
+}
+
+fn close_request(host: &Host, thread: &ThreadId, id: &str) {
+    host.append(
+        thread,
+        vec![LogEvent::RequestResolved(
+            goat2_contracts::RequestResolved {
+                request_id: RequestId::new(id),
+                outcome: goat2_contracts::RequestOutcome::Withdrawn,
+                option_id: None,
+                text: None,
+                answers: None,
+            },
+        )],
+    )
+    .unwrap();
+}
+
+fn row_state(host: &Host, bot: &BotId, thread: &ThreadId) -> goat2_contracts::BotWorkState {
+    watchdog::work_rows(host, bot)
+        .into_iter()
+        .find(|r| r.thread_id.as_ref() == Some(thread))
+        .expect("a row for the worker")
+        .state
+}
+
+/// Lane goat2_p7_host_events S5 (PRD part7/multi-bot "screens"): a bot's work rows follow the
+/// ledger and the worker's card: Working, No progress (and back on Wait), Waiting for you,
+/// Waiting reset (usage limit), Done; work over the lane limit is Queued.
+#[tokio::test]
+async fn work_rows_follow_the_ledger_and_the_workers_card() {
+    use goat2_contracts::BotWorkState;
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let (b, _, card) = worker(&host, "Build Release");
+    watchdog::observe(&host, &running(&card), T0);
+    assert_eq!(row_state(&host, &b, &card.id), BotWorkState::Working);
+    let row = watchdog::work_rows(&host, &b).remove(0);
+    assert_eq!(row.title, "Build Release");
+    assert_eq!(row.since, "2027-01-15T08:00:00.000Z");
+
+    watchdog::tick(&host, T0 + 20 * MIN);
+    assert_eq!(row_state(&host, &b, &card.id), BotWorkState::NoProgress);
+    assert!(watchdog::stall_wait(
+        &host,
+        &card.id,
+        &RunId::new("run-1"),
+        "2027-01-15T08:00:00.000Z"
+    ));
+    assert_eq!(row_state(&host, &b, &card.id), BotWorkState::Working);
+
+    open_request(&host, &card.id, "req-q", RequestKind::Question);
+    assert_eq!(row_state(&host, &b, &card.id), BotWorkState::WaitingForYou);
+    close_request(&host, &card.id, "req-q");
+    open_request(&host, &card.id, "req-limit", RequestKind::UsageLimit);
+    assert_eq!(row_state(&host, &b, &card.id), BotWorkState::WaitingReset);
+    close_request(&host, &card.id, "req-limit");
+
+    watchdog::observe(&host, &ended(&card, LatestRunOutcome::Completed), T0 + HOUR);
+    assert_eq!(row_state(&host, &b, &card.id), BotWorkState::Done);
+
+    // Over the lane limit: the fifth piece waits in the queue.
+    work_ledger::with(&host, |l| {
+        for i in 0..5 {
+            l.request(
+                WorkRequest {
+                    bot_id: b.clone(),
+                    work_key: format!("w{i}"),
+                    target_machine: None,
+                    task: format!("do w{i}"),
+                    origin: WorkOrigin::Bot,
+                    resume: false,
+                    request_id: None,
+                },
+                T0 + HOUR,
+            );
+        }
+    });
+    let rows = watchdog::work_rows(&host, &b);
+    assert!(
+        rows.iter().any(|r| r.work_key == "w4"
+            && r.state == BotWorkState::Queued
+            && r.thread_id.is_none()),
+        "{rows:?}"
+    );
+    host.shutdown().await;
+}
+
+/// `bot_work_changed` goes out when a bot's rows change, not on every card of its worker.
+#[tokio::test]
+async fn bot_work_changed_is_sent_only_when_the_rows_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let mut rx = host.inner.cards_tx.subscribe();
+    let (b, _, card) = worker(&host, "Index");
+    let changes = |rx: &mut tokio::sync::broadcast::Receiver<crate::api::CardUpdate>| {
+        let mut out = Vec::new();
+        while let Ok(update) = rx.try_recv() {
+            if let crate::api::CardUpdate::BotWorkChanged { bot_id, rows } = update {
+                out.push((bot_id, rows));
+            }
+        }
+        out
+    };
+    changes(&mut rx);
+    watchdog::observe(&host, &running(&card), T0);
+    let first = changes(&mut rx);
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(first[0].0, b);
+    assert_eq!(first[0].1.len(), 1);
+    watchdog::observe(&host, &running(&card), T0 + MIN);
+    assert!(changes(&mut rx).is_empty(), "same rows, nothing sent");
+    watchdog::tick(&host, T0 + 20 * MIN);
+    let stalled = changes(&mut rx);
+    assert_eq!(stalled.len(), 1);
+    assert_eq!(
+        stalled[0].1[0].state,
+        goat2_contracts::BotWorkState::NoProgress
+    );
+    host.shutdown().await;
+}
+
+/// `list_bot_work` on the command path, and the capability the host announces with it.
+#[tokio::test]
+async fn list_bot_work_is_answered_on_the_command_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    work_ledger::ADMISSION_ON
+        .lock()
+        .unwrap()
+        .insert(dir.path().to_path_buf());
+    assert!(
+        crate::api::WsHost::serves_bot_work_ledger(&host),
+        "host_status.botWorkLedger is on while the watchdog runs"
+    );
+    let (b, _, card) = worker(&host, "Deploy");
+    watchdog::observe(&host, &running(&card), T0);
+    let value = crate::api::WsHost::command(
+        &host,
+        goat2_contracts::ClientFrame::ListBotWork {
+            req_id: "r".into(),
+            client_request_id: "list-work-1".into(),
+            bot_id: b.clone(),
+        },
+    )
+    .await
+    .expect("rows");
+    let rows = value.bot_work.expect("botWork");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].thread_id.as_ref(), Some(&card.id));
+    let missing = crate::api::WsHost::command(
+        &host,
+        goat2_contracts::ClientFrame::ListBotWork {
+            req_id: "r".into(),
+            client_request_id: "list-work-2".into(),
+            bot_id: BotId::new("no-such-bot"),
+        },
+    )
+    .await;
+    assert!(missing.is_err());
+
+    // S5 review R2 P1: with the watchdog off, the ledger (saved by an earlier run with the
+    // switch on) stays unread: the capability is false and the command answers no rows.
+    work_ledger::ADMISSION_ON.lock().unwrap().remove(dir.path());
+    if !watchdog::enabled() {
+        assert!(!crate::api::WsHost::serves_bot_work_ledger(&host));
+        assert!(crate::api::WsHost::bot_work_rows(&host, &b).is_empty());
+        let off = crate::api::WsHost::command(
+            &host,
+            goat2_contracts::ClientFrame::ListBotWork {
+                req_id: "r".into(),
+                client_request_id: "list-work-3".into(),
+                bot_id: b.clone(),
+            },
+        )
+        .await
+        .expect("answered");
+        assert_eq!(off.bot_work, Some(Vec::new()), "no rows while switched off");
+    }
+    host.shutdown().await;
+}
