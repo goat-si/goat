@@ -1,0 +1,819 @@
+//! Host PR write admission, adapted from v1 `apps/server/src/pullRequest/PullRequestService.ts:1660-1770,2013-2080`.
+
+use super::super::credentials::{CredentialIdentity, CredentialSnapshot};
+use super::super::{
+    AdmittedValue, Backend, DispatchFence, ExecutionContext, ForgeError, ForgeOperation, ForgeRead,
+    ForgeService, PullRequestRef, RequestKey, State, invalidate_locked, map_backend_error,
+    map_credential_error, request_matches_origin, valid_repository,
+};
+use super::{ForgeHost, ForgeHostError, LOCAL_EXECUTION_CONTEXT};
+use goat2_contracts::{
+    MergeCapabilities, PullRequestCapabilities, PullRequestPermissionsResult,
+    PullRequestViewerPermissions,
+};
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, atomic::AtomicBool};
+
+const WRITE_OUTCOME_UNKNOWN: &str =
+    "The pull request write may have been applied; refresh before trying again.";
+
+struct WriteCredentialGuard {
+    state: Arc<Mutex<State>>,
+    identity: Option<CredentialIdentity>,
+}
+impl Drop for WriteCredentialGuard {
+    fn drop(&mut self) {
+        if let Some(identity) = &self.identity {
+            let mut state = self.state.lock().expect("forge state poisoned");
+            if let Some(entry) = state.admitted_values.get_mut(identity) {
+                entry.waiters -= 1;
+                if entry.waiters == 0 {
+                    state.admitted_values.remove(identity);
+                }
+            }
+        }
+    }
+}
+
+impl ForgeService {
+    async fn dispatch_pr_write(
+        &self,
+        request: &PullRequestRef,
+        snapshot: &CredentialSnapshot,
+        method: &str,
+        input: &Value,
+    ) -> Result<Value, ForgeError> {
+        if !valid_repository(&request.repository)
+            || !request_matches_origin(&request.host, snapshot.identity().origin())
+        {
+            return Err(ForgeError::Unavailable);
+        }
+        let Backend::Scoped(backend) = &self.backend else {
+            return Err(ForgeError::Unavailable);
+        };
+        let identity = snapshot.value().map(|value| {
+            let mut state = self.state.lock().expect("forge state poisoned");
+            let identity = snapshot.identity().clone();
+            let entry = state
+                .admitted_values
+                .entry(identity.clone())
+                .or_insert_with(|| AdmittedValue {
+                    value: value.clone(),
+                    waiters: 0,
+                });
+            entry.waiters += 1;
+            identity
+        });
+        let _credential_guard = WriteCredentialGuard {
+            state: self.state.clone(),
+            identity,
+        };
+        let fence = DispatchFence {
+            snapshot: snapshot.clone(),
+            state: self.state.clone(),
+            invalidated: Arc::new(AtomicBool::new(false)),
+        };
+        let future = snapshot
+            .if_current(&self.state, || {
+                backend.dispatch_pr_write(
+                    request,
+                    method,
+                    input,
+                    snapshot.identity(),
+                    snapshot.value(),
+                    fence,
+                )
+            })
+            .map_err(map_credential_error)?
+            .map_err(map_backend_error)?;
+        let result = future.await.map_err(map_backend_error)?;
+        if self
+            .state
+            .lock()
+            .expect("forge state poisoned")
+            .admitted_values
+            .values()
+            .any(|entry| contains_secret(&result, entry.value.expose()))
+        {
+            return Err(ForgeError::Transport);
+        }
+        Ok(result)
+    }
+}
+
+fn contains_secret(value: &Value, secret: &str) -> bool {
+    match value {
+        Value::String(s) => s.contains(secret),
+        Value::Array(items) => items.iter().any(|item| contains_secret(item, secret)),
+        Value::Object(items) => items
+            .iter()
+            .any(|(key, item)| key.contains(secret) || contains_secret(item, secret)),
+        _ => false,
+    }
+}
+
+struct InvalidateAfterDispatch<'a> {
+    host: &'a ForgeHost,
+    request: &'a PullRequestRef,
+}
+impl Drop for InvalidateAfterDispatch<'_> {
+    fn drop(&mut self) {
+        let mut requests = vec![self.request.clone()];
+        if let Some(service) = &self.host.service {
+            let same = |host: &str, repository: &str| {
+                host.eq_ignore_ascii_case(&self.request.host)
+                    && repository.eq_ignore_ascii_case(&self.request.repository)
+            };
+            {
+                let mut state = service.state.lock().expect("forge state poisoned");
+                let references = state
+                    .surfaces
+                    .values()
+                    .map(|surface| &surface.request)
+                    .chain(state.cache.keys().map(|key| &key.request))
+                    .chain(state.flights.keys().map(|key| &key.request))
+                    .chain(state.generations.keys().map(|key| &key.request));
+                for candidate in references {
+                    if let RequestKey::Single(candidate) | RequestKey::PrRead(candidate, _) =
+                        candidate
+                        && candidate.number == self.request.number
+                        && same(&candidate.host, &candidate.repository)
+                        && !requests.contains(candidate)
+                    {
+                        requests.push(candidate.clone());
+                    }
+                }
+                invalidate_locked(&mut state, |key| match &key.request {
+                    RequestKey::Single(pr) | RequestKey::PrRead(pr, _) => {
+                        pr.number == self.request.number && same(&pr.host, &pr.repository)
+                    }
+                    RequestKey::List(list) => same(&list.host, &list.repository),
+                });
+            }
+        }
+        for request in requests {
+            let _ = self.host.pr_invalidated.send(request);
+        }
+    }
+}
+
+impl ForgeHost {
+    /// The wiring layer maps this distinct failure to a non-retryable unknown-outcome code.
+    pub fn is_pull_request_write_outcome_unknown(error: &ForgeHostError) -> bool {
+        matches!(error, ForgeHostError::Failed(message) if message == WRITE_OUTCOME_UNKNOWN)
+    }
+
+    pub async fn pull_request_capabilities(
+        &self,
+        cwd: PathBuf,
+        pr: goat2_contracts::PullRequestRef,
+    ) -> Result<PullRequestPermissionsResult, ForgeHostError> {
+        self.pull_request_capabilities_for_account(cwd, pr, None)
+            .await
+    }
+
+    pub async fn pull_request_capabilities_for_account(
+        &self,
+        cwd: PathBuf,
+        pr: goat2_contracts::PullRequestRef,
+        expected_account: Option<&str>,
+    ) -> Result<PullRequestPermissionsResult, ForgeHostError> {
+        let (service, request, source, snapshot) = self.pr_write_context(cwd, pr).await?;
+        if let Some(expected) = expected_account {
+            if expected.is_empty()
+                || expected.trim() != expected
+                || expected.encode_utf16().count() > 512
+            {
+                return Err(ForgeHostError::InvalidRequest(
+                    "Invalid expected account identity.".into(),
+                ));
+            }
+            verify_expected_account(service, &request, &snapshot, expected).await?;
+        }
+        let result = service
+            .dispatch_pr_write(
+                &request,
+                &snapshot,
+                "pr.capabilities",
+                &serde_json::json!({}),
+            )
+            .await?;
+        let fresh = source
+            .snapshot()
+            .await
+            .map_err(|_| ForgeHostError::Unavailable("forge credential unavailable".into()))?;
+        if fresh.identity() != snapshot.identity() {
+            return Err(ForgeHostError::Precondition(
+                "Forge credential changed.".into(),
+            ));
+        }
+        let permissions: PullRequestPermissionsResult = serde_json::from_value(result)
+            .map_err(|_| ForgeHostError::Failed("Invalid forge capability response.".into()))?;
+        if let Some(expected) = expected_account
+            && permissions.account_id.as_deref() != Some(expected)
+        {
+            return Err(ForgeHostError::Precondition(
+                "The signed-in account could not be verified.".into(),
+            ));
+        }
+        Ok(permissions)
+    }
+
+    async fn pr_write_context(
+        &self,
+        cwd: PathBuf,
+        pr: goat2_contracts::PullRequestRef,
+    ) -> Result<
+        (
+            &ForgeService,
+            PullRequestRef,
+            Arc<dyn super::super::credentials::CredentialSource>,
+            CredentialSnapshot,
+        ),
+        ForgeHostError,
+    > {
+        if !cwd.is_absolute() {
+            return Err(ForgeHostError::InvalidRequest(
+                "cwd must be an absolute path.".into(),
+            ));
+        }
+        let service = self.service.as_ref().ok_or_else(|| {
+            ForgeHostError::Unavailable("forge service is not configured on this host".into())
+        })?;
+        let request = PullRequestRef {
+            cwd,
+            host: pr.host,
+            repository: pr.repository,
+            number: pr.number,
+        };
+        let (source, _) = self.resolve_credential_source(Some(&request.host))?;
+        let snapshot = source
+            .snapshot()
+            .await
+            .map_err(|_| ForgeHostError::Unavailable("forge credential unavailable".into()))?;
+        Ok((service, request, source, snapshot))
+    }
+
+    async fn pr_write(
+        &self,
+        cwd: PathBuf,
+        pr: goat2_contracts::PullRequestRef,
+        method: &str,
+        mut input: Value,
+    ) -> Result<Value, ForgeHostError> {
+        let expected_account = match input
+            .as_object_mut()
+            .and_then(|object| object.remove("expectedAccountId"))
+        {
+            None => None,
+            Some(Value::String(value))
+                if !value.is_empty()
+                    && value.trim() == value
+                    && value.encode_utf16().count() <= 512 =>
+            {
+                Some(value)
+            }
+            Some(_) => {
+                return Err(ForgeHostError::InvalidRequest(
+                    "Invalid expected account identity.".into(),
+                ));
+            }
+        };
+        validate_input(method, &input)?;
+        let (service, request, source, snapshot) = self.pr_write_context(cwd, pr).await?;
+        // v1 PullRequestService.ts:2019 refuses revision-specific reviews outside GitHub.
+        if method == "pr.submit_review"
+            && input.get("revision").is_some()
+            && snapshot.identity().provider() != "github"
+        {
+            return Err(ForgeHostError::Precondition(
+                "This host cannot submit a review at the selected revision.".into(),
+            ));
+        }
+        if let Some(expected) = expected_account {
+            verify_expected_account(service, &request, &snapshot, &expected).await?;
+        }
+        let raw = service
+            .dispatch_pr_write(
+                &request,
+                &snapshot,
+                "pr.capabilities",
+                &serde_json::json!({}),
+            )
+            .await?;
+        let permissions: PullRequestPermissionsResult = serde_json::from_value(raw)
+            .map_err(|_| ForgeHostError::Failed("Invalid forge capability response.".into()))?;
+        let detail = if method == "pr.run_action" || method == "pr.submit_review" {
+            match service
+                .read_fresh_scoped(
+                    request.clone(),
+                    ExecutionContext {
+                        execution: LOCAL_EXECUTION_CONTEXT.into(),
+                        operation: ForgeOperation::PullRequestDetail,
+                    },
+                    source.clone(),
+                )
+                .await?
+            {
+                ForgeRead::Detail(detail) => Some(detail),
+                _ => {
+                    return Err(ForgeHostError::Failed(
+                        "Invalid forge detail response.".into(),
+                    ));
+                }
+            }
+        } else {
+            None
+        };
+        let merge = detail
+            .as_ref()
+            .and_then(|d| d.merge_capabilities.clone())
+            .map(Into::into);
+        select_default_method(
+            method,
+            &mut input,
+            &permissions.capabilities,
+            &permissions.viewer_permissions,
+            merge.as_ref(),
+        )?;
+        authorize(
+            method,
+            &input,
+            &permissions.capabilities,
+            &permissions.viewer_permissions,
+            merge.as_ref(),
+        )?;
+        if method == "pr.run_action"
+            && matches!(
+                input.get("action").and_then(Value::as_str),
+                Some("merge" | "enable-auto-merge")
+            )
+        {
+            let hold = service
+                .dispatch_pr_write(&request, &snapshot, "pr.merge_hold", &serde_json::json!({}))
+                .await?;
+            let object = hold
+                .as_object()
+                .filter(|o| o.len() == 1 && o.contains_key("reason"))
+                .ok_or_else(|| ForgeHostError::Failed("Invalid merge hold response.".into()))?;
+            match object.get("reason") {
+                Some(Value::Null) => {}
+                Some(Value::String(reason))
+                    if ["draft", "label", "description"].contains(&reason.as_str()) =>
+                {
+                    return Err(ForgeHostError::Precondition(
+                        "Pull request is on hold; clear the hold before merging.".into(),
+                    ));
+                }
+                _ => {
+                    return Err(ForgeHostError::Failed(
+                        "Invalid merge hold response.".into(),
+                    ));
+                }
+            }
+        }
+        if let Some(expected) = input
+            .get(if method == "pr.run_action" {
+                "headSha"
+            } else {
+                "expectedHeadSha"
+            })
+            .and_then(Value::as_str)
+        {
+            let actual = detail
+                .as_ref()
+                .and_then(|d| d.head_sha.as_deref())
+                .ok_or_else(|| {
+                    ForgeHostError::Precondition("Pull request head is unavailable.".into())
+                })?;
+            let matches = if expected.len() >= 7 && expected.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                actual
+                    .to_ascii_lowercase()
+                    .starts_with(&expected.to_ascii_lowercase())
+            } else {
+                actual == expected
+            };
+            if !matches {
+                return Err(ForgeHostError::Precondition(
+                    "Pull request head changed.".into(),
+                ));
+            }
+            if method == "pr.submit_review" {
+                input["expectedHeadSha"] = Value::String(actual.to_owned());
+            }
+        }
+        let fresh = source
+            .snapshot()
+            .await
+            .map_err(|_| ForgeHostError::Unavailable("forge credential unavailable".into()))?;
+        if fresh.identity() != snapshot.identity() {
+            return Err(ForgeHostError::Precondition(
+                "Forge credential changed.".into(),
+            ));
+        }
+        let mutation = !matches!(method, "pr.reviewer_candidates" | "pr.label_candidates");
+        let _invalidate = mutation.then(|| InvalidateAfterDispatch {
+            host: self,
+            request: &request,
+        });
+        let result = service
+            .dispatch_pr_write(&request, &snapshot, method, &input)
+            .await
+            .map_err(|error| {
+                if mutation {
+                    if matches!(error, ForgeError::WritePrecondition) {
+                        ForgeHostError::Precondition(
+                            "Pull request item does not belong to this request.".into(),
+                        )
+                    } else {
+                        ForgeHostError::Failed(WRITE_OUTCOME_UNKNOWN.into())
+                    }
+                } else {
+                    error.into()
+                }
+            })?;
+        if !valid_response(method, &result, &request) {
+            return Err(ForgeHostError::Failed(
+                if mutation {
+                    WRITE_OUTCOME_UNKNOWN
+                } else {
+                    "Invalid forge response."
+                }
+                .into(),
+            ));
+        }
+        Ok(result)
+    }
+}
+
+async fn verify_expected_account(
+    service: &ForgeService,
+    request: &PullRequestRef,
+    snapshot: &CredentialSnapshot,
+    expected: &str,
+) -> Result<(), ForgeHostError> {
+    let denied =
+        || ForgeHostError::Precondition("The signed-in account could not be verified.".into());
+    let result = service
+        .dispatch_pr_write(
+            request,
+            snapshot,
+            "pr.routing_identity",
+            &serde_json::json!({}),
+        )
+        .await
+        .map_err(|_| denied())?;
+    let object = result
+        .as_object()
+        .filter(|o| {
+            o.len() == 2
+                && o.get("viewer")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+        })
+        .ok_or_else(denied)?;
+    if object.get("accountId").and_then(Value::as_str) != Some(expected) {
+        return Err(denied());
+    }
+    Ok(())
+}
+
+fn select_default_method(
+    method: &str,
+    input: &mut Value,
+    caps: &PullRequestCapabilities,
+    viewer: &PullRequestViewerPermissions,
+    merge: Option<&MergeCapabilities>,
+) -> Result<(), ForgeHostError> {
+    if method != "pr.run_action" {
+        return Ok(());
+    }
+    let action = input
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    if matches!(action.as_str(), "merge" | "enable-auto-merge")
+        && input.get("mergeMethod").is_none()
+    {
+        let selected = ["merge", "squash", "rebase", "fast-forward"]
+            .into_iter()
+            .find(|strategy| {
+                caps.merge_methods.iter().any(|value| value == strategy)
+                    && (input.get("headSha").is_none()
+                        || caps
+                            .expected_head_merge_methods
+                            .as_ref()
+                            .is_some_and(|v| v.iter().any(|value| value == strategy)))
+                    && merge.is_some_and(|m| match *strategy {
+                        "merge" => m.merge,
+                        "squash" => m.squash,
+                        "rebase" => m.rebase,
+                        _ => m.fast_forward == Some(true),
+                    })
+            })
+            .ok_or_else(|| ForgeHostError::Precondition("No merge method is available.".into()))?;
+        input["mergeMethod"] = Value::String(selected.into());
+    }
+    if action == "update-branch" && input.get("updateMethod").is_none() {
+        let selected = ["merge", "rebase"]
+            .into_iter()
+            .find(|strategy| {
+                caps.update_methods
+                    .as_ref()
+                    .is_some_and(|v| v.iter().any(|x| x == strategy))
+                    && viewer
+                        .update_methods
+                        .as_ref()
+                        .is_some_and(|v| v.iter().any(|x| x == strategy))
+            })
+            .ok_or_else(|| {
+                ForgeHostError::Precondition("No branch update method is available.".into())
+            })?;
+        input["updateMethod"] = Value::String(selected.into());
+    }
+    Ok(())
+}
+
+fn valid_response(method: &str, value: &Value, request: &PullRequestRef) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    match method {
+        "pr.run_action" => {
+            object.keys().all(|key| key == "summary")
+                && object.get("summary").is_none_or(|summary| {
+                    serde_json::from_value::<goat2_contracts::PullRequestSummary>(summary.clone())
+                        .is_ok_and(|s| {
+                            s.host == request.host
+                                && s.repository == request.repository
+                                && s.number == request.number
+                        })
+                })
+        }
+        "pr.reviewer_candidates" => serde_json::from_value::<
+            goat2_contracts::PullRequestReviewerCandidateList,
+        >(value.clone())
+        .is_ok(),
+        "pr.label_candidates" => {
+            serde_json::from_value::<goat2_contracts::PullRequestLabelCandidateList>(value.clone())
+                .is_ok()
+        }
+        _ => object.is_empty(),
+    }
+}
+
+macro_rules! host_methods {
+    ($($name:ident => $method:literal),* $(,)?) => { impl ForgeHost { $(
+        pub async fn $name(&self, cwd: PathBuf, pr: goat2_contracts::PullRequestRef, input: Value) -> Result<Value, ForgeHostError> {
+            self.pr_write(cwd, pr, $method, input).await
+        }
+    )* } };
+}
+host_methods! {
+    pull_request_run_action => "pr.run_action", pull_request_update => "pr.update",
+    pull_request_comment => "pr.comment", pull_request_update_comment => "pr.update_comment",
+    pull_request_submit_review => "pr.submit_review", pull_request_reply_thread => "pr.reply_thread",
+    pull_request_set_thread_resolution => "pr.set_thread_resolution", pull_request_set_reaction => "pr.set_reaction",
+    pull_request_reviewer_candidates => "pr.reviewer_candidates", pull_request_request_reviewers => "pr.request_reviewers",
+    pull_request_label_candidates => "pr.label_candidates", pull_request_set_labels => "pr.set_labels",
+}
+
+fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
+    let fields: &[&str] = match method {
+        "pr.run_action" => &[
+            "action",
+            "headSha",
+            "mergeMethod",
+            "updateMethod",
+            "stackNumber",
+            "expectedStackHeads",
+            "replyWithSummary",
+        ],
+        "pr.update" => &["title", "body", "maintainerCanModify"],
+        "pr.comment" => &["body"],
+        "pr.update_comment" => &["commentId", "kind", "body"],
+        "pr.submit_review" => &["expectedHeadSha", "verdict", "body", "comments", "revision"],
+        "pr.reply_thread" => &["threadId", "body"],
+        "pr.set_thread_resolution" => &["threadId", "resolved"],
+        "pr.set_reaction" => &["subjectId", "content", "reacted"],
+        "pr.reviewer_candidates" => &["query"],
+        "pr.request_reviewers" => &["reviewers", "requested"],
+        "pr.label_candidates" => &[],
+        "pr.set_labels" => &["labels", "applied"],
+        _ => {
+            return Err(ForgeHostError::InvalidRequest(
+                "Unknown pull request operation.".into(),
+            ));
+        }
+    };
+    let object = input
+        .as_object()
+        .ok_or_else(|| ForgeHostError::InvalidRequest("Invalid pull request input.".into()))?;
+    if object.keys().any(|key| !fields.contains(&key.as_str())) {
+        return Err(ForgeHostError::InvalidRequest(
+            "Invalid pull request input.".into(),
+        ));
+    }
+    let invalid = || ForgeHostError::InvalidRequest("Invalid pull request input.".into());
+    let mut complete = object.clone();
+    complete.insert("projectId".into(), Value::String("host".into()));
+    complete.insert("repository".into(), Value::String("fixture/repo".into()));
+    complete.insert("number".into(), Value::from(1));
+    let value = Value::Object(complete);
+    macro_rules! parse {
+        ($ty:ty) => {
+            serde_json::from_value::<$ty>(value).map_err(|_| invalid())?
+        };
+    }
+    let nonempty = |s: &str| !s.is_empty() && s.trim() == s;
+    let body = |s: &str| !s.trim().is_empty() && s.encode_utf16().count() <= 65_536;
+    let ok = match method {
+        "pr.run_action" => {
+            let v = parse!(goat2_contracts::PullRequestActionInput);
+            v.head_sha.as_deref().is_none_or(nonempty)
+                && v.expected_stack_heads
+                    .as_ref()
+                    .is_none_or(|items| items.iter().all(|x| nonempty(&x.head_sha)))
+        }
+        "pr.update" => {
+            let v = parse!(goat2_contracts::PullRequestUpdateInput);
+            (v.title.is_some() || v.body.is_some() || v.maintainer_can_modify.is_some())
+                && v.title
+                    .as_deref()
+                    .is_none_or(|s| nonempty(s) && s.encode_utf16().count() <= 1024)
+                && v.body
+                    .as_deref()
+                    .is_none_or(|s| s.encode_utf16().count() <= 65_536)
+        }
+        "pr.comment" => body(&parse!(goat2_contracts::PullRequestCommentInput).body),
+        "pr.update_comment" => {
+            let v = parse!(goat2_contracts::PullRequestCommentUpdateInput);
+            nonempty(&v.comment_id) && body(&v.body)
+        }
+        "pr.submit_review" => {
+            let v = parse!(goat2_contracts::PullRequestSubmitReviewInput);
+            v.body.encode_utf16().count() <= 65_536
+                && (v.verdict == goat2_contracts::PullRequestReviewVerdict::Approve
+                    || !v.body.trim().is_empty()
+                    || !v.comments.is_empty())
+                && v.expected_head_sha.as_deref().is_none_or(nonempty)
+                && v.revision.as_ref().is_none_or(|r| {
+                    nonempty(&r.head_sha) && r.base_sha.as_deref().is_none_or(nonempty)
+                })
+                && v.comments.iter().all(|c| {
+                    nonempty(&c.path) && c.old_path.as_deref().is_none_or(nonempty) && body(&c.body)
+                })
+        }
+        "pr.reply_thread" => {
+            let v = parse!(goat2_contracts::PullRequestThreadReplyInput);
+            nonempty(&v.thread_id) && body(&v.body)
+        }
+        "pr.set_thread_resolution" => {
+            nonempty(&parse!(goat2_contracts::PullRequestThreadResolutionInput).thread_id)
+        }
+        "pr.set_reaction" => parse!(goat2_contracts::PullRequestReactionInput)
+            .subject_id
+            .as_deref()
+            .is_none_or(nonempty),
+        "pr.reviewer_candidates" => parse!(goat2_contracts::PullRequestReviewerCandidatesInput)
+            .query
+            .as_deref()
+            .is_none_or(|s| nonempty(s) && s.encode_utf16().count() <= 100),
+        "pr.request_reviewers" => {
+            let v = parse!(goat2_contracts::PullRequestReviewerRequestInput);
+            (1..=25).contains(&v.reviewers.len()) && v.reviewers.iter().all(|r| nonempty(&r.id))
+        }
+        "pr.label_candidates" => true,
+        "pr.set_labels" => {
+            let v = parse!(goat2_contracts::PullRequestLabelChangeInput);
+            (1..=25).contains(&v.labels.len()) && v.labels.iter().all(|s| nonempty(s))
+        }
+        _ => false,
+    };
+    if ok { Ok(()) } else { Err(invalid()) }
+}
+
+fn authorize(
+    method: &str,
+    input: &Value,
+    caps: &PullRequestCapabilities,
+    viewer: &PullRequestViewerPermissions,
+    merge: Option<&MergeCapabilities>,
+) -> Result<(), ForgeHostError> {
+    let deny = || ForgeHostError::Precondition("Pull request operation is not permitted.".into());
+    let invalid = || ForgeHostError::InvalidRequest("Invalid pull request write input.".into());
+    let input = input.as_object().ok_or_else(invalid)?;
+    let includes = |items: &[String], value: &str| items.iter().any(|item| item == value);
+    let allowed = match method {
+        "pr.run_action" => {
+            let action = input
+                .get("action")
+                .and_then(Value::as_str)
+                .ok_or_else(invalid)?;
+            // v1 PullRequestService.ts:1667-1681 refuses a head guard on other actions or stacks.
+            if input.contains_key("headSha")
+                && (!matches!(action, "merge" | "enable-auto-merge")
+                    || input.contains_key("stackNumber"))
+            {
+                return Err(deny());
+            }
+            if !includes(&caps.actions, action) || !includes(&viewer.actions, action) {
+                return Err(deny());
+            }
+            if action == "delete-branch" && caps.delete_branch != Some(true) {
+                return Err(deny());
+            }
+            if action == "merge" || action == "enable-auto-merge" {
+                let strategy = input
+                    .get("mergeMethod")
+                    .and_then(Value::as_str)
+                    .unwrap_or("merge");
+                let available = merge.is_some_and(|m| match strategy {
+                    "merge" => m.merge,
+                    "squash" => m.squash,
+                    "rebase" => m.rebase,
+                    "fast-forward" => m.fast_forward == Some(true),
+                    _ => false,
+                });
+                if !available || !includes(&caps.merge_methods, strategy) {
+                    return Err(deny());
+                }
+                if input.get("headSha").is_some()
+                    && !caps
+                        .expected_head_merge_methods
+                        .as_deref()
+                        .is_some_and(|v| includes(v, strategy))
+                {
+                    return Err(deny());
+                }
+            }
+            if action == "update-branch" {
+                let strategy = input
+                    .get("updateMethod")
+                    .and_then(Value::as_str)
+                    .unwrap_or("merge");
+                if !caps
+                    .update_methods
+                    .as_deref()
+                    .is_some_and(|v| includes(v, strategy))
+                    || !viewer
+                        .update_methods
+                        .as_deref()
+                        .is_some_and(|v| includes(v, strategy))
+                {
+                    return Err(deny());
+                }
+            }
+            if input.contains_key("stackNumber") || input.contains_key("expectedStackHeads") {
+                return Err(deny());
+            }
+            true
+        }
+        "pr.comment" => caps.comment && viewer.comment,
+        "pr.update" => {
+            caps.edit.as_ref().is_some_and(|e| e.change_request)
+                && viewer.edit_change_request == Some(true)
+                && (!input.contains_key("maintainerCanModify")
+                    || (caps.edit.as_ref().and_then(|e| e.maintainer_edits) == Some(true)
+                        && viewer.maintainer_edits == Some(true)))
+        }
+        "pr.update_comment" => caps.edit.as_ref().is_some_and(|e| e.comment) && viewer.comment,
+        "pr.submit_review" => {
+            let verdict = input
+                .get("verdict")
+                .and_then(Value::as_str)
+                .ok_or_else(invalid)?;
+            let comments = input
+                .get("comments")
+                .and_then(Value::as_array)
+                .ok_or_else(invalid)?;
+            if comments
+                .iter()
+                .any(|comment| comment.get("startPosition").is_some())
+                && caps.review.range_comment != Some(true)
+            {
+                return Err(deny());
+            }
+            includes(&caps.review.verdicts, verdict)
+                && includes(&viewer.verdicts, verdict)
+                && (comments.is_empty() || (caps.review.inline_comment && viewer.comment))
+        }
+        "pr.reply_thread" => caps.review.reply && viewer.comment,
+        "pr.set_thread_resolution" => caps.review.resolve && viewer.resolve,
+        "pr.set_reaction" => caps.reactions == Some(true) && viewer.comment,
+        "pr.reviewer_candidates" => caps.reviewers.list_candidates && viewer.request_reviewers,
+        "pr.request_reviewers" => caps.reviewers.request && viewer.request_reviewers,
+        "pr.label_candidates" | "pr.set_labels" => {
+            caps.labels == Some(true) && viewer.labels == Some(true)
+        }
+        _ => return Err(invalid()),
+    };
+    if allowed { Ok(()) } else { Err(deny()) }
+}
+
+#[cfg(test)]
+#[path = "pr_writes_tests.rs"]
+mod tests;

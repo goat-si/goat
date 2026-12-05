@@ -10,7 +10,7 @@ import type {
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { fleetUpdateProbe } from "../../../../host/fleetUpdateProbe.ts";
 import type { FleetUpdateCheckAnswer } from "../../../../host/fleetUpdateRpc.ts";
-import { useWebT } from "../../../../i18n/index.ts";
+import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { RefreshCwIcon, XIcon } from "../../../components/solar";
 import { Button } from "../../../components/ui/button";
 import { Checkbox } from "../../../components/ui/checkbox";
@@ -513,7 +513,38 @@ export function UpdateEverythingDialog({
         </p>
       );
     }
-    const { syncedHosts, failedHosts, modelsLoaded } = syncState.result;
+    const { syncedHosts, failedHosts, deferredHosts, unknownHosts, modelsLoaded } = syncState.result;
+    // Children not synced this time (P1-03.1): each one says why, and an unknown outcome says the sync may have run.
+    const deferredKeys: Record<string, WebTranslationKey> = { busy: "fleetUpdates.dialog.syncDeferredBusy", activity_unknown: "fleetUpdates.dialog.syncDeferredActivityUnknown", no_link: "fleetUpdates.dialog.syncDeferredNoLink", not_fenced: "fleetUpdates.dialog.syncDeferredNotFenced", child_too_old: "fleetUpdates.dialog.syncDeferredChildTooOld", opencodex_too_old: "fleetUpdates.dialog.syncDeferredOpencodexTooOld" };
+    const deferredReason = (reason: string): string => {
+      const key = deferredKeys[reason];
+      return key ? t(key) : t("fleetUpdates.dialog.syncDeferredOther", { reason });
+    };
+    const notSynced =
+      failedHosts.length + deferredHosts.length + unknownHosts.length > 0 ? (
+        <ul data-opencodex-sync-not-synced="" className="mt-1 list-none space-y-0.5 text-xs text-warning-foreground">
+          {failedHosts.map((entry) => (
+            <li key={"failed:" + entry.host} data-opencodex-sync-failed={entry.linkMismatch ?? "error"}>
+              {entry.error
+                ? t("fleetUpdates.dialog.syncDeferred", { host: entry.host, why: entry.error })
+                : entry.host}
+            </li>
+          ))}
+          {deferredHosts.map((entry) => (
+            <li key={"deferred:" + entry.host} data-opencodex-sync-deferred={entry.reason}>
+              {t("fleetUpdates.dialog.syncDeferred", {
+                host: entry.host,
+                why: deferredReason(entry.reason),
+              })}
+            </li>
+          ))}
+          {unknownHosts.map((entry) => (
+            <li key={"unknown:" + entry.host} data-opencodex-sync-unknown={entry.cause}>
+              {t("fleetUpdates.dialog.syncUnknown", { host: entry.host })}
+            </li>
+          ))}
+        </ul>
+      ) : null;
     if (failedHosts.length > 0) {
       const partialMessage =
         failedHosts.length === 1
@@ -526,9 +557,12 @@ export function UpdateEverythingDialog({
               failed: failedHosts.length,
             });
       return (
-        <p data-opencodex-sync-status="partial" role="status" className="mt-1 text-xs text-warning-foreground">
-          {partialMessage}
-        </p>
+        <>
+          <p data-opencodex-sync-status="partial" role="status" className="mt-1 text-xs text-warning-foreground">
+            {partialMessage}
+          </p>
+          {notSynced}
+        </>
       );
     }
     const hostCount = syncedHosts.length;
@@ -537,9 +571,12 @@ export function UpdateEverythingDialog({
         ? t("fleetUpdates.dialog.syncSuccessOne", { models: modelsLoaded, hosts: hostCount })
         : t("fleetUpdates.dialog.syncSuccessOther", { models: modelsLoaded, hosts: hostCount });
     return (
-      <p data-opencodex-sync-status="succeeded" role="status" className="mt-1 text-xs text-success-foreground">
-        {message}
-      </p>
+      <>
+        <p data-opencodex-sync-status="succeeded" role="status" className="mt-1 text-xs text-success-foreground">
+          {message}
+        </p>
+        {notSynced}
+      </>
     );
   };
 

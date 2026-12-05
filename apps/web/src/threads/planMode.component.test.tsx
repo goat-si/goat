@@ -349,6 +349,13 @@ describe("interaction mode composer", () => {
     expect(editor?.getValue()).toBe("/compact");
     expect(transport.sent.some((frame) => frame.type === "start_thread" || frame.type === "send_input")).toBe(false);
   });
+  it("explains when older conversation history is unknown", async () => {
+    const { host, transport } = mountThreadColumn({ card: startedCard() });
+    write("/compact");
+    await enter(host);
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Conversation history is unavailable");
+    expect(transport.sent.some((frame) => frame.type === "send_input")).toBe(false);
+  });
   it("toggles optimistically, rolls back refusal, and follows later cards and reload", async () => {
     const { host, transport, changeCommands, renderCard } = mountThreadColumn({});
     expect(modeButton(host)?.textContent).toContain("Build");

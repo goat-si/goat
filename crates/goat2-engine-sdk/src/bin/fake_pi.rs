@@ -43,6 +43,20 @@ fn main() {
         }
         return;
     }
+    // FAKE_PI_RECORD: append the launch arguments, then every stdin line as it arrives, before it
+    // is handled (the send-gate tests read what Pi really received).
+    let record = std::env::var_os("FAKE_PI_RECORD");
+    let note = |line: &str| {
+        if let Some(path) = &record
+            && let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+        {
+            let _ = writeln!(file, "{line}");
+        }
+    };
+    note(&json!({ "argv": args }).to_string());
     let mut session = args
         .windows(2)
         .find(|w| w[0] == "--session")
@@ -68,6 +82,7 @@ fn main() {
     let mut usage_case = false;
     for line in io::stdin().lock().lines() {
         let Ok(line) = line else { break };
+        note(&line);
         let Ok(request) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
@@ -229,15 +244,14 @@ fn main() {
                 if request["message"] == "crash-steer" {
                     std::process::exit(23);
                 }
-                if request["message"]
-                    .as_str()
-                    .is_some_and(|s| s.starts_with("inspect-steer"))
-                    && (request["images"]
-                        != json!([{"type":"image","data":"AAEC/w==","mimeType":"image/png"}])
-                        || !request["message"]
-                            .as_str()
-                            .unwrap_or("")
-                            .contains("[Attached image \"image.dat\" is saved at: /"))
+                if request["message"].as_str().is_some_and(|s| {
+                    s.starts_with("inspect-steer") || s.starts_with("/compact\n\n<context>")
+                }) && (request["images"]
+                    != json!([{"type":"image","data":"AAEC/w==","mimeType":"image/png"}])
+                    || !request["message"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("[Attached image \"image.dat\" is saved at: /"))
                 {
                     emit(
                         json!({"type":"response","id":request["id"],"command":"prompt","success":false,"error":"invalid steer images"}),
@@ -372,7 +386,9 @@ fn main() {
                 emit(json!({"type":"message_start","message":user}));
                 emit(json!({"type":"message_end","message":user}));
                 match text {
-                    text if text.starts_with("inspect-attachments") => {
+                    text if text.starts_with("inspect-attachments")
+                        || text.starts_with("/compact\n\n<context>") =>
+                    {
                         finish(
                             &json!({"message":text,"images":request["images"]}).to_string(),
                             false,

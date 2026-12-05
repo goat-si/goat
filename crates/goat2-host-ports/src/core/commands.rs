@@ -28,12 +28,30 @@ pub fn require_local_thread_for_command(
         | Command::ListRefs { thread_id, .. }
         | Command::ForgeProviders { thread_id, .. }
         | Command::PullRequestList { thread_id, .. }
-        | Command::PullRequestGet { thread_id, .. } => thread_id.as_ref(),
+        | Command::PullRequestGet { thread_id, .. }
+        | Command::PullRequestRunAction { thread_id, .. }
+        | Command::PullRequestUpdate { thread_id, .. }
+        | Command::PullRequestComment { thread_id, .. }
+        | Command::PullRequestUpdateComment { thread_id, .. }
+        | Command::PullRequestSubmitReview { thread_id, .. }
+        | Command::PullRequestReplyThread { thread_id, .. }
+        | Command::PullRequestSetThreadResolution { thread_id, .. }
+        | Command::PullRequestSetReaction { thread_id, .. }
+        | Command::PullRequestRequestReviewers { thread_id, .. }
+        | Command::PullRequestSetLabels { thread_id, .. }
+        | Command::PullRequestReviewerCandidates { thread_id, .. }
+        | Command::PullRequestLabelCandidates { thread_id, .. }
+        | Command::PullRequestCapabilities { thread_id, .. }
+        | Command::PullRequestTimeline { thread_id, .. }
+        | Command::PullRequestDiff { thread_id, .. }
+        | Command::PullRequestDiffFileContents { thread_id, .. }
+        | Command::PullRequestLinkedThreads { thread_id, .. } => thread_id.as_ref(),
         Command::GitStatus { thread_id, .. }
         | Command::GitPull { thread_id, .. }
         | Command::GitRunAction { thread_id, .. }
         | Command::GitCreateBranch { thread_id, .. }
         | Command::GitCheckoutBranch { thread_id, .. }
+        | Command::GitPreparePullRequestThread { thread_id, .. }
         | Command::GitInit { thread_id, .. }
         | Command::PublishRepository { thread_id, .. }
         | Command::GitDeleteBranch { thread_id, .. }
@@ -56,7 +74,8 @@ pub fn require_local_thread_for_command(
         | Command::HandoffWorktree { thread_id, .. }
         | Command::ThreadPullRequest { thread_id, .. }
         | Command::LinkThreadPullRequest { thread_id, .. }
-        | Command::UnlinkThreadPullRequest { thread_id, .. } => Some(thread_id),
+        | Command::UnlinkThreadPullRequest { thread_id, .. }
+        | Command::WatchThreadPullRequest { thread_id, .. } => Some(thread_id),
         _ => None,
     };
     if thread_id.is_some_and(|id| host.store().card(id).is_none())

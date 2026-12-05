@@ -2,10 +2,12 @@ import { localizeHostError } from "../../../../i18n/hostErrors";
 // GOAT 2 seam: Right panel `Pull Request` detail tab (`surface.kind === "pull-request"`).
 // Bound 1:1 to `@goat2/contracts-rs` `pull_request_get` and live `subscribe_pull_request` /
 // `pull_request_changed`. Renders Summary, Timeline, and Code tabs.
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { parsePullRequestAnchor } from "@goat/shared/pullRequestAnchor";
 import type {
   PullRequestDetail,
   PullRequestDetailTab,
+  PullRequestMergeMethod,
   PullRequestRef,
 } from "@goat2/contracts-rs";
 import {
@@ -13,6 +15,8 @@ import {
   ExternalLinkIcon,
   FileDiffIcon,
   RefreshCwIcon,
+  TagIcon,
+  GitBranchIcon,
 } from "../../../components/solar";
 import ChatMarkdown from "../../../components/ChatMarkdown";
 import { Badge } from "../../../components/ui/badge";
@@ -21,9 +25,36 @@ import { ScrollArea } from "../../../components/ui/scroll-area";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { cn } from "../../../lib/utils";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { machineForNode, threadKeyParts } from "../../../../host/threadIdentity.ts";
+import { useMainComposer } from "../../../../threads/mainComposer.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { useWebT, webT as translate, type WebTranslationKey } from "../../../../i18n/index.ts";
-import { pullRequestKey, summaryToRef, useForgePort } from "./forgePort.ts";
+import { PullRequestTitleEditor } from "../../../components/pullRequest/PullRequestTitleEditor";
+import { PullRequestComposer } from "../../../components/pullRequest/PullRequestComposer";
+import { PullRequestDiscussionContext, type PullRequestDiscussionControls } from "../../../components/pullRequest/PullRequestDiscussionContext";
+import { PullRequestReviewContext } from "../../../components/pullRequest/PullRequestReviewContext";
+import { PullRequestPeopleContext, type PullRequestPeopleControls } from "../../../components/pullRequest/PullRequestPeopleContext";
+import { PullRequestReviewerPicker } from "../../../components/pullRequest/PullRequestReviewerPicker";
+import { PullRequestLabelPicker } from "../../../components/pullRequest/PullRequestLabelPicker";
+import { PullRequestThreadDialog } from "../../../components/PullRequestThreadDialog";
+import { AuthOrchestrationOperateScope, AuthSourceControlWriteScope } from "@goat/contracts";
+import { useEnvironmentScope } from "../../state/session";
+import { PullRequestMarkdownContext } from "../../../components/pullRequest/PullRequestMarkdown";
+import { pullRequestMarkdownPlugins } from "../../../components/pullRequest/pullRequestMarkdown.logic";
+import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
+import { usePrActions } from "./usePrActions.ts";
+import { usePrDiscussion } from "./usePrDiscussion.ts";
+import { usePrReview } from "./usePrReview.ts";
+import { usePrPeople } from "./usePrPeople.ts";
+import { usePrCheckout } from "./usePrCheckout.ts";
+import type { PrActionMethod } from "./forgePrActionsPort.ts";
+import type { ForgePort } from "./forgePort.ts";
+import { actionPolicy, PrActionMenu, PrApproveWorkflows, PrAutoMergeStatus, PrDeleteConfirmation, PrDescriptionEditor, PrMergeBox } from "./V1PullRequestActions.tsx";
+import { V1PullRequestDescriptionReactions } from "./V1PullRequestDescriptionReactions.tsx";
+// Lazy: the Code tab pulls in the diff worker pool (a Vite ?worker import), which must not load with the panel.
+const V1PullRequestCode = lazy(() => import("./V1PullRequestCode.tsx").then((m) => ({ default: m.V1PullRequestCode })));
+import { V1PullRequestTimeline } from "./V1PullRequestTimeline.tsx";
+import { pullRequestKey, resolveScopeMachineNodeId, summaryToRef, useForgePort } from "./forgePort.ts";
 import {
   V1PullRequestDetailMenu,
   V1PullRequestDetailMeta,
@@ -50,6 +81,9 @@ export interface V1PullRequestDetailSurfaceProps {
   readonly onChangeDetailTab: (tab: PullRequestDetailTab) => void;
   readonly onBackToList: () => void;
   readonly onOpenDiffTab?: (() => void) | undefined;
+  readonly revealUrl?: string | undefined;
+  readonly onRevealSettled?: ((url: string) => void) | undefined;
+  readonly onOpenThread?: ((threadId: string) => void) | undefined;
 }
 
 const DETAIL_TABS: ReadonlyArray<{ readonly id: PullRequestDetailTab; readonly labelKey: WebTranslationKey }> = [
@@ -57,6 +91,9 @@ const DETAIL_TABS: ReadonlyArray<{ readonly id: PullRequestDetailTab; readonly l
   { id: "timeline", labelKey: "threadPr.tab.timeline" },
   { id: "code", labelKey: "threadPr.tab.code" },
 ];
+function supportsAtVersion(port: ForgePort, version: number, method: PrActionMethod): boolean {
+  return Number.isFinite(version) && port.supportsPrMethod?.(method) === true;
+}
 
 export function V1PullRequestDetailSurface({
   threadId,
@@ -67,17 +104,41 @@ export function V1PullRequestDetailSurface({
   onChangeDetailTab,
   onBackToList,
   onOpenDiffTab,
+  revealUrl,
+  onRevealSettled,
+  onOpenThread,
 }: V1PullRequestDetailSurfaceProps) {
   const webT = useWebT();
   const client = useOptionalHostClient();
+  const mainComposer = useMainComposer(threadId ? threadKeyParts(threadId)?.threadId ?? threadId : null);
   const { port, enabled, version } = useForgePort(client);
-  const [detail, setDetail] = useState<PullRequestDetail | null>(null);
+  const [detail, setDetail] = useState<{ scope: string; value: PullRequestDetail } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [selectedCommit, setSelectedCommit] = useState<string | null>(null);
+  const [mergeSelection, setMergeSelection] = useState<{ scope: string; method: PullRequestMergeMethod } | null>(null);
+  const [deleteScope, setDeleteScope] = useState<string | null>(null);
+  const [checkoutScope, setCheckoutScope] = useState<string | null>(null);
+  const [descriptionDraft, setDescriptionDraft] = useState<{ key: string; text: string } | null>(null);
   const refKey = pullRequestKey(reference);
+  const resolvedMachine = resolveScopeMachineNodeId(client, threadId);
+  const machineNodeId = resolvedMachine.machineNodeId ?? null;
+  const machine = resolvedMachine.scopeObj?.machine ?? (resolvedMachine.machineNodeId && client ? machineForNode(client.getSnapshot().state.cards, resolvedMachine.machineNodeId) : undefined);
+  const actionScopeKey = JSON.stringify([machineNodeId, threadId, cwd, refKey]);
+  const mergeMethod = mergeSelection?.scope === actionScopeKey ? mergeSelection.method : "merge";
+  const discussion = usePrDiscussion(port, { cwd: cwd ?? "", pullRequest: reference, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }, actionScopeKey);
+  const people = usePrPeople(port, { cwd: cwd ?? "", pullRequest: reference, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }, actionScopeKey, discussion);
+  const prActions = usePrActions({ port, enabled, visible, version, refreshTick, cwd, threadId, reference, machineNodeId, machine, externalPending: discussion.pending });
+  const confirmScopeKey = `${actionScopeKey}:${version}`;
   const lastRefKeyRef = useRef(refKey);
   const lastForcedRefreshRef = useRef(0);
+
+  // ratchet-allow react-effect-hooks -- opens the Code tab when the right-panel store delivers a linked diff destination.
+  useEffect(() => {
+    const anchor = parsePullRequestAnchor(revealUrl);
+    if (anchor?.kind === "diff" || anchor?.kind === "code") onChangeDetailTab("code");
+  }, [revealUrl]);
 
   // ratchet-allow react-effect-hooks -- clears stale detail on reference change and fetches via pull_request_get only while visible and forge enabled
   useEffect(() => {
@@ -87,6 +148,7 @@ export function V1PullRequestDetailSurface({
       lastRefKeyRef.current = refKey;
       setDetail(null);
       setError(null);
+      setSelectedCommit(null);
     }
     if (!enabled || !visible) return;
     if (!cwd) {
@@ -109,7 +171,7 @@ export function V1PullRequestDetailSurface({
         if (cancelled) return;
         const resolvedDetail: PullRequestDetail = loaded.detail ?? { summary: loaded.summary };
         if (pullRequestKey(summaryToRef(resolvedDetail.summary)) !== refKey) return;
-        setDetail(resolvedDetail);
+        setDetail({ scope: actionScopeKey, value: resolvedDetail });
       })
       .catch((err: unknown) => {
         if (cancelled) return;
@@ -127,6 +189,7 @@ export function V1PullRequestDetailSurface({
     cwd,
     threadId,
     refKey,
+    actionScopeKey,
     reference.host,
     reference.repository,
     reference.number,
@@ -146,14 +209,18 @@ export function V1PullRequestDetailSurface({
       },
       (nextDetail) => {
         if (pullRequestKey(summaryToRef(nextDetail.summary)) !== refKey) return;
-        setDetail(nextDetail);
+        setDetail({ scope: actionScopeKey, value: nextDetail });
       },
     );
-  }, [enabled, visible, cwd, threadId, refKey, reference.host, reference.repository, reference.number, port]);
+  }, [enabled, visible, cwd, threadId, refKey, actionScopeKey, reference.host, reference.repository, reference.number, port]);
 
   const activeDetail =
-    detail !== null && pullRequestKey(summaryToRef(detail.summary)) === refKey ? detail : null;
+    detail?.scope === actionScopeKey ? detail.value : null;
   const summary = activeDetail?.summary ?? null;
+  const canWriteSource = useEnvironmentScope(GOAT2_ENVIRONMENT_ID, AuthSourceControlWriteScope);
+  const canOperate = useEnvironmentScope(GOAT2_ENVIRONMENT_ID, AuthOrchestrationOperateScope);
+  const checkout = usePrCheckout(client, port, actionScopeKey, cwd, threadId, machine, summary, onOpenThread);
+  const review = usePrReview({ port, scopeKey: actionScopeKey, cwd, threadId, reference, headSha: activeDetail?.headSha, summaryUrl: summary?.url, permissions: prActions.permissions, visible: visible && !!activeDetail, version, discussion });
   const statePresentation = summary
     ? resolvePrStatePresentation({ state: summary.state, isDraft: summary.isDraft })
     : null;
@@ -163,12 +230,40 @@ export function V1PullRequestDetailSurface({
     null;
   const checksPresentation = checksState ? pullRequestChecksStatePresentation(checksState) : null;
   const effectiveTab: PullRequestDetailTab = detailTab === "guide" ? "summary" : detailTab;
+  const capabilities = prActions.permissions?.capabilities, viewer = prActions.permissions?.viewerPermissions;
+  const provider = summary ? sourceControlClients.findByChangeRequestUrl(summary.url)?.kind : undefined;
+  const markdownDefinition = summary ? sourceControlClients.findByChangeRequestUrl(summary.url) : undefined;
+  const markdownContext = { remarkPlugins: pullRequestMarkdownPlugins(markdownDefinition && summary ? { provider: markdownDefinition.kind, url: summary.url } : null), lineBreaks: markdownDefinition?.hardLineBreaks ?? false, threadRef: null, repository: reference.repository };
+  const available = (method: PrActionMethod) => supportsAtVersion(port, version, method) && !discussion.unavailable.includes(method);
+  const reviewerAllowed = available("pull_request_reviewer_candidates") && available("pull_request_request_reviewers") && !!port.getPrReviewerCandidates && !!port.requestPrReviewers && capabilities?.reviewers.request === true && capabilities.reviewers.listCandidates === true && viewer?.requestReviewers === true;
+  const labelAllowed = available("pull_request_label_candidates") && available("pull_request_set_labels") && !!port.getPrLabelCandidates && !!port.setPrLabels && capabilities?.labels === true && viewer?.labels === true;
+  const peopleControls: PullRequestPeopleControls = { ...people, reviewerAllowed, reviewerSearchable: capabilities?.reviewers.searchCandidates === true, reviewerDisabledReason: people.reviewerError ?? people.searchError ?? (!available("pull_request_reviewer_candidates") || !available("pull_request_request_reviewers") ? "Reviewer requests are unavailable on this host." : "Asking someone to review needs write access on this repository"), labelAllowed, labelDisabledReason: people.labelError ?? (!available("pull_request_label_candidates") || !available("pull_request_set_labels") ? "Label changes are unavailable on this host." : "Changing labels needs triage access on this repository"), version, scopeKey: actionScopeKey, pending: discussion.pending || prActions.pending, blocked: discussion.uncertain };
+  // ratchet-allow react-effect-hooks -- v1 refreshes labels with detail; GOAT 2 reads applied state from candidate results.
+  useEffect(() => { if (enabled && visible && summary && cwd && labelAllowed && !people.labelUnavailable && !people.uncertain) void people.loadLabels(); }, [enabled, visible, actionScopeKey, version, labelAllowed, !!summary]);
+  const controls: PullRequestDiscussionControls = {
+    pending: discussion.pending || prActions.pending,
+    blocked: discussion.uncertain,
+    canEdit: (comment) => available("pull_request_update_comment") && capabilities?.edit?.comment === true && (comment.kind === "issue-comment" || comment.kind === "review-comment") && comment.canEdit === true,
+    canReact: (comment) => available("pull_request_set_reaction") && capabilities?.reactions === true && !(comment?.kind === "review" && (!provider || provider === "gitcafe")),
+    canReply: available("pull_request_reply_thread") && capabilities?.review.reply === true && viewer?.comment === true,
+    canResolve: (canResolve) => available("pull_request_set_thread_resolution") && capabilities?.review.resolve === true && viewer?.resolve === true && canResolve === true,
+    draft: discussion.draft,
+    setDraft: discussion.setDraft,
+    ...(mainComposer && summary ? { onAddToChat: (comment, replies) => mainComposer.insert(`Pull request #${summary.number}: ${summary.title}\n${comment.url ?? summary.url}\n${[comment, ...replies].map((entry) => `@${entry.author?.login ?? "ghost"}:\n${entry.body}`).join("\n\n")}`) } : {}),
+    edit: (comment, body) => comment.kind === "issue-comment" || comment.kind === "review-comment" ? discussion.edit({ commentId: comment.id, kind: comment.kind, body }) : Promise.resolve(false),
+    react: (subjectId, content, reacted) => discussion.react({ ...(subjectId ? { subjectId } : {}), content, reacted }),
+    reply: (threadId, body) => discussion.reply({ threadId, body }),
+    resolve: (threadId, resolved) => discussion.resolve({ threadId, resolved }),
+  };
 
   return (
+    <PullRequestDiscussionContext value={controls}>
+    <PullRequestReviewContext value={review}>
+    <PullRequestPeopleContext value={peopleControls}>
     <div
       data-right-panel="pull-request"
       data-pr-number={reference.number}
-      className="flex min-h-0 flex-1 flex-col bg-background text-foreground"
+      className="relative flex min-h-0 flex-1 flex-col bg-background text-foreground"
     >
       {/* Header */}
       <div className="space-y-2 border-b border-border/60 px-3 py-2.5">
@@ -195,6 +290,8 @@ export function V1PullRequestDetailSurface({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
+            {summary ? <Tooltip><TooltipTrigger render={<Button size="xs" variant="outline" aria-label="Check out" disabled={!available("git_prepare_pull_request_thread") || !cwd || !threadId || !canWriteSource || !checkout.canStart} onClick={() => setCheckoutScope(actionScopeKey)} />}><GitBranchIcon aria-hidden className="size-3.5" /><span>Check out</span></TooltipTrigger><TooltipPopup>{!available("git_prepare_pull_request_thread") ? "Pull request checkout is unavailable on this host." : !checkout.canStart ? "The current thread's model is unavailable." : "Check out this pull request"}</TooltipPopup></Tooltip> : null}
+            {activeDetail ? <PrMergeBox key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} selected={mergeMethod} setSelected={(method) => setMergeSelection({ scope: actionScopeKey, method })} /> : null}
             {summary ? (
               <a
                 href={summary.url}
@@ -206,7 +303,7 @@ export function V1PullRequestDetailSurface({
                 <ExternalLinkIcon aria-hidden className="size-3.5" />
               </a>
             ) : null}
-            {summary ? <V1PullRequestDetailMenu summary={summary} /> : null}
+            {summary ? <V1PullRequestDetailMenu summary={summary} actions={activeDetail && prActions.permissions ? <PrActionMenu key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} selected={mergeMethod} onDelete={() => setDeleteScope(confirmScopeKey)} /> : undefined} /> : null}
             <Tooltip>
               <TooltipTrigger
                 render={
@@ -233,7 +330,7 @@ export function V1PullRequestDetailSurface({
                 aria-hidden
                 className={cn("mt-0.5 size-4 shrink-0", statePresentation.toneClassName)}
               />
-              <h3 className="min-w-0 flex-1 font-medium text-sm leading-snug">{summary.title}</h3>
+              {activeDetail ? <PullRequestTitleEditor key={actionScopeKey} title={summary.title} canEdit={actionPolicy(activeDetail, prActions, port).edit} pending={prActions.pending} onSave={(title) => prActions.perform("update", { title })} /> : <h3 className="min-w-0 flex-1 font-medium text-sm leading-snug">{summary.title}</h3>}
             </div>
 
             <div className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
@@ -268,6 +365,18 @@ export function V1PullRequestDetailSurface({
           </>
         ) : null}
 
+        {prActions.uncertain ? <p role="alert" className="text-xs text-warning-foreground">{prActions.uncertain}</p> : null}
+        {discussion.message ? <p role="alert" className="text-xs text-destructive">{discussion.message}</p> : null}
+        {people.message ? <div role="alert" className="text-xs text-destructive">{people.message} {people.uncertain ? <Button size="xs" variant="outline" disabled={people.running || !labelAllowed} onClick={() => void people.acknowledgeLabels()}>I've checked the PR</Button> : null}</div> : null}
+        {people.reviewerUnavailable && (people.reviewerError || people.searchError) ? <p role="alert" className="text-xs text-destructive">{people.reviewerError ?? people.searchError}</p> : null}
+        {people.labelError ? <div role="alert" className="text-xs text-destructive">{people.labelError} {!people.labelUnavailable ? <Button size="xs" variant="outline" onClick={() => void people.retryLabels()}>Retry labels</Button> : null}</div> : null}
+        {prActions.message ? <p role="alert" className="text-xs text-destructive">{prActions.message}</p> : null}
+        {prActions.permissionError ? <div role="alert" className="text-xs text-destructive">{prActions.permissionError} {prActions.ownerUnavailable !== "permissions" ? <Button size="xs" variant="outline" onClick={prActions.retryPermissions}>Retry permissions</Button> : null}</div> : null}
+        {activeDetail && !port.supportsPrMethod?.("pull_request_capabilities") ? <p className="text-xs text-muted-foreground">Pull request permissions unavailable on this host.</p> : null}
+        {activeDetail && !port.supportsPrMethod?.("pull_request_run_action") ? <p className="text-xs text-muted-foreground">Pull request actions unavailable on this host.</p> : null}
+        {activeDetail && !port.supportsPrMethod?.("pull_request_update") ? <p className="text-xs text-muted-foreground">Pull request editing unavailable on this host.</p> : null}
+        {activeDetail ? <PrDeleteConfirmation key={confirmScopeKey} open={deleteScope === confirmScopeKey} setOpen={(open) => setDeleteScope(open ? confirmScopeKey : null)} detail={activeDetail} state={prActions} port={port} /> : null}
+        {summary && checkoutScope === actionScopeKey ? <PullRequestThreadDialog key={actionScopeKey} open onOpenChange={(open) => setCheckoutScope(open ? actionScopeKey : null)} summary={summary} canLocal={available("git_prepare_pull_request_thread") && !!cwd && !!threadId && canWriteSource && checkout.canStart && !checkout.uncertain && !checkout.unavailable} canWorktree={available("git_prepare_pull_request_thread") && !!cwd && !!threadId && canWriteSource && canOperate && checkout.canStart && !machine && !checkout.uncertain && !checkout.unavailable} pending={checkout.pending} mode={checkout.mode} message={checkout.message} prepared={!!checkout.prepared} started={!!checkout.startedThreadId} onPrepare={(mode) => void checkout.prepare(mode)} onOpenStarted={checkout.openStarted} onCheckoutAgain={checkout.checkoutAgain} remoteName={machine?.name || machine?.nodeId} /> : null}
         {/* Detail tab strip: Summary / Timeline / Code */}
         <div className="flex items-center gap-1 pt-1" role="tablist" aria-label={webT("pullRequest.sections")}>
           {DETAIL_TABS.map((tab) => {
@@ -294,7 +403,9 @@ export function V1PullRequestDetailSurface({
       </div>
 
       {/* Tab Body */}
-      <ScrollArea className="min-h-0 flex-1">
+      {effectiveTab === "code" && activeDetail && !error && enabled && visible && cwd && port.supportsPullRequestDiff?.() && port.getPullRequestDiff ? (
+        <PullRequestMarkdownContext value={markdownContext}><Suspense fallback={null}><V1PullRequestCode key={actionScopeKey} initialCommit={selectedCommit} onSelectedCommitChange={setSelectedCommit} revealUrl={revealUrl} onRevealSettled={onRevealSettled} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} /></Suspense></PullRequestMarkdownContext>
+      ) : <ScrollArea className="min-h-0 flex-1">
         <div className="space-y-4 p-3 text-sm">
           {error ? (
             <div className="flex flex-col items-center gap-2 py-6 text-center">
@@ -344,11 +455,12 @@ export function V1PullRequestDetailSurface({
                   ) : null}
                 </div>
                 <PullRequestChecksList checks={activeDetail.checks ?? []} />
+                <PrAutoMergeStatus detail={activeDetail} state={prActions} port={port} />
+                <PrApproveWorkflows key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} />
               </section>
 
-              {activeDetail.reviewers ? (
-                <V1PullRequestReviewersRow reviewers={activeDetail.reviewers} />
-              ) : null}
+              {activeDetail.reviewers || (capabilities?.reviewers.request && capabilities.reviewers.listCandidates) ? <V1PullRequestReviewersRow reviewers={activeDetail.reviewers} picker={capabilities?.reviewers.request && capabilities.reviewers.listCandidates ? <PullRequestReviewerPicker /> : undefined} /> : null}
+              {capabilities?.labels === true ? <div className="grid min-h-7 min-w-0 grid-cols-[6rem_minmax(0,1fr)] items-center gap-2 text-xs sm:min-h-6"><span className="flex items-center gap-1.5 text-muted-foreground"><TagIcon className="size-3.5" />Labels</span><span className="flex min-w-0 flex-wrap items-center gap-1">{people.labels ? people.labels.candidates.filter((entry) => people.overlays[entry.name] ?? entry.isApplied).map((entry) => <span key={entry.name} className="rounded-full border border-border/70 px-2 py-0.5 text-xs">{entry.name}{people.uncertain && people.overlays[entry.name] !== undefined ? " · outcome uncertain" : ""}</span>) : <span className="text-muted-foreground">Unavailable</span>}{people.labels && !people.labels.candidates.some((entry) => people.overlays[entry.name] ?? entry.isApplied) ? <span className="text-muted-foreground">{people.labels.truncated ? "Labels partially loaded" : "None"}</span> : null}<PullRequestLabelPicker /></span></div> : null}
 
               <section className="space-y-1.5">
                 <h4 className="font-medium text-xs text-muted-foreground">{webT("pullRequest.description")}</h4>
@@ -367,8 +479,12 @@ export function V1PullRequestDetailSurface({
                 ) : (
                   <p className="text-muted-foreground text-xs">{webT("pullRequest.noDescription")}</p>
                 )}
+                <PrDescriptionEditor body={activeDetail.body} canEdit={actionPolicy(activeDetail, prActions, port).edit} state={prActions} draft={descriptionDraft?.key === actionScopeKey ? descriptionDraft.text : null} setDraft={(value) => setDescriptionDraft(value === null ? null : { key: actionScopeKey, text: value })} />
+                {enabled && visible && cwd && port.supportsPullRequestTimeline?.() ? <V1PullRequestDescriptionReactions key={actionScopeKey} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} /> : null}
               </section>
             </>
+          ) : effectiveTab === "timeline" && port.supportsPullRequestTimeline?.() && port.getPullRequestTimeline && cwd ? (
+            <V1PullRequestTimeline key={actionScopeKey} port={port} cwd={cwd} threadId={threadId} reference={reference} detail={activeDetail} refreshTick={refreshTick} version={version} onOpenCommit={port.supportsPullRequestDiff?.() ? (oid) => { setSelectedCommit(oid); onChangeDetailTab("code"); } : undefined} />
           ) : effectiveTab === "timeline" ? (
             <div className="space-y-2 text-xs">
               <div className="rounded-lg border border-border/60 p-2.5">
@@ -415,7 +531,11 @@ export function V1PullRequestDetailSurface({
             </div>
           )}
         </div>
-      </ScrollArea>
+      </ScrollArea>}
+      {activeDetail && cwd ? <div className="absolute right-4 bottom-3 z-20"><PullRequestComposer key={actionScopeKey} body={discussion.draft("composer", "")} setBody={(body) => discussion.setDraft("composer", body)} canComment={available("pull_request_comment") && prActions.permissions?.capabilities.comment === true && prActions.permissions.viewerPermissions.comment === true} followUp={available("pull_request_run_action") && actionPolicy(activeDetail, prActions, port).action(activeDetail.summary.state === "open" ? "close" : "reopen") ? activeDetail.summary.state === "open" ? "close" : activeDetail.summary.state === "closed" ? "reopen" : null : null} disabled={discussion.pending || prActions.pending} uncertain={discussion.uncertain} onSubmit={discussion.comment} /></div> : null}
     </div>
+    </PullRequestPeopleContext>
+    </PullRequestReviewContext>
+    </PullRequestDiscussionContext>
   );
 }

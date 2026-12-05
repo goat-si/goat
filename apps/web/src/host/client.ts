@@ -464,12 +464,30 @@ export class HostClient {
     "git_run_action",
     "git_create_branch",
     "git_checkout_branch",
+    "git_prepare_pull_request_thread",
     "git_delete_branch",
     "git_init",
     "publish_repository",
     "forge_providers",
     "pull_request_list",
     "pull_request_get",
+    "pull_request_run_action",
+    "pull_request_update",
+    "pull_request_comment",
+    "pull_request_update_comment",
+    "pull_request_submit_review",
+    "pull_request_reply_thread",
+    "pull_request_set_thread_resolution",
+    "pull_request_set_reaction",
+    "pull_request_request_reviewers",
+    "pull_request_set_labels",
+    "pull_request_capabilities",
+    "pull_request_reviewer_candidates",
+    "pull_request_label_candidates",
+    "pull_request_timeline",
+    "pull_request_diff",
+    "pull_request_diff_file_contents",
+    "pull_request_linked_threads",
     "thread_pull_request",
     "link_thread_pull_request",
     "unlink_thread_pull_request",
@@ -506,6 +524,8 @@ export class HostClient {
   private checkpointRevertMarkersSupported: boolean | null = null;
   /** The host relays a remote thread's live preview frames from its machine (host_status remotePreview). */
   private remotePreviewSupported: boolean | null = null;
+  /** The host takes a typed answer to a durable decision (host_status decisionFreeText). */
+  private decisionFreeTextSupported: boolean | null = null;
   private readonly hostCapability = new HostCapabilityFeed(this.hostStatusFeed);
   /** In-flight forward-compatible read reqIds settled immediately if an older host replies with unscoped `bad_frame`. */
   private readonly forwardReadReqIds = new Set<string>();
@@ -632,7 +652,7 @@ export class HostClient {
       this.set({ outbox: this.outbox.list() });
     });
     this.hostStatusFeed.watch((status, event) => {
-      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteSettings?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteAssets?: boolean; remoteSkills?: boolean; checkpointRevertMarkers?: boolean; remotePreview?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; softDeleteReceipts?: boolean; vcsLiveStatus?: boolean }) | null;
+      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteSettings?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteAssets?: boolean; remoteSkills?: boolean; checkpointRevertMarkers?: boolean; remotePreview?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; softDeleteReceipts?: boolean; vcsLiveStatus?: boolean; decisionFreeText?: boolean }) | null;
       this.workspaceFilesThreadScope = typed?.workspaceFilesThreadScope === true;
       this.vcsLiveStatusSupported =
         event === "status"
@@ -677,6 +697,7 @@ export class HostClient {
       if (this.remotePreviewSupported === true && this.snapshot.connection === "open") {
         for (const watch of this.previewFrameWatches) if (watch.subId === null && watch.remoteMachine) this.subscribePreviewFrameWatch(watch);
       }
+      this.decisionFreeTextSupported = event === "status" ? typed?.decisionFreeText === true : null;
       this.remoteThreadContextSupported =
         event === "status"
           ? typed?.remoteThreadContext === true
@@ -2251,6 +2272,14 @@ export class HostClient {
   }
 
   /**
+   * Whether this host takes a typed answer to a durable decision (host_status decisionFreeText): the dock and the inbox
+   * then offer "write your own answer" beside the options. null before a host status.
+   */
+  decisionFreeText(): boolean | null {
+    return this.decisionFreeTextSupported;
+  }
+
+  /**
    * The connected host's `host_status.softDeleteReceipts`: false when its delete is permanent (the delete dialog says
    * so), true for the 7-day Recently deleted list, null while no status has arrived or from a host before the field.
    */
@@ -3749,7 +3778,8 @@ export class HostClient {
         ...(input.dryRun !== undefined ? { dryRun: input.dryRun } : {}),
         ...(input.hostIds !== undefined ? { hostIds: input.hostIds } : {}),
       },
-      120_000,
+      // The host may wait up to 5.5 minutes on one OpenCodex Child (P1-03.1): wait longer than it.
+      480_000,
       clientRequestId,
     );
     if (!result.ok) {
@@ -3987,6 +4017,91 @@ export class HostClient {
     return this.command({ type: "pull_request_get", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
   }
 
+  pullRequestRunAction(input: Omit<CommandBody<"pull_request_run_action">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_run_action", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestUpdate(input: Omit<CommandBody<"pull_request_update">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_update", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestComment(input: Omit<CommandBody<"pull_request_comment">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_comment", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestUpdateComment(input: Omit<CommandBody<"pull_request_update_comment">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_update_comment", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestSubmitReview(input: Omit<CommandBody<"pull_request_submit_review">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_submit_review", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestReplyThread(input: Omit<CommandBody<"pull_request_reply_thread">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_reply_thread", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestSetThreadResolution(input: Omit<CommandBody<"pull_request_set_thread_resolution">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_set_thread_resolution", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestSetReaction(input: Omit<CommandBody<"pull_request_set_reaction">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_set_reaction", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestRequestReviewers(input: Omit<CommandBody<"pull_request_request_reviewers">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_request_reviewers", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestSetLabels(input: Omit<CommandBody<"pull_request_set_labels">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_set_labels", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  pullRequestCapabilities(input: Omit<CommandBody<"pull_request_capabilities">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_capabilities", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
+  pullRequestReviewerCandidates(input: Omit<CommandBody<"pull_request_reviewer_candidates">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_reviewer_candidates", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
+  pullRequestLabelCandidates(input: Omit<CommandBody<"pull_request_label_candidates">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_label_candidates", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
+  pullRequestTimeline(input: Omit<CommandBody<"pull_request_timeline">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_timeline", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
+  pullRequestDiff(input: Omit<CommandBody<"pull_request_diff">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_diff", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
+  pullRequestDiffFileContents(input: Omit<CommandBody<"pull_request_diff_file_contents">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_diff_file_contents", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
+  pullRequestLinkedThreads(input: Omit<CommandBody<"pull_request_linked_threads">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_linked_threads", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
   /** Read discovered forge providers and auth status (P3-G / S12). */
   forgeProviders(
     input: Omit<CommandBody<"forge_providers">, "type"> = {},
@@ -4026,6 +4141,15 @@ export class HostClient {
   ): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
     return this.command({ type: "git_checkout_branch", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  /** Prepare a pull request checkout for a thread. */
+  gitPreparePullRequestThread(
+    input: Omit<CommandBody<"git_prepare_pull_request_thread">, "type">,
+    clientRequestId = newId(),
+  ): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "git_prepare_pull_request_thread", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
   }
 
   /** Initialize a Git repository in the workspace. */

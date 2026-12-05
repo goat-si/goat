@@ -212,14 +212,17 @@ function MetaRow({ icon, label, children }: { icon: ReactNode; label: string; ch
 /** v1 PullRequestSummaryTab.tsx Reviewers row: requested reviewers as avatars, "None" when empty. */
 export function V1PullRequestReviewersRow({
   reviewers,
+  picker,
 }: {
-  readonly reviewers: ReadonlyArray<PullRequestActor>;
+  readonly reviewers: ReadonlyArray<PullRequestActor> | undefined;
+  readonly picker?: ReactNode;
 }) {
   const t = useWebT();
   return (
     <div data-pr-detail-reviewers="">
       <MetaRow icon={<UsersIcon className="size-3.5" />} label={t("pullRequest.reviewers")}>
-        {reviewers.length === 0 ? (
+        <span className="flex min-w-0 flex-wrap items-center gap-1">
+        {reviewers === undefined ? <span className="text-muted-foreground">Unavailable</span> : reviewers.length === 0 ? (
           <span className="text-muted-foreground">{t("providers.details.none")}</span>
         ) : (
           <span className="flex items-center -space-x-1">
@@ -230,13 +233,15 @@ export function V1PullRequestReviewersRow({
             ))}
           </span>
         )}
+        {picker}
+        </span>
       </MetaRow>
     </div>
   );
 }
 
 /** v1 PullRequestActionsMenu.tsx:401-420: Open on host, Copy link, Copy number, with v1's copy toasts. */
-export function V1PullRequestDetailMenu({ summary }: { readonly summary: PullRequestSummary }) {
+export function V1PullRequestDetailMenu({ summary, actions }: { readonly summary: PullRequestSummary; readonly actions?: ReactNode }) {
   const t = useWebT();
   const { copyToClipboard: copyReference } = useCopyToClipboard<string>({
     target: "pull request reference",
@@ -264,6 +269,7 @@ export function V1PullRequestDetailMenu({ summary }: { readonly summary: PullReq
           <CopyIcon className="size-3.5" />
           {t("pullRequest.copyNumber")}
         </MenuItem>
+        {actions}
       </MenuPopup>
     </Menu>
   );

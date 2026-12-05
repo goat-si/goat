@@ -12,6 +12,7 @@ import { fakeWorktreeInventory, fakeRemoveWorktree } from "./fakeWorktreeInvento
 import type { ProjectCloneSnapshot, WorktreeInventory, PullRequestSummary, CommandError } from "@goat2/contracts-rs";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENT_FILE_MAX_BYTES, REPLAY_MAX_BYTES, isKnownTurnItem, type InheritedHistory, type InheritedHistoryCursor, type InheritedHistorySegment } from "@goat2/contracts-rs";
+import type { KeybindingEntry } from "@goat2/contracts-rs";
 import type { AgentCursorSnapshot, AttachmentUploadRequest, ChatAttachment, ClientAppearanceSettings, ComputerUsePermissions, EnvironmentThemeRecord, FleetSnapshot, MachineNewThreadOptions, MachineIdentity, MachineRef, ManagedSecretEntry, PhoneInvite, PhoneRow, Project, SshHostEntry, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
 import { installFakeUploadXhr } from "./fakeUploadXhr.ts";
 import type { FakeProviders } from "./fakeProviders.ts";
@@ -46,6 +47,9 @@ export interface FakeThread {
   /** Files the thread keeps for its frames (the host's asset service), served by create_asset_url as data: URLs. */
   assets?: Record<string, { mime: string; body: string }>;
 }
+/** Where the fake host says the keybindings file lives (goat2-host: <dataDir>/keybindings.json). */
+export const FAKE_KEYBINDINGS_PATH = "~/.goat2/keybindings.json";
+
 export interface FakeWorld {
   forgePullRequests?: { host: string; repository: string; items: PullRequestSummary[]; error?: CommandError };
   epoch: string;
@@ -237,6 +241,8 @@ export function defaultFakeHostSettings(overrides?: Partial<HostSettings>): Host
     ],
     snoozeLimitedThreads: false,
     autoResumeLimitedThreads: false,
+    sidebarAutoSettleOnMerge: true,
+    sidebarAutoSettleKeepPullRequests: false,
     keepAwakeWhileAgentsWork: true,
     computerUseEnabled: true,
     showAgentCursor: true,
@@ -316,6 +322,28 @@ export class FakeHost implements Transport {
   private worktreeInventory: WorktreeInventory | null = null;
   private appearance: ClientAppearanceSettings = { themeMode: "system", customThemes: [] };
   private appearanceSyncSupported = true;
+  /** Settings > Shortcuts' custom rules as goat2-host keeps them in <dataDir>/keybindings.json (P6-K). */
+  private keybindings: KeybindingEntry[] = [];
+  /** Whether <dataDir>/keybindings.json exists (any save creates it, even of an empty list). */
+  private keybindingsFileExists = false;
+  private keybindingsServed = true;
+
+  /** The custom keybindings the fake host holds (tests). */
+  getKeybindings(): ReadonlyArray<KeybindingEntry> {
+    return this.keybindings;
+  }
+
+  /** Tests: the host file as another window left it (`null`: no file yet). */
+  setKeybindingsFile(rules: ReadonlyArray<KeybindingEntry> | null): void {
+    this.keybindingsFileExists = rules !== null;
+    this.keybindings = rules === null ? [] : rules.map((rule) => ({ ...rule }));
+  }
+
+  /** Whether host_status advertises keybindings and the frames are answered (an older host: false). */
+  setKeybindingsServed(served: boolean): void {
+    this.keybindingsServed = served;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
 
   /** Read or replace the fake host's persisted client appearance state (tests & demo sync). */
   getAppearance(): ClientAppearanceSettings {
@@ -506,6 +534,7 @@ export class FakeHost implements Transport {
       ...(this.sshScene !== null ? { sshConnect: true } : {}),
       ...(this.keepAwakeSupported ? { keepAwakeWhileAgentsWork: true } : {}),
       ...(this.computerUsePermissionsFixture !== null ? { computerUsePermissions: true } : {}),
+      ...(this.keybindingsServed ? { keybindings: true } : {}),
       ...(this.computerUseAppsByThread !== null ? { computerUseApps: true } : {}),
       ...(this.desktopAppsListing !== null ? { desktopApps: true } : {}),
       ...(this.appearanceSyncSupported ? { appearanceSync: true } : {}),
@@ -1228,6 +1257,7 @@ export class FakeHost implements Transport {
         for (const [pairingId, pairing] of this.phonePairings) this.emit({ type: "phone_pairing", subId: frame.subId, pairingId, ...pairing });
         return;
       case "subscribe_pull_request":
+      case "subscribe_pull_request_refreshes":
         // As the host: a refused subscription still ends the stream its reused subId named.
         this.dropSubscription(frame.subId);
         this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "Pull request subscriptions are not available in this demo." });
@@ -1545,6 +1575,26 @@ export class FakeHost implements Transport {
         return this.projectCloneHandler?.(frame) ?? this.fail("not_available", "Project cloning is not available yet.");
       case "cancel_project_clone":
         return this.cancelProjectCloneHandler?.(frame) ?? this.fail("not_available", "Project cloning is not available yet.");
+      case "keybindings_get":
+        if (!this.keybindingsServed) return this.fail("not_available", "keyboard shortcuts are not kept by this host");
+        return this.ok({ keybindings: [...this.keybindings], keybindingsConfigPath: FAKE_KEYBINDINGS_PATH });
+      case "keybindings_save": {
+        if (!this.keybindingsServed) return this.fail("not_available", "keyboard shortcuts are not kept by this host");
+        // goat2-host keybindings_bounds_error: at most 256 rules, non-blank key/command up to 64, when up to 256.
+        const bad = frame.rules.length > 256 || frame.rules.some((rule) =>
+          rule.key.trim() === "" || rule.key.length > 64 || rule.command.trim() === "" || rule.command.length > 64 ||
+          (rule.when !== undefined && (rule.when.trim() === "" || rule.when.length > 256)));
+        if (bad) return { type: "command_result", ok: false, error: { code: "invalid_request", reason: "invalid_params", message: "keybinding outside the bounds", retryable: false } };
+        if (frame.ifAbsent === true && this.keybindingsFileExists) {
+          return this.ok({ keybindings: [...this.keybindings], keybindingsConfigPath: FAKE_KEYBINDINGS_PATH });
+        }
+        this.keybindingsFileExists = true;
+        this.keybindings = frame.rules.map((rule) => ({ ...rule }));
+        const rules = [...this.keybindings];
+        // goat2-host pushes keybindings_updated to every local window after the write, after the answer.
+        queueMicrotask(() => this.emit({ type: "keybindings_updated", rules }));
+        return this.ok({ keybindings: rules, keybindingsConfigPath: FAKE_KEYBINDINGS_PATH });
+      }
       // Answered before dispatch (fleet updater / SSH prepare RPCs); unreachable here.
       case "fleet_update_check":
       case "fleet_update_apply":
@@ -1732,6 +1782,8 @@ export class FakeHost implements Transport {
           },
         });
       }
+      case "watch_thread_pull_request":
+        return this.fail("not_available", "Pull request watch toggle is not enabled yet.");
       case "thread_pull_request": {
         if (this.linkedPullRequests.has(frame.threadId)) {
           const list = this.linkedPullRequests.get(frame.threadId) ?? [];
@@ -1750,6 +1802,7 @@ export class FakeHost implements Transport {
       case "git_pull":
       case "git_create_branch":
       case "git_checkout_branch":
+      case "git_prepare_pull_request_thread":
       case "git_init":
       case "publish_repository":
       case "git_delete_branch":
@@ -1775,6 +1828,23 @@ export class FakeHost implements Transport {
       }
       case "forge_providers":
       case "thread_pull_request":
+      case "pull_request_run_action":
+      case "pull_request_update":
+      case "pull_request_comment":
+      case "pull_request_update_comment":
+      case "pull_request_submit_review":
+      case "pull_request_reply_thread":
+      case "pull_request_set_thread_resolution":
+      case "pull_request_set_reaction":
+      case "pull_request_request_reviewers":
+      case "pull_request_set_labels":
+      case "pull_request_capabilities":
+      case "pull_request_reviewer_candidates":
+      case "pull_request_label_candidates":
+      case "pull_request_timeline":
+      case "pull_request_diff":
+      case "pull_request_diff_file_contents":
+      case "pull_request_linked_threads":
         return this.fail("not_available", "Forge and Git actions are not available in this demo.");
       case "respond_worktree_cleanup_preview": {
         if (!this.cleanupServed) return this.fail("not_available", "storage cleanup is not available on this host yet");
@@ -2493,6 +2563,8 @@ export class FakeHost implements Transport {
         if (frame.snoozePresets !== undefined) this.settings = { ...this.settings, snoozePresets: [...frame.snoozePresets] };
         if (frame.snoozeLimitedThreads !== undefined) this.settings = { ...this.settings, snoozeLimitedThreads: frame.snoozeLimitedThreads };
         if (frame.autoResumeLimitedThreads !== undefined) this.settings = { ...this.settings, autoResumeLimitedThreads: frame.autoResumeLimitedThreads };
+        if (frame.sidebarAutoSettleOnMerge !== undefined) this.settings = { ...this.settings, sidebarAutoSettleOnMerge: frame.sidebarAutoSettleOnMerge };
+        if (frame.sidebarAutoSettleKeepPullRequests !== undefined) this.settings = { ...this.settings, sidebarAutoSettleKeepPullRequests: frame.sidebarAutoSettleKeepPullRequests };
         if (frame.keepAwakeWhileAgentsWork !== undefined) this.settings = { ...this.settings, keepAwakeWhileAgentsWork: frame.keepAwakeWhileAgentsWork };
         if (frame.computerUseEnabled !== undefined) {
           this.settings = { ...this.settings, computerUseEnabled: frame.computerUseEnabled };
@@ -2674,7 +2746,25 @@ export class FakeHost implements Transport {
       }
       case "retry_thread":
         return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
-      case "change_thread_workspace":
+      case "change_thread_workspace": {
+        if (frame.machine) return this.unavailable("remote_unsupported", "unavailable", "Changing a remote thread's workspace is not available.");
+        const thread = this.world.threads[frame.threadId];
+        if (!thread) return this.fail("thread_not_found", "No such thread.");
+        if (thread.card.archivedAt || this.activeRun(thread)) return this.fail("not_allowed", "Stop the thread before changing its worktree.");
+        const previous = thread.card.workspace;
+        if ((frame.expectedWorktreePath !== undefined && frame.expectedWorktreePath !== (previous?.worktreePath ?? null)) ||
+            (frame.expectedBranch !== undefined && frame.expectedBranch !== (previous?.branch ?? null))) return this.fail("invalid_request", "thread workspace changed; retry");
+        if (frame.workspaceStrategy.type !== "existing_worktree" && frame.workspaceStrategy.type !== "root") return this.fail("invalid_request", "select an existing worktree");
+        if (frame.workspaceStrategy.type === "existing_worktree") {
+          const { worktreePath, branch } = frame.workspaceStrategy;
+          const refs = this.world.refs?.[previous?.worktreePath ?? previous?.root ?? thread.card.engine.cwd]?.refs ?? [];
+          if (!refs.some((ref) => ref.worktreePath === worktreePath && (!branch || ref.name === branch))) return this.fail("invalid_request", "target is not a registered worktree of this repository");
+        }
+        const workspace = demoWorkspace(previous?.root ?? thread.card.engine.cwd, frame.workspaceStrategy, thread.card.id);
+        this.append(thread, { type: "thread.changed", workspace });
+        this.touch(thread, { workspace, effectiveCwd: workspace.worktreePath ?? workspace.root });
+        return this.ok({});
+      }
       case "handoff_worktree":
         return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
       // Like the real host's asset service (crates/goat2-host/src/assets), with data: URLs for the demo.
