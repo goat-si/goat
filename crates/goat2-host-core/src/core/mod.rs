@@ -1463,6 +1463,7 @@ impl Host {
                 home,
                 Some(opts.data_dir.clone()),
             )
+            .with_process_env()
         });
         let usage_ledger = Arc::new(crate::providers::usage_ledger::UsageLedgerService::new(
             usage_ledger_config,
