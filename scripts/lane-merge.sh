@@ -407,10 +407,12 @@ gates() {
   local rk="" ck="" lk="" cache_args=()
   if [ -n "$CACHE_ON" ]; then
     rk=$(rust_key) || rk=""
-    # the v1 lift check reads a GOAT 1 checkout outside this repository: its path and HEAD are part of the key
-    local v1src="${GOAT_V1_LIFT_SOURCE:-$HOME/Developer/goat}"
+    # the v1 lift check reads the pinned GOAT 1 commit (V1_REF) from a checkout outside this repository: whether that
+    # checkout has it, and its tree, are part of the key
+    local v1src="${GOAT_V1_LIFT_SOURCE:-$HOME/Developer/goat}" v1ref
+    v1ref=$(sed -n 's/^V1_REF = "\([0-9a-f]*\)"$/\1/p' scripts/v1-lift.py 2>/dev/null)
     ck=$(printf '%s %s %s %s %s %s\n' "$(git rev-parse 'HEAD^{tree}')" "$(git rev-parse "${BASE:-HEAD~1}^{tree}")" "$mode" "$scope_mode" \
-      "$v1src" "$(git -C "$v1src" rev-parse HEAD 2>/dev/null || echo none)" | git hash-object --stdin)
+      "$v1src" "$(git -C "$v1src" rev-parse -q --verify "${v1ref:-none}^{tree}" 2>/dev/null || echo none)" | git hash-object --stdin)
     [ -n "$rk" ] && lk=$(printf '%s %s %s\n' "$rk" "$mode" "$crates" | git hash-object --stdin) && cache_args=(--cache-dir "$CACHE_DIR" --cache-key "$rk")
   fi
   # --shard: stage 3's tests run through scripts/lib/shard_gate.py. It starts now, so the shard hosts build and run

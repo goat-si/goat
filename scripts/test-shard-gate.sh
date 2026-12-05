@@ -15,6 +15,7 @@ rm -rf "$W"; mkdir -p "$W"
 trap '[ -n "${KEEP_W:-}" ] || rm -rf "$W"' EXIT   # KEEP_W=1 keeps the fixture and logs for a look
 export GOAT2_MERGE_SHARD_ALLOW_THIS_HOST=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GOAT2_MERGE_SHARD_WEIGHTS="$W/weights.json"   # measured seconds stay in the fixture
+export FX_DOC_OK=1   # without it the doc test of fx::three does not compile
 FAILS=0
 fail() { echo "FAIL: $*"; FAILS=$((FAILS + 1)); }
 ok() { echo "ok: $*"; }
@@ -36,8 +37,16 @@ cat > "$W/ws/fx/src/lib.rs" <<'EOF'
 /// ~~~
 /// assert_eq!(fx::two(), 2);
 /// assert!(std::env::var("FX_DOC_BROKEN").is_err());
+/// if let Ok(d) = std::env::var("FX_DOC_FLAKE_DIR") {
+///     let seen = std::path::Path::new(&d).join("seen");
+///     if !seen.exists() { std::fs::write(&seen, b"x").unwrap(); panic!("first doc run fails"); }
+/// }
 /// ~~~
 pub fn two() -> u32 { 2 }
+/// ~~~
+/// let _ = env!("FX_DOC_OK");
+/// ~~~
+pub fn three() -> u32 { 3 }
 #[cfg(test)]
 mod tests { #[test] fn unit_ok() { assert_eq!(super::two(), 2); } }
 EOF
@@ -82,7 +91,7 @@ has() { grep -q -- "$2" "$W/$1.log" && ok "$1: says '$2'" || { fail "$1: missing
 run green 0 -- --crate fx --crate fy
 has green "shard verdict: GREEN (8 units)"
 [ "$(wc -l < "$W/out-green/summary.tsv")" -eq 8 ] && ok "green: summary has one line per unit" || fail "green: summary lines"
-grep -q '\*:doc:all' "$W/out-green/summary.tsv" && grep -q 'test result: ok. 1 passed' "$W/out-green/local/__doc_all.log" &&
+grep -q '\*:doc:all' "$W/out-green/summary.tsv" && grep -q 'test result: ok. 2 passed' "$W/out-green/local/__doc_all.log" &&
   ok "green: the doc tests are one unit and ran" || fail "green: no doc unit, or the doc test did not run"
 [ -f "$W/out-green/local/fx_test_pass.log" ] && ok "green: per-binary log kept" || fail "green: no per-binary log"
 
@@ -123,6 +132,12 @@ run doc_red 1 FX_DOC_BROKEN=1 -- --crate fx --cache-dir "$W/cache" --cache-key k
 run doc_skip 0 FX_DOC_BROKEN=1 -- --crate fx --cache-dir "$W/cache" --cache-key k5 -- --skip two
 [ -f "$W/out-doc_skip/local/__doc_all.log" ] && ! grep -q "doc:all counts green" "$W/doc_skip.log" &&
   ok "doc_skip: the doc-test unit ran again" || fail "doc_skip: the doc-test unit was taken from the cache"
+# A flaky named doc test next to a doc test that does not compile: the reruns run the whole doc unit, so the compile
+# failure keeps it red (rerunning only the named test would have passed it as a flake).
+mkdir -p "$W/docflake"
+run doc_flake_compile 1 -u FX_DOC_OK "FX_DOC_FLAKE_DIR=$W/docflake" -- --crate fx
+has doc_flake_compile "isolated reruns of \*:doc:all: 0 of 3 green"
+has doc_flake_compile "RED \*:doc:all on local"
 # A shard host's results are written only after the desk confirmed its unit list. Stopped before that: nothing kept.
 rm -rf "$W/out-stopped"; mkdir -p "$W/out-stopped"
 env FX_BROKEN=1 python3 "$TOOL" run --sha "$SHA" --root "$W/ws" --hosts local:1,test-remote-green --out "$W/out-stopped" \

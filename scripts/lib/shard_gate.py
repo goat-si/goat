@@ -1156,7 +1156,10 @@ def cmd_run(a):
                     shutdown()
                     return 6
                 k = reruns["queue"].pop(0)
-                tests = done[k]["failed"]
+                # Named tests rerun alone only when the red proved its failures are exactly those (one complete
+                # harness, see the worker's "complete"); anything else (the doc-test unit, a crash, a doc test that
+                # does not compile next to a named failure) reruns the whole unit each time.
+                tests = done[k]["failed"] if done[k].get("complete") else []
                 out("shard: red %s%s: rerunning it alone 3 times on the desk" % (
                     k, " (%s)" % ", ".join(tests[:5]) if tests else ""))
                 reruns["active"] = k
