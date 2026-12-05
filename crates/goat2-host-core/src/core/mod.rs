@@ -30,6 +30,7 @@ pub mod memory_withdraw;
 mod memory_withdraw_tests;
 pub(crate) mod pr_sync;
 pub(crate) mod pr_watch;
+mod pressure_schedule;
 pub mod production;
 pub mod provider_wait;
 mod providers_host;
@@ -5077,27 +5078,57 @@ impl Host {
             )),
         };
         let task = tokio::spawn(async move {
-            let interval = host.inner.opts.pressure_interval;
-            let mut tick = tokio::time::interval(interval);
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            // A reading that hangs (a stuck volume) is given up after 10 s and the level stands;
-            // no new reading starts while it still runs, so stuck readings never pile up on
-            // the blocking pool.
-            let mut stuck: Option<tokio::task::JoinHandle<crate::pressure::Sample>> = None;
+            let configured = host.inner.opts.pressure_interval;
+            let adaptive = std::env::var_os("GOAT2_ADAPTIVE_PRESSURE_SAMPLING")
+                .is_some_and(|v| v == "1")
+                && configured == crate::pressure::SAMPLE_INTERVAL
+                && host.inner.opts.pressure_sampler.is_none();
+            let mut schedule = pressure_schedule::Schedule::new(
+                tokio::time::Instant::now(),
+                (!adaptive).then_some(configured),
+            );
+            let mut active = host.inner.sched.watch_active();
+            let mut was_active = *active.borrow_and_update() > 0;
+            // At most one blocking read, including one that has timed out.
+            let mut stuck = None;
             loop {
-                tick.tick().await;
-                if stuck.as_ref().is_some_and(|read| !read.is_finished()) {
-                    continue;
+                tokio::select! {
+                    _ = tokio::time::sleep_until(schedule.deadline()) => {},
+                    changed = active.changed(), if adaptive => {
+                        if changed.is_err() { return; }
+                        let now_active = *active.borrow_and_update() > 0;
+                        if now_active && !was_active { schedule.hint(tokio::time::Instant::now(), true); }
+                        was_active = now_active;
+                        continue;
+                    }
                 }
                 let sampler = sampler.clone();
-                let mut read = tokio::task::spawn_blocking(move || sampler.sample());
-                match tokio::time::timeout(Duration::from_secs(10), &mut read).await {
-                    Ok(Ok(sample)) => {
-                        stuck = None;
-                        host.pressure_reading(&sample);
-                    }
-                    Ok(Err(_)) => stuck = None,
-                    Err(_) => stuck = Some(read),
+                let expected = schedule.interval();
+                let sample =
+                    pressure_schedule::read_once(&mut stuck, Duration::from_secs(10), move || {
+                        let sample = sampler.sample();
+                        let battery = if adaptive {
+                            goat2_host_kit::power::on_battery()
+                        } else {
+                            None
+                        };
+                        (sample, battery)
+                    })
+                    .await;
+                if let Some((sample, battery)) = sample {
+                    host.pressure_reading_at_interval(&sample, expected);
+                    let pending = adaptive
+                        && (crate::pressure::classify(
+                            &sample,
+                            &host.inner.opts.pressure_settings,
+                            1.0,
+                        )
+                        .0 != crate::pressure::Level::Ok
+                            || host.pressure().level != crate::pressure::Level::Ok);
+                    was_active = *active.borrow_and_update() > 0;
+                    schedule.sampled(tokio::time::Instant::now(), was_active, pending, battery);
+                } else {
+                    schedule.defer(tokio::time::Instant::now());
                 }
             }
         });
@@ -5139,12 +5170,15 @@ impl Host {
 
     /// Feed one reading to the pressure monitor and admission.
     pub fn pressure_reading(&self, sample: &crate::pressure::Sample) {
+        self.pressure_reading_at_interval(sample, self.inner.opts.pressure_interval);
+    }
+
+    fn pressure_reading_at_interval(&self, sample: &crate::pressure::Sample, interval: Duration) {
         *self.inner.fleet_reading.lock().expect("fleet reading") = Some(sample.reading());
-        let snapshot = self.inner.pressure.feed(
-            sample,
-            self.inner.opts.pressure_interval,
-            std::time::SystemTime::now(),
-        );
+        let snapshot = self
+            .inner
+            .pressure
+            .feed(sample, interval, std::time::SystemTime::now());
         let before = self.inner.pressure_now.borrow().level;
         if snapshot.level != before {
             if snapshot.level == crate::pressure::Level::Ok {
