@@ -573,6 +573,11 @@ fn metrics_json(status: &PeerHostStatus) -> Value {
             .collect();
         metrics.insert("providers".into(), json!(providers));
     }
+    // P1 backlog 2026-12-03: whether each provider instance reaches the model endpoint it routes
+    // through (a local model proxy that did not come back after a reboot shows as unreachable).
+    if !status.provider_routes.is_empty() {
+        metrics.insert("providerRoutes".into(), json!(status.provider_routes));
+    }
     Value::Object(metrics)
 }
 

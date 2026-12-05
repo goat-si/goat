@@ -374,7 +374,10 @@ export function projectTurnItem(item: TurnItem): OrchestrationV2TurnItem | null 
         type: "dynamic_tool",
         toolName: optNull(item.toolName),
         input: item.input,
-        output: item.output,
+        // The log keeps a tool's output out of the line (thread-store blob.rs prepare_item); its compact metadata
+        // (outputMeta: thread ids, an html.render page, ...) is what GOAT 1's wire carried as the output, so readers
+        // find them there, as on the web (projectThread.ts). It stays marked omitted: detail reads still fetch it.
+        output: item.output ?? (item.outputOmitted === true ? item.outputMeta : undefined),
         outputOmitted: item.outputOmitted,
         toolSummary: optStr(item.toolSummary),
       });

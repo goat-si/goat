@@ -128,6 +128,13 @@ export function isOpenCodexRuntime(item: FleetRuntimeUpdateItem): boolean {
   return item.runtime.toLowerCase() === "opencodex";
 }
 
+/** OpenCodex, then the OpenCodex Desktop app beside it, then every other runtime. */
+function openCodexFamilyRank(item: FleetRuntimeUpdateItem): number {
+  const runtime = item.runtime.toLowerCase();
+  if (runtime === "opencodex") return 0;
+  return runtime === "opencodex-desktop" ? 1 : 2;
+}
+
 function appServerDisplayBucket(item: FleetAppOrServerUpdateItem): number {
   if (isNeedsPrepareItem(item)) return 2;
   if (item.status === "up_to_date") return 3;
@@ -243,7 +250,7 @@ export function groupRuntimeItemsByMachine(
   const groups: RuntimeMachineGroup[] = [];
   for (const host of hosts) {
     const items = [...(byHost.get(host) ?? [])].sort((a, b) => {
-      const ocx = Number(!isOpenCodexRuntime(a)) - Number(!isOpenCodexRuntime(b));
+      const ocx = openCodexFamilyRank(a) - openCodexFamilyRank(b);
       if (ocx !== 0) return ocx;
       return compareAlpha(a.runtimeLabel, b.runtimeLabel) || compareAlpha(a.id, b.id);
     });
@@ -279,6 +286,107 @@ export function selectableRuntimeIds(
   rowProgress: RowProgressMap,
 ): ReadonlyArray<string> {
   return items.filter((item) => isSelectableRuntimeItem(item, rowProgress[item.id])).map((item) => item.id);
+}
+
+function hasRowProgress(progress?: RowProgressState): boolean {
+  return progress !== undefined && progress.status !== "idle";
+}
+
+/**
+ * Whether a runtime gets a row: an update, a check that could not finish, or a row being updated.
+ * A runtime already on the latest version gets none, as GOAT 1 lists a machine's providers only
+ * when they have an update (apps/web/src/components/ProviderUpdatesAction.tsx:29-33 @ bdd74b94d6).
+ */
+export function isRuntimeRowShown(item: FleetRuntimeUpdateItem, progress?: RowProgressState): boolean {
+  if (hasRowProgress(progress) || isRuntimeUpdate(item)) return true;
+  return item.status !== "up_to_date" && describeFleetRowNote(item.error) !== null;
+}
+
+/** Whether an app or server gets a row; one already on the latest version gets none. */
+export function isAppServerRowShown(item: FleetAppOrServerUpdateItem, progress?: RowProgressState): boolean {
+  return item.status !== "up_to_date" || hasRowProgress(progress);
+}
+
+/** A machine listed on the Runtimes tab, with the rows it shows when opened. */
+export interface ListedRuntimeMachine {
+  readonly group: RuntimeMachineGroup;
+  readonly rows: ReadonlyArray<FleetRuntimeUpdateItem>;
+  /** Rows that can still be picked for an update. */
+  readonly updateIds: ReadonlyArray<string>;
+  /** No update to pick, but a runtime check did not finish. */
+  readonly checkFailed: boolean;
+}
+
+/**
+ * A runtime this dialog can neither check nor update: it publishes no version feed, or goat2-host
+ * says in a sentence why it leaves it alone (another app manages it, it is not installed as a CLI).
+ * That does not change between checks, so it never lists a machine by itself.
+ */
+function isOutOfReachRow(item: FleetRuntimeUpdateItem): boolean {
+  if (item.status === "up_to_date" || isRuntimeUpdate(item)) return false;
+  const note = describeFleetRowNote(item.error);
+  return note?.kind === "no_feed" || (note?.kind === "error" && note.message !== null);
+}
+
+/** A machine with nothing to update whose rows include runtimes this dialog cannot check or update. */
+export interface OutOfReachRuntimeMachine {
+  readonly group: RuntimeMachineGroup;
+  readonly rows: ReadonlyArray<FleetRuntimeUpdateItem>;
+}
+
+/**
+ * Splits the Runtimes tab into machines with something to say (an update, a row being updated, a
+ * check that failed or did not answer, a failed automatic update), machines whose only open rows
+ * cannot be checked or updated here, and machines verified up to date.
+ */
+export function listRuntimeMachines(
+  groups: ReadonlyArray<RuntimeMachineGroup>,
+  rowProgress: RowProgressMap,
+): {
+  readonly listed: ReadonlyArray<ListedRuntimeMachine>;
+  readonly outOfReach: ReadonlyArray<OutOfReachRuntimeMachine>;
+  readonly upToDate: ReadonlyArray<RuntimeMachineGroup>;
+} {
+  const listed: ListedRuntimeMachine[] = [];
+  const outOfReach: OutOfReachRuntimeMachine[] = [];
+  const upToDate: RuntimeMachineGroup[] = [];
+  for (const group of groups) {
+    const rows = group.items.filter((item) => isRuntimeRowShown(item, rowProgress[item.id]));
+    const updateIds = selectableRuntimeIds(rows, rowProgress);
+    const active = rows.filter((item) => isRuntimeUpdate(item) || hasRowProgress(rowProgress[item.id]));
+    const outOfReachRows = rows.filter((item) => !active.includes(item) && isOutOfReachRow(item));
+    const failedRows = rows.filter((item) => !active.includes(item) && !outOfReachRows.includes(item));
+    const worthListing =
+      group.offline ||
+      group.status !== null ||
+      group.autoUpdate?.outcome === "failed" ||
+      failedRows.length > 0 ||
+      active.length > 0;
+    if (worthListing) {
+      listed.push({ group, rows, updateIds, checkFailed: updateIds.length === 0 && failedRows.length > 0 });
+    } else if (outOfReachRows.length > 0) {
+      outOfReach.push({ group, rows: outOfReachRows });
+    } else {
+      upToDate.push(group);
+    }
+  }
+  return { listed, outOfReach, upToDate };
+}
+
+/** Machines whose every app and server row is already on the latest version, by display name. */
+export function upToDateAppServerMachines(
+  items: ReadonlyArray<FleetAppOrServerUpdateItem>,
+  rowProgress: RowProgressMap,
+): ReadonlyArray<{ readonly key: string; readonly name: string }> {
+  const shownHosts = new Set(
+    items.filter((item) => isAppServerRowShown(item, rowProgress[item.id])).map((item) => item.hostId),
+  );
+  const machines = new Map<string, string>();
+  for (const item of items) {
+    if (shownHosts.has(item.hostId) || machines.has(item.hostId)) continue;
+    machines.set(item.hostId, formatMachineDisplayName(item.hostName, item.hostSubtitle));
+  }
+  return Array.from(machines, ([key, name]) => ({ key, name }));
 }
 
 /** A select-all box: checked when every pickable row is picked, mixed when some are. */

@@ -16,6 +16,7 @@ import {
 } from "./threadFeedPresentationHelpers";
 import { feedHasLanded, feedHeaderHidden, resolveThreadFeedItemType } from "./thread-feed-landing";
 import { useThreadFeedHistoryAndEndPin } from "./useThreadFeedHistoryAndEndPin";
+import { threadFeedTailSignature, useThreadFeedReturnLanding } from "./useThreadFeedReturnLanding";
 import { initialFeedViewportWidth } from "./thread-feed-initial-width";
 import { worktreeSetupPresentation } from "./worktree-setup-state";
 import { HumanHandoffCard } from "./HumanHandoffCard";
@@ -198,6 +199,8 @@ import {
 } from "../../lib/layout";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { PierreEntryIcon } from "../../components/PierreEntryIcon";
+import { TurnThreadCards } from "./TurnThreadCards";
+import { collectFeedTurnThreadTargets, TurnThreadTargetsContext } from "./turnThreadCards.logic";
 import { resolveMarkdownLinkPresentation } from "../../lib/markdownLinks";
 import {
   createThreadFeedCache,
@@ -306,6 +309,8 @@ const FEED_REFLOW_SETTLE_MS = 200;
 // A fold resizes the feed in steps about 200ms apart. Holding the place taken at the first step
 // across all of them keeps a passing moment off the end from re-anchoring the rest to a row.
 const FEED_REFLOW_HOLD_MS = 600;
+// Rows a return landing brings into view re-measure for a few frames; follow the end until they settle.
+const FEED_RETURN_HOLD_MS = 600;
 const USER_BUBBLE_HORIZONTAL_PADDING = 3.5 * 3.5;
 const ASSISTANT_ROW_HORIZONTAL_PADDING = 3.5;
 
@@ -359,6 +364,8 @@ export interface ThreadFeedProps {
   readonly usesAutomaticContentInsets?: boolean;
   readonly onHeaderMaterialVisibilityChange?: (visible: boolean) => void;
   readonly onEndFollowEnabledChange?: (enabled: boolean) => void;
+  /** The thread's messages are still catching up with the host (a resync after a return). */
+  readonly catchingUp?: boolean;
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill>;
   readonly onUseArtifactTemplate?: (template: CodexArtifactTemplate) => void;
 }
@@ -1534,6 +1541,13 @@ function renderFeedEntry(
             </Text>
           </View>
         ) : null}
+        {showAssistantMeta ? (
+          <TurnThreadCards
+            runId={message.runId}
+            environmentId={props.environmentId}
+            threadId={props.threadId}
+          />
+        ) : null}
       </Animated.View>
     );
   }
@@ -1973,6 +1987,16 @@ export const ThreadFeed = memo(function ThreadFeed({
   // LegendList's geometric follow threshold can reclaim users reading history when streamed rows grow.
   const [endFollowEnabled, setEndFollowEnabled] = useState(true);
   const endFollowEnabledRef = useRef(true);
+  // A return landing lets go of the sent message's anchor, which otherwise holds the end until
+  // every row below it is measured; the next send anchors its own message again.
+  const [releasedAnchorId, setReleasedAnchorId] = useState<MessageId | null>(null);
+  const anchorMessageId =
+    props.anchorMessageId !== null && props.anchorMessageId === releasedAnchorId
+      ? null
+      : props.anchorMessageId;
+  const [returnFollowsEnd, setReturnFollowsEnd] = useState(false);
+  const returnHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const returnFrameRef = useRef<number | null>(null);
   // Only user scrolls from drag through momentum break follow; ignore MVCP and programmatic adjustments.
   const userScrollSessionRef = useRef(false);
   const setEndFollow = (enabled: boolean) => {
@@ -2681,8 +2705,57 @@ export const ThreadFeed = memo(function ThreadFeed({
     reportLanding,
     transitionEndFollow,
   });
+  const holdReturnEnd = () => {
+    if (returnHoldTimerRef.current !== null) clearTimeout(returnHoldTimerRef.current);
+    returnHoldTimerRef.current = setTimeout(() => {
+      returnHoldTimerRef.current = null;
+      setReturnFollowsEnd(false);
+    }, FEED_RETURN_HOLD_MS);
+  };
+  const releaseReturnHold = () => {
+    if (returnFrameRef.current !== null) cancelAnimationFrame(returnFrameRef.current);
+    returnFrameRef.current = null;
+    if (returnHoldTimerRef.current === null) return;
+    clearTimeout(returnHoldTimerRef.current);
+    returnHoldTimerRef.current = null;
+    setReturnFollowsEnd(false);
+  };
+  // Back from another app or screen with something new: show the newest message and follow it.
+  const landAtLatest = () => {
+    clearUserScrollSettle();
+    historyAndEndPin.onEndFollowReset();
+    userScrollSessionRef.current = false;
+    setDisclosureGap(null);
+    cancelReflow();
+    setReleasedAnchorId(props.anchorMessageId);
+    transitionEndFollow({ type: "reset" });
+    // Rows the resync appended have only estimated sizes; follow the end however far they grow.
+    setReturnFollowsEnd(true);
+    holdReturnEnd();
+    if (returnFrameRef.current !== null) cancelAnimationFrame(returnFrameRef.current);
+    returnFrameRef.current = requestAnimationFrame(() => {
+      returnFrameRef.current = null;
+      void listRef.current?.scrollToEnd({ animated: false });
+    });
+  };
+  const returnLanding = useThreadFeedReturnLanding({
+    tail: threadFeedTailSignature(props.feed),
+    catchingUp: props.catchingUp ?? false,
+    jumping: !!jumpToMessageId,
+    landAtLatest,
+  });
+  // oxlint-disable-next-line goat/react-effect-budget -- Cancels a pending return scroll and its follow hold when the feed unmounts.
+  useEffect(
+    () => () => {
+      if (returnFrameRef.current !== null) cancelAnimationFrame(returnFrameRef.current);
+      if (returnHoldTimerRef.current !== null) clearTimeout(returnHoldTimerRef.current);
+    },
+    [],
+  );
   const handleScrollBeginDrag = () => {
     clearUserScrollSettle();
+    returnLanding.cancel();
+    releaseReturnHold();
     historyAndEndPin.onUserScrollBegin();
     userScrollSessionRef.current = true;
     setLandedListKey(listMountKey);
@@ -2720,6 +2793,8 @@ export const ThreadFeed = memo(function ThreadFeed({
   useImperativeHandle(ref, () => ({
     resetEndFollow: () => {
       clearUserScrollSettle();
+      returnLanding.cancel();
+      releaseReturnHold();
       historyAndEndPin.onEndFollowReset();
       userScrollSessionRef.current = false;
       setDisclosureGap(null);
@@ -2728,6 +2803,8 @@ export const ThreadFeed = memo(function ThreadFeed({
     },
   }));
   const landJump = useEffectEvent((index: number) => {
+    returnLanding.cancel();
+    releaseReturnHold();
     if (index !== -1) {
       historyAndEndPin.onEndFollowDisabled();
       setEndFollow(false);
@@ -2810,7 +2887,7 @@ export const ThreadFeed = memo(function ThreadFeed({
 
   const anchoredEndSpace = resolveChatListAnchoredEndSpace(
     presentedFeed,
-    props.anchorMessageId,
+    anchorMessageId,
     (entry) => (entry.type === "message" ? entry.id : null),
     { anchorOffset: anchorTopInset + CHAT_LIST_ANCHOR_OFFSET },
   );
@@ -2827,6 +2904,8 @@ export const ThreadFeed = memo(function ThreadFeed({
     }
     return new Set(terminalIdsByTurn.values());
   }, [props.feed]);
+  // The threads each run started or messaged, for the cards after its answer (folded work included).
+  const turnThreadTargets = useMemo(() => collectFeedTurnThreadTargets(props.feed), [props.feed]);
   // An interrupted run unfolds; a run that is no longer latest folds back.
   const [previousLatestRun, setPreviousLatestRun] = useState(props.latestRun);
   // A settling run folds its work above its reply; anchor the reply, not the user message above.
@@ -2966,6 +3045,7 @@ export const ThreadFeed = memo(function ThreadFeed({
   const handleItemSizeChanged = (info: { size: number; previous: number }) => {
     if (disclosureAnchorKeyRef.current !== null) settleDisclosureAfterLayout();
     if (settleAnchorId !== null) releaseSettleAnchorAfterLayout();
+    if (returnHoldTimerRef.current !== null) holdReturnEnd();
     historyAndEndPin.handleItemSizeGrowth(info);
   };
   const settleAnchorIndex =
@@ -3147,67 +3227,69 @@ export const ThreadFeed = memo(function ThreadFeed({
               threadId={props.threadId}
               iconColor={iconSubtleColor}
             >
-              <FeedEntryShimmerContext value={info.index}>
-                <IsolatedFeedEntry
-                  entry={info.item}
-                  index={info.index}
-                  appearanceKey={listAppearanceData}
-                  isFailedRun={rowIsolation.isFailedRun}
-                  isTerminalAssistantMessage={rowIsolation.isTerminalAssistantMessage}
-                  compactionLabelTitle={rowIsolation.compactionLabelTitle}
-                  compactionLabelCompacting={rowIsolation.compactionLabelCompacting}
-                  render={() =>
-                    renderFeedEntry(info, {
-                    setupFoldRowId,
-                    worktreeSetup: props.worktreeSetup ?? null,
-                    setupDetailsOpen: setupDetails.isOpen,
-                    onOpenSetupDetails: setupDetails.open,
-                    formatMessageTime,
-                    environmentId: props.environmentId,
-                    offline: props.offline,
-                    dispatchingMessageId: props.dispatchingMessageId,
-                    onEditPendingMessage: props.onEditPendingMessage,
-                    onUseArtifactTemplate: props.onUseArtifactTemplate,
-                    threadId: props.threadId,
-                    copiedRowId,
-                    expandedWorkRows,
-                    workRowSizing,
-                    workGroupScrollPositions,
-                    terminalAssistantMessageIds,
-                    unsettledTurnId,
-                    compactionLabelsByEntryId,
-                    failedRunIds,
-                    onCopyWorkRow,
-                    onToggleWorkGroup,
-                    onToggleWorkRow,
-                    onToggleTurnFold,
-                    onOpenTurnDiff,
-                    onPressPreview,
-                    onPlaybackStart: onInlinePlaybackStart,
-                    markdownLinkHandlers,
-                    renderMarkdownImage,
-                    renderViewedImage,
-                    renderReasoning,
-                    iconSubtleColor,
-                    replyActionSize,
-                    screenColor,
-                    userBubbleColor,
-                    markdownStyles,
-                    reviewCommentColors,
-                    reviewCommentBubbleWidth,
-                    themeAppearance,
-                    duoColumns,
-                    userBubbleMaxWidth,
-                    markdownContentWidth,
-                    contentWidth,
-                    threadTitle: props.threadTitle,
-                    skills: props.skills,
-                    workspaceRoot: props.workspaceRoot,
-                    workflowOpening,
-                  })
-                }
-              />
-            </FeedEntryShimmerContext>
+              <TurnThreadTargetsContext value={turnThreadTargets}>
+                <FeedEntryShimmerContext value={info.index}>
+                  <IsolatedFeedEntry
+                    entry={info.item}
+                    index={info.index}
+                    appearanceKey={listAppearanceData}
+                    isFailedRun={rowIsolation.isFailedRun}
+                    isTerminalAssistantMessage={rowIsolation.isTerminalAssistantMessage}
+                    compactionLabelTitle={rowIsolation.compactionLabelTitle}
+                    compactionLabelCompacting={rowIsolation.compactionLabelCompacting}
+                    render={() =>
+                      renderFeedEntry(info, {
+                      setupFoldRowId,
+                      worktreeSetup: props.worktreeSetup ?? null,
+                      setupDetailsOpen: setupDetails.isOpen,
+                      onOpenSetupDetails: setupDetails.open,
+                      formatMessageTime,
+                      environmentId: props.environmentId,
+                      offline: props.offline,
+                      dispatchingMessageId: props.dispatchingMessageId,
+                      onEditPendingMessage: props.onEditPendingMessage,
+                      onUseArtifactTemplate: props.onUseArtifactTemplate,
+                      threadId: props.threadId,
+                      copiedRowId,
+                      expandedWorkRows,
+                      workRowSizing,
+                      workGroupScrollPositions,
+                      terminalAssistantMessageIds,
+                      unsettledTurnId,
+                      compactionLabelsByEntryId,
+                      failedRunIds,
+                      onCopyWorkRow,
+                      onToggleWorkGroup,
+                      onToggleWorkRow,
+                      onToggleTurnFold,
+                      onOpenTurnDiff,
+                      onPressPreview,
+                      onPlaybackStart: onInlinePlaybackStart,
+                      markdownLinkHandlers,
+                      renderMarkdownImage,
+                      renderViewedImage,
+                      renderReasoning,
+                      iconSubtleColor,
+                      replyActionSize,
+                      screenColor,
+                      userBubbleColor,
+                      markdownStyles,
+                      reviewCommentColors,
+                      reviewCommentBubbleWidth,
+                      themeAppearance,
+                      duoColumns,
+                      userBubbleMaxWidth,
+                      markdownContentWidth,
+                      contentWidth,
+                      threadTitle: props.threadTitle,
+                      skills: props.skills,
+                      workspaceRoot: props.workspaceRoot,
+                      workflowOpening,
+                    })
+                  }
+                />
+              </FeedEntryShimmerContext>
+              </TurnThreadTargetsContext>
           </ThreadFeedMessageFrame>
           {props.worktreeSetup && info.index === setupAnchorIndex ? (
             <WorktreeSetupCard
@@ -3322,7 +3404,9 @@ export const ThreadFeed = memo(function ThreadFeed({
             // A reflow or initial settling grows tall rows well past the near-end threshold
             // that otherwise lets a status-bar tap leave the end.
             maintainScrollAtEndThreshold={
-              reflowFollowsEnd || settling ? Number.POSITIVE_INFINITY : undefined
+              reflowFollowsEnd || returnFollowsEnd || settling
+                ? Number.POSITIVE_INFINITY
+                : undefined
             }
             sizeChangeAnchor={reflowAnchorsSizeChanges ? holdReflowAnchor : undefined}
             maintainVisibleContentPosition={
@@ -3395,7 +3479,10 @@ export const ThreadFeed = memo(function ThreadFeed({
                 {props.historyControls ? (
                   <ThreadFeedLoadEarlierControl
                     {...props.historyControls}
-                    onLoadEarlier={historyAndEndPin.triggerLoadEarlier}
+                    onLoadEarlier={() => {
+                      returnLanding.cancel();
+                      historyAndEndPin.triggerLoadEarlier();
+                    }}
                   />
                 ) : null}
                 <View ref={headerEndRef} collapsable={false} />

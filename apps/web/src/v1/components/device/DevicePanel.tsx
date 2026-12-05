@@ -19,6 +19,7 @@ import {
 } from "~/components/solar";
 import { type ReactNode, useState } from "react";
 import { useAtomMount } from "@effect/atom-react";
+import { useNavigate } from "@tanstack/react-router";
 
 import {
   selectThreadRightPanelState,
@@ -77,6 +78,7 @@ export function DevicePanel(props: {
   const close = useAtomCommand(deviceEnvironment.close);
   const shutdown = useAtomCommand(deviceEnvironment.shutdown, { reportFailure: false });
   const erase = useAtomCommand(deviceEnvironment.erase, { reportFailure: false });
+  const navigate = useNavigate();
   const [configuringAgentAccess, setConfiguringAgentAccess] = useState(false);
   const threadProjectId = useThreadDeviceProjectId(threadId);
   const projectOverrides = readProjectAgentAccess(state);
@@ -374,6 +376,15 @@ export function DevicePanel(props: {
                 ) : null}
               </div>
               <div className="flex items-center gap-2">
+                {/* GOAT 2: the Settings page the host's refusal names (Settings → Devices). */}
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => void navigate({ to: "/settings/devices" })}
+                >
+                  Device settings
+                  <ArrowUpRight className="size-3" />
+                </Button>
                 {activeProjectGrantIds.length > 0 ? (
                   <Button
                     variant="ghost"

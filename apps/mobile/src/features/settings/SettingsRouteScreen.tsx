@@ -161,7 +161,7 @@ function ConfiguredSettingsRouteScreen(props: {
           onPress: () => navigation.navigate("SettingsAuth"),
         },
         ...(props.visibility.showHubDevicesRow ? [hubDevicesRow] : []),
-        environmentsRow(gt("Environments"), Object.keys(savedConnectionsById).length),
+        machinesRow(gt, Object.keys(savedConnectionsById).length),
         ...(props.visibility.showNotificationsRow ? [notificationsRow(gt("Notifications"))] : []),
       ]}
     />
@@ -176,7 +176,7 @@ function LocalSettingsRouteScreen(props: { readonly visibility: SettingsSurfaceV
       visibility={props.visibility}
       connections={[
         ...(props.visibility.showHubDevicesRow ? [hubDevicesRow] : []),
-        environmentsRow(gt("Environments"), Object.keys(savedConnectionsById).length),
+        machinesRow(gt, Object.keys(savedConnectionsById).length),
         ...(props.visibility.showNotificationsRow ? [notificationsRow(gt("Notifications"))] : []),
         ...(props.visibility.showGoatConnectComingSoonRow ? [goatConnectComingSoonRow] : []),
       ]}
@@ -213,12 +213,13 @@ const goatConnectComingSoonRow: SettingsListRow = {
   },
 };
 
-function environmentsRow(label: string, count: number): SettingsListRow {
+/** Paired machines, named as GOAT 2 names them everywhere else; "None" before the first pairing. */
+function machinesRow(gt: ReturnType<typeof useGT>, count: number): SettingsListRow {
   return {
     id: "SettingsEnvironments",
     icon: "desktopcomputer",
-    label,
-    value: `${count}`,
+    label: gt("Machines"),
+    value: count > 0 ? `${count}` : gt("None"),
     valuePosition: "trailing",
     target: "SettingsEnvironments",
   };
@@ -321,7 +322,7 @@ function useSettingsIndexSections(
     page(target, icon, label, { disabled: noServerTargets });
   return [
     {
-      title: "Interface",
+      title: gt("Interface"),
       rows: [
         page("SettingsAppearance", "paintbrush", gt("Appearance")),
         page("SettingsLanguage", "globe", gt("Language"), {
@@ -333,29 +334,29 @@ function useSettingsIndexSections(
           ? [page("SettingsNavigation", "line.3.horizontal", gt("Navigation tabs"))]
           : []),
         ...(Platform.OS === "ios" ? [page("SettingsKeyboard", "keyboard", gt("Keyboard"))] : []),
-        page("SettingsMicrophone", "mic", "Microphone"),
+        page("SettingsMicrophone", "mic", gt("Microphone")),
       ],
     },
     {
-      title: "Automations",
+      title: gt("Automations"),
       rows: [
         ...(goatBotHomeSupported ? [page("SettingsGoatBot", "text.bubble", "GOAT Bot")] : []),
-        page("SettingsDecisionInbox", "questionmark.bubble", "Decision inbox"),
+        page("SettingsDecisionInbox", "questionmark.bubble", gt("Decision inbox")),
         ...(visibility.showScheduledTasksRow
           ? [page("SettingsScheduledTasks", "clock", gt("Scheduled tasks"))]
           : []),
       ],
     },
     {
-      title: "Projects & threads",
+      title: gt("Projects & threads"),
       rows: [
         ...(selectedProjectKey !== null
-          ? [page("SettingsProjectOverview", "folder", "Overview", { value: projectLabel })]
+          ? [page("SettingsProjectOverview", "folder", gt("Overview"), { value: projectLabel })]
           : []),
-        page("SettingsOrganization", "folder", "Organization"),
-        page("SettingsThreads", "text.bubble", "Thread behavior"),
-        page("SettingsFollowUp", "arrow.turn.left.up", "Follow-ups"),
-        page("SettingsArchive", "archivebox", "Archived Threads"),
+        page("SettingsOrganization", "folder", gt("Project grouping")),
+        page("SettingsThreads", "text.bubble", gt("Thread behavior")),
+        page("SettingsFollowUp", "arrow.turn.left.up", gt("Follow-ups")),
+        page("SettingsArchive", "archivebox", gt("Archived threads")),
       ],
     },
     ...(visibility.showServerSettingsSection
@@ -385,8 +386,8 @@ function useSettingsIndexSections(
         ]
       : []),
     {
-      title: "App",
-      rows: [page("SettingsAbout", "info.circle", "About GOAT")],
+      title: gt("App"),
+      rows: [page("SettingsAbout", "info.circle", gt("About GOAT 2"))],
     },
   ];
 }

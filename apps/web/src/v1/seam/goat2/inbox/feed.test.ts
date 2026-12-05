@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { goat2InboxFeed, inboxDockRequests } from "./feed.ts";
+import { goat2InboxFeed, inboxCardRows, inboxDockRequests } from "./feed.ts";
 import type { Goat2InboxSource } from "./source.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
 
@@ -129,5 +129,25 @@ describe("GOAT 2 inbox feed", () => {
       parentThreadId: threadKey("origin-2", { nodeId: "peer-a" }),
       parentThreadTitle: "Origin Snapshot Title",
     });
+  });
+  // Fleet of 100 (owner 2026-12-05, docs/lanes/goat2_fleet_scale_100.md W2): unwatched waiting threads count per ask and
+  // get one row each, oldest first as the bridge orders them, with the machine named for remote ones.
+  it("counts and lists every unwatched waiting thread of a 100-machine fleet", () => {
+    const cards: Record<string, Card> = {};
+    const unwatched: string[] = [];
+    for (let m = 0; m < 100; m++) {
+      const machine = { nodeId: "node-" + m, name: "Worker " + m };
+      const key = threadKey("remote-" + m, machine);
+      cards[key] = card("remote-" + m, { machine, openAsks: m === 0 ? 3 : 1, needsYou: { kind: "approval", summary: "Deploy " + m } } as Partial<Card>);
+      unwatched.push(key);
+    }
+    cards["local-201"] = card("local-201", { openAsks: 1 } as Partial<Card>);
+    unwatched.push("local-201");
+    const source: Goat2InboxSource = { connected: true, waiting: [], unwatched, threads: {}, cards };
+    expect(count(source)).toBe(3 + 99 + 1);
+    const rows = inboxCardRows(source);
+    expect(rows.map((row) => row.key)).toEqual(unwatched);
+    expect(rows[5]).toMatchObject({ title: "Thread remote-5", machineName: "Worker 5", summary: "Deploy 5" });
+    expect(rows[100]).toMatchObject({ key: "local-201", machineName: null });
   });
 });

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { View } from "react-native";
+import { useNavigation } from "@react-navigation/native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { EnvironmentId } from "@goat/contracts";
 
@@ -8,6 +9,7 @@ import { Button } from "../../components/ui/Button";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
+import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import {
   AndroidSettingsEnvironmentFilter,
   SettingsEnvironmentFilterHeader,
@@ -15,41 +17,60 @@ import {
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
+import { useGT } from "../../i18n/I18nProvider";
 
 export function SettingsDecisionInboxRouteScreen() {
+  const gt = useGT();
   const { selectedTargets } = useSettingsEnvironmentFilter();
+  const { savedConnectionsById } = useSavedRemoteConnections();
+  const navigation = useNavigation();
   const [includeClosed, setIncludeClosed] = useState(false);
   const insets = useSafeAreaInsets();
+  const nothingPaired = Object.keys(savedConnectionsById).length === 0;
   return (
     <>
       <SettingsEnvironmentFilterHeader />
-      <SettingsScreen title="Decision inbox" trailing={<AndroidSettingsEnvironmentFilter />}>
+      <SettingsScreen title={gt("Decision inbox")} trailing={<AndroidSettingsEnvironmentFilter />}>
         <ScrollView
           contentInsetAdjustmentBehavior="automatic"
           className="flex-1"
           contentContainerClassName="gap-5 px-5 pt-4"
           contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
         >
-          <Text className="text-sm text-foreground-muted">
-            Review decisions here. Answer them from web or desktop.
-          </Text>
-          <Button
-            label={includeClosed ? "Show open only" : "Show answered and expired"}
-            onPress={() => setIncludeClosed(!includeClosed)}
-          />
           {selectedTargets.length === 0 ? (
-            <Text className="text-base text-foreground-muted">
-              Connect or select an environment to view decisions.
-            </Text>
+            nothingPaired ? (
+              <View className="gap-3">
+                <Text className="text-base text-foreground-muted">
+                  {gt("Pair a machine to see the decisions its agents ask for.")}
+                </Text>
+                <Button
+                  label={gt("Pair a machine")}
+                  onPress={() => navigation.navigate("SettingsEnvironmentNew", { intent: "hub" })}
+                />
+              </View>
+            ) : (
+              <Text className="text-base text-foreground-muted">
+                {gt("Decisions show here when a paired machine is connected.")}
+              </Text>
+            )
           ) : (
-            selectedTargets.map((environment) => (
-              <EnvironmentDecisions
-                key={environment.environmentId}
-                environmentId={environment.environmentId}
-                label={environment.label}
-                includeClosed={includeClosed}
+            <>
+              <Text className="text-sm text-foreground-muted">
+                {gt("Decisions your agents asked for. Answer open decisions in the Inbox tab.")}
+              </Text>
+              <Button
+                label={includeClosed ? gt("Show open only") : gt("Show answered and expired")}
+                onPress={() => setIncludeClosed(!includeClosed)}
               />
-            ))
+              {selectedTargets.map((environment) => (
+                <EnvironmentDecisions
+                  key={environment.environmentId}
+                  environmentId={environment.environmentId}
+                  label={environment.label}
+                  includeClosed={includeClosed}
+                />
+              ))}
+            </>
           )}
         </ScrollView>
       </SettingsScreen>
@@ -66,6 +87,7 @@ function EnvironmentDecisions({
   readonly label: string;
   readonly includeClosed: boolean;
 }) {
+  const gt = useGT();
   const query = useEnvironmentQuery(
     serverEnvironment.decisionItems({
       environmentId,
@@ -75,7 +97,7 @@ function EnvironmentDecisions({
   return (
     <SettingsSection title={label}>
       <View className="gap-3 p-4">
-        <Button label="Refresh" disabled={query.isPending} onPress={query.refresh} />
+        <Button label={gt("Refresh")} disabled={query.isPending} onPress={query.refresh} />
         {query.error ? (
           <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
             {query.error}
@@ -92,11 +114,11 @@ function EnvironmentDecisions({
         ))}
         {!query.data ? (
           <Text className="text-base text-foreground-muted">
-            {query.error ? "Could not load decisions. Try Refresh." : "Loading decisions…"}
+            {query.error ? gt("Could not load decisions. Try Refresh.") : gt("Loading decisions…")}
           </Text>
         ) : query.data.items.length === 0 ? (
           <Text className="text-base text-foreground-muted">
-            {includeClosed ? "No decisions yet." : "No open decisions."}
+            {includeClosed ? gt("No decisions yet.") : gt("No open decisions.")}
           </Text>
         ) : (
           query.data.items.map((item) => (
@@ -155,7 +177,7 @@ function EnvironmentDecisions({
           ))
         )}
         {query.data?.truncated ? (
-          <Text className="text-sm text-foreground-muted">Some decisions are not shown.</Text>
+          <Text className="text-sm text-foreground-muted">{gt("Some decisions are not shown.")}</Text>
         ) : null}
       </View>
     </SettingsSection>

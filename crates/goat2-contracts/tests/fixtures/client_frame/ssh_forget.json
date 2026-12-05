@@ -1,0 +1,6 @@
+{
+  "type": "ssh_forget",
+  "reqId": "req-ssh-forget-1",
+  "clientRequestId": "cli-ssh-forget-1",
+  "alias": "goat2-devbox-1a2b3c4d"
+}

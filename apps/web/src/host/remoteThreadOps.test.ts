@@ -177,6 +177,34 @@ describe("HostClient remote thread guard", () => {
   });
 
 
+  it("watches a remote thread's live preview on its machine (thread id and machine) only when this host relays it", async () => {
+    const { transport, client } = connected();
+    const frames: unknown[] = [];
+    let disconnected = 0;
+    const stop = client.subscribePreviewFrames({ threadId: "t-remote" }, (event) => frames.push(event), () => { disconnected += 1; });
+    // No host status yet: nothing goes out (this host would answer for its own desktop).
+    expect(transport.sent.some((f) => f.type === "subscribe_preview_frames")).toBe(false);
+    const statusSub = transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_host_status" }> => f.type === "subscribe_host_status");
+    if (!statusSub) throw new Error("expected subscribe_host_status");
+    transport.emit({ type: "host_status", subId: statusSub.subId, remotePanels: true } as unknown as HostFrame);
+    expect(transport.sent.some((f) => f.type === "subscribe_preview_frames")).toBe(false);
+    transport.emit({ type: "host_status", subId: statusSub.subId, remotePanels: true, remotePreview: true } as unknown as HostFrame);
+    const sent = transport.sent.filter((f) => f.type === "subscribe_preview_frames");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ threadId: "t-remote", machine: { nodeId: "mbp-hub" } });
+    void client.subscribePreviewFrames({ threadId: "t-local" }, () => {});
+    const local = transport.sent.filter((f) => f.type === "subscribe_preview_frames")[1];
+    expect(local).toMatchObject({ threadId: "t-local" });
+    expect(local).not.toHaveProperty("machine");
+    // Its stream to that machine failed: the card keeps no picture from before (fail closed).
+    transport.emit({ type: "error", subId: (sent[0] as { subId: string }).subId, code: "remote_unreachable", message: "B is offline" } as unknown as HostFrame);
+    expect(disconnected).toBe(1);
+    expect(frames.at(-1)).toEqual({ type: "unavailable", reason: "unsupported" });
+    stop();
+    client.close();
+  });
+
+
   it("reads a remote thread's skills from its machine (thread id and machine, never a cwd) only when this host can", async () => {
     const older = connected();
     expect(await older.client.listComposerSkills({ threadId: "t-remote", cwd: "/Users/jun/repo" })).toMatchObject({ ok: false, unsupported: true });

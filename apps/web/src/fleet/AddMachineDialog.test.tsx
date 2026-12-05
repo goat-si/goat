@@ -1,0 +1,152 @@
+// @vitest-environment jsdom
+// What a person sees adding a machine over SSH (GOAT 1 parity: ConnectionEnvironmentsSection.tsx Add device,
+// HandoffReview.tsx "Trust this SSH host?", SshPreflightChecklist copy @ 916b5ccc1b2).
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { setWebLocaleForTest } from "../i18n/index.ts";
+import { AddMachineDialog, type AddMachinePort } from "./AddMachineDialog.tsx";
+
+const FP = "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU";
+const TOKEN = "0123456789abcdef0123456789abcdef";
+
+afterEach(() => {
+  document.body.innerHTML = "";
+  setWebLocaleForTest(null);
+  vi.restoreAllMocks();
+});
+
+async function flush() {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+function setValue(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  act(() => {
+    setter?.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+function button(container: HTMLElement, label: string): HTMLButtonElement {
+  const b = [...container.querySelectorAll("button")].find((x) => x.textContent?.trim() === label);
+  if (!b) throw new Error(`no button ${label}: ${container.textContent}`);
+  return b as HTMLButtonElement;
+}
+
+function mount(port: AddMachinePort) {
+  Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const onClose = vi.fn();
+  act(() => root.render(<AddMachineDialog port={port} onClose={onClose} />));
+  return { container, onClose, unmount: () => act(() => root.unmount()) };
+}
+
+describe("Add a machine", () => {
+  it("lists ssh hosts, reviews the host key, then shows the machine that joined", async () => {
+    const connect = vi
+      .fn<AddMachinePort["connect"]>()
+      .mockResolvedValueOnce({ ok: true, value: { target: "jun@devbox:2222", alias: "goat2-devbox-1a2b3c4d", outcome: "needs_trust", step: "host_key", hostKey: { fingerprint: FP, algorithm: "ssh-ed25519" }, trustToken: TOKEN, message: "Check that this is the key of the machine you meant." } })
+      .mockResolvedValueOnce({ ok: true, value: { target: "jun@devbox:2222", alias: "goat2-devbox-1a2b3c4d", outcome: "connected", step: "done", machine: { nodeId: "dev-9", name: "devbox" }, prepare: { host: "goat2-devbox-1a2b3c4d", status: "ready", stage: "complete", version: "0.1.20", os: "linux", arch: "x64", serverHealthy: true, providersDiagnosed: [{ provider: "codex", installed: true, version: "0.175.0", healthy: true }] } } });
+    const port: AddMachinePort = {
+      listHosts: vi.fn().mockResolvedValue({ ok: true, value: { hosts: [{ target: "build", source: "ssh_config" }, { target: "goat2-pen-mini", source: "pen" }] } }),
+      connect,
+    };
+    const { container } = mount(port);
+    await flush();
+    expect(container.textContent).toContain("Add a machine");
+    expect(container.textContent).toContain("Connect another machine over SSH.");
+    const options = [...container.querySelectorAll("datalist option")].map((o) => o.getAttribute("value"));
+    expect(options).toEqual(["build", "goat2-pen-mini"]);
+
+    const host = container.querySelector<HTMLInputElement>('input[name="ssh-host"]')!;
+    setValue(host, "jun@devbox:2222");
+    await act(async () => button(container, "Connect").click());
+    await flush();
+    expect(connect).toHaveBeenNthCalledWith(1, { target: "jun@devbox:2222" });
+
+    expect(container.textContent).toContain("Trust this SSH host?");
+    expect(container.textContent).toContain(`${FP} (ssh-ed25519)`);
+    expect(container.textContent).toContain("If your server provider shows a host key, check that it matches.");
+    expect(container.textContent).toContain("Only you see these details. Agents never do.");
+
+    await act(async () => button(container, "Approve").click());
+    await flush();
+    expect(connect).toHaveBeenNthCalledWith(2, { target: "jun@devbox:2222", trustToken: TOKEN });
+    expect(container.textContent).toContain("devbox joined your fleet.");
+    expect(container.textContent).toContain("GOAT 0.1.20 · Linux x64");
+    expect(container.textContent).toContain("Codex 0.175.0");
+  });
+
+  it("says why it failed and offers the fix command", async () => {
+    const port: AddMachinePort = {
+      listHosts: vi.fn().mockResolvedValue({ ok: true, value: { hosts: [] } }),
+      connect: vi.fn().mockResolvedValue({ ok: true, value: { target: "build", alias: "build", outcome: "failed", step: "sign_in", failure: "auth_failed", message: "build refused this computer's SSH key.", fix: "ssh-copy-id build" } }),
+    };
+    const { container } = mount(port);
+    await flush();
+    setValue(container.querySelector<HTMLInputElement>('input[name="ssh-host"]')!, "build");
+    await act(async () => button(container, "Connect").click());
+    await flush();
+    expect(container.textContent).toContain("Couldn't add build");
+    expect(container.textContent).toContain("build refused this computer's SSH key.");
+    expect(container.querySelector("code")?.textContent).toBe("ssh-copy-id build");
+    expect(container.textContent).toContain("Try again");
+  });
+
+  it("refuses a changed host key and never offers to trust it", async () => {
+    const port: AddMachinePort = {
+      listHosts: vi.fn().mockResolvedValue({ ok: true, value: { hosts: [] } }),
+      connect: vi.fn().mockResolvedValue({ ok: true, value: { target: "build", outcome: "failed", step: "host_key", failure: "host_key_changed", message: "The SSH host key changed.", fix: "Verify the new fingerprint with the host's owner." } }),
+    };
+    const { container } = mount(port);
+    await flush();
+    setValue(container.querySelector<HTMLInputElement>('input[name="ssh-host"]')!, "build");
+    await act(async () => button(container, "Connect").click());
+    await flush();
+    expect(container.textContent).toContain("The SSH host key changed.");
+    expect([...container.querySelectorAll("button")].some((b) => b.textContent === "Approve")).toBe(false);
+  });
+
+  it("Decline goes back without trusting the key", async () => {
+    const connect = vi.fn<AddMachinePort["connect"]>().mockResolvedValue({ ok: true, value: { target: "devbox", alias: "goat2-devbox-1a2b3c4d", outcome: "needs_trust", step: "host_key", hostKey: { fingerprint: FP, algorithm: "ssh-ed25519" }, trustToken: TOKEN } });
+    const port: AddMachinePort = { listHosts: vi.fn().mockResolvedValue({ ok: true, value: { hosts: [] } }), connect };
+    const { container } = mount(port);
+    await flush();
+    setValue(container.querySelector<HTMLInputElement>('input[name="ssh-host"]')!, "devbox");
+    await act(async () => button(container, "Connect").click());
+    await flush();
+    await act(async () => button(container, "Decline").click());
+    await flush();
+    expect(connect).toHaveBeenCalledTimes(1);
+    expect(container.textContent).not.toContain(FP);
+    expect(container.querySelector<HTMLInputElement>('input[name="ssh-host"]')?.value).toBe("devbox");
+  });
+});
+
+
+describe("Add a machine › hosts saved in GOAT", () => {
+  it("lists hosts GOAT saved and forgets one after confirming", async () => {
+    const forget = vi.fn<NonNullable<AddMachinePort["forget"]>>().mockResolvedValue({ ok: true, value: { alias: "goat2-devbox-1a2b3c4d", removed: true } });
+    const listHosts = vi
+      .fn<AddMachinePort["listHosts"]>()
+      .mockResolvedValueOnce({ ok: true, value: { hosts: [{ target: "build", source: "ssh_config" }, { target: "goat2-devbox-1a2b3c4d", source: "goat" }] } })
+      .mockResolvedValueOnce({ ok: true, value: { hosts: [{ target: "build", source: "ssh_config" }] } });
+    const { container } = mount({ listHosts, connect: vi.fn(), forget });
+    await flush();
+    const saved = container.querySelector("[data-add-machine-saved]");
+    expect(saved?.textContent).toContain("Saved in GOAT");
+    expect(saved?.textContent).toContain("goat2-devbox-1a2b3c4d");
+    await act(async () => button(container, "Forget").click());
+    expect(container.textContent).toContain("Forget goat2-devbox-1a2b3c4d? GOAT removes its saved key and settings. The machine stays in your fleet until you forget it there.");
+    await act(async () => button(container, "Forget host").click());
+    await flush();
+    expect(forget).toHaveBeenCalledWith("goat2-devbox-1a2b3c4d");
+    expect(container.querySelector("[data-add-machine-saved]")).toBeNull();
+  });
+});

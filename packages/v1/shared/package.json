@@ -667,6 +667,10 @@
       "types": "./src/goatMcpToolPresentation.ts",
       "import": "./src/goatMcpToolPresentation.ts"
     },
+    "./turnThreadTargets": {
+      "types": "./src/turnThreadTargets.ts",
+      "import": "./src/turnThreadTargets.ts"
+    },
     "./Array": {
       "types": "./src/Array.ts",
       "import": "./src/Array.ts"
