@@ -47,7 +47,7 @@ import { toastManager } from "../../../components/ui/toast.tsx";
 import { CustomSnoozeDialogHost } from "../../../components/CustomSnoozeDialog.tsx";
 import { useClientSettings } from "../../hooks/useSettings.ts";
 import { useNavigate } from "../../npm/tanstack-react-router";
-import { delegatedChildMenuItems, openSidebarThreadMenu, stopDelegatedChildThread } from "./threadMenu.ts";
+import { delegatedChildMenuItems, openSidebarThreadMenu, pinnedReorderAllowed, stopDelegatedChildThread } from "./threadMenu.ts";
 import { remoteActionDetail } from "../../../../host/remoteAction.ts";
 import { useRemoteThreadCommands } from "../../../../host/remoteThreadCommands.ts";
 import { openSubagent } from "./subagentIndex.ts";
@@ -487,7 +487,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     const order = arrayMove(pinnedSortable, from, to);
     const keysById = new Map(pinnedRows.map((thread) => [keyOf(thread), thread.pinOrderKey ?? null]));
     const assignments = planPinnedReorder({ orderedIds: order, keysById, movedId: moved });
-    if (assignments.length === 0) return;
+    if (assignments.length === 0 || !pinnedReorderAllowed(hostClient, assignments.map(({ id }) => cardByKey.get(id)?.machine))) return;
     // A remote pin is reordered on its machine by its machine-scoped key (host_status remoteMoreThreadCommands).
     const threadIdByKey = new Map(pinnedRows.map((thread) => [keyOf(thread), threadKey(thread.id, cardByKey.get(keyOf(thread))?.machine)]));
     const drop: PinDrop = { order, assigned: new Map(assignments.map(({ id, orderKey }) => [id, orderKey])) };

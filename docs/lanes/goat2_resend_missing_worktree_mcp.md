@@ -50,8 +50,10 @@ GOAT 1's automatic path restores in place on the recorded branch; start_fresh (a
 person's explicit "Start in a new worktree" (that is where the -fresh- branch seen on jun's MacBook Pro came from).
 In place keeps the thread's branch, path and card record valid and leaves no extra branches behind.
 
-Ownership record: H2 (goat2_worktree_projects_h2) has not landed, so the restored worktree keeps the existing
-record (the card's workspace: same path, same branch, unchanged).
+Ownership record: H2 landed (598f9dfd1f, worktree/managed_record.rs) before this lane did. Its record pins a folder by
+identity (device, inode, git admin dir), so a recreated folder no longer matched the old record. A successful restore
+(the start path and the banner's Restore) now records the restored checkout with managed_record::insert, which drops
+the stale record of the removed folder. The card's workspace (path, branch) is unchanged.
 
 Not changed in this slice (follow-up): a NEW send to a thread whose worktree is missing is still refused at admission
 (core/commands.rs worktree_missing). GOAT 1 refuses a new send only when the path is unmanaged, the project is gone

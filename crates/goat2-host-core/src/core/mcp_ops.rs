@@ -7009,6 +7009,7 @@ impl McpHost for Host {
         match self.append(
             &caller.thread_id,
             vec![LogEvent::UserNotified(UserNotified {
+                stall: None,
                 run_id: Some(caller.run_id.clone()),
                 kind: args.kind.clone(),
                 text: args.text.clone(),
@@ -12502,6 +12503,7 @@ mod paging_tests {
             seq,
             at: "2026-12-01T12:00:00Z".into(),
             event: LogEvent::UserNotified(UserNotified {
+                stall: None,
                 run_id: None,
                 kind: goat2_contracts::NotifyKind::Ack,
                 text: "x".repeat(payload_len),
@@ -13136,6 +13138,7 @@ mod mcp3b_contract_tests {
             host.append(
                 &parent_id,
                 vec![LogEvent::UserNotified(UserNotified {
+                    stall: None,
                     run_id: Some(caller.run_id.clone()),
                     kind: NotifyKind::Ack,
                     text: format!("note-{n}"),
@@ -13313,6 +13316,7 @@ mod mcp3b_contract_tests {
             host.append(
                 &parent_id,
                 vec![LogEvent::UserNotified(UserNotified {
+                    stall: None,
                     run_id: Some(RunId::new(run_name)),
                     kind: NotifyKind::Ack,
                     text: format!("message-{idx}-{}", "x".repeat(40)),
@@ -14185,6 +14189,7 @@ mod mcp3b_contract_tests {
                 .append(
                     &card.id,
                     vec![LogEvent::UserNotified(UserNotified {
+                        stall: None,
                         run_id: None,
                         kind: NotifyKind::Ack,
                         text: answer.into(),

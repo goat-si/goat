@@ -2360,6 +2360,16 @@ async fn restore_in_place(
     };
 
     drop(lease);
+    // GOAT made this checkout again: record it as GOAT's (H2 ownership, worktree/managed_record.rs),
+    // replacing a record of the removed folder whose identity no longer matches.
+    if let Err(error) = super::managed_record::insert(
+        &data_dir,
+        &loaded.worktree_path,
+        &loaded.project_root,
+        thread_id.as_str(),
+    ) {
+        tracing::warn!(thread = %thread_id, %error, "could not record the restored worktree's ownership");
+    }
     if let Some(script) = async_setup {
         let stop_on_settle = loaded
             .project_scripts

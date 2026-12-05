@@ -684,5 +684,7 @@
   "cd4f72ac92156a60": "Cambiar ahora",
   "874d3705b30da727": "Sin iniciar sesión",
   "42a02a4b27828027": "No disponible",
-  "8bd4debf3479adec": "{provider}, {status}"
+  "8bd4debf3479adec": "{provider}, {status}",
+  "bdc0b4461091d084": "Para vincular por Tailscale, activa Tailscale en este teléfono y en la máquina, con sesión iniciada en la misma tailnet.",
+  "60211092e5e19da2": "Sin una cuenta, este teléfono recibe avisos solo mientras GOAT está abierto en él."
 }

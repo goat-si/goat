@@ -983,8 +983,16 @@ async fn leave_rejoin_allocates_monotonic_generations_and_fences_stale_card_and_
         .on_link_connected(A, "device-a", link_gen_2, hello("device-a"))
         .expect("incarnation 2 connects");
     assert!(conn_gen_2 > conn_gen_1);
+    pen.on_link_path(
+        A,
+        link_gen_2,
+        conn_gen_2,
+        &PenPath::Direct(DirectClass::Lan),
+    );
 
     // Stale incarnation 1 card & RPC callbacks must be ignored completely.
+    pen.on_link_path(A, link_gen_1, conn_gen_1, &PenPath::Relay(None));
+    assert_eq!(pen.active_path_for_node(A), Some(MachinePath::Direct));
     pen.on_link_disconnected(A, link_gen_1, conn_gen_1);
     assert!(pen.is_member_connected(A));
     assert_eq!(pen.active_path_for_node(A), Some(MachinePath::Direct));
@@ -2206,5 +2214,104 @@ async fn fleet_usage_machines_project_last_statuses_with_readings_only() {
         Some(key.key.as_str())
     );
     assert_eq!(a.providers[0].usage.windows[0].used_percent, 40.0);
+    pen.stop();
+}
+
+/// A connected card link whose pipe wrote no path line shows no path (never "direct"); the path its pipe names is the
+/// fleet's (relay with its URL, direct with its route), a late line from an older connection changes nothing, and a
+/// disconnect clears it (Part 10 #4b; GOAT 1 "route not confirmed", HubLinkLines.tsx:26 @ 916b5ccc1b2).
+#[tokio::test]
+async fn the_fleet_path_is_what_the_links_pipe_named_and_unknown_without_a_path_line() {
+    let (bindings, alerts) = (
+        Arc::new(Bindings::in_memory()),
+        Arc::new(IdentityAlerts::default()),
+    );
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = PenLinks::with_transport(
+        Arc::new(NeverConnectTransport),
+        "self".into(),
+        RemoteLinks::new(),
+        bindings,
+        alerts,
+        None,
+    );
+    pen.sync(&[member(A)]);
+    pen.set_machine_interest(1, None, "device-a", MachineInterest::Focus)
+        .unwrap();
+    let link_gen = pen.members.lock().unwrap().get(A).unwrap().link_gen;
+    let row = |pen: &PenLinks| {
+        let m = pen
+            .fleet_machines()
+            .into_iter()
+            .find(|m| m.status.machine.node_id == "device-a")
+            .unwrap();
+        (m.status.state, m.status.path, m.status.direct_route)
+    };
+
+    // A relay recorded for an earlier session must not leak into the next one either.
+    pen.record_connection_path(A, true, Some("https://old-relay.example.invalid".into()));
+    let conn_gen = pen
+        .on_link_connected(A, "device-a", link_gen, hello("device-a"))
+        .unwrap();
+    assert_eq!(row(&pen), (MachineState::Online, None, None));
+    let c = pen.relay_counters_for_node(A);
+    assert_eq!((c.direct_connections, c.relayed_connections), (0, 0));
+
+    pen.on_link_path(
+        A,
+        link_gen,
+        conn_gen,
+        &PenPath::Relay(Some("https://pen-relay.example.invalid".into())),
+    );
+    assert_eq!(
+        row(&pen),
+        (MachineState::Online, Some(MachinePath::Relay), None)
+    );
+    let c = pen.relay_counters_for_node(A);
+    assert_eq!(c.relayed_connections, 1);
+    assert_eq!(
+        c.active_relay_url.as_deref(),
+        Some("https://pen-relay.example.invalid")
+    );
+
+    // The link reconnects (a network change): the new session went direct over Tailscale.
+    pen.on_link_disconnected(A, link_gen, conn_gen);
+    assert_eq!(pen.active_route_for_node(A), (None, None));
+    let conn_gen2 = pen
+        .on_link_connected(A, "device-a", link_gen, hello("device-a"))
+        .unwrap();
+    pen.on_link_path(A, link_gen, conn_gen, &PenPath::Relay(None));
+    assert_eq!(
+        row(&pen),
+        (MachineState::Online, None, None),
+        "a late path line from the old connection must not count"
+    );
+    pen.on_link_path(
+        A,
+        link_gen,
+        conn_gen2,
+        &PenPath::Direct(DirectClass::Tailscale),
+    );
+    assert_eq!(
+        row(&pen),
+        (
+            MachineState::Online,
+            Some(MachinePath::Direct),
+            Some(DirectRoute::Tailscale)
+        )
+    );
+    let c = pen.relay_counters_for_node(A);
+    assert_eq!((c.direct_connections, c.relayed_connections), (1, 0));
+    assert_eq!(c.active_relay_url, None);
+
+    pen.on_link_path(A, link_gen, conn_gen2, &PenPath::Direct(DirectClass::Other));
+    assert_eq!(
+        row(&pen),
+        (MachineState::Online, Some(MachinePath::Direct), None)
+    );
+
+    pen.on_link_disconnected(A, link_gen, conn_gen2);
+    let (_, path, route) = row(&pen);
+    assert_eq!((path, route), (None, None));
     pen.stop();
 }
