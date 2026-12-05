@@ -345,6 +345,7 @@ describe("Settings › Machines", () => {
       relay: {
         bytesToday: 120 * 1024 ** 2,
         capBytes: 10 * 1024 ** 3,
+        deviceWarningBytes: 5_000_000_000,
         perMachineBytes: { "remote-1": 120 * 1024 ** 2 },
       },
     };
@@ -401,7 +402,7 @@ describe("Settings › Machines", () => {
     const capBytes = 10 * 1024 ** 3;
     const under = mountMachines({
       machines: [makeMachine("local-0", "Studio Box"), makeMachine("remote-1", "Cloud Box", { path: "relay" })],
-      relay: { bytesToday: Math.floor(capBytes * 0.79), capBytes, perMachineBytes: { "remote-1": Math.floor(capBytes * 0.79) } },
+      relay: { bytesToday: Math.floor(capBytes * 0.79), capBytes, deviceWarningBytes: 5_000_000_000, perMachineBytes: { "remote-1": Math.floor(capBytes * 0.79) } },
     });
     const underSummary = under.container.querySelector('[data-machines-summary-row="relay"]')?.textContent ?? "";
     expect(underSummary).toContain("today");
@@ -415,7 +416,7 @@ describe("Settings › Machines", () => {
     // 80% relay usage: cap shown.
     const atCap = mountMachines({
       machines: [makeMachine("local-0", "Studio Box"), makeMachine("remote-1", "Cloud Box", { path: "relay" })],
-      relay: { bytesToday: Math.ceil(capBytes * 0.8), capBytes, perMachineBytes: { "remote-1": Math.ceil(capBytes * 0.8) } },
+      relay: { bytesToday: Math.ceil(capBytes * 0.8), capBytes, deviceWarningBytes: 5_000_000_000, perMachineBytes: { "remote-1": Math.ceil(capBytes * 0.8) } },
     });
     const atCapSummary = atCap.container.querySelector('[data-machines-summary-row="relay"]')?.textContent ?? "";
     expect(atCapSummary).toContain("of 10 GB");
