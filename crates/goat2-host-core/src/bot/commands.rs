@@ -409,7 +409,7 @@ pub(crate) async fn update_bot_with_memory_isolation(
     Ok(CommandValue {
         bot_id: Some(updated.bot_id.clone()),
         thread_id: Some(updated.session_thread_id.clone()),
-        bot: Some(updated),
+        bot: Some(Box::new(updated)),
         ..Default::default()
     })
 }
@@ -620,7 +620,7 @@ pub(crate) async fn archive_bot(host: &Host, bot_id: &BotId) -> CommandReply {
     Ok(CommandValue {
         bot_id: Some(updated.bot_id.clone()),
         thread_id: Some(updated.session_thread_id.clone()),
-        bot: Some(updated),
+        bot: Some(Box::new(updated)),
         ..Default::default()
     })
 }
@@ -692,7 +692,7 @@ pub(crate) async fn restore_bot(host: &Host, bot_id: &BotId) -> CommandReply {
     Ok(CommandValue {
         bot_id: Some(updated.bot_id.clone()),
         thread_id: Some(updated.session_thread_id.clone()),
-        bot: Some(updated),
+        bot: Some(Box::new(updated)),
         ..Default::default()
     })
 }

@@ -7301,7 +7301,8 @@ pub struct CommandValue {
     pub subagent_activity: Option<crate::SubagentActivity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub bot: Option<BotProfile>,
+    #[schemars(with = "BotProfile")]
+    pub bot: Option<Box<BotProfile>>,
     /// Result of create_phone_invite (R-D). Holds the invite secret: local UI socket only, never logged. Absent-only.
     #[serde(
         default,
