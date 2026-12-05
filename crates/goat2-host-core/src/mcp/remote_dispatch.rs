@@ -5685,6 +5685,148 @@ async fn handle_peer_rpc_ui_settings(
     }
 }
 
+// Keep the person-control state machine out of the shared peer RPC stack frame.
+#[inline(never)]
+fn boxed_ui_thread_control<'a>(
+    host: &'a Host,
+    peer: &'a Peer,
+    access: Option<&'a Arc<PeerAccess>>,
+    req_id: String,
+    mut frame: goat2_contracts::ClientFrame,
+    from_phone: bool,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = PeerRpcResponse> + Send + 'a>> {
+    Box::pin(async move {
+        if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
+            return PeerRpcResponse::err(
+                req_id,
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "Peer is not permitted to control threads on this machine",
+                false,
+            );
+        }
+        if from_phone
+            && !matches!(
+                frame,
+                goat2_contracts::ClientFrame::GetThreadWorkspaceStatus { .. }
+                    | goat2_contracts::ClientFrame::RestoreThreadWorkspace { .. }
+                    | goat2_contracts::ClientFrame::ChangeThreadWorkspace { .. }
+                    | goat2_contracts::ClientFrame::HandoffWorktree { .. }
+            )
+        {
+            return PeerRpcResponse::err(
+                req_id,
+                ErrorCode::InvalidRequest,
+                "invalid_request",
+                "Phone origin is only supported for workspace controls",
+                false,
+            );
+        }
+        let workspace_binding = match Box::pin(validate_peer_workspace_control(host, &frame)).await
+        {
+            Ok(binding) => binding,
+            Err(error) => return encode_ui_reply(req_id, Err(error)),
+        };
+        // Keep each owner's receipts and fresh-read reservations separate from its local UI
+        // and from every other authenticated peer. Inputs are length framed before hashing.
+        match &mut frame {
+            goat2_contracts::ClientFrame::GetThreadWorkspaceStatus {
+                client_request_id, ..
+            }
+            | goat2_contracts::ClientFrame::RestoreThreadWorkspace {
+                client_request_id, ..
+            }
+            | goat2_contracts::ClientFrame::ChangeThreadWorkspace {
+                client_request_id, ..
+            }
+            | goat2_contracts::ClientFrame::HandoffWorktree {
+                client_request_id, ..
+            }
+            | goat2_contracts::ClientFrame::MergeBack {
+                client_request_id, ..
+            }
+            | goat2_contracts::ClientFrame::MemoryTurnReceipt {
+                client_request_id, ..
+            } => {
+                *client_request_id = peer_workspace_request_id(&peer.node_id, client_request_id);
+            }
+            _ => {}
+        }
+        // Delete and archive: owner-trusted (full) peers only (D-2026-12-03-B). Fails closed
+        // without an access policy too.
+        if goat2_host_peer::thread_commands::requires_manage_threads(&frame)
+            && !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ManageThreads))
+        {
+            return PeerRpcResponse::err(
+                req_id,
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                goat2_host_peer::thread_commands::MANAGE_THREADS_DENIED,
+                false,
+            );
+        }
+        if matches!(frame, goat2_contracts::ClientFrame::RemoveWorktree { .. }) {
+            return Box::pin(ui_remove_worktree(host, peer, frame, req_id)).await;
+        }
+        // ui_thread_control.side_chat_fork/1: a side chat start goes through the durable,
+        // peer-scoped start receipt (as a person's launch does), and a fork's key is scoped
+        // to this peer, so neither replays or conflicts with another sender's or a local key.
+        let frame = match frame {
+            goat2_contracts::ClientFrame::StartThread {
+                client_request_id,
+                title,
+                side_chat_of: Some(parent),
+                ..
+            } => {
+                let reply = Box::pin(ui_side_chat_start(
+                    host,
+                    peer,
+                    client_request_id,
+                    title,
+                    parent,
+                ))
+                .await;
+                return encode_ui_reply(req_id, reply);
+            }
+            goat2_contracts::ClientFrame::ForkThread {
+                req_id: fork_req,
+                client_request_id,
+                thread_id,
+                parent,
+                run_id,
+                title,
+                worktree,
+                machine,
+            } => goat2_contracts::ClientFrame::ForkThread {
+                req_id: fork_req,
+                client_request_id: format!("{}:ui-fork:{client_request_id}", peer.node_id),
+                thread_id,
+                parent,
+                run_id,
+                title,
+                worktree,
+                machine,
+            },
+            other => other,
+        };
+        let run = Box::pin(async {
+            if from_phone {
+                Box::pin(crate::core::commands::handle_remote_phone_workspace(
+                    host, frame,
+                ))
+                .await
+            } else {
+                Box::pin(WsHost::command(host, frame)).await
+            }
+        });
+        let reply = match workspace_binding {
+            Some(binding) => Box::pin(PEER_WORKSPACE_BINDING.scope(Box::new(binding), run)).await,
+            None => run.await,
+        };
+        return encode_ui_reply(req_id, reply);
+    })
+}
+
 pub async fn handle_peer_rpc_with_access(
     host: &Host,
     peer: &Peer,
@@ -5946,142 +6088,8 @@ pub async fn handle_peer_rpc_with_access(
             )
             .await
         }
-        PeerRpcBody::UiThreadControl {
-            mut frame,
-            from_phone,
-        } => {
-            if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
-                return PeerRpcResponse::err(
-                    req_id,
-                    ErrorCode::PermissionDenied,
-                    "not_allowed",
-                    "Peer is not permitted to control threads on this machine",
-                    false,
-                );
-            }
-            if from_phone
-                && !matches!(
-                    frame,
-                    goat2_contracts::ClientFrame::GetThreadWorkspaceStatus { .. }
-                        | goat2_contracts::ClientFrame::RestoreThreadWorkspace { .. }
-                        | goat2_contracts::ClientFrame::ChangeThreadWorkspace { .. }
-                        | goat2_contracts::ClientFrame::HandoffWorktree { .. }
-                )
-            {
-                return PeerRpcResponse::err(
-                    req_id,
-                    ErrorCode::InvalidRequest,
-                    "invalid_request",
-                    "Phone origin is only supported for workspace controls",
-                    false,
-                );
-            }
-            let workspace_binding =
-                match Box::pin(validate_peer_workspace_control(host, &frame)).await {
-                    Ok(binding) => binding,
-                    Err(error) => return encode_ui_reply(req_id, Err(error)),
-                };
-            // Keep each owner's receipts and fresh-read reservations separate from its local UI
-            // and from every other authenticated peer. Inputs are length framed before hashing.
-            match &mut frame {
-                goat2_contracts::ClientFrame::GetThreadWorkspaceStatus {
-                    client_request_id,
-                    ..
-                }
-                | goat2_contracts::ClientFrame::RestoreThreadWorkspace {
-                    client_request_id, ..
-                }
-                | goat2_contracts::ClientFrame::ChangeThreadWorkspace {
-                    client_request_id, ..
-                }
-                | goat2_contracts::ClientFrame::HandoffWorktree {
-                    client_request_id, ..
-                }
-                | goat2_contracts::ClientFrame::MergeBack {
-                    client_request_id, ..
-                }
-                | goat2_contracts::ClientFrame::MemoryTurnReceipt {
-                    client_request_id, ..
-                } => {
-                    *client_request_id =
-                        peer_workspace_request_id(&peer.node_id, client_request_id);
-                }
-                _ => {}
-            }
-            // Delete and archive: owner-trusted (full) peers only (D-2026-12-03-B). Fails closed
-            // without an access policy too.
-            if goat2_host_peer::thread_commands::requires_manage_threads(&frame)
-                && !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ManageThreads))
-            {
-                return PeerRpcResponse::err(
-                    req_id,
-                    ErrorCode::PermissionDenied,
-                    "not_allowed",
-                    goat2_host_peer::thread_commands::MANAGE_THREADS_DENIED,
-                    false,
-                );
-            }
-            if matches!(frame, goat2_contracts::ClientFrame::RemoveWorktree { .. }) {
-                return Box::pin(ui_remove_worktree(host, peer, frame, req_id)).await;
-            }
-            // ui_thread_control.side_chat_fork/1: a side chat start goes through the durable,
-            // peer-scoped start receipt (as a person's launch does), and a fork's key is scoped
-            // to this peer, so neither replays or conflicts with another sender's or a local key.
-            let frame = match frame {
-                goat2_contracts::ClientFrame::StartThread {
-                    client_request_id,
-                    title,
-                    side_chat_of: Some(parent),
-                    ..
-                } => {
-                    let reply = Box::pin(ui_side_chat_start(
-                        host,
-                        peer,
-                        client_request_id,
-                        title,
-                        parent,
-                    ))
-                    .await;
-                    return encode_ui_reply(req_id, reply);
-                }
-                goat2_contracts::ClientFrame::ForkThread {
-                    req_id: fork_req,
-                    client_request_id,
-                    thread_id,
-                    parent,
-                    run_id,
-                    title,
-                    worktree,
-                    machine,
-                } => goat2_contracts::ClientFrame::ForkThread {
-                    req_id: fork_req,
-                    client_request_id: format!("{}:ui-fork:{client_request_id}", peer.node_id),
-                    thread_id,
-                    parent,
-                    run_id,
-                    title,
-                    worktree,
-                    machine,
-                },
-                other => other,
-            };
-            let run = Box::pin(async {
-                if from_phone {
-                    Box::pin(crate::core::commands::handle_remote_phone_workspace(
-                        host, frame,
-                    ))
-                    .await
-                } else {
-                    Box::pin(WsHost::command(host, frame)).await
-                }
-            });
-            let reply = match workspace_binding {
-                Some(binding) => {
-                    Box::pin(PEER_WORKSPACE_BINDING.scope(Box::new(binding), run)).await
-                }
-                None => run.await,
-            };
-            return encode_ui_reply(req_id, reply);
+        PeerRpcBody::UiThreadControl { frame, from_phone } => {
+            return boxed_ui_thread_control(host, peer, access, req_id, frame, from_phone).await;
         }
         PeerRpcBody::UiThreadPanel { frame } => {
             if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
