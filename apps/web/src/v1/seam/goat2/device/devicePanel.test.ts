@@ -118,8 +118,8 @@ function jsonResponse(payload: unknown, status = 200): Response {
   });
 }
 
-describe("Stage 1 Device 3D model resolution & layout", () => {
-  it("resolves iPhone 18 Pro and iPhone 18 Pro Max model IDs and .glb URLs", () => {
+describe("Device 3D model resolution & layout", () => {
+  it("resolves supported iPhone and iPad models and their .glb URLs", () => {
     expect(resolveDeviceModelId("ios", "iPhone 18 Pro")).toBe("iphone-18-pro");
     expect(resolveDeviceModelId("ios", "iphone 18 pro max")).toBe("iphone-18-pro-max");
     expect(resolveDeviceModelId("android", "iPhone 18 Pro")).toBeNull();
@@ -131,10 +131,9 @@ describe("Stage 1 Device 3D model resolution & layout", () => {
     expect(proMax?.id).toBe("iphone-18-pro-max");
     expect(proMax?.url).toContain("iphone-18-pro-max.glb");
 
-    // Stage 2+ models stay excluded in Stage 1.
-    expect(deviceModel("ios", "iPhone Duo")).toBeNull();
-    expect(deviceModel("ios", "iPad Pro 13-inch (M5)")).toBeNull();
-    expect(deviceKeyboard("ios", "iPad Pro 13-inch (M5)")).toBeNull();
+    expect(deviceModel("ios", "iPhone Duo")).toMatchObject({ id: "iphone-duo", url: expect.stringContaining("iphone-duo.glb") });
+    expect(deviceModel("ios", "iPad Pro 13-inch (M5)")).toMatchObject({ id: "ipad-pro-13-m5", url: expect.stringContaining("ipad-pro-13-m5.glb") });
+    expect(deviceKeyboard("ios", "iPad Pro 13-inch (M5)")).toMatchObject({ id: "ipad-pro-13-m5-magic-keyboard", modelId: "ipad-pro-13-m5", url: expect.stringContaining("ipad-pro-13-m5-magic-keyboard.glb") });
   });
 
   it("fits portrait and landscape frames inside available container bounds with rail inset", () => {

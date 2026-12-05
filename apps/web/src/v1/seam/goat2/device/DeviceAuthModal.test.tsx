@@ -179,7 +179,9 @@ describe("DeviceAuthModal", () => {
 
     // Safe focus: initial focus lands on the dialog heading (NOT Save Wi-Fi pairing).
     const title = document.body.querySelector('[data-slot="dialog-title"]');
-    expect(document.activeElement).toBe(title);
+    expect(title).not.toBeNull();
+    // Base UI schedules initial focus on the next animation frame.
+    await vi.waitFor(() => expect(document.activeElement).toBe(title));
 
     // Wi-Fi toggle defaults to ON.
     const wifiSwitch = document.body.querySelector<HTMLElement>('[role="switch"]');
