@@ -1004,7 +1004,7 @@ impl Host {
                                 check_log = true;
                                 continue;
                             }
-                            Some((_, fold)) if !(fold_is_idle(&fold) && !busy()) => {}
+                            Some((_, fold)) if !fold_is_idle(&fold) || busy() => {}
                             _ => return Ok(ReplyWaitState::Idle),
                         }
                     }
