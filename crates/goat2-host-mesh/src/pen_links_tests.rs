@@ -2315,3 +2315,322 @@ async fn the_fleet_path_is_what_the_links_pipe_named_and_unknown_without_a_path_
     assert_eq!((path, route), (None, None));
     pen.stop();
 }
+
+#[test]
+fn machine_enabled_persists_and_failed_write_does_not_publish() {
+    let dir = tempfile::tempdir().unwrap();
+    let bindings = Arc::new(Bindings::load(dir.path()));
+    bindings.check_and_bind("device", A, T).unwrap();
+    let links = links(bindings, Arc::new(IdentityAlerts::default()));
+    assert_eq!(links.machine_enabled("device"), Some(true));
+    assert!(links.set_machine_enabled("unknown", false).is_err());
+    std::fs::create_dir(dir.path().join("mesh/cache.json.tmp")).unwrap();
+    assert!(links.set_machine_enabled("device", false).is_err());
+    assert_eq!(links.machine_enabled("device"), Some(true));
+    assert_eq!(
+        Bindings::load(dir.path()).machine_enabled("device"),
+        Some(true)
+    );
+    std::fs::remove_dir(dir.path().join("mesh/cache.json.tmp")).unwrap();
+    links.set_machine_enabled("device", false).unwrap();
+    assert_eq!(links.machine_enabled("device"), Some(false));
+    assert_eq!(
+        Bindings::load(dir.path()).machine_enabled("device"),
+        Some(false)
+    );
+    std::fs::create_dir(dir.path().join("mesh/cache.json.tmp")).unwrap();
+    assert!(links.set_machine_enabled("device", false).is_ok());
+    assert!(links.set_machine_enabled("device", true).is_err());
+    assert_eq!(links.machine_enabled("device"), Some(false));
+    assert_eq!(
+        Bindings::load(dir.path()).machine_enabled("device"),
+        Some(false)
+    );
+    std::fs::remove_dir(dir.path().join("mesh/cache.json.tmp")).unwrap();
+    links.set_machine_enabled("device", true).unwrap();
+    assert_eq!(
+        Bindings::load(dir.path()).machine_enabled("device"),
+        Some(true)
+    );
+}
+
+#[tokio::test]
+async fn disabled_machine_detaches_and_cannot_be_relinked_by_interest_or_work() {
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let remote = RemoteLinks::new();
+    let pen = PenLinks::with_transport(
+        Arc::new(NeverConnectTransport),
+        "self".into(),
+        remote.clone(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&[member(A)]);
+    pen.set_machine_interest(1, None, "device-a", MachineInterest::Focus)
+        .unwrap();
+    assert!(remote.has_link("device-a"));
+    let old_gen = pen.members.lock().unwrap().get(A).unwrap().member_gen;
+    pen.set_machine_enabled("device-a", false).unwrap();
+    assert!(!remote.has_link("device-a"));
+    assert_eq!(pen.fleet_machines()[0].status.enabled, Some(false));
+    let disabled_gen = pen.members.lock().unwrap().get(A).unwrap().member_gen;
+    pen.set_machine_enabled("device-a", false).unwrap();
+    assert_eq!(
+        pen.members.lock().unwrap().get(A).unwrap().member_gen,
+        disabled_gen
+    );
+    assert!(!pen.is_valid_rpc_incarnation(A, "device-a", old_gen));
+    assert!(pen.resolve_peer("device-a").is_none());
+    assert!(
+        pen.set_machine_interest(1, None, "device-a", MachineInterest::Focus)
+            .is_err()
+    );
+    pen.reconcile_working();
+    assert!(!remote.has_link("device-a"));
+    pen.set_machine_enabled("device-a", true).unwrap();
+    assert!(remote.has_link("device-a"));
+    assert!(!pen.is_valid_rpc_incarnation(A, "device-a", old_gen));
+    pen.stop();
+}
+
+#[tokio::test]
+async fn enabling_idle_machine_wakes_probe() {
+    struct CountingTransport(Arc<tokio::sync::Notify>);
+    impl PeerTransport for CountingTransport {
+        fn open(&self, _: ServiceTarget) -> TransportFuture {
+            self.0.notify_one();
+            Box::pin(async { Err(LinkError::Refused) })
+        }
+    }
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = PenLinks::with_transport(
+        Arc::new(CountingTransport(entered.clone())),
+        "self".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.set_machine_enabled("device-a", false).unwrap();
+    pen.sync(&[member(A)]);
+    pen.set_machine_enabled("device-a", true).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .expect("reenable should wake a probe");
+    pen.stop();
+}
+
+#[tokio::test]
+async fn disabling_revokes_resolved_outbound_streams_but_preserves_inbound_authorization() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    struct EchoTransport;
+    impl PeerTransport for EchoTransport {
+        fn open(&self, _: ServiceTarget) -> TransportFuture {
+            let (client, mut server) = tokio::io::duplex(1024);
+            tokio::spawn(async move {
+                let mut byte = [0u8; 1];
+                while server.read_exact(&mut byte).await.is_ok() {
+                    if server.write_all(&byte).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            Box::pin(async move { Ok(Box::pin(client) as PeerIo) })
+        }
+    }
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = PenLinks::with_transport(
+        Arc::new(EchoTransport),
+        "self".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&[member(A)]);
+    let peer = pen.resolve_peer("device-a").unwrap();
+    let mut socket = peer.transport.open(peer.target.clone()).await.unwrap();
+    socket.write_all(b"a").await.unwrap();
+    let mut byte = [0];
+    socket.read_exact(&mut byte).await.unwrap();
+    assert_eq!(&byte, b"a");
+    pen.set_machine_enabled("device-a", false).unwrap();
+    assert!(pen.is_authorized_bound_peer(A));
+    assert!(peer.transport.open(peer.target.clone()).await.is_err());
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), socket.read_exact(&mut byte))
+            .await
+            .unwrap()
+            .is_err()
+    );
+    pen.set_machine_enabled("device-a", true).unwrap();
+    assert!(peer.transport.open(peer.target.clone()).await.is_err());
+    assert!(pen.resolve_peer("device-a").is_some());
+    pen.stop();
+}
+
+#[tokio::test]
+async fn disabling_cancels_queued_and_open_status_and_usage_rpcs() {
+    struct HoldingTransport {
+        opened: Arc<AtomicU64>,
+        peers: Mutex<Vec<tokio::io::DuplexStream>>,
+    }
+    impl PeerTransport for HoldingTransport {
+        fn open(&self, _: ServiceTarget) -> TransportFuture {
+            self.opened.fetch_add(1, Ordering::SeqCst);
+            let (client, peer) = tokio::io::duplex(4096);
+            self.peers.lock().unwrap().push(peer);
+            Box::pin(async move { Ok(Box::pin(client) as PeerIo) })
+        }
+    }
+    let mut failures = Vec::new();
+    for path in ["usage", "legacy", "mux"] {
+        for queued in [true, false] {
+            let opened = Arc::new(AtomicU64::new(0));
+            let transport = Arc::new(HoldingTransport {
+                opened: opened.clone(),
+                peers: Mutex::new(Vec::new()),
+            });
+            let bindings = Arc::new(Bindings::in_memory());
+            bindings.check_and_bind("device-a", A, T).unwrap();
+            let remote = RemoteLinks::new();
+            let pen = PenLinks::with_transport(
+                transport,
+                "self".into(),
+                remote.clone(),
+                bindings,
+                Arc::new(IdentityAlerts::default()),
+                None,
+            );
+            pen.sync(&[member(A)]);
+            if path == "legacy" {
+                pen.mux_pool.lock().unwrap().legacy_no_mux.insert(A.into());
+            }
+            let mut slots = Vec::new();
+            if queued {
+                for _ in 0..goat2_mesh::connect::DIAL_SLOTS {
+                    slots.push(remote.gate().admit(DialRank::Direct).await);
+                }
+            }
+            let rpc = async {
+                if path == "usage" {
+                    pen.fetch_host_usage_for_member(A, "device-a")
+                        .await
+                        .map(|_| ())
+                } else {
+                    pen.fetch_host_status_for_member(A, "device-a")
+                        .await
+                        .map(|_| ())
+                }
+            };
+            tokio::pin!(rpc);
+            assert!(
+                futures_util::poll!(&mut rpc).is_pending(),
+                "{path}: must be in flight"
+            );
+            assert_eq!(
+                opened.load(Ordering::SeqCst),
+                u64::from(!queued),
+                "{path}: actual open state"
+            );
+            pen.set_machine_enabled("device-a", false).unwrap();
+            let completed = futures_util::poll!(&mut rpc);
+            if !matches!(
+                completed,
+                std::task::Poll::Ready(Err(PeerStatusError::NotFound))
+            ) {
+                failures.push(format!("{path} queued={queued}: not cancelled"));
+            }
+            drop(slots);
+            if queued {
+                if completed.is_pending() {
+                    let _ = futures_util::poll!(&mut rpc);
+                }
+                if opened.load(Ordering::SeqCst) != 0 {
+                    failures.push(format!("{path}: dial after disable"));
+                }
+            }
+            pen.stop();
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join(", "));
+}
+
+#[tokio::test]
+async fn disabling_cancels_open_unlinked_probe_without_marking_unreachable() {
+    struct HoldingTransport {
+        opened: Arc<AtomicU64>,
+        peers: Mutex<Vec<tokio::io::DuplexStream>>,
+    }
+    impl PeerTransport for HoldingTransport {
+        fn open(&self, _: ServiceTarget) -> TransportFuture {
+            self.opened.fetch_add(1, Ordering::SeqCst);
+            let (client, peer) = tokio::io::duplex(4096);
+            self.peers.lock().unwrap().push(peer);
+            Box::pin(async move { Ok(Box::pin(client) as PeerIo) })
+        }
+    }
+    let opened = Arc::new(AtomicU64::new(0));
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = PenLinks::with_transport(
+        Arc::new(HoldingTransport {
+            opened: opened.clone(),
+            peers: Mutex::new(Vec::new()),
+        }),
+        "self".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&[member(A)]);
+    let probe = pen.probe_unlinked_host_status(A, "device-a");
+    tokio::pin!(probe);
+    assert!(futures_util::poll!(&mut probe).is_pending());
+    assert_eq!(opened.load(Ordering::SeqCst), 1);
+    pen.set_machine_enabled("device-a", false).unwrap();
+    assert!(
+        futures_util::poll!(&mut probe).is_ready(),
+        "probe must cancel promptly"
+    );
+    assert!(!pen.members.lock().unwrap().get(A).unwrap().host_unreachable);
+    pen.stop();
+}
+
+#[tokio::test]
+async fn rpc_guard_preserves_own_identity_refusal_but_fences_disabled_result() {
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = PenLinks::with_transport(
+        Arc::new(NeverConnectTransport),
+        "self".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&[member(A)]);
+    let generation = pen.members.lock().unwrap().get(A).unwrap().member_gen;
+    let result: Result<(), PeerStatusError> = pen
+        .guard_peer_rpc(A, "device-a", generation, async {
+            pen.on_rpc_identity_refused(A, "device-a", generation, "test refusal");
+            Err(PeerStatusError::IdentityMismatch)
+        })
+        .await;
+    assert!(matches!(result, Err(PeerStatusError::IdentityMismatch)));
+    pen.alerts.clear(A);
+    let result: Result<(), PeerStatusError> = pen
+        .guard_peer_rpc(A, "device-a", generation, async {
+            pen.set_machine_enabled("device-a", false).unwrap();
+            Err(PeerStatusError::IdentityMismatch)
+        })
+        .await;
+    assert!(matches!(result, Err(PeerStatusError::NotFound)));
+    pen.stop();
+}

@@ -324,6 +324,7 @@ vi.mock("./MobileBotCheckInForm", () => ({ MobileBotCheckInForm: () => null }));
 // A member's model menu reads server config and native menus this test does not load.
 vi.mock("./useMobileGoatBotMemberModel", () => ({ useMobileGoatBotMemberModelMenu: () => null }));
 vi.mock("./MobileBotStatusCard", () => ({ MobileBotStatusCard: () => null }));
+vi.mock("./MobileBotChannelsRow", () => ({ MobileBotChannelsRow: () => null }));
 // The home sheet's peek reads thread detail, which needs the native runtime.
 vi.mock("./MobileBotPeek", () => ({ MobileBotPeek: () => null }));
 vi.mock("./MobileBotComputer", () => ({ MobileBotComputer: () => null }));

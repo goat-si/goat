@@ -2892,6 +2892,7 @@ async fn handle_merge_back_inner(
             // Pen 2 remote machine open/interest may dial a remote peer: never under the command lock.
             | Command::OpenMachine { .. }
             | Command::SetMachineInterest { .. }
+            | Command::SetMachineEnabled { .. }
             | Command::StartThread { machine: Some(_), .. }
         );
     let (guard, answered) = if alongside {
@@ -4311,6 +4312,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::LocateThread { .. }
         | Command::GetMachineNewThreadOptions { .. }
         | Command::SetMachineInterest { .. }
+        | Command::SetMachineEnabled { .. }
         | Command::StartThread { .. } => 1,
         Command::AnswerPhonePairing { .. }
         | Command::BrowseDirectory { .. }
@@ -4421,6 +4423,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SubscribePreviewFrames { .. }
         | Command::QueryUsage { .. }
         | Command::KeybindingsGet { .. }
+        | Command::MeasureStorage { .. }
         | Command::KeybindingsSave { .. }
         | Command::SubscribeProjectClones { .. }
         | Command::SubscribeProjects { .. }
@@ -5408,6 +5411,38 @@ async fn execute_1(
 ) -> Executed {
     let store = host.inner.store.clone();
     match frame {
+        Command::SetMachineEnabled {
+            machine, enabled, ..
+        } => {
+            if crate::api::WsHost::this_machine(host)
+                .is_some_and(|local| local.node_id == machine.node_id)
+            {
+                return Err(command_error(
+                    Reason::InvalidRequest,
+                    "the local machine cannot be switched off here",
+                )
+                .into());
+            }
+            let links = host.inner.pen_links.lock().expect("pen links").clone();
+            let Some(links) = links else {
+                return Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "remote machines are not available on this host now",
+                ));
+            };
+            match links.set_machine_enabled(&machine.node_id, enabled) {
+                Ok(()) => Ok(CommandValue::default()),
+                Err(crate::pen_links::MachineEnableError::NotFound) => Err(command_error(
+                    Reason::MachineNotFound,
+                    "no authorized remote machine matches that device id",
+                )
+                .into()),
+                Err(crate::pen_links::MachineEnableError::Persist(_)) => Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "the machine setting could not be saved",
+                )),
+            }
+        }
         Command::OpenMachine { machine, .. } => {
             if crate::api::WsHost::this_machine(host)
                 .is_some_and(|local| local.node_id == machine.node_id)
@@ -9899,6 +9934,9 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
 
 #[async_trait]
 impl WsHost for Host {
+    fn storage_measure_dir(&self) -> Option<std::path::PathBuf> {
+        Some(self.inner.opts.data_dir.clone())
+    }
     fn auto_update_state(&self) -> Option<goat2_contracts::FleetAutoUpdateState> {
         self.inner
             .auto_update

@@ -694,6 +694,100 @@ fn remote_url_of(remotes: &[(String, String)], name: &str) -> Option<String> {
 #[derive(Debug)]
 pub struct ResolveFailed;
 
+/// Read a folder's main checkout; None means the folder does not exist.
+pub async fn resolve_main_checkout(
+    git: &Git,
+    cwd: &Path,
+) -> Result<Option<goat2_contracts::CardCheckout>, ResolveFailed> {
+    if !probe_dir(&PROBES, cwd).await? {
+        return Ok(None);
+    }
+    let out = git
+        .run(
+            "repository_identity.checkout",
+            cwd,
+            &["rev-parse", "--show-toplevel", "--git-common-dir"],
+            GitOptions {
+                allow_non_zero_exit: true,
+                env: NON_INTERACTIVE_ENV
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .chain(std::iter::once(("LC_ALL".into(), "C".into())))
+                    .collect(),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|_| ResolveFailed)?;
+    if !out.success() {
+        if out.stderr.contains("not a git repository")
+            || out.stderr.contains("must be run in a work tree")
+        {
+            return Ok(Some(goat2_contracts::CardCheckout { main_root: None }));
+        }
+        return Err(ResolveFailed);
+    }
+    if out.stdout_truncated || out.stdout_unfinished {
+        return Err(ResolveFailed);
+    }
+    let mut lines = out.stdout.lines();
+    let top = lines
+        .next()
+        .filter(|s| !s.is_empty())
+        .ok_or(ResolveFailed)?
+        .to_owned();
+    let common = lines
+        .next()
+        .filter(|s| !s.is_empty())
+        .ok_or(ResolveFailed)?
+        .to_owned();
+    let common = cwd.join(common);
+    // Share the bounded detached-probe slots with directory checks: a stalled filesystem
+    // cannot accumulate an unbounded number of canonicalization threads.
+    {
+        let mut outstanding = PROBES.outstanding.lock().unwrap_or_else(|e| e.into_inner());
+        if outstanding.len() >= PROBES.max || !outstanding.insert(common.clone()) {
+            return Err(ResolveFailed);
+        }
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let probe = common.clone();
+    let top = std::path::PathBuf::from(top);
+    let outstanding = PROBES.outstanding.clone();
+    if std::thread::Builder::new()
+        .name("goat2-checkout-probe".into())
+        .spawn(move || {
+            let common = std::fs::canonicalize(&probe).unwrap_or_else(|_| probe.clone());
+            let root = if common.file_name().is_some_and(|name| name == ".git") {
+                common.parent().map(Path::to_path_buf).unwrap_or(top)
+            } else {
+                top
+            };
+            let result = std::fs::canonicalize(&root).unwrap_or(root);
+            outstanding
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&probe);
+            let _ = tx.send(result);
+        })
+        .is_err()
+    {
+        PROBES
+            .outstanding
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&common);
+        return Err(ResolveFailed);
+    }
+    let root = tokio::time::timeout(PROBE_TIMEOUT, rx)
+        .await
+        .map_err(|_| ResolveFailed)?
+        .map_err(|_| ResolveFailed)?;
+    Ok(Some(goat2_contracts::CardCheckout {
+        main_root: Some(root.to_str().ok_or(ResolveFailed)?.to_owned()),
+    }))
+}
+
 /// The repository identity of the folder `cwd` (v1 `RepositoryIdentityResolver.resolve`): Ok(None) for a folder
 /// that is not a git work tree or has no usable remote.
 pub async fn resolve_repository_identity(
@@ -705,6 +799,14 @@ pub async fn resolve_repository_identity(
     if !probe_dir(&PROBES, cwd).await? {
         return Ok(None);
     }
+    resolve_repository_identity_probed(git, cwd).await
+}
+
+/// Read an identity after the caller has already probed the folder.
+pub async fn resolve_repository_identity_probed(
+    git: &Git,
+    cwd: &Path,
+) -> Result<Option<RepositoryIdentity>, ResolveFailed> {
     let run = |operation: &'static str, dir: &Path, args: &'static [&'static str]| {
         let dir = dir.to_path_buf();
         async move {
@@ -857,6 +959,173 @@ pub async fn sync_repository_identities(
         tokio::select! {
             changed = rows.changed() => if changed.is_err() { return },
             () = tokio::time::sleep_until(wake) => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod checkout_tests {
+    use super::*;
+    use std::path::Path;
+
+    fn git(cwd: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "init.defaultBranch=main",
+            ])
+            .args(args)
+            .current_dir(cwd)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    #[tokio::test]
+    async fn checkout_placement_for_worktrees() {
+        let tmp = tempfile::tempdir().unwrap();
+        let main = tmp.path().join("main");
+        std::fs::create_dir(&main).unwrap();
+        git(&main, &["init", "-q"]);
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "initial"]);
+        let linked = tmp.path().join("linked");
+        git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "linked",
+                linked.to_str().unwrap(),
+            ],
+        );
+        let second = tmp.path().join("second");
+        git(
+            &linked,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "second",
+                second.to_str().unwrap(),
+            ],
+        );
+        let git_client = Git::default();
+        let root = std::fs::canonicalize(&main)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        for path in [&main, &linked, &second] {
+            assert_eq!(
+                resolve_main_checkout(&git_client, path)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .main_root
+                    .as_deref(),
+                Some(root.as_str())
+            );
+        }
+        assert_eq!(
+            resolve_main_checkout(&git_client, tmp.path())
+                .await
+                .unwrap()
+                .unwrap()
+                .main_root,
+            None
+        );
+        assert_eq!(
+            resolve_main_checkout(&git_client, &tmp.path().join("missing"))
+                .await
+                .unwrap(),
+            None
+        );
+        let bare = tmp.path().join("bare.git");
+        git(
+            tmp.path(),
+            &[
+                "clone",
+                "-q",
+                "--bare",
+                main.to_str().unwrap(),
+                bare.to_str().unwrap(),
+            ],
+        );
+        let bare_worktree = tmp.path().join("bare-worktree");
+        git(
+            &bare,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "bare-linked",
+                bare_worktree.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(
+            resolve_main_checkout(&git_client, &bare_worktree)
+                .await
+                .unwrap()
+                .unwrap()
+                .main_root
+                .as_deref(),
+            std::fs::canonicalize(&bare_worktree).unwrap().to_str()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn checkout_placement_canonicalizes_symlinked_parent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let alias = tmp.path().join("alias");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let repo = alias.join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "initial"]);
+        let bare = alias.join("bare.git");
+        git(
+            &alias,
+            &[
+                "clone",
+                "-q",
+                "--bare",
+                repo.to_str().unwrap(),
+                bare.to_str().unwrap(),
+            ],
+        );
+        let linked = alias.join("linked");
+        git(
+            &bare,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "linked",
+                linked.to_str().unwrap(),
+            ],
+        );
+        for path in [&repo, &linked] {
+            assert_eq!(
+                resolve_main_checkout(&Git::default(), path)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .main_root
+                    .as_deref(),
+                std::fs::canonicalize(path).unwrap().to_str()
+            );
         }
     }
 }
