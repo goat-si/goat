@@ -66,7 +66,7 @@ pub async fn candidates(host: &Host) -> Result<StorageCleanupCandidates, Invento
             .collect(),
         partial: result.partial,
         omissions: vec![
-            "Ownerless and unregistered worktrees and other storage categories are not included."
+            "Inventory is bounded; snapshots and other storage categories are not included."
                 .into(),
         ],
     })
