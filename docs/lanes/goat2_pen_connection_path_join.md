@@ -164,3 +164,15 @@ after checking its mesh is still the one it started from; `serveJoin` reads the 
 `TestMutualInviteJoinsDoNotDeadlock` hit its 45 s bound). (3) `adopt` refuses while a code join runs and adopts under the
 lock (`TestCodeJoinRefusesBindAndAdoptWhileWaiting`).
 
+
+**Narrow recheck 2** (fresh gpt-6.1-terra xhigh, REQUEST CHANGES @ `f1e46bba30`, 1 P1), fixed red-first: an invite join
+already in flight could have its card admitted by the remote mesh before its post-network check saw another local
+admission, so the remote mesh kept a member that never adopted it. Now both outgoing joins start with
+`beginOutgoingJoin` (`pen/internal/daemon/outgoing.go`): claim `joiningOut` (one outgoing join at a time), take and
+release `admitMu` once so invite/code admissions under way finish, wait (bounded by the request) for counted account
+sessions and approvals to drain, then read the mesh. Nothing commits into the mesh afterwards (every admission, binding
+and adoption reads the flag; account paths count themselves before their second read), and no lock is held while waiting
+on a peer; adoption alone runs under `admitMu`. Red-first `TestInviteJoinRefusesAnEarlierCodeJoinRequest`: c waits at b,
+b starts an invite join to a, b accepts c and c confirms; before the fix c was admitted and a admitted b while b kept
+its own mesh (5/5 runs); `TestMutualInviteJoinsDoNotDeadlock` now also asserts both views agree on membership.
+

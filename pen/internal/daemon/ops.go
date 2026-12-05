@@ -205,22 +205,25 @@ func (d *Daemon) join(ctx context.Context, token, name string) error {
 	if !ident.ValidName(name) {
 		return fmt.Errorf("invalid name %q", name)
 	}
-	if d.joiningOut.Load() != 0 {
-		return errors.New("this node is joining another mesh with a code; join after that ends")
+	end, err := d.beginOutgoingJoin(ctx)
+	if err != nil {
+		return err
 	}
-	startMesh := v.MeshID
+	defer end()
+	// After the barrier nothing commits into this mesh until end: it is still the one-member mesh checked above, or the
+	// join stops here before its card goes out.
+	now := d.view()
+	if len(now.Members) > 1 || now.MeshID != v.MeshID {
+		return fmt.Errorf("this node is already in a mesh with %d members; goat2-pen leave first", len(now.Members))
+	}
+	startMesh := now.MeshID
 	store, err := Join(ctx, d.st, d.id, tok, name)
 	if err != nil {
 		return err
 	}
-	// The adoption is local and short: under admitMu, so it never lands between an outgoing code join's last solo check
-	// and its own adoption (that join then sees another mesh and stops before its card). admitMu is never held while
-	// waiting on a peer here.
+	// The adoption is local and short, under admitMu; admitMu is never held while waiting on a peer here.
 	d.admitMu.Lock()
 	defer d.admitMu.Unlock()
-	if d.joiningOut.Load() != 0 {
-		return errors.New("this node started joining another mesh with a code; the invite's mesh was not adopted")
-	}
 	if now := d.view(); now.MeshID != startMesh || len(now.Members) > 1 {
 		// Another join or adoption changed this node's mesh while this one ran: replacing it would orphan that one.
 		return errors.New("this node's mesh changed while it was joining; the invite's mesh was not adopted")
@@ -237,7 +240,7 @@ func (d *Daemon) adopt(ctx context.Context) error {
 		return errors.New("account deletion is in progress")
 	}
 	if d.joiningOut.Load() != 0 {
-		return errors.New("this node is joining another mesh with a code; adopt after that ends")
+		return errors.New("this node is joining another mesh; adopt after that ends")
 	}
 	store, err := mesh.LoadFile(d.st, JoinedFile)
 	if errors.Is(err, os.ErrNotExist) {
@@ -255,12 +258,12 @@ func (d *Daemon) adopt(ctx context.Context) error {
 		return fmt.Errorf("this node is already in a mesh with %d members; goat2-pen leave first", len(cur.Members))
 	}
 	if d.joiningOut.Load() != 0 {
-		return errors.New("this node is joining another mesh with a code; adopt after that ends")
+		return errors.New("this node is joining another mesh; adopt after that ends")
 	}
 	d.admitMu.Lock()
 	defer d.admitMu.Unlock()
 	if d.joiningOut.Load() != 0 {
-		return errors.New("this node is joining another mesh with a code; adopt after that ends")
+		return errors.New("this node is joining another mesh; adopt after that ends")
 	}
 	if cur := d.view(); cur.MeshID != store.MeshID && len(cur.Members) > 1 {
 		return fmt.Errorf("this node is already in a mesh with %d members; goat2-pen leave first", len(cur.Members))

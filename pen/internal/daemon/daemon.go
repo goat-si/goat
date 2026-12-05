@@ -179,13 +179,14 @@ type Daemon struct {
 
 	direct    directState
 	codeJoins codeJoinBook
-	// joiningOut is 1 while this node runs an outgoing code join: it admits nobody meanwhile (invite joins, account
-	// joins and approvals, incoming code joins), so the one-member mesh it is about to replace cannot grow.
+	// joiningOut is 1 while this node runs an outgoing join (invite or code, beginOutgoingJoin): it admits nobody,
+	// binds no account and adopts no other mesh meanwhile, so the one-member mesh it is about to replace stays as it is.
 	joiningOut atomic.Int32
-	// admitMu serializes admitting a machine into this node's mesh (invite, code and account joins, approvals) with an
-	// outgoing code join's last solo check and adoption: an admission holds it while it runs and refuses once
-	// joiningOut is set; the joiner holds it from its last solo check until the joined set is adopted.
+	// admitMu is held by every invite and code admission while it runs, by bindings and adoptions while they commit,
+	// and by an outgoing join only around its own (local) adoption and once, empty, to wait out admissions under way.
 	admitMu sync.Mutex
+	// accountAdmissions counts account sessions and approvals under way, which an outgoing join waits out at its start.
+	accountAdmissions atomic.Int32
 
 	mdnsMu sync.Mutex
 	mdns   *mdnsState

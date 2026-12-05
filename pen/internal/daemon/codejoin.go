@@ -321,13 +321,15 @@ func (d *Daemon) controlJoinCode(ctx context.Context, c net.Conn, r *bufio.Reade
 		fail(errors.New("this node's mesh is bound to an account; sign in on the other machine instead"))
 		return
 	}
-	if !d.joiningOut.CompareAndSwap(0, 1) {
-		fail(errors.New("another code join is running on this node"))
+	clear, err := d.beginOutgoingJoin(ctx)
+	if err != nil {
+		if err.Error() == "another join is running on this node" {
+			err = errors.New("another code join or invite join is running on this node")
+		}
+		fail(err)
 		return
 	}
 	// Cleared before any final line goes out (a client may start the next request the moment it reads it).
-	var cleared sync.Once
-	clear := func() { cleared.Do(func() { d.joiningOut.Store(0) }) }
 	defer clear()
 	fail = func(f func(error)) func(error) {
 		return func(err error) {
@@ -463,11 +465,8 @@ func (d *Daemon) controlJoinCode(ctx context.Context, c net.Conn, r *bufio.Reade
 					fail(errors.New("unexpected go"))
 					return
 				}
-				// From the last solo check to the adoption no admission into this node's mesh can commit: one that is
-				// running finishes first (and the check then fails), later ones see joiningOut and refuse.
-				d.admitMu.Lock()
-				defer d.admitMu.Unlock()
-				// Checked before the card goes out: the card is what lets the other machine sign the admit.
+				// Since beginOutgoingJoin nothing commits into this node's mesh or replaces it; checked again before the
+				// card goes out all the same (the card is what lets the other machine sign the admit).
 				if !stillAlone() {
 					fail(errors.New("this node's mesh gained members while it was joining; nothing was joined"))
 					return
@@ -482,7 +481,9 @@ func (d *Daemon) controlJoinCode(ctx context.Context, c net.Conn, r *bufio.Reade
 					e = errors.New("this node's mesh gained members while it was joining; it keeps its own mesh")
 				}
 				if e == nil {
+					d.admitMu.Lock()
 					e = d.replaceMesh(store, nil, name)
+					d.admitMu.Unlock()
 				}
 				if e != nil {
 					fail(e)

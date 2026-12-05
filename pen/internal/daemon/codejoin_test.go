@@ -508,4 +508,88 @@ func TestMutualInviteJoinsDoNotDeadlock(t *testing.T) {
 			t.Fatal("two nodes joining each other by invite did not finish: deadlock")
 		}
 	}
+	// Whatever happened, the two views agree: a node one view lists as a member is in that same mesh itself.
+	consistent(t, a, b)
+}
+
+// consistent fails when one node's view lists the other as a member while the other is not in that mesh.
+func consistent(t *testing.T, nodes ...*node) {
+	t.Helper()
+	for _, x := range nodes {
+		vx := x.d.view()
+		for _, y := range nodes {
+			if x == y {
+				continue
+			}
+			if _, listed := vx.MemberByNoise(y.id.NoisePub); listed && y.d.view().MeshID != vx.MeshID {
+				t.Fatalf("%s's mesh lists %s as a member, but %s is in another mesh", x.id.NodeID(), y.id.NodeID(), y.id.NodeID())
+			}
+		}
+	}
+}
+
+// Recheck 2 P1: an outgoing invite join takes the same barrier as a code join: an incoming code join reserved at b
+// before b starts joining a by invite cannot be admitted afterwards, and every view ends consistent.
+func TestInviteJoinRefusesAnEarlierCodeJoinRequest(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	solo := func(name string, direct bool) *node {
+		st := shortDir(t)
+		id := identity(t, st, rs.URL, name)
+		if _, err := mesh.Found(st, id, name, 1); err != nil {
+			t.Fatal(err)
+		}
+		if direct {
+			return startWith(t, ctx, rs, st, func(o *Options) {
+				o.DirectListen = "127.0.0.1:0"
+				o.InterfaceAddrs = noInterfaces
+			})
+		}
+		return start(t, ctx, rs, st, nil)
+	}
+	a, b, c := solo("a", false), solo("b", true), solo("c", false)
+	cj, err := Dial(c.st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cj.Close()
+	cj.SetDeadline(time.Now().Add(30 * time.Second))
+	if err = cj.Send(Request{Op: "join.code", Address: b.d.DirectAddr(), Name: "c"}); err != nil {
+		t.Fatal(err)
+	}
+	var code struct{ T, Code, Node string }
+	if err = cj.Next(&code); err != nil {
+		t.Fatal(err)
+	}
+	var atB codeWatch
+	for deadline := time.Now().Add(15 * time.Second); len(atB.Requests) == 0; {
+		if err := Call(b.st, Request{Op: "join.code.watch"}, &atB); err != nil {
+			t.Fatal(err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("c's request never showed at b")
+		}
+	}
+	// b joins a by invite; while that runs, b's person accepts c and c confirms.
+	tok := a.invite(t, time.Minute)
+	joined := make(chan error, 1)
+	go func() { joined <- Call(b.st, Request{Op: "join", Token: tok.String()}, &LsReply{}) }()
+	var ans struct{ State string }
+	_ = Call(b.st, Request{Op: "join.code.answer", ID: atB.Requests[0].ID, Accept: true}, &ans)
+	_ = cj.Send(Request{Op: "confirm"})
+	var cls LsReply
+	cerr := cj.Next(&cls)
+	if err := <-joined; err != nil {
+		t.Logf("b's invite join: %v", err)
+	}
+	if cerr == nil {
+		// c may only have joined if b had not started its invite join yet: then b's join must have stopped before its
+		// card reached a, so a must not list b as a member.
+		if _, inA := a.d.view().MemberByNoise(b.id.NoisePub); inA {
+			t.Fatal("b admitted c, yet a admitted b: b's card went out while b was admitting c")
+		}
+	}
+	consistent(t, a, b, c)
 }
