@@ -10,6 +10,8 @@ import { CheckIcon, ChevronRightIcon } from "../../../components/solar";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { decisionInbox } from "../../state/decisionInbox";
 import { useThreadShell } from "../../state/entities";
+import { inboxCardRows, type InboxCardRow } from "./feed";
+import { inboxSourceAtom } from "./source";
 import {
   DECISION_QUESTION_ID,
   HANDOFF_QUESTION_ID,
@@ -154,10 +156,59 @@ function InboxItem({ item, onOpen }: { readonly item: DecisionItem; readonly onO
   );
 }
 
+/** A waiting thread listed from its card: title, machine, what it waits on, age, and the same open affordance. */
+function InboxCardItem({ row, onOpen }: { readonly row: InboxCardRow; readonly onOpen: () => void }) {
+  const t = useWebT();
+  const title = row.title || t("inbox.untitledThread");
+  const label = t("inbox.kind.needsYou");
+  const summary = row.summary || t("inbox.needsYouFallback");
+  return (
+    <li className="list-none">
+      <button
+        type="button"
+        data-inbox-card={row.key}
+        onClick={onOpen}
+        aria-label={t("inbox.itemAria", { title, kind: label, summary })}
+        className="group flex w-full min-w-0 cursor-pointer flex-col gap-1.5 rounded-xl border border-transparent px-3 py-2.5 text-left wrap-anywhere transition-colors hover:border-border/70 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <span className="flex min-w-0 items-baseline justify-between gap-3">
+          <span className="truncate text-sm font-medium text-foreground">{title}</span>
+          <span className="flex shrink-0 items-center gap-2">
+            <time dateTime={row.at} className="text-xs text-muted-foreground tabular-nums">
+              {decisionAge(row.at, t)}
+            </time>
+            <span className="inline-flex items-center gap-0.5 text-xs text-muted-foreground transition-colors group-hover:text-foreground">
+              <span>{t("inbox.open")}</span>
+              <ChevronRightIcon className="size-3.5" aria-hidden />
+            </span>
+          </span>
+        </span>
+        {row.machineName ? (
+          <span className="text-xs text-muted-foreground">{t("inbox.onMachine", { machine: row.machineName })}</span>
+        ) : null}
+        <span className="flex min-w-0 items-baseline gap-2 text-sm text-foreground/90">
+          <span className="shrink-0 rounded-md border border-border/80 bg-muted/40 px-1.5 py-px text-2xs font-medium text-muted-foreground">
+            {label}
+          </span>
+          <span className="min-w-0 flex-1 truncate">{summary}</span>
+          {row.asks > 1 ? (
+            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{t("inbox.requestsOther", { count: row.asks })}</span>
+          ) : null}
+        </span>
+      </button>
+    </li>
+  );
+}
+
 export function InboxScreen({ onOpenThread }: { readonly onOpenThread: (threadId: string) => void }) {
   const t = useWebT();
   const snapshot = useAtomValue(decisionInbox.itemsAtom);
   const items = orderDecisionQueue(snapshot.items, []);
+  // Waiting threads whose requests are not loaded here (past the watch limit, or on another machine): one row each,
+  // after the loaded requests, so every waiting thread at 100 machines is listed and opens its thread.
+  const cardRows = inboxCardRows(useAtomValue(inboxSourceAtom));
+  // Counted per request, as the feed and the rail count them.
+  const listed = items.length + cardRows.reduce((sum, row) => sum + row.asks, 0);
   return (
     <div data-goat2-inbox="" className="flex h-full min-h-0 flex-1 flex-col">
       <SidebarInset>
@@ -169,16 +220,16 @@ export function InboxScreen({ onOpenThread }: { readonly onOpenThread: (threadId
                 <p className="text-sm text-muted-foreground">
                   {t("inbox.subtitle")}
                 </p>
-                {items.length > 0 ? (
+                {listed > 0 ? (
                   <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-                    {items.length === 1
-                      ? t("inbox.countOne", { count: items.length })
-                      : t("inbox.countOther", { count: items.length })}
+                    {listed === 1
+                      ? t("inbox.countOne", { count: listed })
+                      : t("inbox.countOther", { count: listed })}
                   </span>
                 ) : null}
               </div>
               {snapshot.isLoading ? <InboxLoadingSkeleton /> : null}
-              {items.length > 0 ? (
+              {listed > 0 ? (
                 <ul aria-label={t("inbox.listAria")} className="flex flex-col gap-1">
                   {items.map((item) => (
                     <InboxItem
@@ -186,6 +237,9 @@ export function InboxScreen({ onOpenThread }: { readonly onOpenThread: (threadId
                       item={item}
                       onOpen={() => onOpenThread(item.ref.threadId)}
                     />
+                  ))}
+                  {cardRows.map((row) => (
+                    <InboxCardItem key={row.key} row={row} onOpen={() => onOpenThread(row.key)} />
                   ))}
                 </ul>
               ) : !snapshot.isLoading ? (
