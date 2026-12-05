@@ -43,7 +43,7 @@ pub(crate) struct RebuiltInput {
     /// is not this start.
     pub project_id: Option<goat2_contracts::ProjectId>,
     /// `input.accepted.modelOverride`: a resend with another override (or none) is not this send.
-    pub model_override: Option<goat2_contracts::ReplyModelOverride>,
+    pub model_override: Option<Box<goat2_contracts::ReplyModelOverride>>,
 }
 
 /// A remembered command result. `args: None` = rebuilt from the log at startup (checked via
@@ -3709,7 +3709,7 @@ async fn send_with_attachments(
     context_records: Vec<goat2_contracts::ComposerContextRecord>,
     client_request_id: String,
     caller_run: Option<CallerRun>,
-    model_override: Option<goat2_contracts::ReplyModelOverride>,
+    model_override: Option<Box<goat2_contracts::ReplyModelOverride>>,
 ) -> Executed {
     // Validate structured composer context records before persisting, binding, or enqueueing.
     if let Err(msg) = goat2_contracts::validate_composer_context_records(&context_records) {

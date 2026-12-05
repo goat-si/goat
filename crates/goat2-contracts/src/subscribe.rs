@@ -3885,7 +3885,9 @@ pub enum ClientFrame {
         /// [crate::ModelUnavailable]. The input never steers a running turn: it starts its own run.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
-        model_override: Option<crate::ReplyModelOverride>,
+        #[ts(as = "Option<crate::ReplyModelOverride>")]
+        #[schemars(with = "Option<crate::ReplyModelOverride>")]
+        model_override: Option<Box<crate::ReplyModelOverride>>,
     },
     /// Fork an existing thread. An absent runId selects the latest stable boundary. The
     /// command_result returns the target in CommandValue.threadId. clientRequestId makes retries

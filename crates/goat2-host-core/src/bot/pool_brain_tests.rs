@@ -1047,7 +1047,7 @@ async fn an_override_reply_of_the_main_bot_waits_for_the_brain_fence() {
         mode: goat2_contracts::InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
-        model_override: Some(model_override),
+        model_override: Some(Box::new(model_override)),
     })
     .await
     .unwrap();

@@ -706,7 +706,7 @@ pub struct NewInput {
     /// The durable lower boundary of the target incarnation for checked admission.
     pub target_boundary: Option<ThreadCursor>,
     /// `send_input.modelOverride`, admitted by the command (bot model policy).
-    pub model_override: Option<goat2_contracts::ReplyModelOverride>,
+    pub model_override: Option<Box<goat2_contracts::ReplyModelOverride>>,
 }
 
 /// Why an actor refused a request.

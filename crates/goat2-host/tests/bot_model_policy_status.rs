@@ -104,14 +104,14 @@ async fn the_policy_is_advertised_only_when_it_is_on_and_an_off_host_refuses_ove
             mode: goat2_contracts::InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
-            model_override: Some(goat2_contracts::ReplyModelOverride {
+            model_override: Some(Box::new(goat2_contracts::ReplyModelOverride {
                 selection: ModelSelection {
                     instance_id: "codex".into(),
                     model: "gpt-6.2-astra".into(),
                     options: None,
                 },
                 consent: None,
-            }),
+            })),
         })
         .await
         .expect_err("refused, never ignored");

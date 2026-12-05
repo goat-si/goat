@@ -646,8 +646,9 @@ pub struct InputAccepted {
     pub starts_run: bool,
     /// `send_input.modelOverride`: this input's reply runs on that model, alone in its run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub model_override: Option<crate::ReplyModelOverride>,
+    #[ts(optional, as = "Option<crate::ReplyModelOverride>")]
+    #[schemars(with = "Option<crate::ReplyModelOverride>")]
+    pub model_override: Option<Box<crate::ReplyModelOverride>>,
 }
 
 /// `input.changed`: a person edited an input that is still queued (`edit_queued`,
@@ -1583,8 +1584,9 @@ pub struct QueuedInput {
     pub creation_source: Option<CreationSource>,
     /// Copied from `input.accepted.modelOverride` and kept with the entry like the sender note.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub model_override: Option<crate::ReplyModelOverride>,
+    #[ts(optional, as = "Option<crate::ReplyModelOverride>")]
+    #[schemars(with = "Option<crate::ReplyModelOverride>")]
+    pub model_override: Option<Box<crate::ReplyModelOverride>>,
 }
 
 /// Inputs held by a `resend` request. `request.resolved` outcome `resend` returns them to the
