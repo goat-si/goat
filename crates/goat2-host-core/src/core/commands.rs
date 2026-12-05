@@ -5492,6 +5492,9 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                         details: None,
                     }))
                 }
+                Err(RestoreCheckpointError::ThreadGone) => {
+                    Err(command_error(Reason::ThreadNotFound, "thread not found").into())
+                }
                 Err(
                     err @ (RestoreCheckpointError::NotRepository
                     | RestoreCheckpointError::MissingCheckpoint(_)

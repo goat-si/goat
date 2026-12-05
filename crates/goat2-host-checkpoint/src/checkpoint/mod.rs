@@ -157,6 +157,17 @@ fn valid_relative_git_path(path: &str) -> bool {
             .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
 }
 
+/// Why a file in a thread's `checkpoints` folder (index, revert markers) was not written.
+#[derive(Debug, thiserror::Error)]
+pub enum CheckpointWriteError {
+    /// The thread folder is gone (the store deleted the thread): nothing was written and the
+    /// folder was not made again.
+    #[error("the thread folder is gone")]
+    ThreadGone,
+    #[error("checkpoint write i/o: {0}")]
+    Io(#[from] std::io::Error),
+}
+
 /// Errors `vcs_patch` answers with (the WebSocket sends them as `error` frames).
 #[derive(Debug, thiserror::Error)]
 pub enum PatchError {
@@ -255,6 +266,10 @@ pub struct CheckpointService {
     live_capture_count: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     live_waiter_count: std::sync::atomic::AtomicUsize,
+    /// Test-only step run once by the next write into the thread's `checkpoints` folder (index
+    /// or revert markers), where the thread folder may disappear under it (a store delete).
+    #[cfg(test)]
+    write_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 struct LiveInflightGuard<'a> {
@@ -420,6 +435,8 @@ impl CheckpointService {
             live_capture_count: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             live_waiter_count: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            write_hook: Mutex::new(None),
         })
     }
 
@@ -572,6 +589,82 @@ impl CheckpointService {
         self.data_dir.join("threads").join(thread.as_str())
     }
 
+    /// The thread's `checkpoints` folder, made when missing by a non-recursive create under the
+    /// thread folder. The store deletes a thread by renaming `threads/<id>` to `.trash-*`; a
+    /// recursive create after that would make a folder without `goat.jsonl` or an index row (an
+    /// orphan that a same-id create then refuses), so a missing thread folder is `ThreadGone`.
+    fn checkpoints_dir(&self, thread: &ThreadId) -> Result<PathBuf, CheckpointWriteError> {
+        let dir = self.thread_dir(thread).join("checkpoints");
+        match std::fs::create_dir(&dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(CheckpointWriteError::ThreadGone);
+            }
+            Err(e) => return Err(e.into()),
+        }
+        if dir.is_dir() {
+            Ok(dir)
+        } else if self.thread_dir(thread).is_dir() {
+            Err(std::io::Error::other("checkpoints is not a folder").into())
+        } else {
+            Err(CheckpointWriteError::ThreadGone)
+        }
+    }
+
+    /// Writes `checkpoints/<name>` atomically (temp file `.<tmp_stem>-<uuid>.json`, then rename).
+    /// No step creates a parent folder, so a thread deleted at any point is never brought back: a
+    /// write that fails because the thread folder went away is `ThreadGone`.
+    fn write_checkpoint_file(
+        &self,
+        thread: &ThreadId,
+        name: &str,
+        tmp_stem: &str,
+        bytes: &[u8],
+    ) -> Result<(), CheckpointWriteError> {
+        #[cfg(test)]
+        self.run_write_hook();
+        let dir = self.checkpoints_dir(thread)?;
+        let tmp = dir.join(format!(".{tmp_stem}-{}.json", uuid::Uuid::new_v4()));
+        let written =
+            std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, dir.join(name)));
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(if self.thread_dir(thread).is_dir() {
+                e.into()
+            } else {
+                CheckpointWriteError::ThreadGone
+            });
+        }
+        Ok(())
+    }
+
+    /// Logs a write that was not made: a deleted thread is a fact worth a line, an i/o error a
+    /// warning. The run (or restore) that wrote it goes on either way.
+    fn note_write(thread: &ThreadId, what: &str, written: Result<(), CheckpointWriteError>) {
+        match written {
+            Ok(()) => {}
+            Err(CheckpointWriteError::ThreadGone) => {
+                tracing::info!(thread = %thread.as_str(), file = what, "checkpoint file not written: the thread was deleted");
+            }
+            Err(e) => {
+                tracing::warn!(thread = %thread.as_str(), file = what, error = %e, "checkpoint file write failed");
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn run_write_hook(&self) {
+        let hook = self
+            .write_hook
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
     fn index_path(&self, thread: &ThreadId) -> PathBuf {
         self.thread_dir(thread)
             .join("checkpoints")
@@ -628,25 +721,13 @@ impl CheckpointService {
         };
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut markers = self.read_reverts(thread);
-        if !change(&mut markers) || !self.thread_dir(thread).is_dir() {
+        if !change(&mut markers) {
             return;
         }
-        let path = self.reverts_path(thread);
-        let write = || -> std::io::Result<()> {
-            let dir = path.parent().expect("markers have a parent");
-            std::fs::create_dir_all(dir)?;
-            let tmp = dir.join(format!(".reverts-{}.json", uuid::Uuid::new_v4()));
-            std::fs::write(
-                &tmp,
-                serde_json::to_vec(&markers).map_err(std::io::Error::other)?,
-            )?;
-            std::fs::rename(&tmp, &path).inspect_err(|_| {
-                let _ = std::fs::remove_file(&tmp);
-            })
-        };
-        if let Err(e) = write() {
-            tracing::warn!(thread = %thread.as_str(), error = %e, "checkpoint revert markers write failed");
-        }
+        let written = serde_json::to_vec(&markers)
+            .map_err(|e| std::io::Error::other(e).into())
+            .and_then(|bytes| self.write_checkpoint_file(thread, reverts::FILE, "reverts", &bytes));
+        Self::note_write(thread, reverts::FILE, written);
     }
 
     fn read_index_file(&self, thread: &ThreadId) -> Option<ThreadIndex> {
@@ -669,25 +750,10 @@ impl CheckpointService {
             turns: Vec::new(),
         });
         let result = change(&mut index);
-        if !self.thread_dir(thread).is_dir() {
-            return result;
-        }
-        let path = self.index_path(thread);
-        let write = || -> std::io::Result<()> {
-            let dir = path.parent().expect("index has a parent");
-            std::fs::create_dir_all(dir)?;
-            let tmp = dir.join(format!(".index-{}.json", uuid::Uuid::new_v4()));
-            std::fs::write(
-                &tmp,
-                serde_json::to_vec(&index).map_err(std::io::Error::other)?,
-            )?;
-            std::fs::rename(&tmp, &path).inspect_err(|_| {
-                let _ = std::fs::remove_file(&tmp);
-            })
-        };
-        if let Err(e) = write() {
-            tracing::warn!(thread = %thread.as_str(), error = %e, "checkpoint index write failed");
-        }
+        let written = serde_json::to_vec(&index)
+            .map_err(|e| std::io::Error::other(e).into())
+            .and_then(|bytes| self.write_checkpoint_file(thread, "index.json", "index", &bytes));
+        Self::note_write(thread, "index.json", written);
         result
     }
 
@@ -2336,6 +2402,13 @@ impl CheckpointService {
                 let _ = entered_tx.send(());
                 let _ = release_rx.await;
             }
+        }
+
+        // A thread the store deleted (its folder renamed to trash) restores nothing: the work
+        // tree is left as it is. A delete after this point still never brings the folder back
+        // (the revert markers below are written without creating it).
+        if !self.thread_dir(thread).is_dir() {
+            return Err(RestoreCheckpointError::ThreadGone);
         }
 
         if !capture::is_work_tree(&cwd).await {

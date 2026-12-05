@@ -29,6 +29,9 @@ pub struct RestoredCheckpoint {
 pub enum RestoreCheckpointError {
     #[error("This thread's folder is not a git repository.")]
     NotRepository,
+    /// The thread was deleted (its folder under `threads/` is gone): nothing is restored.
+    #[error("This thread was deleted.")]
+    ThreadGone,
     #[error("{0}")]
     Busy(String),
     #[error("{0}")]
