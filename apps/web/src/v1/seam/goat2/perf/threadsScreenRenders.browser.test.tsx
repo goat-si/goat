@@ -46,12 +46,13 @@ let fake: FakeHost
 let client: HostClient
 let root: Root
 let host: HTMLDivElement
+let ui: UiStore
 
 beforeAll(async () => {
   await page.viewport(1440, 900)
   fake = new FakeHost(withPerfThreads(demoWorld()))
   client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: 'integration' })
-  const ui = new UiStore({ mode: 'threads', threadId: 'perf-thread-40', sidebarOpen: true }, null)
+  ui = new UiStore({ mode: 'threads', threadId: 'perf-thread-40', sidebarOpen: true }, null)
   host = document.createElement('div'); host.style.cssText = 'width:1440px;height:900px'; document.body.append(host)
   root = createRoot(host)
   root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1I18n><App ui={ui} scene={null} /></V1I18n></HostProvider>)
@@ -120,4 +121,22 @@ it('measures the open settled shelf', async () => {
   await quiet()
   console.log('SHELF ALL rows=' + rows() + ' elements=' + document.querySelectorAll('body *').length + ' willChange=' + willChange() + ' (open: ' + openWillChange + ')')
   console.log('SHELF rows closed=' + closed + ' open=' + rows() + ' showMore=' + more + ' elements=' + document.querySelectorAll('body *').length + ' openRenders=' + opened.total + ' changeRenders=' + change.total)
+})
+
+it('keeps the new-thread draft quiet while the sidebar updates and can open a thread', async () => {
+  ui.set({ threadId: null })
+  await quiet()
+  const rowFor = (id: string) => document.querySelector<HTMLElement>(`[data-sidebar-row$=":${id}"]`)
+  const running = Object.values(client.getSnapshot().state.cards).find((c) => c.status === 'running' && rowFor(c.id))!
+  expect(running).toBeDefined()
+  const counts = await measure('new draft unrelated card change', () => fake.setCardContextUsage(running.id, { usedTokens: 8765 }))
+  expect(client.getSnapshot().state.cards[running.id]?.contextUsage?.usedTokens).toBe(8765)
+  expect(counts.byName.get('ThreadMode') ?? 0, topRenders(counts, 30)).toBe(0)
+  expect(counts.byName.get('ThreadColumn') ?? 0, topRenders(counts, 30)).toBe(0)
+  expect(counts.byName.get('SidebarThreadRow') ?? 0).toBeGreaterThan(0)
+  const row = rowFor(running.id)
+  expect(row).not.toBeNull()
+  row!.click()
+  await vi.waitFor(() => expect(ui.get().threadId).toBe(running.id))
+  await vi.waitFor(() => expect(document.querySelector(`[data-timeline="${running.id}"]`)).not.toBeNull())
 })

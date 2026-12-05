@@ -193,3 +193,39 @@ With the same two existing cards, replacing one card and reading sorted and filt
 The pair printed the full CPU ranking to measure the folder function below the top-12 cutoff. Absolute long-task counts varied under concurrent machine load. In the independent first pair, the same scenario had 12 → 46 long tasks and 314 → 146 commits. Both comparisons measured 2,500 or more changes per run.
 
 The real mesh gate after this slice still missed every visible long-task budget (return/focus/drop/overflow/epoch: 1/1/2/2/11) and first interaction (31.4/21.2 ms). Of the 1,465 ms reset, 1,253 ms elapsed between the client's reset and caught-up events and 212 ms from caught-up to paint. During that first interval the sidebar committed 12 partial lists, the largest with 9,906 cards. Its 38 store notifications took 203 ms in total and 565 ms of the interval fell inside long tasks. Those durations overlap.
+
+### Slice 2 commit attribution — three runs per revision
+
+Production Q5 mesh-scale on lidge, first the five-second wall-clock workload, then a diagnostic with exactly 100 publications of 25 seeded changes. Each series ran parent/tip/tip/parent/parent/tip sequentially. Counters recorded nonempty host card publications, store notifications, sidebar layout-effect commits and the components that initiated work in each React commit. The matcher stores weak references as keys and has no subscription API. Slice 2 landed as `1510b5b50c8`.
+
+| Wall-clock scenario, median (min–max) | c2ead3cc0e1 | 1510b5b50c8 |
+|---|---:|---:|
+| Churn main-thread ms | 4,793 (4,736–4,924) | 4,750 (4,638–4,751) |
+| Churn React commits | 332 (286–377) | 385 (209–393) |
+| Churn host card publications | 145 (118–169) | 168 (86–172) |
+| Churn sidebar commits | 45 (44–46) | 45 (43–45) |
+| Reset main-thread ms | 198 (188–333) | 219 (185–230) |
+| Reset React commits | 12 (12–12) | 12 (12–12) |
+
+The two runs at the commit medians show exactly where the extra 53 commits appeared. Commits with ThreadMode and WorkspaceCardSync as origins rose from 142 to 167 (+25). Commits with no component render identified by the DevTools counter rose from 97 to 125 (+28). Two list-layout origins each fell by one, and ThreadSidebarList alone rose by two. The sidebar itself committed 46 → 45 times. The empty-origin count identifies a React root commit with no counted component origin; it does not identify the scheduling hook.
+
+Q5's generator runs on the renderer event loop. At each timer callback it sends the changes owed since the start, so a late callback sends one larger batch. In the two median observations the store published 145 → 168 batches. Holding delivery to exactly 100 batches removed the commit increase: median churn commits were 284 → 276, main-thread time 3,327 → 3,514 ms, sidebar commits 40 → 40, and component renders 14,484 → 14,478. Both revisions rendered ThreadMode and WorkspaceCardSync in all 100 publications. This reproduced an unnecessary render of the empty new-thread draft on each publication. The reset replay had one publication, one sidebar commit and 12 React commits on both revisions.
+
+Subsequent slices compare the medians of three wall-clock churn and reset runs per revision. Both total main-thread time and React commits must remain within observed run-to-run variation or improve. A controlled-batch diagnostic can explain a difference; it does not replace the wall-clock comparison.
+
+### Q21 slice 3 — new-thread draft renders
+
+A draft with no selected thread now reads a stable empty card map for thread relationships. The sidebar still subscribes to its rows and the workspace still synchronizes read state. A pending thread ID keeps the full selection, including during a remote machine's reset.
+
+The focused production Chromium case rendered ThreadMode and ThreadColumn once each on an unrelated context-usage update before the change and zero times each after. The row updated and clicking it opened its timeline. The remote-reset board fixture previously selected the local twin and failed on both the parent and changed revisions. It now selects the relayed row and tags the fake host's replies with the subscribing machine. Draft history, project selection and remote reset/replay all passed in Chromium. Terra xhigh approved 0cb09470b9.
+
+| Production mesh-scale, three-run median (min–max) | 1510b5b50c8 | 0cb09470b9 |
+|---|---:|---:|
+| Churn main-thread ms | 4,827 (4,796–4,834) | 4,748 (4,740–4,777) |
+| Churn React commits | 273 (206–360) | 228 (201–238) |
+| Churn component renders | 15,989 | 4,032 |
+| Churn host publications / sidebar commits | 113 / 45 | 133 / 46 |
+| Reset main-thread ms | 319 (276–344) | 273 (249–376) |
+| Reset React commits | 12 (12–12) | 12 (12–12) |
+
+All three post-change churn runs had zero commits with ThreadMode as an origin and zero commits with no counted component origin. The independent sidebar subscription and WorkspaceCardSync updated together on the card batches.
