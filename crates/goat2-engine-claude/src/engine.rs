@@ -2004,6 +2004,13 @@ impl Inner {
                             || overage_allowed(info)
                         {
                             turn.rate_limits.remove(&kind);
+                            if turn.assistant_rate_limit.as_ref().is_some_and(
+                                |(assistant_kind, _)| {
+                                    assistant_kind.as_deref() == Some(kind.as_str())
+                                },
+                            ) {
+                                turn.assistant_rate_limit = None;
+                            }
                         }
                     }
                     let merged_windows = self.usage_cache.lock().ok().and_then(|mut cache| {
@@ -3264,18 +3271,11 @@ impl Inner {
             && (subtype != Some("success") || status.is_none() || status == Some(429))
             && (terminal.is_none() || matches!(terminal, Some("api_error" | "blocking_limit")));
         let mut resets: Vec<Option<String>> = turn.rate_limits.values().cloned().collect();
-        if let Some((Some(kind), reset)) = &turn.assistant_rate_limit
-            && !turn.rate_limits.contains_key(kind)
-        {
+        if let Some((_, reset)) = &turn.assistant_rate_limit {
             resets.push(reset.clone());
         }
-        let reset = if resets.iter().any(Option::is_none) {
-            None
-        } else {
-            resets.into_iter().flatten().max()
-        };
         let saw_text = turn.saw_text;
-        let mut outcome = result_outcome(message, interrupted, usage_limit, reset);
+        let mut outcome = result_outcome(message, interrupted, usage_limit, resets);
         if auth_failure && !matches!(outcome, TurnOutcome::Interrupted) {
             let text = signed_out_message(
                 &self.cwd,
@@ -3858,12 +3858,62 @@ fn limit_reset(info: &Value) -> Option<String> {
     (ms.is_finite() && ms > 0.0 && ms < 8.64e15).then(|| util::rfc3339_ms(ms.trunc() as i64))
 }
 
+// Only the provider's documented gateway envelopes carry an attributable cooldown.
+fn gateway_503_limit(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix("API Error: 503 [") else {
+        return false;
+    };
+    let Some((label, rest)) = rest.split_once("] [429]: ") else {
+        return false;
+    };
+    !label.is_empty()
+        && !label.contains(['\n', '\r', ']'])
+        && !rest.contains(['\n', '\r'])
+        && rest.starts_with("{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",")
+        && rest.contains("} (reset after ")
+}
+
+fn gateway_cooldown(text: &str, now_ms: i64) -> Option<String> {
+    if !text.starts_with("API Error:") {
+        return None;
+    }
+    const PROXY: &str = "API Error: Request rejected (429) · All credentials for model ";
+    if let Some(rest) = text.strip_prefix(PROXY) {
+        let (model, detail) = rest.split_once(' ')?;
+        if model.is_empty()
+            || model.contains(['(', ')'])
+            || !(detail.starts_with("are cooling down")
+                || detail.starts_with("via provider ") && detail.contains(" are cooling down"))
+        {
+            return None;
+        }
+    }
+    let (_, suffix) = text.split_once("(reset after ")?;
+    let (mut duration, _) = suffix.split_once(')')?;
+    let mut seconds: i64 = 0;
+    for (unit, multiplier) in [('h', 3600_i64), ('m', 60), ('s', 1)] {
+        let n = duration.bytes().take_while(u8::is_ascii_digit).count();
+        if n > 0 && duration.as_bytes().get(n) == Some(&(unit as u8)) {
+            seconds =
+                seconds.checked_add(duration[..n].parse::<i64>().ok()?.checked_mul(multiplier)?)?;
+            duration = duration[n + 1..]
+                .strip_prefix(' ')
+                .unwrap_or(&duration[n + 1..]);
+        }
+    }
+    if !duration.is_empty() || seconds <= 0 {
+        return None;
+    }
+    let reset = now_ms.checked_add(seconds.checked_mul(1000)?)?;
+    (reset < 8_640_000_000_000_000).then(|| util::rfc3339_ms(reset))
+}
+
 /// v1 `terminalStatusFromResult` + `providerFailureFromResult` message choice.
 fn result_outcome(
     message: &Value,
     interrupted: bool,
     usage_limit: bool,
-    reset: Option<String>,
+    mut resets: Vec<Option<String>>,
 ) -> TurnOutcome {
     let terminal = message.get("terminal_reason").and_then(Value::as_str);
     if interrupted || matches!(terminal, Some("aborted_tools" | "aborted_streaming")) {
@@ -3872,6 +3922,37 @@ fn result_outcome(
     let subtype = message.get("subtype").and_then(Value::as_str).unwrap_or("");
     let is_error = message.get("is_error").and_then(Value::as_bool) == Some(true);
     let status = message.get("api_error_status").and_then(Value::as_u64);
+    let result_text = message
+        .get("result")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let gateway_503 = subtype == "success"
+        && is_error
+        && terminal == Some("api_error")
+        && status == Some(503)
+        && !usage_limit
+        && gateway_503_limit(result_text);
+    let mut gateway_reset_present = false;
+    if subtype == "success"
+        && (status == Some(429) || gateway_503)
+        && let Some(reset) = gateway_cooldown(result_text, util::now_ms())
+    {
+        resets.push(Some(reset));
+        gateway_reset_present = true;
+    }
+    let reset = if resets.iter().any(Option::is_none) {
+        None
+    } else {
+        resets.into_iter().flatten().max()
+    };
+    if gateway_503 && gateway_reset_present {
+        return usage_limit_failure(
+            "Claude API rate limit reached. Try again later.".to_string(),
+            Some("api_error_429".to_string()),
+            Some(true),
+            reset,
+        );
+    }
     let errors: Vec<String> = message
         .get("errors")
         .and_then(Value::as_array)
@@ -3911,11 +3992,7 @@ fn result_outcome(
     if !is_error && structured.is_none() {
         return TurnOutcome::Done;
     }
-    let result_text = message
-        .get("result")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
+    let result_text = result_text.to_string();
     let reason = listed
         .or(structured)
         .unwrap_or(result_text)
@@ -6398,9 +6475,132 @@ mod tool_redaction_tests {
         };
         assert_eq!(
             failure.reset_at.as_ref().and_then(|v| v.as_deref()),
-            Some("2027-01-15T09:00:00.000Z")
+            Some("2027-01-15T10:00:00.000Z")
         );
         assert!(!failure.message.contains("tok-approval-test"));
+    }
+
+    #[test]
+    fn terminal_merges_all_blocking_reset_evidence() {
+        for (assistant_info, expected) in [
+            (
+                json!({"status":"rejected","rateLimitType":"five_hour","resetsAt":1800007200}),
+                Some("2027-01-15T10:00:00.000Z"),
+            ),
+            (
+                json!({"status":"rejected","rateLimitType":"five_hour"}),
+                None,
+            ),
+            (json!({"status":"rejected","rateLimitType":"other"}), None),
+            (Value::Null, None),
+        ] {
+            let (inner, mut events, _) = setup_can_use_tool_inner(PermissionMode::Default);
+            let mut state = inner.state.lock().unwrap();
+            inner.on_message(&mut state, &json!({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":1800000000}}));
+            inner.on_message(&mut state, &json!({"type":"assistant","error":"rate_limit","message":{"model":"<synthetic>"},"api_error_params":{"rate_limit_info":assistant_info}}));
+            inner.on_message(&mut state, &json!({"type":"result","subtype":"success","is_error":true,"api_error_status":429,"terminal_reason":"api_error","result":"limited"}));
+            let outcome = drain_events(&mut events)
+                .into_iter()
+                .find_map(|e| match e {
+                    EngineEvent::TurnFinished { outcome, .. } => Some(outcome),
+                    _ => None,
+                })
+                .unwrap();
+            let TurnOutcome::ProviderFailed { failure } = outcome else {
+                panic!("expected provider failure")
+            };
+            assert_eq!(
+                failure.reset_at.as_ref().and_then(|v| v.as_deref()),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn gateway_cooldown_result_carries_reset() {
+        let (inner, mut events, _) = setup_can_use_tool_inner(PermissionMode::Default);
+        let before = util::now_ms();
+        let mut state = inner.state.lock().unwrap();
+        inner.on_message(&mut state, &json!({"type":"result","subtype":"success","is_error":true,"api_error_status":429,"terminal_reason":"api_error","result":"API Error: 429 (reset after 2h 3m 4s)"}));
+        let after = util::now_ms();
+        let outcome = drain_events(&mut events)
+            .into_iter()
+            .find_map(|e| match e {
+                EngineEvent::TurnFinished { outcome, .. } => Some(outcome),
+                _ => None,
+            })
+            .unwrap();
+        let TurnOutcome::ProviderFailed { failure } = outcome else {
+            panic!("expected provider failure")
+        };
+        let reset = failure
+            .reset_at
+            .as_ref()
+            .and_then(|v| v.as_deref())
+            .and_then(util::parse_rfc3339_ms)
+            .expect("gateway reset");
+        assert!((before + 7_384_000..=after + 7_384_000).contains(&reset));
+    }
+
+    #[test]
+    fn gateway_envelopes_and_recovery_are_scoped() {
+        let now = 1_800_000_000_000;
+        assert_eq!(
+            gateway_cooldown("API Error: 429 (reset after 1h 2m 3s)", now),
+            Some(util::rfc3339_ms(now + 3_723_000))
+        );
+        assert!(gateway_cooldown("unrelated (reset after 1h)", now).is_none());
+        assert!(gateway_cooldown("API Error: 429 (reset after 0s)", now).is_none());
+        assert!(gateway_503_limit(
+            "API Error: 503 [gateway] [429]: {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"x\"}} (reset after 5m)"
+        ));
+        assert!(!gateway_503_limit(
+            "API Error: 503 [gateway] [429]: unrelated (reset after 5m)"
+        ));
+        let (inner, mut events, _) = setup_can_use_tool_inner(PermissionMode::Default);
+        let mut state = inner.state.lock().unwrap();
+        inner.on_message(&mut state, &json!({"type":"assistant","error":"rate_limit","message":{"model":"<synthetic>"},"api_error_params":{"rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":1800000000}}}));
+        inner.on_message(&mut state, &json!({"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"five_hour"}}));
+        inner.on_message(&mut state, &json!({"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","result":"failure"}));
+        let outcome = drain_events(&mut events)
+            .into_iter()
+            .find_map(|e| match e {
+                EngineEvent::TurnFinished { outcome, .. } => Some(outcome),
+                _ => None,
+            })
+            .unwrap();
+        assert!(matches!(outcome, TurnOutcome::Failed { .. }));
+    }
+
+    #[test]
+    fn nested_gateway_503_reports_usage_limit_through_terminal() {
+        let (inner, mut events, _) = setup_can_use_tool_inner(PermissionMode::Default);
+        let before = util::now_ms();
+        let mut state = inner.state.lock().unwrap();
+        inner.on_message(&mut state, &json!({"type":"result","subtype":"success","is_error":true,"api_error_status":503,"terminal_reason":"api_error","result":"API Error: 503 [gateway] [429]: {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"x\"}} (reset after 5m)"}));
+        let after = util::now_ms();
+        let outcome = drain_events(&mut events)
+            .into_iter()
+            .find_map(|e| match e {
+                EngineEvent::TurnFinished { outcome, .. } => Some(outcome),
+                _ => None,
+            })
+            .unwrap();
+        let TurnOutcome::ProviderFailed { failure } = outcome else {
+            panic!("expected provider failure")
+        };
+        assert_eq!(
+            failure.class,
+            goat2_contracts::ProviderFailureClass::UsageLimit
+        );
+        assert_eq!(failure.code.as_deref(), Some("api_error_429"));
+        let reset = failure
+            .reset_at
+            .as_ref()
+            .and_then(|v| v.as_deref())
+            .and_then(util::parse_rfc3339_ms)
+            .unwrap();
+        assert!((before + 300_000..=after + 300_000).contains(&reset));
     }
 
     #[test]
