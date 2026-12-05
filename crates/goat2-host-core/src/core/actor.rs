@@ -14294,19 +14294,20 @@ kind: project
         host.shutdown().await;
     }
 
-    #[tokio::test]
-    async fn code_mode_skill_materializes_at_start_and_injects_pointer_for_claude_driver() {
-        use crate::api::WsHost;
+    /// A started host with one fake claudeAgent instance; runner replaces the platform's
+    /// start-time sandbox probe when set.
+    async fn claude_code_mode_host(
+        dir: &std::path::Path,
+        runner: Option<crate::core::SandboxProbeRunner>,
+    ) -> (Host, crate::engine::fake::FakeEngine) {
         use crate::engine::EngineFactory;
         use crate::engine::fake::{FakeEngine, FakeScript};
         use crate::stall::StallRecorder;
         use crate::store::LaneAStore;
-        use goat2_contracts::{ClientFrame, ModelSelection};
         use std::collections::BTreeMap;
         use std::time::Duration;
 
-        let dir = tempfile::tempdir().unwrap();
-        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let (store, _) = LaneAStore::open(dir).unwrap();
         let claude = FakeEngine::new(FakeScript::default());
         let factories: BTreeMap<String, Arc<dyn EngineFactory>> = [(
             "claudeAgent".to_owned(),
@@ -14315,17 +14316,29 @@ kind: project
         .into_iter()
         .collect();
         let mut opts =
-            crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into());
+            crate::core::HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into());
         opts.memory_sample = Duration::from_secs(3600);
+        opts.sandbox_probe_runner = runner;
         let host = crate::core::Host::open_with_factories(
             opts,
             Arc::new(store),
             factories,
-            StallRecorder::open(dir.path()).unwrap(),
+            StallRecorder::open(dir).unwrap(),
         )
         .unwrap();
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
+        (host, claude)
+    }
+
+    /// Starts a claudeAgent thread and returns the system prompt its session started with.
+    async fn start_claude_code_mode_thread(
+        host: &Host,
+        claude: &crate::engine::fake::FakeEngine,
+    ) -> String {
+        use crate::api::WsHost;
+        use goat2_contracts::{ClientFrame, ModelSelection};
+        use std::time::Duration;
 
         let _resp = host
             .command(ClientFrame::StartThread {
@@ -14355,7 +14368,7 @@ kind: project
             .await
             .unwrap();
 
-        let prompt = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 if let Some(first) = claude.start_instructions().into_iter().next() {
                     return first
@@ -14366,7 +14379,31 @@ kind: project
             }
         })
         .await
-        .expect("claude session start");
+        .expect("claude session start")
+    }
+
+    #[tokio::test]
+    async fn code_mode_skill_materializes_at_start_and_injects_pointer_for_claude_driver() {
+        use std::collections::BTreeMap;
+        use std::time::Duration;
+
+        // Windows lists code mode only after the AppContainer first-run probe passed, and the
+        // probe spawns the real helper.
+        #[cfg(windows)]
+        crate::screen::test_support::ensure_helper();
+        let dir = tempfile::tempdir().unwrap();
+        let (host, claude) = claude_code_mode_host(dir.path(), None).await;
+        // The start-time probe runs off the request path; wait for its recorded outcome (the
+        // timeout only guards against a hang, the probe has its own deadline).
+        tokio::time::timeout(
+            Duration::from_secs(180),
+            host.sandbox_probe().wait_settled(),
+        )
+        .await
+        .expect("sandbox probe settles");
+        assert_eq!(host.sandbox_probe().gate_reason(), None);
+
+        let prompt = start_claude_code_mode_thread(&host, &claude).await;
 
         let skills = claude.start_skills();
         assert_eq!(skills.len(), 1);
@@ -14392,6 +14429,75 @@ kind: project
             )),
             "{prompt}"
         );
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn failed_sandbox_probe_keeps_code_mode_off_and_surfaces_its_reason() {
+        use std::time::Duration;
+
+        const REASON: &str = "appcontainer_verify_failed: injected";
+        let runner: crate::core::SandboxProbeRunner = Arc::new(|state, _helper| {
+            Box::pin(async move {
+                let run = state
+                    .probe_once(
+                        "injected-helper-sha",
+                        "injected-os-build",
+                        Duration::from_secs(60),
+                        || async { Err(REASON.to_owned()) },
+                    )
+                    .await;
+                match run.outcome {
+                    crate::screen::win_sandbox::SandboxProbeOutcome::Ok => Ok(()),
+                    crate::screen::win_sandbox::SandboxProbeOutcome::Failed(reason) => Err(reason),
+                }
+            })
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let (host, claude) = claude_code_mode_host(dir.path(), Some(runner)).await;
+        tokio::time::timeout(Duration::from_secs(30), host.sandbox_probe().wait_settled())
+            .await
+            .expect("sandbox probe settles");
+        assert_eq!(host.sandbox_probe().gate_reason().as_deref(), Some(REASON));
+
+        // Code mode is not offered: no skill, no pointer, no code_mode guidance.
+        let prompt = start_claude_code_mode_thread(&host, &claude).await;
+        let skills = claude.start_skills();
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].code_mode_skill_path, None);
+        assert!(!prompt.contains("<code_mode>"), "{prompt}");
+
+        // The reason shows on the provider row (Auto code mode note)...
+        let providers = host.providers_ready(Duration::from_secs(10)).await;
+        let claude_row = providers
+            .iter()
+            .flatten()
+            .find(|p| p.instance_id.as_str() == "claudeAgent")
+            .expect("claudeAgent row");
+        assert_eq!(
+            claude_row.code_mode_note.as_deref(),
+            Some(format!("Auto (currently Off: {REASON})").as_str())
+        );
+
+        // ...and in the host diagnostics log, written right after the outcome is recorded.
+        let diag = host.diagnostics().expect("host diagnostics");
+        let entry = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let found = diag
+                    .host_log()
+                    .recent(50, None, Some("sandbox"))
+                    .into_iter()
+                    .find(|e| e.level == crate::diagnostics::HostLogLevel::Warn);
+                if let Some(entry) = found {
+                    return entry;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("sandbox probe failure in the host log");
+        assert_eq!(entry.fields.unwrap()["reason"], REASON);
 
         host.shutdown().await;
     }

@@ -1412,6 +1412,10 @@ impl Supervisor {
     pub fn new(path: PathBuf) -> Self {
         Self::with_idle(path, IDLE)
     }
+    /// The `goat2-screen-cell` helper this supervisor spawns.
+    pub fn helper_path(&self) -> &std::path::Path {
+        &self.path
+    }
     pub fn with_app_engine(
         path: PathBuf,
         app_engine: Option<Arc<dyn super::app_port::AppEngine>>,

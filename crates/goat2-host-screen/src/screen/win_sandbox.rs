@@ -2,7 +2,20 @@
 //! plus cross-platform policy, environment, mitigation-flag, and first-run probe helpers.
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
+
+/// Gate reason while the first-run probe for this host start is still running.
+pub const PROBE_PENDING_REASON: &str = "windows_sandbox_probe_pending";
+/// Gate reason when the first-run probe did not finish within its deadline.
+pub const PROBE_TIMED_OUT_REASON: &str = "windows_sandbox_probe_timed_out";
+/// Deadline for the whole first-run probe (hash, ACE, sandboxed spawn, handshake, one cell).
+/// The helper's own startup timeout is 30 s and the probe cell's wall limit 5 s.
+pub const FIRST_RUN_PROBE_DEADLINE: Duration = Duration::from_secs(60);
+/// File in the host data dir holding the last passing probe key (helper SHA-256 + OS build).
+pub const PROBE_CACHE_FILE: &str = "sandbox_probe.json";
 
 /// Telemetry / diagnostic tag identifying the active OS sandbox mechanism for `goat2-screen-cell`.
 pub fn sandbox_tag() -> &'static str {
@@ -178,20 +191,79 @@ impl SandboxProbeOutcome {
 }
 
 /// Fail-closed cache for machine-level first-run sandbox probes keyed by `(binary_sha256, os_build)`.
-#[derive(Default)]
+///
+/// A passing outcome is also written to an optional cache file, so a restarted host with the same
+/// helper and OS build skips the probe; a failure is kept for this process only, so the next
+/// host start probes again.
 pub struct SandboxProbeState {
     inner: Mutex<ProbeCacheInner>,
+    settled: tokio::sync::watch::Sender<u64>,
+}
+
+impl Default for SandboxProbeState {
+    fn default() -> Self {
+        Self {
+            inner: Mutex::default(),
+            settled: tokio::sync::watch::channel(0).0,
+        }
+    }
 }
 
 #[derive(Default)]
 struct ProbeCacheInner {
     active_key: Option<(String, String)>,
     cache: HashMap<(String, String), SandboxProbeOutcome>,
+    /// A probe is running (or about to: set before the helper is hashed).
+    pending: bool,
+    cache_file: Option<PathBuf>,
+}
+
+/// What [SandboxProbeState::probe_once] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeRun {
+    pub outcome: SandboxProbeOutcome,
+    /// False when the outcome came from the cache (memory or file) and no probe ran.
+    pub ran: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedProbe {
+    version: u32,
+    sandbox: String,
+    helper_sha256: String,
+    os_build: String,
+}
+
+/// Clears `pending` when a probe future is dropped before it recorded an outcome.
+struct PendingGuard<'a> {
+    state: &'a SandboxProbeState,
+    armed: bool,
+}
+
+impl Drop for PendingGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.state.inner.lock().unwrap().pending = false;
+            self.state.bump();
+        }
+    }
 }
 
 impl SandboxProbeState {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A state that remembers a passing probe in `path` across host restarts.
+    pub fn with_cache_file(path: PathBuf) -> Self {
+        let state = Self::default();
+        state.inner.lock().unwrap().cache_file = Some(path);
+        state
+    }
+
+    fn bump(&self) {
+        self.settled.send_modify(|n| *n = n.wrapping_add(1));
     }
 
     pub fn set_active_key(&self, binary_sha256: String, os_build: String) {
@@ -208,10 +280,95 @@ impl SandboxProbeState {
     }
 
     pub fn record(&self, binary_sha256: &str, os_build: &str, outcome: SandboxProbeOutcome) {
-        let mut guard = self.inner.lock().unwrap();
+        {
+            let mut guard = self.inner.lock().unwrap();
+            let key = (binary_sha256.to_owned(), os_build.to_owned());
+            if outcome.is_ok()
+                && let Some(path) = guard.cache_file.clone()
+            {
+                persist_ok(&path, &key);
+            }
+            guard.cache.insert(key.clone(), outcome);
+            guard.active_key = Some(key);
+            guard.pending = false;
+        }
+        self.bump();
+    }
+
+    /// Mark a probe as started (before its key is known), so `gate_reason` says it is pending.
+    pub fn mark_pending(&self) {
+        self.inner.lock().unwrap().pending = true;
+        self.bump();
+    }
+
+    pub fn is_pending(&self) -> bool {
+        self.inner.lock().unwrap().pending
+    }
+
+    /// Resolves once no probe is pending (immediately when none is).
+    pub async fn wait_settled(&self) {
+        let mut rx = self.settled.subscribe();
+        loop {
+            if !self.is_pending() {
+                return;
+            }
+            if rx.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Run `probe` for `(binary_sha256, os_build)` unless an outcome is already cached in memory
+    /// or a passing one in the cache file. The probe is bounded by `deadline`; running past it is
+    /// recorded as [PROBE_TIMED_OUT_REASON]. While it runs, `gate_reason` returns
+    /// [PROBE_PENDING_REASON].
+    pub async fn probe_once<F, Fut>(
+        &self,
+        binary_sha256: &str,
+        os_build: &str,
+        deadline: Duration,
+        probe: F,
+    ) -> ProbeRun
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<(), String>>,
+    {
         let key = (binary_sha256.to_owned(), os_build.to_owned());
-        guard.cache.insert(key.clone(), outcome);
-        guard.active_key = Some(key);
+        let cached = {
+            let mut guard = self.inner.lock().unwrap();
+            guard.active_key = Some(key.clone());
+            let cached = guard.cache.get(&key).cloned().or_else(|| {
+                let path = guard.cache_file.as_deref()?;
+                persisted_ok(path, &key).then_some(SandboxProbeOutcome::Ok)
+            });
+            match &cached {
+                Some(outcome) => {
+                    guard.cache.insert(key.clone(), outcome.clone());
+                    guard.pending = false;
+                }
+                None => guard.pending = true,
+            }
+            cached
+        };
+        self.bump();
+        if let Some(outcome) = cached {
+            return ProbeRun {
+                outcome,
+                ran: false,
+            };
+        }
+        let mut pending = PendingGuard {
+            state: self,
+            armed: true,
+        };
+        let outcome = match tokio::time::timeout(deadline, probe()).await {
+            Ok(Ok(())) => SandboxProbeOutcome::Ok,
+            Ok(Err(reason)) => SandboxProbeOutcome::Failed(reason),
+            Err(_) => SandboxProbeOutcome::Failed(PROBE_TIMED_OUT_REASON.to_owned()),
+        };
+        self.record(binary_sha256, os_build, outcome.clone());
+        pending.armed = false;
+        ProbeRun { outcome, ran: true }
     }
 
     /// Record a probe failure (for tests or runtime startup failures) so `gate_reason()` fails
@@ -231,8 +388,17 @@ impl SandboxProbeState {
     /// - On Windows: returns `None` ONLY when a verified `Ok` probe entry exists for the active
     ///   helper binary; returns `Some("windows_sandbox_probe_unverified")` while unverified or
     ///   `Some(reason)` on failure.
+    /// - On every platform: [PROBE_PENDING_REASON] while a probe runs and the active key has no
+    ///   outcome yet (production starts probes on Windows only).
     pub fn gate_reason(&self) -> Option<String> {
         let guard = self.inner.lock().unwrap();
+        let cached_active = guard
+            .active_key
+            .as_ref()
+            .and_then(|key| guard.cache.get(key));
+        if guard.pending && cached_active.is_none() {
+            return Some(PROBE_PENDING_REASON.to_owned());
+        }
         if let Some(ref key) = guard.active_key {
             return match guard.cache.get(key) {
                 Some(SandboxProbeOutcome::Ok) => None,
@@ -292,6 +458,38 @@ impl SandboxProbeState {
         let mut guard = self.inner.lock().unwrap();
         guard.cache.clear();
         guard.active_key = None;
+        guard.pending = false;
+    }
+}
+
+fn persisted_ok(path: &Path, key: &(String, String)) -> bool {
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    serde_json::from_slice::<PersistedProbe>(&bytes).is_ok_and(|p| {
+        p.version == 1
+            && p.sandbox == sandbox_tag()
+            && p.helper_sha256 == key.0
+            && p.os_build == key.1
+    })
+}
+
+/// Write the passing key (temp file, then rename). A write failure only costs a probe next start.
+fn persist_ok(path: &Path, key: &(String, String)) {
+    let record = PersistedProbe {
+        version: 1,
+        sandbox: sandbox_tag().to_owned(),
+        helper_sha256: key.0.clone(),
+        os_build: key.1.clone(),
+    };
+    let Ok(bytes) = serde_json::to_vec(&record) else {
+        return;
+    };
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    let written = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
+    if let Err(err) = written {
+        let _ = std::fs::remove_file(&tmp);
+        tracing::warn!(error = %err, "could not write the sandbox probe cache file");
     }
 }
 
@@ -1321,11 +1519,59 @@ pub mod platform {
         Ok(out)
     }
 
-    fn windows_os_build() -> String {
-        std::env::var("OS")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "windows".to_owned())
+    /// `<CurrentBuildNumber>.<UBR>` from `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion`
+    /// (e.g. `26100.2314`), so a cumulative update changes the probe cache key.
+    pub fn windows_os_build() -> String {
+        use windows_sys::Win32::System::Registry::{
+            HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
+        };
+        let subkey = to_wide_nul(OsStr::new(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"));
+        let build = {
+            let name = to_wide_nul(OsStr::new("CurrentBuildNumber"));
+            let mut buf = [0u16; 64];
+            let mut len = std::mem::size_of_val(&buf) as u32;
+            // SAFETY: NUL-terminated names, a writable buffer of `len` bytes, null type pointer.
+            let status = unsafe {
+                RegGetValueW(
+                    HKEY_LOCAL_MACHINE,
+                    subkey.as_ptr(),
+                    name.as_ptr(),
+                    RRF_RT_REG_SZ,
+                    ptr::null_mut(),
+                    buf.as_mut_ptr().cast(),
+                    &mut len,
+                )
+            };
+            (status == 0).then(|| {
+                let chars = (len as usize / 2).min(buf.len());
+                String::from_utf16_lossy(&buf[..chars])
+                    .trim_end_matches('\0')
+                    .to_owned()
+            })
+        };
+        let ubr = {
+            let name = to_wide_nul(OsStr::new("UBR"));
+            let mut value = 0u32;
+            let mut len = std::mem::size_of::<u32>() as u32;
+            // SAFETY: NUL-terminated names, a writable u32, null type pointer.
+            let status = unsafe {
+                RegGetValueW(
+                    HKEY_LOCAL_MACHINE,
+                    subkey.as_ptr(),
+                    name.as_ptr(),
+                    RRF_RT_REG_DWORD,
+                    ptr::null_mut(),
+                    (&mut value as *mut u32).cast(),
+                    &mut len,
+                )
+            };
+            (status == 0).then_some(value)
+        };
+        match (build.filter(|b| !b.is_empty()), ubr) {
+            (Some(build), Some(ubr)) => format!("{build}.{ubr}"),
+            (Some(build), None) => build,
+            (None, _) => "unknown".to_owned(),
+        }
     }
 
     /// Execute the machine-level first-run Windows AppContainer sandbox probe:
@@ -1334,28 +1580,33 @@ pub mod platform {
     ///    + Job Object + ProhibitDynamicCode + NoChildProcessCreation before resume).
     /// 3. Verify `hello` -> `boot` -> `ready` handshake and a trivial JS cell evaluation.
     /// 4. Cache `Ok` or `Failed(reason)` in `probe_state` keyed by `(binary_sha256, os_build)`.
+    ///
+    /// Runs at most once per key ([SandboxProbeState::probe_once]); the whole probe is bounded by
+    /// `deadline` and a child still running at the deadline is ended with its Job Object.
     pub async fn run_first_run_probe(
         probe_state: &SandboxProbeState,
         helper_path: &Path,
+        deadline: std::time::Duration,
     ) -> Result<(), String> {
-        let binary_sha256 = match helper_sha256_hex(helper_path) {
-            Ok(h) => h,
+        let hash_path = helper_path.to_owned();
+        let hashed = tokio::task::spawn_blocking(move || helper_sha256_hex(&hash_path)).await;
+        let binary_sha256 = match hashed {
+            Ok(Ok(h)) => h,
+            Ok(Err(err)) => {
+                let reason = format!("helper_hash_failed: {err}");
+                probe_state.record_failure(reason.clone());
+                return Err(reason);
+            }
             Err(err) => {
                 let reason = format!("helper_hash_failed: {err}");
                 probe_state.record_failure(reason.clone());
                 return Err(reason);
             }
         };
-        let os_build = windows_os_build();
-        probe_state.set_active_key(binary_sha256.clone(), os_build.clone());
-        if let Some(cached) = probe_state.get(&binary_sha256, &os_build) {
-            return match cached {
-                SandboxProbeOutcome::Ok => Ok(()),
-                SandboxProbeOutcome::Failed(reason) => Err(reason),
-            };
-        }
-
-        let probe_res: Result<(), String> = async {
+        let os_build = tokio::task::spawn_blocking(windows_os_build)
+            .await
+            .unwrap_or_else(|_| "unknown".to_owned());
+        let probe = || async {
             ensure_cell_binary_ace(helper_path)
                 .map_err(|e| format!("cell_binary_ace_failed: {e}"))?;
             let mut child = crate::screen::child::ScreenChild::spawn(helper_path)
@@ -1385,18 +1636,15 @@ pub mod platform {
                 ));
             }
             Ok(())
+        };
+        match probe_state
+            .probe_once(&binary_sha256, &os_build, deadline, probe)
+            .await
+            .outcome
+        {
+            SandboxProbeOutcome::Ok => Ok(()),
+            SandboxProbeOutcome::Failed(reason) => Err(reason),
         }
-        .await;
-
-        match &probe_res {
-            Ok(()) => probe_state.record(&binary_sha256, &os_build, SandboxProbeOutcome::Ok),
-            Err(reason) => probe_state.record(
-                &binary_sha256,
-                &os_build,
-                SandboxProbeOutcome::Failed(reason.clone()),
-            ),
-        }
-        probe_res
     }
 }
 
@@ -1617,5 +1865,213 @@ mod tests {
         });
         assert_eq!(third, SandboxProbeOutcome::Ok);
         assert_eq!(runs, 2);
+    }
+
+    type BoxedProbe<'a> = std::pin::Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
+
+    fn counted<'a>(
+        runs: &'a std::sync::atomic::AtomicU32,
+        result: Result<(), String>,
+    ) -> impl FnOnce() -> BoxedProbe<'a> + 'a {
+        move || {
+            Box::pin(async move {
+                runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                result
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn probe_once_runs_once_per_key_and_reprobes_when_helper_or_os_build_changes() {
+        use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(PROBE_CACHE_FILE);
+        let deadline = Duration::from_secs(60);
+        let runs = AtomicU32::new(0);
+
+        let state = SandboxProbeState::with_cache_file(file.clone());
+        let first = state
+            .probe_once("sha_a", "26100.1", deadline, counted(&runs, Ok(())))
+            .await;
+        assert_eq!((first.outcome, first.ran), (SandboxProbeOutcome::Ok, true));
+        assert_eq!(state.gate_reason(), None);
+
+        // Same helper and OS build: cached, no second probe.
+        let same = state
+            .probe_once("sha_a", "26100.1", deadline, counted(&runs, Ok(())))
+            .await;
+        assert!(!same.ran);
+        assert_eq!(runs.load(SeqCst), 1);
+
+        // New helper SHA: re-probe.
+        let new_helper = state
+            .probe_once("sha_b", "26100.1", deadline, counted(&runs, Ok(())))
+            .await;
+        assert!(new_helper.ran);
+        assert_eq!(runs.load(SeqCst), 2);
+
+        // New OS build (cumulative update) with the same helper: re-probe.
+        let new_build = state
+            .probe_once("sha_b", "26100.2", deadline, counted(&runs, Ok(())))
+            .await;
+        assert!(new_build.ran);
+        assert_eq!(runs.load(SeqCst), 3);
+
+        // A restarted host (fresh state, same cache file) skips the probe for the last passing key.
+        let restarted = SandboxProbeState::with_cache_file(file.clone());
+        let warm = restarted
+            .probe_once("sha_b", "26100.2", deadline, counted(&runs, Ok(())))
+            .await;
+        assert_eq!((warm.outcome, warm.ran), (SandboxProbeOutcome::Ok, false));
+        assert_eq!(runs.load(SeqCst), 3);
+        assert_eq!(restarted.gate_reason(), None);
+
+        // A failure is cached for this process (fail-closed, no retry loop) but not written to the
+        // file, so the next host start probes again.
+        let failing = restarted
+            .probe_once(
+                "sha_c",
+                "26100.2",
+                deadline,
+                counted(&runs, Err("boom".into())),
+            )
+            .await;
+        assert_eq!(failing.outcome, SandboxProbeOutcome::Failed("boom".into()));
+        assert_eq!(restarted.gate_reason().as_deref(), Some("boom"));
+        let again = restarted
+            .probe_once("sha_c", "26100.2", deadline, counted(&runs, Ok(())))
+            .await;
+        assert_eq!(
+            (again.outcome, again.ran),
+            (SandboxProbeOutcome::Failed("boom".into()), false)
+        );
+        assert_eq!(runs.load(SeqCst), 4);
+        let next_start = SandboxProbeState::with_cache_file(file);
+        let retried = next_start
+            .probe_once("sha_c", "26100.2", deadline, counted(&runs, Ok(())))
+            .await;
+        assert_eq!(
+            (retried.outcome, retried.ran),
+            (SandboxProbeOutcome::Ok, true)
+        );
+        assert_eq!(runs.load(SeqCst), 5);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn probe_says_pending_while_running_and_times_out_at_the_deadline() {
+        let state = std::sync::Arc::new(SandboxProbeState::new());
+        assert_eq!(state.gate_reason().as_deref(), unverified());
+        state.mark_pending();
+        assert_eq!(state.gate_reason().as_deref(), Some(PROBE_PENDING_REASON));
+
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn({
+            let state = state.clone();
+            async move {
+                state
+                    .probe_once(
+                        "sha",
+                        "build",
+                        Duration::from_secs(60),
+                        move || async move {
+                            let _ = started_tx.send(());
+                            std::future::pending::<Result<(), String>>().await
+                        },
+                    )
+                    .await
+            }
+        });
+        // The probe proves it started before the test looks at the pending state.
+        started_rx.await.unwrap();
+        assert!(state.is_pending());
+        assert_eq!(state.gate_reason().as_deref(), Some(PROBE_PENDING_REASON));
+        let waiter = tokio::spawn({
+            let state = state.clone();
+            async move { state.wait_settled().await }
+        });
+
+        // Paused time advances to the deadline once nothing else can run.
+        let run = task.await.unwrap();
+        assert!(run.ran);
+        assert_eq!(
+            run.outcome,
+            SandboxProbeOutcome::Failed(PROBE_TIMED_OUT_REASON.to_owned())
+        );
+        waiter.await.unwrap();
+        assert!(!state.is_pending());
+        assert_eq!(state.gate_reason().as_deref(), Some(PROBE_TIMED_OUT_REASON));
+    }
+
+    #[tokio::test]
+    async fn a_dropped_probe_stops_saying_pending() {
+        let state = std::sync::Arc::new(SandboxProbeState::new());
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn({
+            let state = state.clone();
+            async move {
+                state
+                    .probe_once(
+                        "sha",
+                        "build",
+                        Duration::from_secs(3600),
+                        move || async move {
+                            let _ = started_tx.send(());
+                            std::future::pending::<Result<(), String>>().await
+                        },
+                    )
+                    .await
+            }
+        });
+        started_rx.await.unwrap();
+        assert_eq!(state.gate_reason().as_deref(), Some(PROBE_PENDING_REASON));
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        state.wait_settled().await;
+        assert_eq!(state.gate_reason().as_deref(), unverified());
+    }
+
+    fn unverified() -> Option<&'static str> {
+        if cfg!(windows) {
+            Some("windows_sandbox_probe_unverified")
+        } else {
+            None
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn windows_first_run_probe_passes_with_the_built_helper() {
+        let helper = crate::screen::test_support::ensure_helper();
+        let dir = tempfile::tempdir().unwrap();
+        let state = SandboxProbeState::with_cache_file(dir.path().join(PROBE_CACHE_FILE));
+        let result = platform::run_first_run_probe(&state, &helper, FIRST_RUN_PROBE_DEADLINE).await;
+        assert_eq!(result, Ok(()));
+        assert_eq!(state.gate_reason(), None);
+        assert!(dir.path().join(PROBE_CACHE_FILE).is_file());
+        let build = platform::windows_os_build();
+        assert!(
+            build
+                .split('.')
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())),
+            "OS build read from the registry: {build}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn windows_first_run_probe_fails_closed_for_a_broken_helper() {
+        let dir = tempfile::tempdir().unwrap();
+        let helper = dir.path().join("goat2-screen-cell.exe");
+        std::fs::write(&helper, b"this is not a program").unwrap();
+        let state = SandboxProbeState::with_cache_file(dir.path().join(PROBE_CACHE_FILE));
+        let err = platform::run_first_run_probe(&state, &helper, FIRST_RUN_PROBE_DEADLINE)
+            .await
+            .unwrap_err();
+        assert!(
+            err.starts_with("sandbox_spawn_failed") || err.starts_with("cell_binary_ace_failed"),
+            "{err}"
+        );
+        assert_eq!(state.gate_reason().as_deref(), Some(err.as_str()));
+        assert!(!dir.path().join(PROBE_CACHE_FILE).exists());
     }
 }
