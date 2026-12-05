@@ -65,12 +65,16 @@ type Cards = Readonly<Record<string, ThreadCard>>;
  * The cards as the side chat code sees them for one main thread. A main thread on another machine is known by its
  * machine-scoped key (the cards map's key, as its right panel is), so its machine's cards are seen by their keys too,
  * with sideChatOf naming the parent's key: everything below then compares ids as it does for a local thread. A local
- * main thread sees the cards unchanged.
+ * main thread sees this machine's cards only.
  */
 export function sideChatCards(cards: Cards, parentId: string): Cards {
   const machine = cards[parentId]?.machine;
-  if (!machine) return cards;
   const scoped: Record<string, ThreadCard> = {};
+  if (!machine) {
+    // A local main thread: only this machine's cards (a remote side chat whose parent has the same raw id is not one).
+    for (const [key, card] of Object.entries(cards)) if (!card.machine) scoped[key] = card;
+    return scoped;
+  }
   for (const [key, card] of Object.entries(cards)) {
     if (card.machine?.nodeId !== machine.nodeId) continue;
     const { machine: _machine, ...rest } = card;
@@ -339,9 +343,10 @@ export function closeSideChats(client: Client, parentId: string, threadIds: read
   const talkedToEntries: SideChatArchiveEntry[] = [];
   const emptyIds: string[] = [];
   for (const threadId of ids) {
+    // An outbox entry names a remote side chat by its own id and machine; the tab knows it by its key.
     const unsent =
       asking.has(threadId) ||
-      outbox.some((entry) => entry.target.threadId === threadId);
+      outbox.some((entry) => entry.target.threadId !== undefined && threadKey(entry.target.threadId, entry.target.machine) === threadId);
     if (sideChatHasMessages(cards[threadId], threads?.[threadId]?.lines, unsent)) {
       talkedToEntries.push({
         threadId,
@@ -441,7 +446,7 @@ export function askWaitingQuestions(
         // Keep the user's prompt recoverable in the side chat composer and surface the notice instead of sending to a legacy host.
         setSideChatDraft(threadId, prompt);
         if (card.sideChatOf) {
-          useSideChatClose.setState({ error: { parentId: card.sideChatOf, message: unsupportedRemote } });
+          useSideChatClose.setState({ error: { parentId: threadKey(card.sideChatOf, card.machine), message: unsupportedRemote } });
         }
         continue;
       }

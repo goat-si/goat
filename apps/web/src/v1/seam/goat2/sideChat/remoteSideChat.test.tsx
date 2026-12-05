@@ -13,7 +13,7 @@ import { memoryStorage } from "../../../../host/outbox.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore.ts";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel.tsx";
-import { useSideChats } from "./sideChatPort";
+import { liveSideChats, useSideChats } from "./sideChatPort";
 import { useSideChatStarts } from "./sideChatStarts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -100,4 +100,27 @@ it("an older host says to update it instead of doing nothing", async () => {
   await act(async () => { chats().newSideChat({ prompt: "x" }); await Promise.resolve(); await Promise.resolve(); });
   expect(transport.sent.some((f) => f.type === "start_thread")).toBe(false);
   expect(host.querySelector("[data-notice]")!.getAttribute("data-notice")).toBe("Update GOAT 2 on this machine to open side chats on mac-studio.");
+});
+
+it("a local thread never takes a remote side chat whose parent has the same raw id, and a remote side chat with an unsent message is archived, never deleted", async () => {
+  const { transport, client, parentKey, chats } = await mount({ remoteThreadCommands: true, remoteSideChatFork: true, remoteDeleteArchive: true });
+  const cardsSub = transport.sent.find((f) => f.type === "subscribe_cards");
+  // This Mac has its own "remote-1" (ids are per machine) with no side chats.
+  const { machine: _m, ...local } = remoteCard("remote-1", { title: "Local twin" });
+  await act(async () => {
+    transport.emit({ type: "card_changed", subId: cardsSub!.subId, card: local });
+    transport.emit({ type: "card_changed", subId: cardsSub!.subId, card: remoteCard("side-9", { title: "Side 1", sideChatOf: "remote-1" }) });
+    await Promise.resolve();
+  });
+  await vi.waitFor(() => expect(client.getSnapshot().state.cards["remote-1"]).toBeDefined());
+  const cards = client.getSnapshot().state.cards;
+  expect(liveSideChats(cards, "remote-1").map((s) => s.id)).toEqual([]);
+  const sideKey = threadKey("side-9", MACHINE);
+  expect(liveSideChats(cards, parentKey).map((s) => s.id)).toEqual([sideKey]);
+  // A message to the remote side chat is still in the outbox (not sent yet): closing its tab archives it there.
+  client.sendMessage({ threadId: "side-9", machine: MACHINE }, "pending", "followup");
+  transport.sent.length = 0;
+  act(() => { chats().closeSideChats([sideKey]); });
+  expect(transport.sent.some((f) => f.type === "delete_thread")).toBe(false);
+  expect(transport.sent.find((f) => f.type === "archive_thread")).toMatchObject({ threadId: "side-9", archived: true, machine: { nodeId: "studio-node" } });
 });
