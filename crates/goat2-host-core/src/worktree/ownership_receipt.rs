@@ -291,7 +291,10 @@ mod tests {
 
     #[test]
     fn receipt_requires_private_store_and_original_registration() {
-        let scratch = tempfile::tempdir().unwrap();
+        let scratch = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
         let scratch_path = scratch.path().canonicalize().unwrap();
         let data = scratch_path.join("data");
         let project = scratch_path.join("project");

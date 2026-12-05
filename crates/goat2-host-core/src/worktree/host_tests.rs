@@ -221,6 +221,15 @@ fn retry_skip_preserves_saved_fork_snapshot_options() {
 #[tokio::test]
 async fn carry_record_and_cleanup_failures_keep_launch_owned_snapshot_for_retry() {
     for kind in ["created-record", "cleanup"] {
+        #[cfg(unix)]
+        let dir = {
+            use std::os::unix::fs::PermissionsExt;
+            tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o700))
+                .tempdir()
+                .unwrap()
+        };
+        #[cfg(not(unix))]
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().canonicalize().unwrap();
         let root = repo(&data, "source");
