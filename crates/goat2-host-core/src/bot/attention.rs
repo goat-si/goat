@@ -48,6 +48,9 @@ pub struct Attention {
     /// Threads whose news seq is being scanned outside the lock (an append meanwhile records
     /// its seq in [Attention::news] directly).
     scanning: std::collections::HashSet<ThreadId>,
+    generations: HashMap<ThreadId, u64>,
+    pending: std::collections::HashSet<ThreadId>,
+    pending_notify: std::sync::Arc<tokio::sync::Notify>,
     dirty: bool,
 }
 
@@ -213,6 +216,8 @@ pub(crate) fn forget(host: &Host, thread: &ThreadId) {
     let removed_wake = a.wakes.remove(thread).is_some();
     a.acked_expired_snooze.remove(thread);
     a.news.remove(thread);
+    a.pending.remove(thread);
+    *a.generations.entry(thread.clone()).or_default() += 1;
     if removed_read || removed_wake {
         a.dirty = true;
     }
@@ -297,7 +302,7 @@ pub(crate) fn serve(host: &Host, mut card: ThreadCard) -> ThreadCard {
     load(host, &mut a);
     let read = a.read.get(&card.id).copied().unwrap_or(0);
     card.woke_at = active_woke_at(&card, read, a.wakes.get(&card.id));
-    if read >= card.applied_seq {
+    if read >= card.applied_seq || card.applied_seq <= 1 {
         card.unread = false;
         return card;
     }
@@ -307,10 +312,15 @@ pub(crate) fn serve(host: &Host, mut card: ThreadCard) -> ThreadCard {
             // The log scan reads disk: never under the attention lock, which every append
             // (Host::publish -> noted) takes.
             a.scanning.insert(card.id.clone());
+            let generation = a.generations.get(&card.id).copied().unwrap_or(0);
             drop(a);
             let scanned = scan_news(host, &card.id);
             let mut a = host.inner.bot.attention.lock().expect("attention");
             a.scanning.remove(&card.id);
+            if a.generations.get(&card.id).copied().unwrap_or(0) != generation {
+                card.unread = false;
+                return card;
+            }
             let entry = a.news.entry(card.id.clone()).or_insert(0);
             *entry = (*entry).max(scanned);
             *entry
@@ -318,6 +328,64 @@ pub(crate) fn serve(host: &Host, mut card: ThreadCard) -> ThreadCard {
     };
     card.unread = news > read;
     card
+}
+
+/// Memory-only overlay for a snapshot; unknown history is resolved after the answer.
+pub(crate) fn serve_snapshot(host: &Host, mut card: ThreadCard) -> (ThreadCard, bool) {
+    let a = host.inner.bot.attention.lock().expect("attention");
+    let read = a.read.get(&card.id).copied().unwrap_or(0);
+    card.woke_at = active_woke_at(&card, read, a.wakes.get(&card.id));
+    let known = read >= card.applied_seq || card.applied_seq <= 1;
+    let news = a.news.get(&card.id).copied();
+    card.unread = news.is_some_and(|seq| seq > read) && !known;
+    (card, !known && news.is_none())
+}
+
+/// One host-wide worker coalesces subscriptions and performs at most one scan at a time.
+pub(crate) fn refresh_snapshots(host: &Host, threads: Vec<ThreadId>) {
+    let mut a = host.inner.bot.attention.lock().expect("attention");
+    a.pending.extend(threads);
+    a.pending_notify.notify_one();
+}
+
+fn start_snapshot_worker(host: &Host) {
+    let h = host.clone();
+    let task = tokio::spawn(async move {
+        let notify = h
+            .inner
+            .bot
+            .attention
+            .lock()
+            .expect("attention")
+            .pending_notify
+            .clone();
+        loop {
+            let id = {
+                let mut a = h.inner.bot.attention.lock().expect("attention");
+                match a.pending.iter().next().cloned() {
+                    Some(id) => {
+                        a.pending.remove(&id);
+                        Some(id)
+                    }
+                    None => None,
+                }
+            };
+            let Some(id) = id else {
+                notify.notified().await;
+                continue;
+            };
+            let h2 = h.clone();
+            if let Err(err) = tokio::task::spawn_blocking(move || {
+                h2.note_read_refreshed(&id);
+                h2.publish_refreshed(&id);
+            })
+            .await
+            {
+                tracing::warn!(%err, "snapshot unread refresh failed");
+            }
+        }
+    });
+    host.track(&task);
 }
 
 /// `mark_read {threadId, seq}`: the person read the thread up to `seq` (marks only move
@@ -399,6 +467,11 @@ pub(crate) fn flush(host: &Host) -> std::io::Result<()> {
 
 /// Start the batched writer.
 pub(crate) fn start(host: &Host) {
+    load(
+        host,
+        &mut host.inner.bot.attention.lock().expect("attention"),
+    );
+    start_snapshot_worker(host);
     let h = host.clone();
     let task = tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_millis(500));
@@ -426,4 +499,63 @@ pub fn stored_marks(data_dir: &std::path::Path) -> HashMap<String, u64> {
         .and_then(|v| v.get(KEY).cloned())
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::{CardUpdate, WsHost};
+    use crate::core::HostOptions;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn legacy_snapshot_is_refreshed_after_historical_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let id = host.bots_snapshot()[0].session_thread_id.clone();
+        host.store()
+            .append(
+                &id,
+                vec![LogEvent::UserNotified(goat2_contracts::UserNotified {
+                    stall: None,
+                    run_id: None,
+                    kind: goat2_contracts::NotifyKind::Result,
+                    text: "ready".into(),
+                    source: None,
+                })],
+            )
+            .unwrap();
+        host.inner.bot.attention.lock().unwrap().news.remove(&id);
+        let (initial, unknown) = host.serve_snapshot_card(host.store().card(&id).unwrap());
+        assert!(unknown);
+        assert!(!initial.unread);
+        let mut rx = host.watch_cards();
+        host.refresh_snapshot_cards(vec![id.clone()]);
+        let refreshed = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Ok(CardUpdate::Refreshed(card)) = rx.recv().await
+                    && card.id == id
+                {
+                    break card;
+                }
+            }
+        })
+        .await
+        .expect("historical card refresh");
+        assert!(refreshed.unread);
+        assert!(
+            host.serve_snapshot_card(host.store().card(&id).unwrap())
+                .0
+                .unread
+        );
+    }
 }

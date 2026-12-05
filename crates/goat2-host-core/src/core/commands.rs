@@ -9850,6 +9850,8 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
         .iter()
         .enumerate()
         .filter(|(i, c)| *i < 50 || c.status != ThreadStatus::Idle)
+        // Sequence one is thread.created. It holds no input.accepted to restore.
+        .filter(|(_, c)| c.applied_seq > 1)
         .map(|(_, c)| c.id.clone())
         .collect();
     let found = tokio::task::spawn_blocking(move || {
@@ -9909,6 +9911,20 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
                 }),
             },
         );
+    }
+}
+
+impl Host {
+    fn project_card_mode(&self, card: ThreadCard) -> ThreadCard {
+        let mut card = self.with_fence(card);
+        if card.machine.is_none() {
+            card.interaction_mode = Some(if self.supplied_card_in_plan_mode(&card) {
+                goat2_contracts::ProviderInteractionMode::Plan
+            } else {
+                goat2_contracts::ProviderInteractionMode::Default
+            });
+        }
+        card
     }
 }
 
@@ -10129,15 +10145,17 @@ impl WsHost for Host {
     }
 
     fn serve_card(&self, card: ThreadCard) -> ThreadCard {
-        let mut card = self.with_fence(card);
-        if card.machine.is_none() {
-            card.interaction_mode = Some(if self.is_thread_in_plan_mode(&card.id) {
-                goat2_contracts::ProviderInteractionMode::Plan
-            } else {
-                goat2_contracts::ProviderInteractionMode::Default
-            });
-        }
+        let card = self.project_card_mode(card);
         crate::bot::attention::serve(self, card)
+    }
+
+    fn serve_snapshot_card(&self, card: ThreadCard) -> (ThreadCard, bool) {
+        let card = self.project_card_mode(card);
+        crate::bot::attention::serve_snapshot(self, card)
+    }
+
+    fn refresh_snapshot_cards(&self, threads: Vec<ThreadId>) {
+        crate::bot::attention::refresh_snapshots(self, threads);
     }
 
     fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
@@ -12093,6 +12111,12 @@ mod dedupe_tests {
         let card = host.store().card(&id).unwrap();
         assert!(super::super::is_plan_mode_card(&card));
         assert!(host.is_thread_in_plan_mode(&id));
+        let mut supplied = card.clone();
+        supplied.engine.interaction_mode = Some(goat2_contracts::ProviderInteractionMode::Default);
+        assert_eq!(
+            host.serve_card(supplied).interaction_mode.unwrap().as_str(),
+            "default"
+        );
         assert_eq!(
             host.serve_card(card).interaction_mode.unwrap().as_str(),
             "plan"

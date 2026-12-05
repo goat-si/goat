@@ -3510,7 +3510,7 @@ async fn cards(
         answer_sent: Vec::new(),
         whole_next: true,
     };
-    let mut seen = cards_answer(&host, &full, &sub_id, &mut client, remote.as_mut());
+    let mut seen = cards_answer(&host, &full, &sub_id, &mut client, remote.as_mut()).await;
     client.refold(&host, remote.as_ref(), &tx, &sub_id);
     // The writer calls cards_caught_up once these frames are on the socket (P5-S backfill). A peer stream's writer
     // (ws/peer.rs) skips this marker: a peer's cards never start the UI backfill.
@@ -3659,7 +3659,7 @@ async fn cards(
             if let Some(r) = remote.as_mut() {
                 r.rx = r.hub.subscribe();
             }
-            seen = cards_answer(&host, &full, &sub_id, &mut client, remote.as_mut());
+            seen = cards_answer(&host, &full, &sub_id, &mut client, remote.as_mut()).await;
             client.refold(&host, remote.as_ref(), &tx, &sub_id);
             tx.burst_done();
         } else if remote_lag && let Some(r) = remote.as_mut() {
@@ -4396,12 +4396,19 @@ impl CardsClient {
         let Some(fold) = self.fold.as_mut() else {
             return;
         };
+        let mut deferred = Vec::new();
         let mut all: Vec<goat2_contracts::ThreadCard> = host
             .store()
             .cards_after(None)
             .cards
             .into_iter()
-            .map(|card| host.serve_card(card))
+            .map(|card| {
+                let (card, unknown) = host.serve_snapshot_card(card);
+                if unknown {
+                    deferred.push(card.id.clone());
+                }
+                card
+            })
             .collect();
         if let Some(r) = remote {
             for m in r.hub.answer(None).machines {
@@ -4418,6 +4425,7 @@ impl CardsClient {
         fold.reset(all.iter(), &sent);
         self.release_unfolded(tx, sub_id);
         self.send_folds(tx, sub_id);
+        host.refresh_snapshot_cards(deferred);
     }
 
     /// `set_cards_open`: threads that stop being folded get their newest version now.
@@ -4530,13 +4538,14 @@ fn flush_push(tx: &Tx, sub_id: &str, client: &mut CardsClient, remote: Option<&m
 /// `cards_reset`. Then `bot_removed` for bots the client may still show that are gone (bots have no
 /// cursor), every bot, and `cards_caught_up` with the store's cursor, which becomes the client's.
 /// `tx` is the whole-burst sender: like the first snapshot, the answer may exceed the cap once.
-fn cards_answer(
+async fn cards_answer(
     host: &Arc<dyn WsHost>,
     tx: &Tx,
     sub_id: &str,
     client: &mut CardsClient,
     mut remote: Option<&mut RemoteSide>,
 ) -> CardsSeen {
+    let resuming = client.cursor.is_some();
     let read = host.store().cards_after(client.cursor.as_ref());
     client.whole_next = true;
     let mut seen = CardsSeen::from_cursor(match (&read.reset, &client.cursor) {
@@ -4572,17 +4581,35 @@ fn cards_answer(
                 .collect()
         })
         .unwrap_or_default();
+    // Known cards carry only cardSeq. A same-sequence unread or runtime refresh
+    // may have completed after the client disconnected.
+    let refreshed: HashSet<_> = if known_local.is_empty() {
+        HashSet::new()
+    } else {
+        host.read_refreshed_since(0)
+            .into_iter()
+            .chain(host.overlaid_threads())
+            .collect()
+    };
     let mut present: HashSet<ThreadId> = HashSet::new();
+    // A combined remote answer takes its remote snapshot in this same burst. Keep it
+    // synchronous so a remote catch-up cannot overtake a local overflow recovery.
+    let stream_local = remote.is_none() && read.cards.len() >= 32;
+    let mut sent = 0usize;
+    let mut deferred = Vec::new();
     for card in read.cards {
         if !known_local.is_empty() {
             present.insert(card.id.clone());
         }
         if seen.fresh(&card.id, card.card_seq) {
-            let card = host.serve_card(card);
+            let (card, unknown) = host.serve_snapshot_card(card);
+            if unknown {
+                deferred.push(card.id.clone());
+            }
             if client.fold.is_some() {
                 client.answer_sent.push(card.clone());
             }
-            if known_local.get(&card.id) == Some(&card.card_seq) {
+            if known_local.get(&card.id) == Some(&card.card_seq) && !refreshed.contains(&card.id) {
                 continue;
             }
             send(
@@ -4592,6 +4619,11 @@ fn cards_answer(
                     card: Box::new(card),
                 },
             );
+            // Let the socket writer deliver the first usable card while we encode the rest.
+            if stream_local && sent.is_multiple_of(32) {
+                tokio::task::yield_now().await;
+            }
+            sent += 1;
         }
     }
     let mut gone_known: Vec<&ThreadId> = known_local
@@ -4627,11 +4659,15 @@ fn cards_answer(
             && let Some(card) = store.card(&id)
             && seen.has(&card.id, card.card_seq)
         {
+            let (card, unknown) = host.serve_snapshot_card(card);
+            if unknown {
+                deferred.push(card.id.clone());
+            }
             send(
                 tx,
                 HostFrame::CardChanged {
                     sub_id: sub_id.to_owned(),
-                    card: Box::new(host.serve_card(card)),
+                    card: Box::new(card),
                 },
             );
         }
@@ -4705,6 +4741,17 @@ fn cards_answer(
             }
         }
     }
+    // A resumed client can already hold cards that are absent from this delta. After a host
+    // restart their historical unread cache is cold too, so arrange a refresh for those cards.
+    if resuming {
+        for card in host.store().cards_after(None).cards {
+            let (card, unknown) = host.serve_snapshot_card(card);
+            if unknown {
+                deferred.push(card.id);
+            }
+        }
+    }
+    host.refresh_snapshot_cards(deferred);
     seen
 }
 

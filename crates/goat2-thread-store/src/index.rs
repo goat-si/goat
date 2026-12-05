@@ -367,9 +367,87 @@ pub fn decode_doc(doc: &str) -> Option<CardFile> {
         .filter(|f| f.v == CardFile::version_for_card(&f.card, &f.fold))
 }
 
+/// Decode clean rows in parallel for large indexes. The results retain SQLite's row order;
+/// installation and recovery remain serial. Dirty and creating rows are handled by the caller.
+pub fn decode_clean_rows(rows: &[Row]) -> std::io::Result<Vec<Option<CardFile>>> {
+    const MIN_ROWS_PER_WORKER: usize = 128;
+    const MAX_WORKERS: usize = 4;
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(MAX_WORKERS)
+        .min((rows.len() / MIN_ROWS_PER_WORKER).max(1));
+    decode_clean_rows_with_workers(rows, workers)
+}
+
+fn decode_clean_rows_with_workers(
+    rows: &[Row],
+    workers: usize,
+) -> std::io::Result<Vec<Option<CardFile>>> {
+    let mut decoded: Vec<Option<CardFile>> = (0..rows.len()).map(|_| None).collect();
+    let chunk_size = rows.len().div_ceil(workers).max(1);
+    let decode = |rows: &[Row], output: &mut [Option<CardFile>]| {
+        for (row, result) in rows.iter().zip(output) {
+            if !row.dirty && !row.creating && !row.active_run {
+                *result = row.doc.as_deref().and_then(decode_doc);
+            }
+        }
+    };
+    if workers == 1 {
+        decode(rows, &mut decoded);
+    } else {
+        std::thread::scope(|scope| {
+            for (input, output) in rows.chunks(chunk_size).zip(decoded.chunks_mut(chunk_size)) {
+                std::thread::Builder::new().spawn_scoped(scope, move || decode(input, output))?;
+            }
+            Ok::<_, std::io::Error>(())
+        })?;
+    }
+    Ok(decoded)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parallel_clean_decode_preserves_order_and_skips_recovery_rows() {
+        let valid = include_str!("../../goat2-contracts/tests/fixtures/card_file/example.json");
+        let rows: Vec<_> = (0..300)
+            .map(|i| {
+                let mut doc: serde_json::Value = serde_json::from_str(valid).unwrap();
+                doc["card"]["cardSeq"] = i.into();
+                Row {
+                    id: i.to_string(),
+                    dirty: i % 17 == 0,
+                    creating: i % 19 == 0,
+                    active_run: i % 23 == 0,
+                    doc: Some(if i % 13 == 0 {
+                        "{bad".into()
+                    } else {
+                        doc.to_string()
+                    }),
+                }
+            })
+            .collect();
+        let serial = decode_clean_rows_with_workers(&rows, 1).unwrap();
+        let parallel = decode_clean_rows_with_workers(&rows, 4).unwrap();
+        assert!(serial.iter().any(Option::is_some));
+        for ((row, expected), actual) in rows.iter().zip(serial).zip(parallel) {
+            assert_eq!(
+                expected.as_ref().map(|v| serde_json::to_value(v).unwrap()),
+                actual.as_ref().map(|v| serde_json::to_value(v).unwrap()),
+                "row {}",
+                row.id
+            );
+            if row.dirty
+                || row.creating
+                || row.active_run
+                || row.id.parse::<usize>().unwrap() % 13 == 0
+            {
+                assert!(actual.is_none());
+            }
+        }
+    }
 
     #[test]
     fn new_index_enables_incremental_auto_vacuum_wal_and_journal_size_limit() {

@@ -344,17 +344,26 @@ fn a_concurrent_child_holds_no_launch_descriptor() {
 #[cfg(unix)]
 #[test]
 fn a_stray_holder_of_the_status_pipe_fails_the_start_closed() {
-    use std::os::unix::process::CommandExt;
     let dir = tempfile::tempdir().unwrap();
     let cfg = HostSandboxConfig {
         mode: SandboxExecutionMode::Enforce,
         ..Default::default()
     };
     let policy = build_workspace_policy(dir.path(), &[], &[], &cfg).unwrap();
+    let hold = dir.path().join("hold");
+    let ready = dir.path().join("ready");
+    std::fs::write(&hold, "").unwrap();
     let launcher = fake_launcher(
         dir.path(),
         "straying",
-        "sleep 5 &\nprintf 'exec\\n' >&4\nwait\n",
+        r#"set -eu
+(while [ -e hold ]; do sleep 0.01; done) &
+holder=$!
+printf 'exec\n' >&4
+exec 4>&-
+: > ready
+wait "$holder"
+"#,
     );
     let mut prepared = prepare_sandboxed_std_command(
         Path::new("/bin/true"),
@@ -365,12 +374,19 @@ fn a_stray_holder_of_the_status_pipe_fails_the_start_closed() {
         Some(&launcher),
     )
     .unwrap();
-    prepared.command_mut().process_group(0);
     let mut child = prepared.command_mut().spawn().unwrap();
-    let started = prepared.into_launch_status().wait(Duration::from_secs(2));
-    // SAFETY: ends the fake launcher's group (it and its background sleep), then reaps it.
-    unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
-    let _ = child.wait();
+    let launch = prepared.into_launch_status();
+    // Once ready exists, the marker is in the pipe and only the background child owns a writer.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !ready.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let started = ready
+        .exists()
+        .then(|| launch.wait(Duration::from_millis(100)));
+    std::fs::remove_file(hold).unwrap();
+    assert!(child.wait().unwrap().success());
+    let started = started.expect("fake launcher never signaled the status handoff");
     let error = started.unwrap_err();
     assert!(error.contains("not confirmed"), "{error}");
 }

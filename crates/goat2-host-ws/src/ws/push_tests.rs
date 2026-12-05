@@ -254,6 +254,17 @@ async fn known_cards_skip_what_the_client_holds() {
     assert_eq!(after[0].0["card"]["id"], "t39");
     assert_eq!(after[1].0["threadId"], "gone");
     assert_eq!(after[2].0["cursor"], before.last().unwrap().0["cursor"], "the same cursor as a full answer");
+    // A historical unread refresh keeps the same cardSeq. A known-card reconnect that
+    // missed it must get that card even when its cached version number still matches.
+    host.read_refreshed.lock().unwrap().push((ThreadId::from("t1"), 1));
+    let mut returning = connect(&url).await;
+    let refreshed = subscribe(
+        &mut returning,
+        None,
+        json!({"type":"subscribe_cards","subId":"c","after":null,"options":{"known":{"epoch":epoch,"cards":known}}}),
+    ).await;
+    assert!(refreshed.iter().any(|(frame, _)| frame["card"]["id"] == "t1"));
+    host.read_refreshed.lock().unwrap().clear();
     // another epoch confirms nothing: every card again, no removal
     let mut other = connect(&url).await;
     let all = subscribe(

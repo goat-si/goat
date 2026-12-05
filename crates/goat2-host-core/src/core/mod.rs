@@ -2180,7 +2180,7 @@ impl Host {
         // Capture whether this data dir already held persisted threads BEFORE `load_bots` creates
         // the built-in bot thread on a brand-new host, so a fresh host never performs unnecessary
         // terminal-daemon IPC while every restarted host runs startup orphan terminal reaping.
-        let had_prior_threads = !self.inner.store.cards().is_empty();
+        let had_prior_threads = self.inner.store.card_count() != 0;
         // opencodex_sync reaches each OpenCodex Child's own host over Pen for its fenced sync (P1-03.1). Here, not in
         // open: its weak reference to the host would end Arc::get_mut(&mut host.inner) right after Host::open.
         self.fleet_updater()
@@ -2287,7 +2287,7 @@ impl Host {
         // (tests, parity replays) must not do.
         self.inner.stall.note(
             "startup",
-            serde_json::json!({ "ms": started.elapsed().as_millis() as u64, "threads": self.inner.store.cards().len() }),
+            serde_json::json!({ "ms": started.elapsed().as_millis() as u64, "threads": self.inner.store.card_count() }),
         );
         Ok(())
     }
@@ -5860,6 +5860,8 @@ mod command_tail_tests {
 
 #[cfg(test)]
 mod phone_invite_tests;
+#[cfg(test)]
+mod snapshot_reads_tests;
 #[cfg(test)]
 mod thread_start_replay_tests;
 

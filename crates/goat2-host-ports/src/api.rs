@@ -50,6 +50,12 @@ pub trait WsHost: Send + Sync + 'static {
     fn serve_card(&self, card: ThreadCard) -> ThreadCard {
         card
     }
+    /// Serve an initial answer without reading historical logs. The flag requests a later refresh.
+    fn serve_snapshot_card(&self, card: ThreadCard) -> (ThreadCard, bool) {
+        (self.serve_card(card), false)
+    }
+    /// Resolve snapshot cards whose historical unread state was not cached.
+    fn refresh_snapshot_cards(&self, _threads: Vec<ThreadId>) {}
     /// Threads whose card carries host-only state now (fenced threads): a resumed cards
     /// subscription sends them even when their cardSeq is at or below its cursor.
     fn overlaid_threads(&self) -> Vec<ThreadId> {
