@@ -250,10 +250,15 @@ async fn host(device: &str) -> TestHost {
 }
 
 async fn host_with(device: &str, preview: Option<&FakePreview>) -> TestHost {
+    host_with_git(device, preview, None).await
+}
+
+async fn host_with_git(device: &str, preview: Option<&FakePreview>, git: Option<std::path::PathBuf>) -> TestHost {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into());
     opts.clone_allowed_roots = Some(vec![std::env::temp_dir()]);
+    opts.clone_git_bin = git;
     opts.memory_sample = Duration::from_secs(3600);
     if let Some(preview) = preview {
         opts.preview_frames = Some(goat2_host::cua::live_frames::FakeE2eFrameSource::build_hub(
@@ -309,6 +314,10 @@ impl Mesh {
     }
 
     async fn new_with_fleet_cap(locate: bool, card_cap: usize) -> Self {
+        Self::new_with_git(locate, card_cap, None).await
+    }
+
+    async fn new_with_git(locate: bool, card_cap: usize, git: Option<std::path::PathBuf>) -> Self {
         let cards =
             goat2_mesh::remote::RemoteCards::new(std::num::NonZeroUsize::new(card_cap).unwrap());
         let fleet_machines = Arc::new(Mutex::new(vec![MachineRef {
@@ -320,7 +329,7 @@ impl Mesh {
             signal: goat2_host::cua::live_frames::LiveStateSignal::new(),
         };
         let a = host("device-a").await;
-        let b = host_with("device-b", Some(&preview)).await;
+        let b = host_with_git("device-b", Some(&preview), git).await;
         let bound = Arc::new(BoundHost {
             fleet_machines: fleet_machines.clone(),
             cards: cards.clone(),
@@ -781,6 +790,35 @@ async fn remote_clone_failure_is_replayed_from_owner() {
     send(&mut ws, json!({"type":"get_project_clone","reqId":"failed-get","clientRequestId":"failed-get","cloneId":id,"machine":remote()})).await;
     let replay = command_result(&mut ws, "failed-get").await;
     assert_eq!(replay["value"]["projectCloneSnapshot"]["phase"], "failed", "{replay}");
+    drop(ws);
+    mesh.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn remote_clone_cancel_reaches_owner() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let ready = dir.path().join("ready");
+    let git = dir.path().join("git");
+    std::fs::write(&git, format!("#!/bin/sh\ntouch '{}'
+exec sleep 1000\n", ready.display())).unwrap();
+    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mesh = Mesh::new_with_git(false, goat2_mesh::remote::MAX_HOT_CARDS, Some(git)).await;
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"clone_project","reqId":"start-cancel","clientRequestId":"start-cancel","remoteUrl":"owner/repo","destinationPath":dir.path().join("destination").display().to_string(),"machine":remote()})).await;
+    let started = command_result(&mut ws, "start-cancel").await;
+    assert_eq!(started["ok"], true, "{started}");
+    let id = started["value"]["projectCloneStarted"]["cloneId"].as_str().unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !ready.exists() { tokio::time::sleep(Duration::from_millis(20)).await; }
+    }).await.expect("fake git ready");
+    send(&mut ws, json!({"type":"cancel_project_clone","reqId":"cancel-running","clientRequestId":"cancel-running","cloneId":id,"machine":remote()})).await;
+    let result = command_result(&mut ws, "cancel-running").await;
+    assert_eq!(result["value"]["projectCloneAction"]["applied"], true, "{result}");
+    send(&mut ws, json!({"type":"get_project_clone","reqId":"cancel-get","clientRequestId":"cancel-get","cloneId":id,"machine":remote()})).await;
+    let snapshot = command_result(&mut ws, "cancel-get").await;
+    assert_eq!(snapshot["value"]["projectCloneSnapshot"]["phase"], "cancelled", "{snapshot}");
     drop(ws);
     mesh.close().await;
 }
