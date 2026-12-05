@@ -7,6 +7,7 @@
 
 pub use goat2_host_diagnostics::*;
 pub mod storage_cleanup;
+pub(crate) mod storage_execute;
 pub mod storage_request;
 pub mod storage_resolution;
 
