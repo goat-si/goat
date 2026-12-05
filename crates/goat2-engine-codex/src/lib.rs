@@ -26,6 +26,7 @@ pub mod text_generation;
 pub mod transcript;
 pub mod transport;
 pub mod usage;
+pub mod windows_program;
 
 pub use engine::{CodexEngineFactory, CodexEngineOptions, CodexSession};
 
