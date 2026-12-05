@@ -60,7 +60,11 @@ func restartGatedUplinked(t *testing.T, ctx context.Context, rs *relaytest.Serve
 	n.d.Stop()
 	<-n.done
 	n.done <- nil // the first node's cleanup waits on done again
-	// The stopped daemon authenticates no uplink any more: whatever is left is from before the restart.
+	// Once the relay ended every socket of the stopped daemon, none of them can authenticate any more: whatever
+	// uplink event is left is from before the restart.
+	if err := rs.WaitUplinkSocketsDone(ctx, n.d.NodeID()); err != nil {
+		t.Fatalf("the relay never ended the stopped daemon's uplink sockets: %v", err)
+	}
 	rs.DrainUplinks(n.d.NodeID())
 	r := gatedOn(t, ctx, n.st, 20*time.Millisecond)
 	if err := rs.NextUplink(ctx, r.d.NodeID()); err != nil {
