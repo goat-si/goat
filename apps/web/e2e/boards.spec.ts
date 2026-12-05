@@ -55,7 +55,7 @@ test("2R-1 bot home", async ({ page }) => {
   await expect(page.locator("[data-tile=main]")).toContainText("GOAT");
   await expect(drawer(page)).toContainText("Merge PR #7712 into main?");
   await expect(page.getByText("Asked: Merge PR #7712 into main?")).toBeVisible();
-  await expect(page.getByText("Fix empty list fallback")).toBeVisible();
+  await expect(page.locator("[data-bot-tasks-list]").getByRole("button", { name: /^Fix empty list fallback,/ })).toBeVisible();
   await sideBySide(page, "2R-1");
 });
 
@@ -493,6 +493,10 @@ test("1OXX-1 queued message: edit, reorder via arrows, delete", async ({ page })
 async function standInBoxes(page: Page) {
   return page.evaluate(() => [...document.querySelectorAll("body *")].filter((el) => {
     if (el.children.length > 0 || (el.textContent ?? "").trim() !== "") return false;
+    // Connect Hub and the background-work banner use dots alongside a text status.
+    if (el.matches('[data-connect-hub-status] > .bh-state-dot[data-state][aria-hidden="true"]')) return false;
+    if (el.closest("[data-composer-banner-drawer], [data-composer-banner-stack]") &&
+        el.matches('span[aria-hidden="true"].rounded-full.bg-foreground[class~="size-1.5"]')) return false;
     const r = el.getBoundingClientRect();
     if (r.width < 4 || r.width > 24 || Math.abs(r.width - r.height) > 0.5) return false;
     const style = getComputedStyle(el);
@@ -510,6 +514,11 @@ test("icons are real icons: no Paper stand-in shapes on bot home or thread mode"
   for (const id of ["2R-1", "1KL4-1", "25D-0", "1N65-1", "1NEM-1", "1OXX-1"]) {
     await open(page, id);
     expect(await standInBoxes(page), id).toEqual([]);
+    if (id === "2R-1") {
+      for (const line of ["computers", "channels"]) {
+        await expect(page.locator(`[data-connect-hub-line="${line}"] svg`)).toBeVisible();
+      }
+    }
   }
   // Thread rows lead with the thread's provider mark (v1 SidebarThreadRow ProviderInstanceIcon), the sidebar top with
   // the GOAT mark.
@@ -648,7 +657,7 @@ test("narrow bot home (700px): keeps Submit answer inside the viewport and overl
   await expect(page.locator('[data-right-panel-overlay="true"]')).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.locator('[data-right-panel-overlay="true"]')).toHaveCount(0);
-  // Inbox topbar keeps toggle, back, forward, GOAT mark, and bell spaced cleanly at both 700px and 1440px, with zero overlap on "Inbox".
+  // Inbox topbar keeps toggle, back, forward, and the GOAT mark spaced cleanly at both 700px and 1440px, with zero overlap on "Inbox".
   await page.locator("[data-rail-inbox]").getByRole("button").click();
   await expect(page.locator("[data-goat2-inbox]")).toBeVisible();
   for (const size of [{ width: 700, height: 640 }, { width: 1440, height: 900 }]) {
@@ -658,15 +667,14 @@ test("narrow bot home (700px): keeps Submit answer inside the viewport and overl
     const backBox = (await topLeft.getByRole("button", { name: "Go back" }).boundingBox())!;
     const forwardBox = (await topLeft.getByRole("button", { name: "Go forward" }).boundingBox())!;
     const brandBox = (await topLeft.getByRole("link", { name: "Open GOAT Bot" }).boundingBox())!;
-    const bellBox = (await topLeft.locator("[data-thread-sidebar-bell] button").boundingBox())!;
+    await expect(topLeft.locator("[data-thread-sidebar-bell]")).toHaveCount(0);
     const titleBox = (await page.locator("[data-top-title]").boundingBox())!;
     expect(toggleBox.width).toBeGreaterThanOrEqual(24);
     expect(backBox.x).toBeGreaterThanOrEqual(toggleBox.x + toggleBox.width);
     expect(forwardBox.x).toBeGreaterThanOrEqual(backBox.x + backBox.width);
     expect(brandBox.x).toBeGreaterThanOrEqual(forwardBox.x + forwardBox.width);
-    expect(bellBox.x).toBeGreaterThanOrEqual(brandBox.x + brandBox.width);
-    expect(titleBox.x).toBeGreaterThanOrEqual(bellBox.x + bellBox.width);
-    expect(bellBox.x + bellBox.width).toBeLessThanOrEqual(size.width);
+    expect(titleBox.x).toBeGreaterThanOrEqual(brandBox.x + brandBox.width);
+    expect(titleBox.x + titleBox.width).toBeLessThanOrEqual(size.width);
   }
 });
 
@@ -1800,9 +1808,12 @@ test("the rail's account avatar replaces the settings gear: its compact popover 
   await expect(avatar).toBeVisible();
   await expect(page.getByRole("button", { name: "Settings", exact: true })).toHaveCount(0);
   await avatar.click();
-  await expect(page.locator("[data-rail-account-header]")).toContainText("Local mode");
+  await expect(page.locator("[data-rail-account-name]")).toHaveText("This device");
+  await expect(page.locator("[data-rail-account-subtitle]")).toHaveText("Demo · Connected");
   await expect(page.getByRole("menuitem", { name: "Settings", exact: true })).toBeVisible();
-  await expect(page.getByRole("menuitem")).toHaveCount(3);
+  const actions = ["Machines", "Account", "Settings", "Keyboard shortcuts", "About GOAT (Demo)"];
+  await expect(page.getByRole("menuitem")).toHaveCount(actions.length);
+  for (const name of actions) await expect(page.getByRole("menuitem", { name, exact: true })).toBeVisible();
   await expect(page.getByRole("menuitemradio")).toHaveCount(3);
 
   // Live theme switcher toggles html.dark without closing the popover.
@@ -1830,10 +1841,12 @@ test("the rail's account avatar replaces the settings gear: its compact popover 
   await expect(avatar).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("menu")).toBeVisible();
-  // Opened from the keyboard, the menu focuses its first item (wait for it: a busy machine can be slower than the keys).
-  await expect(page.getByRole("menuitem", { name: "Settings", exact: true })).toBeFocused();
-  await page.keyboard.press("ArrowDown");
-  await expect(page.getByRole("menuitem", { name: "Keyboard shortcuts", exact: true })).toBeFocused();
+  // Keyboard opening focuses Machines; the next actions follow their visible order.
+  await expect(page.getByRole("menuitem", { name: "Machines", exact: true })).toBeFocused();
+  for (const name of ["Account", "Settings", "Keyboard shortcuts"]) {
+    await page.keyboard.press("ArrowDown");
+    await expect(page.getByRole("menuitem", { name, exact: true })).toBeFocused();
+  }
   await page.keyboard.press("Enter");
   await expect(page.locator("[data-settings-nav]").getByRole("button", { name: "Shortcuts", exact: true })).toHaveAttribute("aria-current", "page");
 });
