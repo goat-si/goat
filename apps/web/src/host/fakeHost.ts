@@ -13,7 +13,7 @@ import type { ProjectCloneSnapshot, WorktreeInventory, PullRequestSummary, Comma
 import type { ConnectionState, Transport } from "./transport.ts";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENT_FILE_MAX_BYTES, REPLAY_MAX_BYTES, isKnownTurnItem, type InheritedHistory, type InheritedHistoryCursor, type InheritedHistorySegment } from "@goat2/contracts-rs";
 import type { KeybindingEntry } from "@goat2/contracts-rs";
-import type { AgentCursorSnapshot, AttachmentUploadRequest, ChatAttachment, ClientAppearanceSettings, ComputerUsePermissions, EnvironmentThemeRecord, FleetSnapshot, MachineNewThreadOptions, MachineIdentity, MachineRef, ManagedSecretEntry, PhoneInvite, PhoneRow, Project, SshHostEntry, TailnetPeerList, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
+import type { AgentCursorSnapshot, AttachmentUploadRequest, ChatAttachment, ClientAppearanceSettings, ComputerUsePermissions, EnvironmentThemeRecord, FleetSnapshot, MachineNewThreadOptions, MachineIdentity, MachineRef, ManagedSecretEntry, PhoneInvite, PhoneRow, Project, SshHostEntry, TailnetPeerList, CodeJoinRequest, CodeJoinOutcome, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
 import { installFakeUploadXhr } from "./fakeUploadXhr.ts";
 import type { FakeProviders } from "./fakeProviders.ts";
 import { FakeTerminals } from "./fakeTerminals.ts";
@@ -536,6 +536,8 @@ export class FakeHost implements Transport {
       ...(this.machineIdentity !== null ? { machineIdentity: true } : {}),
       ...(this.sshScene !== null ? { sshConnect: true } : {}),
       ...(this.tailnetPeers !== null ? { tailnetPeers: true } : {}),
+      ...(this.codeJoinScene !== null ? { codeJoin: true } : {}),
+      ...(this.codeJoinScene !== null && this.codeJoinScene.waiting.length > 0 ? { codeJoins: this.codeJoinScene.waiting.map((r) => ({ ...r })) } : {}),
       ...(this.keepAwakeSupported ? { keepAwakeWhileAgentsWork: true } : {}),
       ...(this.computerUsePermissionsFixture !== null ? { computerUsePermissions: true } : {}),
       ...(this.keybindingsServed ? { keybindings: true } : {}),
@@ -669,6 +671,22 @@ export class FakeHost implements Transport {
     const first = this.tailnetPeers === null;
     this.tailnetPeers = { tailscale: list.tailscale, peers: list.peers.map((peer) => ({ ...peer })) };
     if (first) for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+
+  /** Joining with a six-digit code as goat2-host answers it (host_status.codeJoin, Pen v1.10): code_join_start answers
+   * `code`, code_join_finish with confirm ends with `outcome` (joined makes machineIdentity.machines 2), without
+   * confirm with cancelled; `waiting` is what host_status.codeJoins lists, and code_join_answer takes a request out.
+   * Every code join command lands in codeJoinCalls. Off until serveCodeJoin(). */
+  private codeJoinScene: { code: string; nodeId: string; outcome: CodeJoinOutcome; waiting: CodeJoinRequest[] } | null = null;
+  readonly codeJoinCalls: Array<Record<string, unknown>> = [];
+  serveCodeJoin(scene: { code: string; nodeId: string; outcome: CodeJoinOutcome; waiting?: CodeJoinRequest[] }) {
+    this.codeJoinScene = { ...scene, waiting: (scene.waiting ?? []).map((r) => ({ ...r })) };
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  setCodeJoinWaiting(waiting: CodeJoinRequest[]) {
+    if (this.codeJoinScene === null) return;
+    this.codeJoinScene = { ...this.codeJoinScene, waiting: waiting.map((r) => ({ ...r })) };
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
 
   /** Add a machine over SSH as goat2-host answers it (host_status.sshConnect): the hosts it lists, a host key to review
@@ -1649,6 +1667,27 @@ export class FakeHost implements Transport {
         return this.sshConnect(frame);
       case "ssh_forget":
         return this.fail("not_available", "Add a machine over SSH needs a real host.");
+      // A code join needs a real Pen node; only the serveCodeJoin() scene answers.
+      case "code_join_start":
+        this.codeJoinCalls.push({ ...frame });
+        if (this.codeJoinScene === null) return this.fail("not_available", "Joining with a code needs a real host.");
+        return this.ok({ codeJoinStarted: { joinId: "JJJJJJJJJJJJJJJJ", code: this.codeJoinScene.code, nodeId: this.codeJoinScene.nodeId } });
+      case "code_join_finish": {
+        this.codeJoinCalls.push({ ...frame });
+        if (this.codeJoinScene === null) return this.fail("not_available", "Joining with a code needs a real host.");
+        if (!frame.confirm) return this.ok({ codeJoinResult: { outcome: "cancelled" } });
+        const outcome = this.codeJoinScene.outcome;
+        if (outcome === "joined" && this.machineIdentity !== null) this.machineIdentity = { ...this.machineIdentity, machines: 2 };
+        return this.ok({ codeJoinResult: outcome === "joined" ? { outcome, machines: 2 } : outcome === "failed" ? { outcome, message: "the other machine closed the session" } : { outcome } });
+      }
+      case "code_join_answer": {
+        this.codeJoinCalls.push({ ...frame });
+        if (this.codeJoinScene === null) return this.fail("not_available", "Joining with a code needs a real host.");
+        const listed = this.codeJoinScene.waiting.some((r) => r.id === frame.id);
+        this.codeJoinScene = { ...this.codeJoinScene, waiting: this.codeJoinScene.waiting.filter((r) => r.id !== frame.id) };
+        queueMicrotask(() => { for (const subId of this.hostStatusSubs) this.emitHostStatus(subId); });
+        return this.ok({ codeJoinAnswer: { id: frame.id, state: listed ? (frame.accept ? "accepted" : "declined") : "absent" } });
+      }
       // Tailscale's peer list and the GOAT probes need a real host; only the serveTailnetPeers() scene answers.
       case "tailnet_peers_list":
         if (this.tailnetPeers !== null) {

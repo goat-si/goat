@@ -15,6 +15,7 @@ pub mod assets;
 pub mod bot;
 pub mod channels;
 pub mod checkpoint;
+pub mod code_join;
 pub mod config;
 pub mod control;
 pub mod control_plane;

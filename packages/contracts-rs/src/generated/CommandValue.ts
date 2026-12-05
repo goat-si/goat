@@ -7,6 +7,9 @@ import type { BotId } from "./BotId.ts";
 import type { BotProfile } from "./BotProfile.ts";
 import type { ChannelListBotNotesResult } from "./ChannelListBotNotesResult.ts";
 import type { CheckpointRevertResult } from "./CheckpointRevertResult.ts";
+import type { CodeJoinAnswer } from "./CodeJoinAnswer.ts";
+import type { CodeJoinResult } from "./CodeJoinResult.ts";
+import type { CodeJoinStarted } from "./CodeJoinStarted.ts";
 import type { ComputerUseApps } from "./ComputerUseApps.ts";
 import type { ComputerUseControlState } from "./ComputerUseControlState.ts";
 import type { ComputerUsePermissions } from "./ComputerUsePermissions.ts";
@@ -413,6 +416,18 @@ slackChannel?: SlackChannelResult,
  * Result of `ssh_host_prepare`.
  */
 sshHostPrepare?: SshHostPrepareResult,
+/**
+ * Result of `code_join_start`.
+ */
+codeJoinStarted?: CodeJoinStarted,
+/**
+ * Result of `code_join_finish`.
+ */
+codeJoinResult?: CodeJoinResult,
+/**
+ * Result of `code_join_answer`.
+ */
+codeJoinAnswer?: CodeJoinAnswer,
 /**
  * Result of `tailnet_peers_list`.
  */

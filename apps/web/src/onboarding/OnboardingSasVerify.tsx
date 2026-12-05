@@ -27,6 +27,8 @@ export interface OnboardingSasVerifyProps {
   readonly onConfirm: () => void;
   readonly onMismatch: () => void;
   readonly onBack?: (() => void) | undefined;
+  /** Shown instead of the mismatch warning while the join waits on the other machine. */
+  readonly notice?: string | null | undefined;
 }
 
 export function OnboardingSasVerify({
@@ -38,6 +40,7 @@ export function OnboardingSasVerify({
   onConfirm,
   onMismatch,
   onBack,
+  notice = null,
 }: OnboardingSasVerifyProps) {
   const webT = useWebT();
   const codeLabelId = useId();
@@ -95,6 +98,8 @@ export function OnboardingSasVerify({
       </div>
 
       <p
+        role={notice ? "status" : undefined}
+        data-onboarding-sas-notice={notice ? "true" : undefined}
         style={{
           margin: 0,
           fontSize: 12.5,
@@ -102,7 +107,7 @@ export function OnboardingSasVerify({
           color: "var(--goat2-muted)",
         }}
       >
-        {webT("onboarding.j3.mismatchWarning")}
+        {notice ?? webT("onboarding.j3.mismatchWarning")}
       </p>
 
       <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>

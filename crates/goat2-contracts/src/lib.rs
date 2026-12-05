@@ -19,6 +19,7 @@ pub mod bot;
 pub mod browse;
 pub mod capabilities;
 pub mod card;
+pub mod code_join;
 pub mod codegen;
 pub mod computer_use_permissions;
 pub mod connect;
@@ -103,6 +104,7 @@ pub use bot::*;
 pub use browse::*;
 pub use capabilities::*;
 pub use card::*;
+pub use code_join::*;
 pub use computer_use_permissions::{
     ComputerUseApp, ComputerUseApps, ComputerUseControlState, ComputerUseGrant,
     ComputerUseGrantKnown, ComputerUseHelperSource, ComputerUseHelperSourceKnown, ComputerUsePane,
