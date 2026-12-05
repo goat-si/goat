@@ -19,8 +19,8 @@ there), so those tests ran on a larger Linux lane machine.
 | `docs/backlog/MERGE_BACKLOG.md:129` | GOAT-managed worktrees cannot be swept on headless hosts | FIXED, landed `934be8ef4ac` (Desk B train B1): `scripts/sweep-lane.sh` takes `~/.goat2*/worktrees/<project>/goat2_<lane>-<id>` and removes through the worktree's own repository (only `~/Developer/goat` or `~/Developer/goat2`); `goat2_fleet_health_fresh` makes it count a commit as pushed when it is on any origin head, and `goat2_fleet_health_sweep_ls` (landed `54716b79f71`) makes that check a fixed three git calls (one `ls-remote`, one `cat-file --batch-check`, one `rev-list`) instead of two per origin head, which did not finish in 20 minutes for 549 heads on a loaded lane VM. `goat2_fleet_health_sweep_repo` (landed `c2f32fcf2be`) also takes a goat checkout outside `~/Developer` whose origin is the goat repository, with the same clean, pushed and protected-name rules. `worktree.remove` keeps GOAT 1's rule that the repository is a registered project's (GOAT 1 `WorktreeInventoryService.ts:388-406`), so the host side is N/A |
 | `docs/backlog/P1.md:236` | worker model route lost after reboot | FIXED, landed `04d048cd73` (contract and host side, Desk A train 25). Contract `goat2_fleet_health_contracts` @ `92ac383b9` (`host_status.providerRoutes`, full review APPROVE). Host side `goat2_fleet_health_routes` (Codex route from its probe, 2 s TCP check in the background after each probe and every minute, the minute tick also starts the first probes on a headless host, host status, mesh `PeerHostStatus`, `host.status` metrics): review round 2 APPROVE @ `0edc89b4d`, P2 fixed forward at `bb385b036`. The worker setup checklist is outside goat2: draft below, sent to the coordinator |
 | `docs/backlog/P1.md:239` | isolate and reap Pen test nodes | N/A after audit: a scratch data dir's Pen node is `<data>/pen` (`crates/goat2-host-peer/src/pen.rs:26-35`), the supervisor starts only for an initialized node (`crates/goat2-host/src/pen_service.rs:164-189`), and the installed-service check applies only to the real `~/.goat2/pen` (`crates/goat2-host/src/pen_supervisor.rs:540-548`). Detached real-host e2e specs kill the process group; the others kill the host, whose stdio children end on EOF. N9's own fix landed with N9 (`c572fddade`) |
-| `docs/prd/catchup/P1.md:44` | P1-03.1 fenced Child sync (mesh) | IN PROGRESS on H6 (landed); H7 not needed (coordinator, 2026-12-05). Defect confirmed from source; design below, contract-first slice next |
-| `docs/prd/catchup/P1.md:47` | P1-03.4 hub diagnostics and revocation (mesh) | IN PROGRESS on H6 (landed): item audit of #3761, #3762, #3731 and #3732 running |
+| `docs/prd/catchup/P1.md:44` | P1-03.1 fenced Child sync (mesh) | FIXED, READY at Desk A: contract `goat2_fleet_health_childsync_contracts` (full review APPROVE) and host `goat2_fleet_health_childsync` (full review r2 APPROVE), stacked. The Home syncs itself with `--local-only` and asks each Child over Pen for a fenced sync bound to its link (design below) |
+| `docs/prd/catchup/P1.md:47` | P1-03.4 hub diagnostics and revocation (mesh) | IN PROGRESS: audit done (table below). Fixed: #3761 `goat2_fleet_health_invite_error` and #3148 `goat2_fleet_health_phone_revoke`, both READY at Desk A. Mobile-only #3584/#3516 and owner decisions #3609/#3618 are with the coordinator |
 | `docs/prd/catchup/P1.md:50` | P1-03.7 host memory budgets and SSH/storage/search perf | (a) N/A as written: its source, GOAT 1 PR #4088, was closed unmerged (coordinator: no contract slice). (b) N/A: GOAT 2 keeps no SSH sessions to reconnect; its only SSH code is one-shot host preparation (`crates/goat2-host-service/src/ssh/host_prepare.rs`: BatchMode install, then waits for `/health`), and remote machines are reached over Pen, so GOAT 1 #4044's reconnect storm has no counterpart. (c) the 12 perf invariants: split into a later lane of their own (coordinator, 2026-12-04) |
 
 Coordinator additions: the Pen relay owner-slot deflake (`ownerslot_test.go:318`, 2/50 red under load before, 200/200
@@ -46,6 +46,23 @@ Lines to add for every worker machine whose providers route through a local mode
    `unreachable` names the `host:port` that refused; `unknown` means the route is not a URL the host can check.
 4. After a proxy restart, wait one minute: the host checks every known route each minute and `host.status` turns
    `ok` without a provider refresh.
+
+## P1-03.4 audit (docs/prd/catchup/P1.md:47)
+
+Read-only audit of every item at goat2 `e06aba1c636` against GOAT 1 `origin/dev` `905c3e48af9`. GOAT 2 has no hub, no linked
+hosts by URL, no disposable machines and no hub move: membership runs through Pen, which proves each peer's identity.
+
+| Item | Verdict | GOAT 2 evidence or slice |
+|---|---|---|
+| #3761 Add-server failure hides the reason | FIXED: `goat2_fleet_health_invite_error` (READY at Desk A) | Add a machine replaced Pen's invite refusal with a guess (`crates/goat2-host-core/src/ssh_connect.rs`); now Pen's reason, redacted and one line |
+| #3762 linked address serves another server | N/A | peers are dialed by Pen node key; `mesh_hello` refuses another machine as an identity error (`crates/goat2-host-peer/src/hello.rs`) |
+| #3148 forward after authority ends | FIXED: `goat2_fleet_health_phone_revoke` (READY at Desk A) | a phone's remote writes re-read its authority right before sending (`caller_authority`) |
+| #3584 refused device credential recovery copy | APPLIES, mobile only: asked the coordinator who owns it | the lifted v1 client treats a removed phone as a disconnect (`packages/v1/client-runtime/src/goat2/session.ts`) |
+| #3516 connected before settings arrive | DESIGN, mobile only | `presentation.ts` is v1's, unchanged |
+| #3609 rotate the desktop secret while open | DESIGN (owner) | the ui_token rotates only when the host restarts |
+| #3618 running MCP calls at session expiry | DESIGN (owner) | outside-client reads and waits are cut neither at revoke nor at expiry; writes are fenced |
+| #3395, #3142, #3199, #3221, #3314, #3316, #3627, #3635 | N/A | hub pairing scripts, hub approvals, saved environments, disposable machines, hub moves and hub-route labels have no GOAT 2 counterpart |
+| #3224, #3591, #3597, #3616, #3622, #3623, #3626 | N/A | no fleet policy sync; revocation signals are watch channels; device changes close at once; no Revoke others; phone removal wakes streams before any Pen wait |
 
 ## P1-03.1 design: fenced OpenCodex Child sync (docs/prd/catchup/P1.md:44)
 
