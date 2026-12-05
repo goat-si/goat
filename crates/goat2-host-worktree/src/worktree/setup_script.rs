@@ -1517,6 +1517,9 @@ pub fn seed_existing_project_approvals_once(
     data_dir: &Path,
     projects: &[goat2_contracts::Project],
 ) -> Result<usize, ScriptDigestError> {
+    let _policy = REPOSITORY_ACTION_POLICY_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
     let _guard = APPROVAL_STORE_LOCK
         .lock()
         .unwrap_or_else(|p| p.into_inner());
@@ -1537,6 +1540,16 @@ pub fn seed_existing_project_approvals_once(
         let root = Path::new(project.workspace_root.as_str());
         if !root.is_dir() {
             continue;
+        }
+        if project.scripts.is_empty() {
+            let current = resolve_project_setup_with_source(data_dir, root, root).map_err(|e| {
+                ScriptDigestError::StoreUnreadable {
+                    detail: e.to_string(),
+                }
+            })?;
+            if !matches!(current, Some((_, true))) {
+                continue;
+            }
         }
         let setup = if upgrade_goat_json_only {
             if !project.scripts.is_empty()
