@@ -23,6 +23,8 @@ pub fn without_unproven_close(tool: &str, mut result: DispatchResult) -> Dispatc
             ActionOutcomeInput::new(EffectKind::Write, OutcomeStatus::Indeterminate)
                 .dispatched(true),
         );
+        result.recovery_action =
+            Some(crate::cua::refusal_routing::RecoveryAction::UseDifferentTool);
     }
     result
 }
@@ -157,6 +159,7 @@ mod tests {
                 EffectKind::Write,
                 OutcomeStatus::Completed,
             )),
+            recovery_action: None,
         };
         let result = without_unproven_close("click", result);
         assert_eq!(result.category, DispatchCategory::Unverifiable);

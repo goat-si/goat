@@ -226,6 +226,68 @@ pub enum TurnEndReason {
     SubagentStop,
 }
 
+impl From<crate::screen::app_port::TurnEndReason> for TurnEndReason {
+    fn from(reason: crate::screen::app_port::TurnEndReason) -> Self {
+        match reason {
+            crate::screen::app_port::TurnEndReason::Stop => Self::Stop,
+            crate::screen::app_port::TurnEndReason::Interrupt => Self::Interrupt,
+            crate::screen::app_port::TurnEndReason::SubagentStop => Self::SubagentStop,
+        }
+    }
+}
+
+/// Ordered startup phases of a computer-use driver launch for exact timeout diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum DriverStartupPhase {
+    Resolve = 0,
+    Spawn = 1,
+    EndpointReady = 2,
+    Metadata = 3,
+    SessionInit = 4,
+}
+
+impl DriverStartupPhase {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Resolve => "resolve",
+            Self::Spawn => "spawn",
+            Self::EndpointReady => "endpoint_ready",
+            Self::Metadata => "metadata",
+            Self::SessionInit => "session_init",
+        }
+    }
+
+    pub const fn from_u8(raw: u8) -> Self {
+        match raw {
+            0 => Self::Resolve,
+            1 => Self::Spawn,
+            2 => Self::EndpointReady,
+            3 => Self::Metadata,
+            _ => Self::SessionInit,
+        }
+    }
+}
+
+/// Atomic tracker updated across startup stages so cancellation/timeout reports the exact phase.
+#[derive(Debug)]
+pub struct StartupPhaseTracker(std::sync::atomic::AtomicU8);
+
+impl StartupPhaseTracker {
+    pub fn new(initial: DriverStartupPhase) -> Self {
+        Self(std::sync::atomic::AtomicU8::new(initial as u8))
+    }
+
+    pub fn set(&self, phase: DriverStartupPhase) {
+        self.0
+            .store(phase as u8, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn get(&self) -> DriverStartupPhase {
+        DriverStartupPhase::from_u8(self.0.load(std::sync::atomic::Ordering::Acquire))
+    }
+}
+
 /// Deterministic cleanup summary returned by the embedded daemon's `turn_ended` RPC.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TurnEndedOutcome {
@@ -941,6 +1003,15 @@ async fn daemon_exchange_raw(
     request: &DaemonRequest,
     deadline: tokio::time::Instant,
 ) -> Result<DaemonResponse, DaemonExchangeError> {
+    daemon_exchange_raw_with_phase(endpoint, request, deadline, None).await
+}
+
+async fn daemon_exchange_raw_with_phase(
+    endpoint: &str,
+    request: &DaemonRequest,
+    deadline: tokio::time::Instant,
+    connected_phase: Option<&StartupPhaseTracker>,
+) -> Result<DaemonResponse, DaemonExchangeError> {
     use tokio::io::AsyncWriteExt as _;
 
     let payload = serde_json::to_string(request)
@@ -957,6 +1028,9 @@ async fn daemon_exchange_raw(
             let stream = tokio::net::UnixStream::connect(endpoint)
                 .await
                 .map_err(|e| DaemonExchangeError::Transport(format!("connect {endpoint}: {e}")))?;
+            if let Some(tracker) = connected_phase {
+                tracker.set(DriverStartupPhase::Metadata);
+            }
             let (read_half, mut write_half) = stream.into_split();
             write_half
                 .write_all(payload.as_bytes())
@@ -999,6 +1073,9 @@ async fn daemon_exchange_raw(
                     }
                 }
             };
+            if let Some(tracker) = connected_phase {
+                tracker.set(DriverStartupPhase::Metadata);
+            }
             let mut pipe = tokio::io::BufReader::new(pipe);
             pipe.get_mut()
                 .write_all(payload.as_bytes())
@@ -1023,7 +1100,7 @@ async fn daemon_exchange_raw(
         }
         #[cfg(not(any(unix, windows)))]
         {
-            let _ = (endpoint, payload);
+            let _ = (endpoint, payload, connected_phase);
             Err(DaemonExchangeError::Transport(
                 "embedded daemon transport is unsupported on this platform".into(),
             ))
@@ -3084,12 +3161,36 @@ impl CuaDriver {
         callbacks: DriverCallbacks,
         extra_env: &[(String, String)],
     ) -> Result<Self, CuaError> {
+        Self::start_with_transport_and_phase(
+            launch,
+            transport,
+            manifest_text,
+            callbacks,
+            extra_env,
+            None,
+        )
+        .await
+    }
+
+    /// Like [CuaDriver::start_with_transport], updating `phase` as startup progresses across
+    /// `spawn` -> `endpoint_ready` -> `metadata` so external timeouts report the exact phase.
+    pub async fn start_with_transport_and_phase(
+        launch: &DriverLaunch,
+        transport: DriverTransport,
+        manifest_text: &str,
+        callbacks: DriverCallbacks,
+        extra_env: &[(String, String)],
+        phase: Option<&StartupPhaseTracker>,
+    ) -> Result<Self, CuaError> {
+        if let Some(tracker) = phase {
+            tracker.set(DriverStartupPhase::Spawn);
+        }
         match transport {
             DriverTransport::McpStdio => {
-                Self::start_mcp_stdio(launch, manifest_text, callbacks, extra_env).await
+                Self::start_mcp_stdio(launch, manifest_text, callbacks, extra_env, phase).await
             }
             DriverTransport::EmbeddedDaemon => {
-                Self::start_embedded_daemon(launch, manifest_text, extra_env).await
+                Self::start_embedded_daemon(launch, manifest_text, extra_env, phase).await
             }
         }
     }
@@ -3098,6 +3199,7 @@ impl CuaDriver {
         launch: &DriverLaunch,
         manifest_text: &str,
         extra_env: &[(String, String)],
+        phase: Option<&StartupPhaseTracker>,
     ) -> Result<Self, CuaError> {
         if launch.helper.is_some() {
             return Err(CuaError::Start(
@@ -3132,8 +3234,16 @@ impl CuaDriver {
         #[cfg(unix)]
         command.process_group(0);
 
-        let mut child = spawn_locked(|| command.spawn())
-            .map_err(|e| CuaError::Start(format!("{}: {e}", launch.executable.display())))?;
+        let mut child = spawn_locked(|| command.spawn()).map_err(|e| {
+            CuaError::Start(format!(
+                "startup_phase={}: {}: {e}",
+                DriverStartupPhase::Spawn.as_str(),
+                launch.executable.display()
+            ))
+        })?;
+        if let Some(tracker) = phase {
+            tracker.set(DriverStartupPhase::EndpointReady);
+        }
         let pid = child.id();
         let liveness_stdin = std::sync::Arc::new(std::sync::Mutex::new(child.stdin.take()));
         let hello: std::sync::Arc<std::sync::Mutex<Option<HelperHello>>> = Default::default();
@@ -3186,7 +3296,17 @@ impl CuaDriver {
             session_id: None,
             observation_origin: Some(DaemonObservationOrigin::Direct),
         };
+        // Only Unix can see the socket file appear; the Windows named pipe has no file to probe.
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut endpoint_ready = false;
         let metadata = loop {
+            #[cfg(unix)]
+            if !endpoint_ready && std::fs::symlink_metadata(Path::new(&endpoint)).is_ok() {
+                endpoint_ready = true;
+                if let Some(tracker) = phase {
+                    tracker.set(DriverStartupPhase::Metadata);
+                }
+            }
             {
                 let mut guard = child_slot.lock().await;
                 if let Some(c) = guard.as_mut()
@@ -3195,8 +3315,14 @@ impl CuaDriver {
                     let _ = eof_tx.send_replace(true);
                     #[cfg(unix)]
                     remove_socket_if_socket(Path::new(&endpoint));
+                    let current_phase = if endpoint_ready {
+                        DriverStartupPhase::Metadata
+                    } else {
+                        DriverStartupPhase::EndpointReady
+                    };
                     return Err(CuaError::Start(format!(
-                        "embedded daemon exited before metadata handshake ({status})"
+                        "startup_phase={}: embedded daemon exited before metadata handshake ({status})",
+                        current_phase.as_str()
                     )));
                 }
             }
@@ -3211,15 +3337,26 @@ impl CuaDriver {
                 }
                 #[cfg(unix)]
                 remove_socket_if_socket(Path::new(&endpoint));
+                let current_phase = if endpoint_ready {
+                    DriverStartupPhase::Metadata
+                } else {
+                    DriverStartupPhase::EndpointReady
+                };
                 return Err(CuaError::Start(format!(
-                    "embedded daemon did not answer metadata within {}s",
+                    "startup_phase={}: embedded daemon did not answer metadata within {}s",
+                    current_phase.as_str(),
                     DAEMON_START_TIMEOUT.as_secs()
                 )));
             }
             let attempt_deadline =
                 tokio::time::Instant::now() + remaining.min(Duration::from_millis(250));
-            match daemon_exchange_raw(&endpoint, &metadata_req, attempt_deadline).await {
+            match daemon_exchange_raw_with_phase(&endpoint, &metadata_req, attempt_deadline, phase)
+                .await
+            {
                 Ok(resp) if resp.ok => {
+                    if !endpoint_ready && let Some(tracker) = phase {
+                        tracker.set(DriverStartupPhase::Metadata);
+                    }
                     let Some(result) = resp.result else {
                         drop(liveness_stdin);
                         drop(group);
@@ -3342,6 +3479,7 @@ impl CuaDriver {
         manifest_text: &str,
         callbacks: DriverCallbacks,
         extra_env: &[(String, String)],
+        phase: Option<&StartupPhaseTracker>,
     ) -> Result<Self, CuaError> {
         let DriverCallbacks {
             on_emergency_stop,
@@ -3382,10 +3520,14 @@ impl CuaDriver {
                 &overlay_acks,
             );
             spawn_stderr_reader(spawned.stderr, hello.clone());
-            let client = ()
-                .serve(spawned.transport)
-                .await
-                .map_err(|e| CuaError::Start(format!("MCP initialize failed: {e}")))?;
+            if let Some(tracker) = phase {
+                tracker.set(DriverStartupPhase::Metadata);
+            }
+            let client = ().serve(spawned.transport).await.map_err(|e| {
+                CuaError::Start(format!(
+                    "startup_phase=metadata: MCP initialize failed: {e}"
+                ))
+            })?;
             (pid, Some(lifecycle), overlay_tx, overlay_tasks, client)
         } else {
             let mut command = tokio::process::Command::new(&launch.executable);
@@ -3397,16 +3539,24 @@ impl CuaDriver {
                 .kill_on_drop(true)
                 .process_group(0);
             let builder = TokioChildProcess::builder(command).stderr(Stdio::piped());
-            let (transport, stderr) = spawn_locked(|| builder.spawn())
-                .map_err(|e| CuaError::Start(format!("{}: {e}", launch.executable.display())))?;
+            let (transport, stderr) = spawn_locked(|| builder.spawn()).map_err(|e| {
+                CuaError::Start(format!(
+                    "startup_phase=spawn: {}: {e}",
+                    launch.executable.display()
+                ))
+            })?;
             let pid = transport.id();
             if let Some(stderr) = stderr {
                 spawn_stderr_reader(stderr, hello.clone());
             }
-            let client = ()
-                .serve(transport)
-                .await
-                .map_err(|e| CuaError::Start(format!("MCP initialize failed: {e}")))?;
+            if let Some(tracker) = phase {
+                tracker.set(DriverStartupPhase::Metadata);
+            }
+            let client = ().serve(transport).await.map_err(|e| {
+                CuaError::Start(format!(
+                    "startup_phase=metadata: MCP initialize failed: {e}"
+                ))
+            })?;
             (pid, None, None, OverlayTaskGuard(Vec::new()), client)
         };
 
@@ -3477,8 +3627,12 @@ impl CuaDriver {
             let spawned = spawn_locked(|| builder.spawn());
             #[cfg(unix)]
             drop(overlay_child);
-            let (transport, stderr) = spawned
-                .map_err(|e| CuaError::Start(format!("{}: {e}", launch.executable.display())))?;
+            let (transport, stderr) = spawned.map_err(|e| {
+                CuaError::Start(format!(
+                    "startup_phase=spawn: {}: {e}",
+                    launch.executable.display()
+                ))
+            })?;
             let pid = transport.id();
             #[cfg(unix)]
             let (overlay_tx, overlay_tasks) = match overlay_host {
@@ -3499,13 +3653,20 @@ impl CuaDriver {
                 spawn_stderr_reader(stderr, hello.clone());
             }
             let (eof, transport_eof) = tokio::sync::watch::channel(false);
+            if let Some(tracker) = phase {
+                tracker.set(DriverStartupPhase::Metadata);
+            }
             let client = ()
                 .serve(EofTransport {
                     inner: transport,
                     eof,
                 })
                 .await
-                .map_err(|e| CuaError::Start(format!("MCP initialize failed: {e}")))?;
+                .map_err(|e| {
+                    CuaError::Start(format!(
+                        "startup_phase=metadata: MCP initialize failed: {e}"
+                    ))
+                })?;
             (pid, overlay_tx, overlay_tasks, client, transport_eof)
         };
 
@@ -4193,6 +4354,16 @@ pub fn is_driver_connection_lost(envelope: &Value) -> bool {
             == Some(true)
 }
 
+/// True when an `unknown_outcome` envelope came from a driver call timing out before answering.
+pub fn is_driver_call_timed_out(envelope: &Value) -> bool {
+    envelope.get("status").and_then(Value::as_str) == Some("unknown_outcome")
+        && envelope
+            .get("error")
+            .and_then(|e| e.get("timedOut"))
+            .and_then(Value::as_bool)
+            == Some(true)
+}
+
 impl CuaDriver {
     /// One call answered as a structured driver envelope; never an Err: every outcome is an
     /// envelope the engine classifies consistently.
@@ -4234,16 +4405,21 @@ impl CuaDriver {
                 format!("{tool} arguments must be a JSON object; nothing was sent."),
             );
         };
-        let lost = |reason: String, transport_lost: bool| EnvelopeReply {
+        let lost = |reason: String, transport_lost: bool, timed_out: bool| EnvelopeReply {
             envelope: serde_json::json!({
                 "status": "unknown_outcome",
-                "error": {"code": -32000, "message": reason, "transportLost": transport_lost},
+                "error": {
+                    "code": -32000,
+                    "message": reason,
+                    "transportLost": transport_lost,
+                    "timedOut": timed_out,
+                },
             }),
             images: Vec::new(),
         };
         let mut abort_rx = self.abort_rx.clone();
         if *abort_rx.borrow() {
-            return lost(format!("{tool}: driver stopped"), true);
+            return lost(format!("{tool}: driver stopped"), true, false);
         }
 
         let (content, structured_content, is_error) = match &self.backend {
@@ -4257,7 +4433,7 @@ impl CuaDriver {
                 #[cfg(not(target_os = "macos"))]
                 let mut eof_rx = self.transport_eof.clone();
                 if eof_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
-                    return lost(format!("{tool}: driver stdout closed"), true);
+                    return lost(format!("{tool}: driver stdout closed"), true, false);
                 }
                 let call_fut = client.call_tool(params);
                 let wait_eof = async {
@@ -4270,10 +4446,10 @@ impl CuaDriver {
                 let result = tokio::select! {
                     biased;
                     _ = abort_rx.wait_for(|stopped| *stopped) => {
-                        return lost(format!("{tool}: stopped by person"), true);
+                        return lost(format!("{tool}: stopped by person"), true, false);
                     }
                     _ = wait_eof => {
-                        return lost(format!("{tool}: driver stdout closed"), true);
+                        return lost(format!("{tool}: driver stdout closed"), true, false);
                     }
                     timed = tokio::time::timeout_at(deadline, call_fut) => {
                         match timed {
@@ -4288,6 +4464,7 @@ impl CuaDriver {
                                 return lost(
                                     format!("{tool}: no answer from the driver ({e})"),
                                     transport_lost,
+                                    false,
                                 );
                             }
                             Err(_) => {
@@ -4295,6 +4472,7 @@ impl CuaDriver {
                                 return lost(
                                     format!("{tool}: no answer before the call's deadline"),
                                     transport_lost,
+                                    true,
                                 );
                             }
                         }
@@ -4316,7 +4494,7 @@ impl CuaDriver {
                 };
                 let mut eof_rx = daemon.eof_rx.clone();
                 if *eof_rx.borrow() {
-                    return lost(format!("{tool}: embedded daemon closed"), true);
+                    return lost(format!("{tool}: embedded daemon closed"), true, false);
                 }
                 let resp = match daemon_exchange_cancellable(
                     &daemon.endpoint,
@@ -4329,24 +4507,27 @@ impl CuaDriver {
                 {
                     Ok(resp) => resp,
                     Err(DaemonExchangeError::Aborted) => {
-                        return lost(format!("{tool}: stopped by person"), true);
+                        return lost(format!("{tool}: stopped by person"), true, false);
                     }
                     Err(DaemonExchangeError::TimedOut) => {
                         return lost(
                             format!("{tool}: no answer before the call's deadline"),
                             self.is_connection_lost(),
+                            true,
                         );
                     }
                     Err(DaemonExchangeError::Transport(reason)) => {
                         return lost(
                             format!("{tool}: no answer from the driver ({reason})"),
                             true,
+                            false,
                         );
                     }
                     Err(DaemonExchangeError::Protocol(reason)) => {
                         return lost(
                             format!("{tool}: invalid daemon reply ({reason})"),
                             self.is_connection_lost(),
+                            false,
                         );
                     }
                 };

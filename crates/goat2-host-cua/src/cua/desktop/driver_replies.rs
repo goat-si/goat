@@ -12,6 +12,7 @@ use serde_json::{Map, Value};
 use crate::cua::action_outcome::ActionOutcomeSafety;
 use crate::cua::driver_outcome::{driver_outcome_safety, driver_reply_evidence, refusal_detail};
 use crate::cua::js::{collapse_js_space, is_js_space, js_trim, utf16_len, utf16_prefix};
+use crate::cua::refusal_routing::{RecoveryAction, clamp_recovery_action};
 use crate::cua::screen_error::{OBSERVE_AND_RETRY, ScreenRunError, fail};
 use crate::cua::terminal::{TerminalState, terminal_failure};
 
@@ -147,6 +148,18 @@ fn refusal_code(structured: Option<&Map<String, Value>>) -> Option<&str> {
         .or_else(|| string(get(structured, "code")))
 }
 
+fn raw_recovery_action(structured: Option<&Map<String, Value>>) -> Option<RecoveryAction> {
+    string(get(object(get(structured, "refusal")), "recovery_action"))
+        .or_else(|| string(get(structured, "recovery_action")))
+        .and_then(RecoveryAction::from_wire)
+}
+
+fn readback_unreadable(structured: Option<&Map<String, Value>>) -> bool {
+    get(structured, "readback_available") == Some(&Value::Bool(false))
+        || get(structured, "readback_unreadable") == Some(&Value::Bool(true))
+        || string(get(structured, "post_action_readback")) == Some("unreadable")
+}
+
 /// The driver's own effect and code, kept on a failed call's receipt beside GOAT's error code.
 fn driver_evidence(structured: Option<&Map<String, Value>>) -> Vec<String> {
     let mut evidence = Vec::new();
@@ -155,6 +168,9 @@ fn driver_evidence(structured: Option<&Map<String, Value>>) -> Vec<String> {
     }
     if let Some(code) = refusal_code(structured) {
         evidence.push(format!("driver:code={}", utf16_prefix(code, 80)));
+    }
+    if let Some(action) = raw_recovery_action(structured) {
+        evidence.push(format!("driver:recovery_action={}", action.as_str()));
     }
     evidence
 }
@@ -172,7 +188,21 @@ pub fn driver_error(
     args: Option<&Value>,
 ) -> Option<ScreenRunError> {
     let mut error = classify_driver_error(reply, tool, args)?;
-    let evidence = driver_evidence(driver_payload(reply));
+    let payload = driver_payload(reply);
+    let effect = string(get(payload, "effect"));
+    let raw_action = raw_recovery_action(payload);
+    let code = refusal_code(payload).or(Some(error.code));
+    if raw_action.is_some() || error.recovery_action.is_some() {
+        let possible_commit =
+            error.effect_started || driver_outcome_safety(tool, reply, args).possible_commit;
+        error.recovery_action = Some(clamp_recovery_action(
+            effect,
+            possible_commit,
+            raw_action.or(error.recovery_action),
+            code,
+        ));
+    }
+    let evidence = driver_evidence(payload);
     if !evidence.is_empty() {
         error.evidence = evidence;
     }
@@ -218,6 +248,7 @@ const USER_TYPING_REFUSAL_CODES: &[&str] = &[
     "user_interacting",
     "user_actively_typing",
     "recent_hid_keydown_would_misdirect",
+    "foreground_user_active",
 ];
 
 fn said_or(said: &Option<String>, default: &str) -> String {
@@ -311,6 +342,62 @@ fn classify_pre_dispatch_refusal_code(
             ),
             "helperUnavailable",
         ));
+    }
+    if code == "screenshot_required" {
+        let mut error = refused(
+            fail(
+                "screenshot_required",
+                said_or(
+                    said,
+                    "No cached backing frame matches this window; take a fresh screenshot before zooming or acting on pixels.",
+                ),
+            ),
+            "staleElement",
+        );
+        error.recovery_action = Some(RecoveryAction::UseDifferentTool);
+        return Some(error);
+    }
+    if matches!(
+        code,
+        "accessibility_denied" | "screen_recording_denied" | "automation_denied"
+    ) {
+        let mut error = refused(
+            fail(
+                "permission_denied",
+                said_or(
+                    said,
+                    "OS accessibility, screen recording, or automation permission is missing; ask the person to grant it.",
+                ),
+            ),
+            "permissionsNotGranted",
+        );
+        error.recovery_action = Some(RecoveryAction::AskUser);
+        return Some(error);
+    }
+    if matches!(
+        code,
+        "aborted_by_user" | "session_revoked" | "unauthorized_peer" | "lease_root_unavailable"
+    ) {
+        let mut error = refused(
+            fail(
+                if code == "aborted_by_user" {
+                    "stopped_by_person"
+                } else {
+                    "unavailable"
+                },
+                said_or(
+                    said,
+                    "The computer use session ended or was revoked; do not retry unchanged.",
+                ),
+            ),
+            if code == "aborted_by_user" {
+                "userStoppedSession"
+            } else {
+                "helperUnavailable"
+            },
+        );
+        error.recovery_action = Some(RecoveryAction::Stop);
+        return Some(error);
     }
     None
 }
@@ -743,6 +830,7 @@ pub struct DispatchResult {
     pub warnings: Vec<String>,
     pub evidence: Vec<String>,
     pub safety: ActionOutcomeSafety,
+    pub recovery_action: Option<RecoveryAction>,
 }
 
 /// An input tool's answer as a receipt category, read the way computer use reads it.
@@ -751,15 +839,16 @@ pub fn driver_result(tool: &str, reply: &Value) -> DispatchResult {
     let fields = object(value);
     let effect = get(fields, "effect").and_then(Value::as_str);
     let focus_unconfirmed = get(fields, "focus_confirmed") == Some(&Value::Bool(false));
+    let unreadable = readback_unreadable(fields);
     let category = match effect {
-        Some("confirmed") if !focus_unconfirmed => DispatchCategory::Confirmed,
+        Some("confirmed") if !focus_unconfirmed && !unreadable => DispatchCategory::Confirmed,
         Some("partial") => DispatchCategory::Partial,
         Some("refused") => DispatchCategory::Refused,
         Some("suspected_noop" | "no_drop" | "not_applied") => DispatchCategory::SuspectedNoop,
         _ => DispatchCategory::Unverifiable,
     };
     let warnings = driver_warnings(reply, WarningSource::Input);
-    let mut evidence = if effect == Some("confirmed") && !focus_unconfirmed {
+    let mut evidence = if effect == Some("confirmed") && !focus_unconfirmed && !unreadable {
         vec!["driver:effect=confirmed".to_owned()]
     } else if category == DispatchCategory::Unverifiable {
         Vec::new()
@@ -769,12 +858,34 @@ pub fn driver_result(tool: &str, reply: &Value) -> DispatchResult {
     if focus_unconfirmed {
         evidence.push("driver:focus_confirmed=false".to_owned());
     }
+    if unreadable {
+        evidence.push("driver:readback_available=false".to_owned());
+    }
+    let safety = driver_outcome_safety(Some(tool), reply, None);
+    let recovery_action = match category {
+        DispatchCategory::Confirmed => None,
+        DispatchCategory::Partial
+        | DispatchCategory::Unverifiable
+        | DispatchCategory::SuspectedNoop => Some(clamp_recovery_action(
+            effect,
+            true,
+            raw_recovery_action(fields),
+            refusal_code(fields),
+        )),
+        DispatchCategory::Refused => Some(clamp_recovery_action(
+            Some("refused"),
+            safety.possible_commit,
+            raw_recovery_action(fields),
+            refusal_code(fields),
+        )),
+    };
     DispatchResult {
         value: value.cloned(),
         category,
         warnings,
         evidence,
-        safety: driver_outcome_safety(Some(tool), reply, None),
+        safety,
+        recovery_action,
     }
 }
 
@@ -832,5 +943,105 @@ mod structured_refusal_tests {
                 "unknown_outcome"
             );
         }
+    }
+
+    #[test]
+    fn unreadable_readback_never_maps_to_confirmed_and_clamps_recovery_action() {
+        let reply = json!({
+            "status": "settled",
+            "result": {
+                "isError": false,
+                "structuredContent": {
+                    "effect": "confirmed",
+                    "readback_available": false,
+                    "recovery_action": "retry"
+                }
+            }
+        });
+        let res = driver_result("set_value", &reply);
+        assert_eq!(res.category, DispatchCategory::Unverifiable);
+        assert!(res.safety.possible_commit);
+        assert_eq!(res.recovery_action, Some(RecoveryAction::UseDifferentTool));
+        assert!(
+            res.evidence
+                .contains(&"driver:readback_available=false".to_owned())
+        );
+
+        let partial = json!({
+            "status": "settled",
+            "result": {
+                "isError": false,
+                "structuredContent": {
+                    "effect": "partial",
+                    "code": "type_budget_exhausted",
+                    "recovery_action": "retry"
+                }
+            }
+        });
+        let partial_res = driver_result("type_text", &partial);
+        assert_eq!(partial_res.category, DispatchCategory::Partial);
+        assert_eq!(
+            partial_res.recovery_action,
+            Some(RecoveryAction::UseDifferentTool)
+        );
+    }
+
+    #[test]
+    fn new_refusal_codes_and_clamped_recovery_action() {
+        let confirm = json!({
+            "status": "settled",
+            "result": {
+                "isError": true,
+                "structuredContent": {
+                    "effect": "refused",
+                    "code": "confirmation_required",
+                    "recovery_action": "ask_user"
+                }
+            }
+        });
+        let err = driver_error(&confirm, Some("press_key"), None).unwrap();
+        assert_eq!(err.code, "confirmation_required");
+        assert!(!err.effect_started);
+        assert_eq!(err.recovery_action, Some(RecoveryAction::AskUser));
+
+        let shot = json!({
+            "status": "settled",
+            "result": {
+                "isError": true,
+                "structuredContent": {
+                    "effect": "refused",
+                    "code": "screenshot_required",
+                    "recovery_action": "use_different_tool"
+                }
+            }
+        });
+        let shot_err = driver_error(&shot, Some("zoom"), None).unwrap();
+        assert_eq!(shot_err.code, "screenshot_required");
+        assert!(!shot_err.effect_started);
+        assert_eq!(
+            shot_err.recovery_action,
+            Some(RecoveryAction::UseDifferentTool)
+        );
+
+        let partial_err_reply = json!({
+            "status": "settled",
+            "result": {
+                "isError": true,
+                "structuredContent": {
+                    "effect": "partial",
+                    "code": "type_budget_exhausted",
+                    "recovery_action": "retry"
+                }
+            }
+        });
+        let clamped = driver_error(&partial_err_reply, Some("type_text"), None).unwrap();
+        assert_eq!(
+            clamped.recovery_action,
+            Some(RecoveryAction::UseDifferentTool)
+        );
+        assert_eq!(
+            clamped.effective_recovery_action(),
+            RecoveryAction::UseDifferentTool
+        );
     }
 }
