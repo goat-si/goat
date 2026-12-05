@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 // Lane F seam tests (devlog 070 wp6): GOAT 2 log lines -> v1 projected items -> v1's own timeline logic.
 import { blankCard, line, item } from "../../../../host/fakeHost.ts";
 import type { LogLine } from "../../../../host/wire.ts";
-import { HANDOFF_NO_PROVIDER_THREAD, composeGoat2History, projectGoat2Thread } from "./projectThread.ts";
+import { HANDOFF_NO_PROVIDER_THREAD, composeGoat2History, createDecodeCache, projectGoat2Lines, projectGoat2Thread } from "./projectThread.ts";
 import { createForkHistoryProjection } from "./forkHistoryProjection.ts";
 import { deriveTimelineEntriesFromVisibleTurnItems } from "../../../session-logic.ts";
 import { deriveMessagesTimelineRows } from "../../../components/chat/MessagesTimeline.logic.ts";
@@ -501,5 +501,49 @@ describe("subagent run time (owner 2026-12-01: no fake 1ms)", () => {
     const projected = project(sub("b", "2026-12-01T03:48:54.000Z", "2026-12-01T03:49:44.000Z"));
     const agent = projected.visibleTurnItems.find(({ item }) => item.type === "subagent")!.item as { startedAt: unknown };
     expect(agent.startedAt).not.toBeNull();
+  });
+});
+
+describe("decode cache (goat2_ts_web_perf: a new line decodes only what changed)", () => {
+  const opened = (seq: number, requestId: string, runId: string): LogLine =>
+    line(seq, at(seq), { type: "request.opened", requestId, runId, itemId: null, kind: "decision", summary: "Merge PR #7712?",
+      options: [{ id: "merge", label: "Merge", consequence: "Lands now" }] });
+  const turns = (n: number): LogLine[] => {
+    const out: LogLine[] = [];
+    for (let i = 0; i < n; i++) {
+      const s = i * 5;
+      out.push(accepted(s + 1, "i" + i, "step " + i), started(s + 2, "r" + i, ["i" + i]), command(s + 3, "r" + i, "c" + i, "pnpm test " + i),
+        answer(s + 4, "r" + i, "a" + i, "answer " + i), finished(s + 5, "r" + i));
+    }
+    return out;
+  };
+
+  it("keeps every unchanged item's decoded object when a line is appended, and projects as without the cache", () => {
+    const cache = createDecodeCache();
+    const lines = turns(20);
+    const before = projectGoat2Lines("t", lines, undefined, cache);
+    const next = [...lines, accepted(101, "i-new", "one more"), started(102, "r-new", ["i-new"]), answer(103, "r-new", "a-new", "new answer")];
+    const after = projectGoat2Lines("t", next, undefined, cache);
+    expect(after.visibleTurnItems).toEqual(projectGoat2Lines("t", next).visibleTurnItems);
+    expect(after.visibleTurnItems).toHaveLength(before.visibleTurnItems.length + 2);
+    before.visibleTurnItems.forEach((row, i) => expect(after.visibleTurnItems[i]).toBe(row));
+  });
+
+  it("decodes again an item a later line changed, and moves positions when older lines are prepended", () => {
+    const cache = createDecodeCache();
+    const lines = [...turns(3), accepted(16, "i-ask", "merge?"), started(17, "r-ask", ["i-ask"]), opened(18, "rq", "r-ask")];
+    const waiting = projectGoat2Lines("t", lines, undefined, cache);
+    const answered = [...lines, line(19, at(19), { type: "request.resolved", requestId: "rq", outcome: "decided", optionId: "merge" })];
+    const after = projectGoat2Lines("t", answered, undefined, cache);
+    expect(after.visibleTurnItems).toEqual(projectGoat2Lines("t", answered).visibleTurnItems);
+    const notice = (p: typeof after) => p.visibleTurnItems.find((r) => r.item.type === "system_notice")!;
+    expect((notice(after).item as { message: string }).message).toBe("Asked: Merge PR #7712? · Answered: Merge");
+    expect(notice(after)).not.toBe(notice(waiting));
+    const tail = turns(6).slice(15);
+    const tailOnly = projectGoat2Lines("t", tail, undefined, cache);
+    const paged = projectGoat2Lines("t", turns(6), undefined, cache);
+    expect(paged.visibleTurnItems).toEqual(projectGoat2Lines("t", turns(6)).visibleTurnItems);
+    expect(paged.visibleTurnItems.map((r) => r.position)).toEqual(paged.visibleTurnItems.map((_, i) => i));
+    expect(paged.visibleTurnItems.at(-1)!.item).toBe(tailOnly.visibleTurnItems.at(-1)!.item);
   });
 });

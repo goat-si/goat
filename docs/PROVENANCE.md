@@ -4270,3 +4270,23 @@ GOAT 1 source pin: `916b5ccc1b2`.
 | GOAT 2 path | v1 source @ `916b5ccc1b2` | Treatment |
 |---|---|---|
 | `apps/web/src/app.css` ("Overlay scrollbars" block, `--goat2-scrollbar-thumb-shown`), `apps/web/src/shell/overlayScrollbars.ts` | `apps/web/src/index.css:115,170` (thumb colours), `:2168-2191` (global webkit scrollbar), `:2193-2203` (`scrollbar-on-hover`) | written new: GOAT 1 paints an always-on thumb; GOAT 2 hides every thumb until hover or scroll (owner 2026-12-05), with GOAT 1's colours and the standard properties GOAT 1's `scrollbar-on-hover` uses |
+## Thread-scoped cards hold a running child's streaming tick (2026-12-05, goat2_ts_p3_many_agents_perf)
+
+`apps/web/src/threads/threadScopedCards.ts` (`sameApartFromStreaming`) ports GOAT 1's quiet shell rule,
+`packages/client-runtime/src/state/threadShell.ts:120-147,302-316` @ `916b5ccc1b2` (read by the relationships view,
+`apps/web/src/state/entities.ts:508-536`): a running child's or launched thread's card change that moves only
+`updatedAt`, `appliedSeq`, `cardSeq` and `latestAnswerExcerpt` does not change the open thread's scoped cards; the first
+answer (GOAT 1: item count 0 -> >0) and every other field still do. Ported over GOAT 2 cards; GOAT 1 also applies it to
+the open thread itself, which GOAT 2 reads through its own card selector and leaves unchanged. Nested fields compare by
+value (each host frame is decoded on its own).
+
+## Offline voice input: speech helper (goat2_ts_p6_voice_offline S2, 2026-12-05)
+
+GOAT 1 source pin: `916b5ccc1b2`.
+
+| GOAT 2 | GOAT 1 | Treatment |
+|---|---|---|
+| `apps/speech-helper/src/helper.ts`, `src/main.ts`, `PROTOCOL.md` | `apps/server/src/speech/native.ts:9-160` | Ported: the inline speech worker (load, begin, feed with committed/tentative preview, finish, one-shot transcribe with the quietest-20 ms split and halving on OutputTruncated/InputTooLong, 1 MB reply cap, `TRANSCRIBE_BACKENDS=cpu`, SIGKILL on close while a model is loaded) over stdio JSON lines for the Rust host in place of Node IPC; PCM16 base64 in, linear resampling to 16 kHz as `transcribeWav`; added `probe` so builds and the host can prove the native engine loads. `transcribe-cpp` pinned to GOAT 1's 0.4.1. |
+| `pnpm-workspace.yaml` `allowBuilds.koffi: false` | `pnpm-workspace.yaml:20-21` | Verbatim rule and reason. |
+| `apps/desktop/src/backend/speechHelperEnv.ts`, `apps/desktop/src/main.ts` | `apps/server/src/speech/native.ts:207-216` | Adapted: the packaged app's Electron binary runs the helper as Node, through the forge helper's env contract (`GOAT2_SPEECH_HELPER_{ENTRY,NODE,RUN_AS_NODE}`). |
+| `scripts/stage-speech-helper.sh`, `scripts/build-dev-app.sh` | - (new) | Mirrors `stage-forge-helper.sh`; the staged tree and the signed Dev app must answer a `probe` from transcribe-cpp. |

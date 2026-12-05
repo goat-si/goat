@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index.ts";
 import { useState, type FormEvent } from "react";
 import type { UsageModelPriceOverride } from "@goat/contracts";
 import { formatUsd } from "@goat/shared/usageFormat";
@@ -53,6 +54,7 @@ function ModelPricesDialogBody({
   onDelete,
   onResetAll,
 }: Omit<ModelPricesDialogProps, "open" | "onOpenChange">) {
+  const t = useWebT();
   const [form, setForm] = useState<UsagePriceForm>(() =>
     usagePriceForm(initialModel ?? "", lookupOverride(overrides, initialModel)),
   );
@@ -75,7 +77,7 @@ function ModelPricesDialogBody({
     event.preventDefault();
     const parsed = parseUsagePriceForm(form);
     if (!parsed || !isSafeOverrideKey(parsed.model)) {
-      setFormError("Enter a valid model ID and non-negative Input and Output USD / 1M token rates.");
+      setFormError(t("usage.prices.invalid"));
       return;
     }
     onSave(parsed.model, parsed.price);
@@ -95,10 +97,9 @@ function ModelPricesDialogBody({
       className="flex min-h-0 flex-1 flex-col"
     >
       <DialogHeader>
-        <DialogTitle>Model prices</DialogTitle>
+        <DialogTitle>{t("usage.prices.title")}</DialogTitle>
         <DialogDescription>
-          Set custom USD per 1M token rates locally on this device to estimate spend for models
-          without provider-reported costs.
+          {t("usage.prices.description")}
         </DialogDescription>
       </DialogHeader>
 
@@ -107,22 +108,22 @@ function ModelPricesDialogBody({
           <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-medium text-foreground">
-                Saved overrides ({savedEntries.length})
+                {t(savedEntries.length === 1 ? "usage.prices.savedOne" : "usage.prices.savedOther", { count: savedEntries.length })}
               </span>
               <Button type="button" size="xs" variant="ghost-muted" onClick={onResetAll}>
                 <RotateCcwIcon className="size-3.5" aria-hidden />
-                Clear all
+                {t("usage.prices.clear")}
               </Button>
             </div>
             <div className="overflow-x-auto rounded-lg border border-border/70">
               <table className="w-full border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-border/70 bg-muted/35 text-left text-muted-foreground">
-                    <th scope="col" className="px-3 py-2 font-medium">Model</th>
-                    <th scope="col" className="px-3 py-2 text-right font-medium">Input / 1M</th>
-                    <th scope="col" className="px-3 py-2 text-right font-medium">Output / 1M</th>
-                    <th scope="col" className="px-3 py-2 text-right font-medium">Cache read / 1M</th>
-                    <th scope="col" className="px-3 py-2 text-right font-medium">Actions</th>
+                    <th scope="col" className="px-3 py-2 font-medium">{t("settings.projects.modelLabel")}</th>
+                    <th scope="col" className="px-3 py-2 text-right font-medium">{t("usage.prices.inputColumn")}</th>
+                    <th scope="col" className="px-3 py-2 text-right font-medium">{t("usage.prices.outputColumn")}</th>
+                    <th scope="col" className="px-3 py-2 text-right font-medium">{t("usage.prices.readColumn")}</th>
+                    <th scope="col" className="px-3 py-2 text-right font-medium">{t("fleet.table.colActionsAria")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -138,7 +139,7 @@ function ModelPricesDialogBody({
                       <td className="px-3 py-2 text-right tabular-nums text-muted-foreground">
                         {price.cacheReadCostPerMillionTokens !== undefined
                           ? formatUsd(price.cacheReadCostPerMillionTokens)
-                          : "Same as input"}
+                          : t("usage.prices.same")}
                       </td>
                       <td className="px-3 py-2 text-right">
                         <div className="inline-flex items-center gap-1">
@@ -148,13 +149,13 @@ function ModelPricesDialogBody({
                             variant="ghost-muted"
                             onClick={() => fillModel(model)}
                           >
-                            Edit
+                            {t("settings.memory.file.edit")}
                           </Button>
                           <Button
                             type="button"
                             size="icon-xs"
                             variant="ghost-destructive"
-                            aria-label={`Remove price override for ${model}`}
+                            aria-label={t("usage.prices.remove", { model })}
                             onClick={() => onDelete(model)}
                           >
                             <XIcon className="size-3.5" aria-hidden />
@@ -172,7 +173,7 @@ function ModelPricesDialogBody({
         <div className="flex flex-col gap-3">
           {suggestedModels.length > 0 ? (
             <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-              <span>Active models:</span>
+              <span>{t("usage.prices.active")}</span>
               {suggestedModels.slice(0, 8).map((model) => (
                 <button
                   key={model}
@@ -188,12 +189,12 @@ function ModelPricesDialogBody({
 
           <div className="flex flex-col gap-1">
             <Label htmlFor="usage-price-model" className="text-xs text-muted-foreground">
-              Model ID
+              {t("usage.prices.modelId")}
             </Label>
             <Input
               id="usage-price-model"
               size="sm"
-              placeholder="e.g. gpt-6.1-sol"
+              placeholder="gpt-6.1-sol"
               value={form.model}
               onChange={(event) => {
                 setForm((prev) => ({ ...prev, model: event.target.value }));
@@ -209,13 +210,13 @@ function ModelPricesDialogBody({
                   htmlFor={`usage-price-${field.key}`}
                   className="text-xs text-muted-foreground"
                 >
-                  {field.label} ($/1M){field.optional ? " · opt" : ""}
+                  {t(({ inputCostPerMillionTokens: "usage.prices.inputField", outputCostPerMillionTokens: "usage.prices.outputField", cacheReadCostPerMillionTokens: "usage.prices.readField", cacheWriteCostPerMillionTokens: "usage.prices.writeField" } as const)[field.key])}
                 </Label>
                 <Input
                   id={`usage-price-${field.key}`}
                   size="sm"
                   inputMode="decimal"
-                  placeholder={field.optional ? "Input rate" : "0.00"}
+                  placeholder={field.optional ? t("usage.prices.inputRate") : "0.00"}
                   value={form[field.key]}
                   onChange={(event) => handleFieldChange(field.key, event.target.value)}
                 />
@@ -241,13 +242,13 @@ function ModelPricesDialogBody({
             setFormError(null);
           }}
         >
-          Reset
+          {t("settings.projects.reset")}
         </Button>
         <DialogClose render={<Button type="button" size="sm" variant="outline" />}>
-          Done
+          {t("devImport.done")}
         </DialogClose>
         <Button type="submit" size="sm">
-          Save override
+          {t("usage.prices.save")}
         </Button>
       </DialogFooter>
     </form>

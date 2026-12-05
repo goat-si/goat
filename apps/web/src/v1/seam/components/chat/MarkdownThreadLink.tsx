@@ -1,3 +1,4 @@
+import { useWebT, webT } from "../../../../i18n/index.ts";
 // Seam (lane F, wp7 / Wave 2C / G25-5): replaces v1 apps/web/src/components/chat/MarkdownThreadLink.tsx @916b5cc.
 // - Standard `goat-thread://v1/<id>` links resolve the target thread title from GOAT 2's card store (useThreadShell)
 //   and navigate to that thread via GOAT 2's v1 router navigator on click.
@@ -37,6 +38,7 @@ function MarkdownStandardThreadLink(props: {
   readonly threadId: ThreadId;
   readonly label: string;
 }) {
+  const t = useWebT();
   const navigate = useNavigate();
   const client = useOptionalHostClient();
   const scoped = parseScopedThreadLinkToken(props.threadId);
@@ -87,7 +89,7 @@ function MarkdownStandardThreadLink(props: {
   };
   const handleOpen = () => {
     if (resolved?.ambiguous) {
-      toastManager.add({ type: "error", title: THREAD_LINK_AMBIGUOUS });
+      toastManager.add({ type: "error", title: webT("chat.threadAmbiguous") });
       return;
     }
     // A held card, a scoped link, or a link inside a thread on another machine (a child or report of that thread lives
@@ -113,7 +115,7 @@ function MarkdownStandardThreadLink(props: {
       data-markdown-thread-link={resolvedId}
       data-markdown-thread-host={scoped?.host ?? parts?.nodeId}
       data-markdown-copy={copyMarkdown}
-      title={`Open thread: ${title}`}
+      title={t("chat.openThread", { title })}
       aria-busy={locating || undefined}
       onClick={handleOpen}
       className="inline-flex max-w-full items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-1.5 py-0.5 text-[0.88em] font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring align-baseline"
@@ -133,16 +135,16 @@ const machineName = (machine: MachineRef) => machine.name.trim() || machine.node
 export function locateOutcome(answer: Awaited<ReturnType<HostClient["locateThread"]>>):
   | { readonly kind: "open"; readonly environmentId: EnvironmentId; readonly threadId: string }
   | { readonly kind: "info" | "error"; readonly title: string; readonly description?: string } {
-  if (!answer.ok) return { kind: "error", title: THREAD_LINK_LOOKUP_FAILED, description: answer.error.message };
+  if (!answer.ok) return { kind: "error", title: webT("chat.threadLookupFailed"), description: answer.error.message };
   const location = answer.value;
   if (location.outcome === "local") return { kind: "open", environmentId: GOAT2_ENVIRONMENT_ID, threadId: location.threadId };
   if (location.outcome === "remote" && location.machine) return { kind: "open", environmentId: EnvironmentId.make(location.machine.nodeId), threadId: location.threadId };
   if (location.outcome === "ambiguous") {
     const owners = (location.owners ?? []).map(machineName);
-    return { kind: "error", title: THREAD_LINK_AMBIGUOUS, ...(owners.length > 0 ? { description: owners.join(", ") } : {}) };
+    return { kind: "error", title: webT("chat.threadAmbiguous"), ...(owners.length > 0 ? { description: owners.join(", ") } : {}) };
   }
-  const unreachable = (location.unreachable ?? []).map((machine) => `On ${machineName(machine)} · can't reach it`);
-  return { kind: "info", title: THREAD_LINK_NOT_FOUND, ...(unreachable.length > 0 ? { description: unreachable.join("\n") } : {}) };
+  const unreachable = (location.unreachable ?? []).map((machine) => webT("chat.machineUnreachable", { machine: machineName(machine) }));
+  return { kind: "info", title: webT("chat.threadNotFound"), ...(unreachable.length > 0 ? { description: unreachable.join("\n") } : {}) };
 }
 
 function MarkdownConversationLink(props: {
@@ -151,6 +153,7 @@ function MarkdownConversationLink(props: {
   readonly conversationId: string;
   readonly label: string;
 }) {
+  const t = useWebT();
   const navigate = useNavigate();
   const client = useOptionalHostClient();
   const timelineContext = useTimelineConversationLink();
@@ -179,12 +182,12 @@ function MarkdownConversationLink(props: {
 
   const tooltip =
     resolution.kind === "thread"
-      ? `Open thread: ${resolution.title ?? resolution.threadId}`
+      ? t("chat.openThread", { title: resolution.title ?? resolution.threadId })
       : resolution.kind === "subagent"
-        ? `Open subagent: ${resolution.title ?? props.conversationId}`
+        ? t("chat.openSubagent", { title: resolution.title ?? props.conversationId })
         : resolution.kind === "agents_panel"
-          ? `Show subagents (${props.conversationId})`
-          : `Subagent conversation: ${props.conversationId}`;
+          ? t("chat.showSubagents", { id: props.conversationId })
+          : t("chat.subagentConversation", { id: props.conversationId });
 
   const handleOpen = () => {
     if (resolution.kind === "thread") {

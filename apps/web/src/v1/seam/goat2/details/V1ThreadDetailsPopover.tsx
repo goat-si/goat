@@ -1,3 +1,4 @@
+import { useWebT } from "../../../../i18n/index.ts";
 import { effectiveThreadCwd, effectiveWritableThreadCwd } from "../../../../host/threadCwd.ts";
 import { PreviewSessionStack } from "../preview-sessions/PreviewSessionStack.tsx";
 import { AgentScreenCardsToggle } from "../preview-sessions/AgentScreenCardsToggle.tsx";
@@ -160,6 +161,7 @@ function Details({ card, threadId, agents, density, stamp }: {
   readonly density: "full" | "compact" | "essential";
   readonly stamp?: ReactNode;
 }) {
+  const t = useWebT();
   const id = ThreadId.make(threadId);
   const client = useOptionalHostClient();
   const navigate = useNavigate();
@@ -192,14 +194,14 @@ function Details({ card, threadId, agents, density, stamp }: {
     availableEnvironments: [{ environmentId: GOAT2_ENVIRONMENT_ID, projectId, label: GOAT2_ENVIRONMENT_LABEL, isPrimary: true, machine: "laptop" as const }],
   };
   return <>
-    <ThreadDetailsSection headingId="thread-details-workspace-heading" title="Workspace" separated={false} showHeading={false}>
+    <ThreadDetailsSection headingId="thread-details-workspace-heading" title={t("details.workspace")} separated={false} showHeading={false}>
       {density === "full" ? (card.machine ? (
         // v1 shows another environment's thread with that environment as its run context (ThreadDetailsPanel.tsx:166-189
         // @ 916b5ccc1b2): its machine and workspace mode, "Worktree · <machine>", the worktree path on hover.
         <RemoteRunContextRow environment={remoteEnvironment(card.machine)} envMode={card.workspace?.mode === "worktree" ? "worktree" : envMode} worktreePath={worktreePath}
           workspaceRoot={card.workspace?.root || workspacePath || ""} />
       ) : project ? <BranchToolbar layout="panel" panelSection="workspace" {...toolbar} /> :
-        <div><div className={`${THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS} flex h-auto items-center break-all`}><FolderIcon className="mr-2 size-4 shrink-0 text-muted-foreground" aria-hidden />{workspacePath || writable.disabledReason || "Workspace folder unavailable"}</div><div className="mx-2 my-2 text-xs text-muted-foreground">Project details unavailable{projectsUnavailable ? `: ${projectsUnavailable}` : ""}</div></div>) : null}
+        <div><div className={`${THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS} flex h-auto items-center break-all`}><FolderIcon className="mr-2 size-4 shrink-0 text-muted-foreground" aria-hidden />{workspacePath || writable.disabledReason || t("details.workspaceUnavailable")}</div><div className="mx-2 my-2 text-xs text-muted-foreground">{projectsUnavailable ? t("details.projectUnavailableWithReason", { reason: projectsUnavailable }) : t("details.projectUnavailable")}</div></div>) : null}
       {density !== "essential" && !card.machine ? <OpenInPicker keybindings={keybindings} environmentId={GOAT2_ENVIRONMENT_ID}
         availableEditors={availableEditors} openInCwd={effectiveThreadCwd(card)} enableShortcut={availableEditors.length > 0} displayMode="panel" /> : null}
       {!card.machine && project && offersGit && (writable.disabledReason ? (
@@ -214,7 +216,7 @@ function Details({ card, threadId, agents, density, stamp }: {
           onUpdateScript={refused} onDeleteScript={refused} />
       ))}
     </ThreadDetailsSection>
-    {offersGit && <ThreadDetailsSection headingId="thread-details-version-control-heading" title="Version Control" showHeading={false} separated={density === "full"}>
+    {offersGit && <ThreadDetailsSection headingId="thread-details-version-control-heading" title={t("details.versionControl")} showHeading={false} separated={density === "full"}>
       {/* A thread on another machine gets the same controls: the host sends its git, diff and PR frames to the machine
        * that owns the thread (remoteThreadOps.ts OWNER), as v1 asked the thread's own environment. */}
       <div className="[&:has([data-thread-pr-chip])_[data-thread-details-pr-rows]]:hidden [&:has([data-thread-pr-chip])_[data-git-pr-row]]:hidden">
@@ -276,19 +278,20 @@ export function V1StartedThreadCanvas({ threadId, card, agents, children, stamp 
 
 /** The header's ≡ control; the card itself lives inside V1StartedThreadCanvas, as in v1 ChatView. */
 export function V1ThreadDetailsPopover({ threadId }: StartedThreadDetailsProps) {
+  const t = useWebT();
   const { anchor, handle, presentation } = useStartedThreadDetails();
   const threadRef = startedThreadRef(threadId);
   const open = useRightPanelStore((state) => selectThreadPanelOpen(state.threadPanelVisibilityByThreadKey, threadRef, presentation));
   const toggle = <Toggle className="relative shrink-0 [-webkit-app-region:no-drag]" pressed={open}
     onPressedChange={presentation === "popover" ? undefined : () => useRightPanelStore.getState().setThreadPanelOpen(threadRef, presentation, !open)}
-    aria-label="Toggle thread details panel" aria-expanded={open} variant="ghost" size="sm"><SquareMenuIcon className="size-4" /></Toggle>;
+    aria-label={t("details.togglePanel")} aria-expanded={open} variant="ghost" size="sm"><SquareMenuIcon className="size-4" /></Toggle>;
   return <V1Boundary data-thread-details-toggle="" style={{ display: "flex", alignItems: "center" }}>
     <AgentScreenCardsToggle threadId={threadId} />
     <span ref={(element) => { anchor.current = element?.closest("[data-chat-header]") ?? element; }} style={{ display: "contents" }}>
       <div className="flex h-full shrink-0 items-center gap-1 [-webkit-app-region:no-drag]" data-panel-layout-controls="">
         <Tooltip><TooltipTrigger render={<span className="flex shrink-0" />}>
           {presentation === "popover" ? <PopoverTrigger handle={handle} render={toggle} /> : toggle}
-        </TooltipTrigger><TooltipPopup side="bottom">Toggle thread details</TooltipPopup></Tooltip>
+        </TooltipTrigger><TooltipPopup side="bottom">{t("details.toggle")}</TooltipPopup></Tooltip>
       </div>
     </span>
   </V1Boundary>;

@@ -377,7 +377,7 @@ export function MemorySyncPanel({
                 ...text(12, "var(--goat2-danger, #D83A3A)", 500),
               }}
             >
-              {indexInfo.errorText ?? "Search index needs to be rebuilt."}
+              {indexInfo.errorText ?? webT("settings.memory.sync.rebuildNeeded")}
             </div>
           ) : null}
 
