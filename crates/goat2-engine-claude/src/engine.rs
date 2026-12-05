@@ -576,7 +576,8 @@ struct Turn {
     held_for_interrupt: Option<Value>,
     saw_text: bool,
     auth_failure: bool,
-    usage_limit: bool,
+    rate_limits: HashMap<String, Option<String>>,
+    assistant_rate_limit: Option<(Option<String>, Option<String>)>,
     held_result: Option<Value>,
     /// A result Claude sent before a queued steer ran; the turn continues.
     absorbed_result: bool,
@@ -642,7 +643,8 @@ impl Turn {
             held_for_interrupt: None,
             saw_text: false,
             auth_failure: false,
-            usage_limit: false,
+            rate_limits: HashMap::new(),
+            assistant_rate_limit: None,
             held_result: None,
             absorbed_result: false,
             prompt_started: prompt_uuid.is_none(),
@@ -1178,6 +1180,15 @@ impl Inner {
             } => redact(reason),
             EngineEvent::AuthRequired { message, .. } => redact(message),
             EngineEvent::ProviderRetry { failure, .. } => {
+                redact(&mut failure.message);
+                if let Some(code) = failure.code.as_mut() {
+                    redact(code);
+                }
+            }
+            EngineEvent::TurnFinished {
+                outcome: TurnOutcome::ProviderFailed { failure },
+                ..
+            } => {
                 redact(&mut failure.message);
                 if let Some(code) = failure.code.as_mut() {
                     redact(code);
@@ -1980,9 +1991,20 @@ impl Inner {
             }
             "rate_limit_event" => {
                 if let Some(info) = message.get("rate_limit_info") {
-                    let rejected = info.get("status").and_then(Value::as_str) == Some("rejected");
-                    if rejected && let Some(turn) = state.turn.as_mut() {
-                        turn.usage_limit = true;
+                    if let Some(turn) = state.turn.as_mut() {
+                        let kind = info
+                            .get("rateLimitType")
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown")
+                            .to_string();
+                        let status = info.get("status").and_then(Value::as_str);
+                        if status == Some("rejected") && !overage_allowed(info) {
+                            turn.rate_limits.insert(kind, limit_reset(info));
+                        } else if matches!(status, Some("allowed" | "allowed_warning"))
+                            || overage_allowed(info)
+                        {
+                            turn.rate_limits.remove(&kind);
+                        }
                     }
                     let merged_windows = self.usage_cache.lock().ok().and_then(|mut cache| {
                         let entry = cache.entry(self.provider_instance_id.clone()).or_default();
@@ -2703,12 +2725,33 @@ impl Inner {
             if error == "authentication_failed" {
                 turn.auth_failure = true;
             }
-            if error == "rate_limit" {
-                turn.usage_limit = true;
-            }
+            turn.assistant_rate_limit = if error == "rate_limit" {
+                let info = message.pointer("/api_error_params/rate_limit_info");
+                Some(
+                    match info.filter(|i| {
+                        i.get("status").and_then(Value::as_str) == Some("rejected")
+                            && !overage_allowed(i)
+                    }) {
+                        Some(info) => (
+                            Some(
+                                info.get("rateLimitType")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("unknown")
+                                    .to_string(),
+                            ),
+                            limit_reset(info),
+                        ),
+                        None => (None, None),
+                    },
+                )
+            } else {
+                None
+            };
             if body.get("model").and_then(Value::as_str) == Some("<synthetic>") {
                 return;
             }
+        } else {
+            turn.assistant_rate_limit = None;
         }
         self.track_snapshot_usage(state, &body);
         let Some(turn_id) = state.turn.as_ref().map(|t| t.id.clone()) else {
@@ -3213,9 +3256,26 @@ impl Inner {
                     .get("result")
                     .and_then(Value::as_str)
                     .is_some_and(|text| text.starts_with("Failed to authenticate")));
-        let usage_limit = turn.usage_limit;
+        let status = message.get("api_error_status").and_then(Value::as_u64);
+        let subtype = message.get("subtype").and_then(Value::as_str);
+        let terminal = message.get("terminal_reason").and_then(Value::as_str);
+        let usage_limit = !auth_failure
+            && (!turn.rate_limits.is_empty() || turn.assistant_rate_limit.is_some())
+            && (subtype != Some("success") || status.is_none() || status == Some(429))
+            && (terminal.is_none() || matches!(terminal, Some("api_error" | "blocking_limit")));
+        let mut resets: Vec<Option<String>> = turn.rate_limits.values().cloned().collect();
+        if let Some((Some(kind), reset)) = &turn.assistant_rate_limit
+            && !turn.rate_limits.contains_key(kind)
+        {
+            resets.push(reset.clone());
+        }
+        let reset = if resets.iter().any(Option::is_none) {
+            None
+        } else {
+            resets.into_iter().flatten().max()
+        };
         let saw_text = turn.saw_text;
-        let mut outcome = result_outcome(message, interrupted, usage_limit);
+        let mut outcome = result_outcome(message, interrupted, usage_limit, reset);
         if auth_failure && !matches!(outcome, TurnOutcome::Interrupted) {
             let text = signed_out_message(
                 &self.cwd,
@@ -3784,8 +3844,27 @@ impl Inner {
     }
 }
 
+/// v1's rate-limit events only block when overage cannot serve the request.
+fn overage_allowed(info: &Value) -> bool {
+    matches!(
+        info.get("overageStatus").and_then(Value::as_str),
+        Some("allowed" | "allowed_warning")
+    ) || info.get("isUsingOverage").and_then(Value::as_bool) == Some(true)
+        || info.get("overageInUse").and_then(Value::as_bool) == Some(true)
+}
+
+fn limit_reset(info: &Value) -> Option<String> {
+    let ms = info.get("resetsAt")?.as_f64()? * 1000.0;
+    (ms.is_finite() && ms > 0.0 && ms < 8.64e15).then(|| util::rfc3339_ms(ms.trunc() as i64))
+}
+
 /// v1 `terminalStatusFromResult` + `providerFailureFromResult` message choice.
-fn result_outcome(message: &Value, interrupted: bool, usage_limit: bool) -> TurnOutcome {
+fn result_outcome(
+    message: &Value,
+    interrupted: bool,
+    usage_limit: bool,
+    reset: Option<String>,
+) -> TurnOutcome {
     let terminal = message.get("terminal_reason").and_then(Value::as_str);
     if interrupted || matches!(terminal, Some("aborted_tools" | "aborted_streaming")) {
         return TurnOutcome::Interrupted;
@@ -3812,11 +3891,14 @@ fn result_outcome(message: &Value, interrupted: bool, usage_limit: bool) -> Turn
         if joined.contains("interrupt") || joined.contains("cancel") {
             return TurnOutcome::Interrupted;
         }
-        return TurnOutcome::Failed {
-            reason: listed
-                .or_else(|| terminal_error(terminal))
-                .unwrap_or_else(|| errors.join("\n"))
-                .if_empty(subtype),
+        let reason = listed
+            .or_else(|| terminal_error(terminal))
+            .unwrap_or_else(|| errors.join("\n"))
+            .if_empty(subtype);
+        return if usage_limit {
+            usage_limit_failure(reason, Some(subtype.to_string()), None, reset)
+        } else {
+            TurnOutcome::Failed { reason }
         };
     }
     let structured = if status == Some(529) {
@@ -3834,11 +3916,39 @@ fn result_outcome(message: &Value, interrupted: bool, usage_limit: bool) -> Turn
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    TurnOutcome::Failed {
-        reason: listed
-            .or(structured)
-            .unwrap_or(result_text)
-            .if_empty("Claude reported an error"),
+    let reason = listed
+        .or(structured)
+        .unwrap_or(result_text)
+        .if_empty("Claude reported an error");
+    if status == Some(429) || usage_limit {
+        usage_limit_failure(
+            reason,
+            status
+                .map(|s| format!("api_error_{s}"))
+                .or_else(|| terminal.map(str::to_owned)),
+            (status == Some(429)).then_some(true),
+            reset,
+        )
+    } else {
+        TurnOutcome::Failed { reason }
+    }
+}
+
+fn usage_limit_failure(
+    message: String,
+    code: Option<String>,
+    retryable: Option<bool>,
+    reset: Option<String>,
+) -> TurnOutcome {
+    TurnOutcome::ProviderFailed {
+        failure: goat2_contracts::ProviderFailure {
+            class: goat2_contracts::ProviderFailureClass::UsageLimit,
+            message,
+            code,
+            retryable,
+            reset_at: Some(reset),
+            log: None,
+        },
     }
 }
 
@@ -6052,7 +6162,8 @@ mod tool_redaction_tests {
             held_for_interrupt: None,
             saw_text: false,
             auth_failure: false,
-            usage_limit: false,
+            rate_limits: HashMap::new(),
+            assistant_rate_limit: None,
             held_result: None,
             absorbed_result: false,
             prompt_uuid: None,
@@ -6164,6 +6275,132 @@ mod tool_redaction_tests {
             out.push(ev);
         }
         out
+    }
+
+    #[test]
+    fn rejected_native_rate_limit_result_carries_reset() {
+        let (inner, mut events, _) = setup_can_use_tool_inner(PermissionMode::Default);
+        let mut state = inner.state.lock().unwrap();
+        inner.on_message(
+            &mut state,
+            &json!({"type":"rate_limit_event", "rate_limit_info": {
+                "status":"rejected", "rateLimitType":"five_hour", "resetsAt": 1800000000
+            }}),
+        );
+        inner.on_message(
+            &mut state,
+            &json!({"type":"result", "subtype":"success", "is_error":true,
+            "terminal_reason":"api_error", "api_error_status":429, "result":"limit reached"}),
+        );
+        let outcome = drain_events(&mut events)
+            .into_iter()
+            .find_map(|event| match event {
+                EngineEvent::TurnFinished { outcome, .. } => Some(outcome),
+                _ => None,
+            })
+            .expect("turn finished");
+        match outcome {
+            TurnOutcome::ProviderFailed { failure } => {
+                assert_eq!(
+                    failure.class,
+                    goat2_contracts::ProviderFailureClass::UsageLimit
+                );
+                assert_eq!(
+                    failure.reset_at.as_ref().and_then(|v| v.as_deref()),
+                    Some("2027-01-15T08:00:00.000Z")
+                );
+            }
+            other => panic!("expected structured usage limit, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rate_limit_recovery_requires_current_unrecovered_failure() {
+        let rejected = json!({"type":"rate_limit_event", "rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":1800000000}});
+        let allowed = json!({"type":"rate_limit_event", "rate_limit_info":{"status":"allowed_warning","rateLimitType":"five_hour"}});
+        let failure = json!({"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","result":"failure"});
+        for (frames, result, interrupted) in [
+            (vec![], failure.clone(), false),
+            (vec![allowed.clone()], failure.clone(), false),
+            (vec![rejected.clone(), allowed], failure.clone(), false),
+            (
+                vec![rejected.clone()],
+                json!({"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","api_error_status":529,"result":"overloaded"}),
+                false,
+            ),
+            (vec![rejected.clone()], failure.clone(), true),
+        ] {
+            let (inner, mut events, _) = setup_can_use_tool_inner(PermissionMode::Default);
+            let mut state = inner.state.lock().unwrap();
+            for frame in frames {
+                inner.on_message(&mut state, &frame);
+            }
+            state.turn.as_mut().unwrap().interrupted = interrupted;
+            inner.on_message(&mut state, &result);
+            let outcome = drain_events(&mut events)
+                .into_iter()
+                .find_map(|event| match event {
+                    EngineEvent::TurnFinished { outcome, .. } => Some(outcome),
+                    _ => None,
+                })
+                .expect("turn finished");
+            assert!(
+                !matches!(outcome, TurnOutcome::ProviderFailed { .. }),
+                "{outcome:?}"
+            );
+        }
+        let (inner, mut events, _) = setup_can_use_tool_inner(PermissionMode::Default);
+        let mut state = inner.state.lock().unwrap();
+        inner.on_message(&mut state, &rejected);
+        inner.on_message(
+            &mut state,
+            &json!({"type":"result","subtype":"success","is_error":false,"result":"ok"}),
+        );
+        state.turn = Some(Turn::new("next".into(), None, None, None));
+        inner.on_message(&mut state, &failure);
+        let outcomes: Vec<_> = drain_events(&mut events)
+            .into_iter()
+            .filter_map(|e| match e {
+                EngineEvent::TurnFinished { outcome, .. } => Some(outcome),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(outcomes.len(), 2);
+        assert!(matches!(outcomes[0], TurnOutcome::Done));
+        assert!(matches!(outcomes[1], TurnOutcome::Failed { .. }));
+    }
+
+    #[test]
+    fn assistant_limit_and_multiple_resets_keep_provenance_and_scrub_errors() {
+        let (inner, mut events, _) = setup_can_use_tool_inner(PermissionMode::Default);
+        let mut state = inner.state.lock().unwrap();
+        for info in [
+            json!({"status":"rejected","rateLimitType":"five_hour","resetsAt":1800000000}),
+            json!({"status":"rejected","rateLimitType":"seven_day","resetsAt":1800003600}),
+        ] {
+            inner.on_message(
+                &mut state,
+                &json!({"type":"rate_limit_event","rate_limit_info":info}),
+            );
+        }
+        inner.on_message(&mut state, &json!({"type":"assistant","error":"rate_limit", "message":{"model":"<synthetic>"},
+            "api_error_params":{"rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":1800007200}}}));
+        inner.on_message(&mut state, &json!({"type":"result","subtype":"error_during_execution", "errors":["tok-approval-test"]}));
+        let outcome = drain_events(&mut events)
+            .into_iter()
+            .find_map(|event| match event {
+                EngineEvent::TurnFinished { outcome, .. } => Some(outcome),
+                _ => None,
+            })
+            .expect("turn finished");
+        let TurnOutcome::ProviderFailed { failure } = outcome else {
+            panic!("expected provider failure")
+        };
+        assert_eq!(
+            failure.reset_at.as_ref().and_then(|v| v.as_deref()),
+            Some("2027-01-15T09:00:00.000Z")
+        );
+        assert!(!failure.message.contains("tok-approval-test"));
     }
 
     #[test]
