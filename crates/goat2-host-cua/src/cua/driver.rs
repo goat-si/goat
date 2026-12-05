@@ -854,6 +854,45 @@ const SIGTERM_POLL: Duration = Duration::from_millis(10);
 /// Maximum time to wait for a newly spawned embedded daemon to pass its `metadata` handshake.
 const DAEMON_START_TIMEOUT: Duration = Duration::from_secs(10);
 
+#[cfg(test)]
+thread_local! {
+    /// Test-only: a longer handshake limit for the calling test's thread (`#[tokio::test]` runs
+    /// the driver start on that thread), so a slow fake driver under load is not cut off by it.
+    static DAEMON_START_TIMEOUT_OVERRIDE: std::cell::Cell<Option<Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Test-only: overrides [DAEMON_START_TIMEOUT] for driver starts on the current thread until the
+/// returned guard drops (also on panic), which restores the previous value.
+#[cfg(test)]
+#[must_use = "the override ends when the guard drops"]
+pub(crate) fn override_daemon_start_timeout_for_current_thread(
+    timeout: Duration,
+) -> DaemonStartTimeoutGuard {
+    let previous = DAEMON_START_TIMEOUT_OVERRIDE.with(|cell| cell.replace(Some(timeout)));
+    DaemonStartTimeoutGuard { previous }
+}
+
+#[cfg(test)]
+pub(crate) struct DaemonStartTimeoutGuard {
+    previous: Option<Duration>,
+}
+
+#[cfg(test)]
+impl Drop for DaemonStartTimeoutGuard {
+    fn drop(&mut self) {
+        DAEMON_START_TIMEOUT_OVERRIDE.with(|cell| cell.set(self.previous));
+    }
+}
+
+fn daemon_start_timeout() -> Duration {
+    #[cfg(test)]
+    if let Some(timeout) = DAEMON_START_TIMEOUT_OVERRIDE.with(std::cell::Cell::get) {
+        return timeout;
+    }
+    DAEMON_START_TIMEOUT
+}
+
 /// Bounded timeout for fast best-effort cursor/shutdown daemon RPCs.
 const DAEMON_CONTROL_TIMEOUT: Duration = Duration::from_millis(500);
 
@@ -3288,7 +3327,8 @@ impl CuaDriver {
         let child_slot = std::sync::Arc::new(tokio::sync::Mutex::new(Some(child)));
 
         // Fail-closed metadata handshake before any tool call is allowed.
-        let handshake_deadline = tokio::time::Instant::now() + DAEMON_START_TIMEOUT;
+        let start_timeout = daemon_start_timeout();
+        let handshake_deadline = tokio::time::Instant::now() + start_timeout;
         let metadata_req = DaemonRequest {
             method: "metadata".into(),
             name: None,
@@ -3345,7 +3385,7 @@ impl CuaDriver {
                 return Err(CuaError::Start(format!(
                     "startup_phase={}: embedded daemon did not answer metadata within {}s",
                     current_phase.as_str(),
-                    DAEMON_START_TIMEOUT.as_secs()
+                    start_timeout.as_secs()
                 )));
             }
             let attempt_deadline =
