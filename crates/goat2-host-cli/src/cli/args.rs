@@ -22,6 +22,7 @@ Global options (may appear anywhere):
   --json                 Emit compact JSON output
   --data-dir <path>      Override the GOAT 2 data directory (default: GOAT2_DATA_DIR or ~/.goat2)
   -h, --help             Show this help message
+  -V, --version          Show version information
 
 Commands:
   connect [status]
@@ -246,6 +247,7 @@ pub enum AuthCommand {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliCommand {
     Help,
+    Version,
     SettingsGet {
         key: Option<String>,
     },
@@ -456,6 +458,20 @@ fn parse_command(
     after_dd: Option<&[String]>,
     json: bool,
 ) -> Result<CliCommand, ParseError> {
+    if after_dd.is_none()
+        && let Some((head, tail)) = rest.split_first()
+        && matches!(head.as_str(), "-V" | "--version")
+    {
+        if !tail.is_empty() {
+            return Err(ParseError::new(
+                "invalid_arguments",
+                "usage: goat2 [--json] [-V | --version]",
+                json,
+            ));
+        }
+        return Ok(CliCommand::Version);
+    }
+
     if let Some((head, tail)) = rest.split_first()
         && head == "slot"
     {

@@ -290,6 +290,7 @@ mod tests {
                     request_hash: None,
                     engine,
                     follow_up_mode: FollowUpMode::Steer,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();

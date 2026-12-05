@@ -13,7 +13,8 @@ import {
   resolveSafeWorkspaceRelativePath,
   sanitizeMediaUrl,
 } from "./assetUrl.ts";
-import { clearAssetUrlCache, getAssetUrlCacheSize, useAssetUrls, withLocalMinimumLife } from "../../assets/assetUrls.ts";
+import { clearAssetUrlCache, getAssetUrlCacheSize, useAssetUrls, useAssetUrlState, useAssetUrlRefresh, withLocalMinimumLife } from "../../assets/assetUrls.ts";
+import { threadKey } from "../../../../host/threadIdentity.ts";
 import { ChatMarkdownAssetImage, ChatMarkdownDirectMedia } from "../../components/chat/ChatMarkdownMedia.tsx";
 import { ExpandedImageDialog } from "../../components/chat/ExpandedImageDialog.tsx";
 import { buildExpandedImagePreview, type ExpandedImagePreview } from "../../components/chat/ExpandedImagePreview.tsx";
@@ -402,6 +403,28 @@ describe("ChatMarkdownDirectMedia & ExpandedImageDialog", () => {
 });
 
 describe("asset URL minted already stale by this clock", () => {
+  it.each(["state", "list", "refresh"] as const)("scopes %s preview mints to the remote card when ids collide", async (hook) => {
+    const machine = { nodeId: "remote-1", name: "Remote" };
+    const remoteKey = threadKey("same", machine);
+    const snapshot = { ...({ state: emptyState(), connection: "open", everConnected: true, disconnectCount: 0, fromCache: false, outbox: [], demo: null } as HostSnapshot), state: { ...emptyState(), cards: { same: { id: "same" }, [remoteKey]: { id: "same", machine } } } } as HostSnapshot;
+    const workspaceAssetUrl = vi.fn(async () => ({ ok: true, value: { assetUrl: { relativeUrl: "/api/assets/remote", expiresAt: Date.now() + 300_000 } } }));
+    const client = { workspaceAssetUrl, getSnapshot: () => snapshot, subscribe: () => () => {}, setDocumentHidden: () => {} } as unknown as HostClient;
+    const resource = { _tag: "media-file" as const, threadId: "same" as never, path: "image.png" };
+    const resources = [resource];
+    const environmentId = EnvironmentId.make("remote-1");
+    let refresh: () => Promise<string | null> = async () => null;
+    function Probe() {
+      if (hook === "state") useAssetUrlState(environmentId, resource, null, "/repo");
+      if (hook === "list") useAssetUrls(environmentId, resources);
+      if (hook === "refresh") refresh = useAssetUrlRefresh(environmentId, resource, "/repo");
+      return null;
+    }
+    render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null } },
+      createElement(TimelineThreadContext.Provider, { value: null },
+        createElement(TimelineWorkspaceContext.Provider, { value: "/repo" }, createElement(Probe)))));
+    await act(async () => { if (hook === "refresh") await refresh(); else { await Promise.resolve(); await Promise.resolve(); } });
+    expect(workspaceAssetUrl).toHaveBeenCalledWith("/repo", "image.png", { threadId: "same", machine });
+  });
   it("shows it and mints once instead of looping", async () => {
     const listeners = new Set<() => void>();
     const snapshot: HostSnapshot = { state: emptyState(), connection: "open", everConnected: true, disconnectCount: 0, fromCache: false, outbox: [], demo: null };

@@ -30,9 +30,12 @@ pub fn require_local_thread_for_command(
         | Command::PullRequestList { thread_id, .. }
         | Command::PullRequestGet { thread_id, .. } => thread_id.as_ref(),
         Command::GitStatus { thread_id, .. }
+        | Command::GitPull { thread_id, .. }
         | Command::GitRunAction { thread_id, .. }
         | Command::GitCreateBranch { thread_id, .. }
         | Command::GitCheckoutBranch { thread_id, .. }
+        | Command::GitInit { thread_id, .. }
+        | Command::PublishRepository { thread_id, .. }
         | Command::GitDeleteBranch { thread_id, .. }
         | Command::RemoveWorktree { thread_id, .. }
         | Command::SubscribePullRequest { thread_id, .. }
@@ -43,6 +46,7 @@ pub fn require_local_thread_for_command(
         | Command::TerminalList { thread_id, .. }
         | Command::VcsDiff { thread_id, .. }
         | Command::VcsPatch { thread_id, .. }
+        | Command::VcsDiffFileContents { thread_id, .. }
         | Command::RestoreThreadWorkspace { thread_id, .. }
         | Command::RevertCheckpoint { thread_id, .. }
         | Command::ChangeThreadWorkspace { thread_id, .. }

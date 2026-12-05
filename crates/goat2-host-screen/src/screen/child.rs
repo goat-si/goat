@@ -425,6 +425,7 @@ pub struct ScreenChild {
     input: tokio::fs::File,
     #[cfg(windows)]
     output: BufReader<tokio::fs::File>,
+    site_notes: Option<Arc<super::site_notes::SiteNotesStore>>,
 }
 
 pub struct CellRequest<'a> {
@@ -894,6 +895,26 @@ fn spawn_write_task(
     }
 }
 
+struct DeliveryGuard<'a> {
+    store: Option<&'a super::site_notes::SiteNotesStore>,
+    thread: &'a str,
+    origin: Option<String>,
+}
+
+impl DeliveryGuard<'_> {
+    fn commit(&mut self) {
+        self.origin = None;
+    }
+}
+
+impl Drop for DeliveryGuard<'_> {
+    fn drop(&mut self) {
+        if let (Some(store), Some(origin)) = (self.store, self.origin.take()) {
+            store.release_delivery(self.thread, &origin);
+        }
+    }
+}
+
 impl ScreenChild {
     pub async fn spawn(path: &Path) -> Result<Self, ChildError> {
         Self::spawn_inner(path, None).await
@@ -930,7 +951,9 @@ impl ScreenChild {
                         None => std::future::pending::<()>().await,
                     }
                 } => return Err(ChildError::StartupStopped),
-                result = spawn_retry(|| command.spawn()) => result?,
+                // Each attempt spawns under the host's spawn lock (goat2_engine_api::spawn_guard);
+                // spawn_retry's waits run outside it.
+                result = spawn_retry(|| goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())) => result?,
             };
             // Lowered from the host after the spawn, never in a pre_exec hook (it would make std fork
             // on macOS); the window before this call is described at lower_spawned_priority.
@@ -944,6 +967,7 @@ impl ScreenChild {
                 child,
                 input,
                 output,
+                site_notes: None,
             }
         };
         #[cfg(windows)]
@@ -957,6 +981,7 @@ impl ScreenChild {
                 job: spawned.job,
                 input: spawned.stdin,
                 output: BufReader::new(spawned.stdout),
+                site_notes: None,
             }
         };
         let handshake = async {
@@ -1046,6 +1071,13 @@ impl ScreenChild {
     async fn read_frame(&mut self) -> Result<Value, ChildError> {
         let mut buf = Vec::new();
         read_frame_cancel_safe(&mut self.output, &mut buf).await
+    }
+
+    pub(super) fn set_site_notes(
+        &mut self,
+        site_notes: Option<Arc<super::site_notes::SiteNotesStore>>,
+    ) {
+        self.site_notes = site_notes;
     }
 
     /// Start the wall budget only after the child has completed its handshake.
@@ -1225,6 +1257,7 @@ impl ScreenChild {
 
         let input = &mut self.input;
         let output = &mut self.output;
+        let site_notes = self.site_notes.as_deref();
         let work = async {
             let mut cell_frame = json!({
                 "t": "cell",
@@ -1869,8 +1902,9 @@ impl ScreenChild {
                                         secret_requests: secret_requests.as_deref(),
                                         binding_hints,
                                         upload_roots,
+                                        site_notes,
                                     };
-                                    let (body, may_have_landed) = super::tabs::call(
+                                    let reply_outcome = super::tabs::call_with_delivery(
                                         tab_port.as_deref(),
                                         &ctx,
                                         method,
@@ -1879,6 +1913,13 @@ impl ScreenChild {
                                         &images,
                                     )
                                     .await;
+                                    let body = reply_outcome.body;
+                                    let may_have_landed = reply_outcome.may_have_landed;
+                                    let mut delivery_guard = DeliveryGuard {
+                                        store: site_notes,
+                                        thread,
+                                        origin: reply_outcome.delivered_site_note_origin,
+                                    };
                                     if !may_have_landed {
                                         landed.lock().unwrap().remove(&call_id);
                                     }
@@ -1907,6 +1948,7 @@ impl ScreenChild {
                                         .unwrap()
                                         .extend(body.as_object().cloned().unwrap_or_default());
                                     send_frame(input, &reply).await?;
+                                    delivery_guard.commit();
                                     record_screen_call(&actions, &frame, &body, call_started);
                                     continue;
                                 }
@@ -4606,7 +4648,7 @@ read reply
 
 /// The cell's priority is lowered from the host after the spawn on every Unix (the Linux-only
 /// module above also checks it with the real cell): a protocol-speaking fake runs 10 below the
-/// spawning thread, in its own process group.
+/// spawning thread, in its own process group. std starts the real cell without forking.
 #[cfg(all(test, unix))]
 mod spawn_priority_tests {
     use super::ScreenChild;
@@ -4632,5 +4674,255 @@ mod spawn_priority_tests {
         child.kill().await;
         assert_eq!(group, pid);
         assert_eq!(priority, (host + 10).min(19));
+    }
+
+    thread_local! {
+        static FORKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+
+    extern "C" fn count_fork() {
+        FORKS.with(|forks| forks.set(forks.get() + 1));
+    }
+
+    /// How many times this thread has called `fork` since the counter was installed.
+    /// `pthread_atfork`'s prepare handler runs in the thread that forks, before the fork;
+    /// `posix_spawn` runs no handler (macOS: one syscall; glibc: a `CLONE_VFORK` clone that
+    /// skips them).
+    fn forks_on_this_thread() -> u64 {
+        static INSTALL: std::sync::Once = std::sync::Once::new();
+        INSTALL.call_once(|| {
+            let prepare: unsafe extern "C" fn() = count_fork;
+            // SAFETY: the handler only bumps a const-initialized thread local without a destructor.
+            assert_eq!(
+                unsafe { libc::pthread_atfork(Some(prepare), None, None) },
+                0
+            );
+        });
+        FORKS.with(std::cell::Cell::get)
+    }
+
+    /// std starts the real cell with `posix_spawn`. A `pre_exec` hook, and other `Command`
+    /// options such as `uid`, `gid` or `groups`, make std fork and exec instead, and on macOS
+    /// a fork can abort the child in `_notify_fork_child` (docs/backlog/P1.md). On Linux the
+    /// cell also gets piped stdin/stdout, /dev/null stderr and none of the host's close-on-exec
+    /// files.
+    #[tokio::test]
+    async fn the_real_cell_starts_without_fork() {
+        let helper = crate::screen::test_support::ensure_helper();
+        // Opened close-on-exec by std, before the spawn: the child must not hold it.
+        #[cfg(target_os = "linux")]
+        let held = tempfile::NamedTempFile::new().unwrap();
+        let forks_before = forks_on_this_thread();
+        let mut child = ScreenChild::spawn(&helper).await.unwrap();
+        let forks = forks_on_this_thread() - forks_before;
+        #[cfg(target_os = "linux")]
+        let (stdio, open) = {
+            let pid = child.child.id().unwrap();
+            let target = |entry: std::path::PathBuf| {
+                std::fs::read_link(entry).map_or_else(
+                    |error| format!("unreadable: {error}"),
+                    |path| path.to_string_lossy().into_owned(),
+                )
+            };
+            let fds = std::path::PathBuf::from(format!("/proc/{pid}/fd"));
+            let stdio = ["0", "1", "2"].map(|fd| target(fds.join(fd)));
+            let open: Vec<String> = std::fs::read_dir(&fds)
+                .unwrap()
+                .map(|entry| target(entry.unwrap().path()))
+                .collect();
+            (stdio, open)
+        };
+        child.kill().await;
+        assert_eq!(forks, 0, "std forked to start the screen cell");
+        #[cfg(target_os = "linux")]
+        {
+            assert!(stdio[0].starts_with("pipe:"), "stdin: {}", stdio[0]);
+            assert!(stdio[1].starts_with("pipe:"), "stdout: {}", stdio[1]);
+            assert_eq!(stdio[2], "/dev/null", "stderr");
+            let held = held.path().to_string_lossy().into_owned();
+            assert!(!open.contains(&held), "the child inherited a host file");
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod site_note_delivery_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn site_note_delivery_rolls_back_when_send_frame_fails() {
+        use crate::screen::relay::{
+            TabPort as _, TabRelay,
+            fake::{FakeDesktop, tab},
+        };
+        use crate::screen::site_notes::SiteNotesStore;
+        use goat2_contracts::screen_relay::{ScreenRelayValue, ScreenTabOutcome, ScreenTabRequest};
+        use std::os::unix::fs::PermissionsExt as _;
+
+        static HINTS: super::super::ScreenBindingHints = super::super::ScreenBindingHints::EMPTY;
+        let request = CellRequest {
+            run_id: "run",
+            turn_id: "turn",
+            cell_id: "cell",
+            code: "",
+            reset: false,
+            limits: json!({}),
+            wall_ms: 30_000,
+            mode: super::super::goat_port::CellMode::Screen,
+            code_ctx: None,
+            binding_hints: &HINTS,
+            upload_roots: &[],
+        };
+
+        let relay = Arc::new(TabRelay::with_credential(
+            crate::screen::relay::new_credential(),
+        ));
+        relay.set_environment("env".into());
+        let thread = "thread";
+        let thread_key = relay
+            .thread_key(&goat2_contracts::ThreadId::new(thread))
+            .unwrap();
+        let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+            ScreenTabRequest::Open { url } => Some(ScreenTabOutcome::Ok {
+                tab_ref: Some(tab(thread_key.as_str(), "tab-rollback", 1)),
+                value: ScreenRelayValue::new(json!({ "url": url.as_str() })),
+                truncated: false,
+                receipt: None,
+            }),
+            _ => None,
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("protocol-child");
+        let source = dir.path().join("protocol-child.src");
+        // Close child stdin before emitting the call frame so send_frame fails deterministically.
+        let script = "#!/bin/sh\necho '{\"t\":\"hello\",\"version\":1}'\nread boot\necho '{\"t\":\"ready\",\"version\":1}'\nread cell\nexec <&-\necho '{\"t\":\"call\",\"runId\":\"run\",\"turnId\":\"turn\",\"cellId\":\"cell\",\"callId\":1,\"method\":\"open_tab\",\"args\":[{\"url\":\"https://github.com/org/repo\"}]}'\n";
+        std::fs::write(&source, script).unwrap();
+        assert!(
+            std::process::Command::new("cp")
+                .arg(&source)
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let store = Arc::new(SiteNotesStore::new());
+        let mut child = ScreenChild::spawn(&path).await.unwrap();
+        child.set_site_notes(Some(store.clone()));
+
+        let err = child
+            .run_with_engine(
+                request,
+                thread,
+                None,
+                Some(relay.clone()),
+                None,
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            )
+            .await;
+        assert!(err.is_err(), "closed stdin must fail send_frame: {err:?}");
+        assert!(
+            store
+                .reserve_delivery(thread, "https://github.com/org/repo")
+                .is_some(),
+            "failed reply write must release the site note delivery reservation"
+        );
+    }
+
+    #[tokio::test]
+    async fn site_note_write_preserves_landed_when_send_frame_fails() {
+        use crate::screen::relay::fake::tab;
+        use crate::screen::site_notes::SiteNotesStore;
+        use std::collections::BTreeSet;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        static HINTS: super::super::ScreenBindingHints = super::super::ScreenBindingHints::EMPTY;
+        let request = CellRequest {
+            run_id: "run",
+            turn_id: "turn",
+            cell_id: "cell",
+            code: "",
+            reset: false,
+            limits: json!({}),
+            wall_ms: 30_000,
+            mode: super::super::goat_port::CellMode::Screen,
+            code_ctx: None,
+            binding_hints: &HINTS,
+            upload_roots: &[],
+        };
+
+        let thread = "thread";
+        let store = Arc::new(SiteNotesStore::new());
+        store.record_visit(thread, "https://github.com/org/repo");
+        let bindings = Arc::new(std::sync::Mutex::new(Bindings::default()));
+        let target_ref = super::super::tabs::seed_tab_for_child_test(
+            &bindings,
+            thread,
+            "run",
+            "turn",
+            "target-write",
+            tab("env:thread", "tab-write", 1),
+            Some("https://github.com/org/repo"),
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("protocol-child");
+        let source = dir.path().join("protocol-child.src");
+        let call_frame = json!({
+            "t": "call",
+            "runId": "run",
+            "turnId": "turn",
+            "cellId": "cell",
+            "callId": 1,
+            "method": "write_site_note",
+            "targetRef": target_ref,
+            "args": [{"targetRef": target_ref, "text": "committed before pipe break"}]
+        });
+        let script = format!(
+            "#!/bin/sh\necho '{{\"t\":\"hello\",\"version\":1}}'\nread boot\necho '{{\"t\":\"ready\",\"version\":1}}'\nread cell\nexec <&-\nprintf '%s\\n' '{}'\n",
+            serde_json::to_string(&call_frame).unwrap()
+        );
+        std::fs::write(&source, script).unwrap();
+        assert!(
+            std::process::Command::new("cp")
+                .arg(&source)
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let landed = Arc::new(std::sync::Mutex::new(BTreeSet::new()));
+        let mut child = ScreenChild::spawn(&path).await.unwrap();
+        child.set_site_notes(Some(store.clone()));
+
+        let err = child
+            .run_with_engine(
+                request,
+                thread,
+                None,
+                None,
+                None,
+                bindings,
+                landed.clone(),
+                Default::default(),
+                Default::default(),
+            )
+            .await;
+        assert!(err.is_err(), "closed stdin must fail send_frame: {err:?}");
+        assert!(
+            landed.lock().unwrap().contains(&1),
+            "committed write_site_note must remain in landed set after reply write failure"
+        );
+        assert_eq!(
+            store.read_note("https://github.com").unwrap().unwrap().text,
+            "committed before pipe break"
+        );
     }
 }

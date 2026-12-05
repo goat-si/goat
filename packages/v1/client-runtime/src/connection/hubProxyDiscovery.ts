@@ -186,6 +186,28 @@ export const watchHubProxyDiscovery = <E, R>(
     );
   });
 
+/**
+ * Saved environments whose every route goes through the given hub's proxy. Removing that hub drops those routes
+ * (watchRemovedHubProxyRoutes), and the registry then forgets each of these environments with the data this device
+ * keeps for it (drafts, unsent messages), so a confirmation names them first (GOAT 1 #3633, P0-02.2).
+ */
+export function environmentsReachableOnlyThroughHub(
+  entries: ReadonlyMap<EnvironmentId, ConnectionCatalogEntry>,
+  hubEnvironmentId: EnvironmentId,
+): ReadonlyArray<ConnectionCatalogEntry> {
+  return [...entries.values()].filter(
+    (entry) =>
+      entry.target.environmentId !== hubEnvironmentId &&
+      connectionRoutes(entry).every((route) => {
+        const profile = Option.getOrNull(route.profile);
+        return (
+          profile?._tag === "HubProxyConnectionProfile" &&
+          profile.hubEnvironmentId === hubEnvironmentId
+        );
+      }),
+  );
+}
+
 export const watchRemovedHubProxyRoutes = (
   changes?: Stream.Stream<ReadonlyMap<EnvironmentId, ConnectionCatalogEntry>>,
 ) =>

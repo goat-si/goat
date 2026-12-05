@@ -912,6 +912,48 @@ impl Projects {
         Ok(project)
     }
 
+    /// Store the repository identity read for a live project (P1:281), when it still has the root it was read
+    /// for and the identity changed. No receipt and no `updatedAt`: the host derives it (v1 enriched projects with
+    /// it on read, ProjectEnrichmentService.ts). Ok(true) when the row changed.
+    pub fn set_repository_identity(
+        &self,
+        project_id: &ProjectId,
+        workspace_root: &str,
+        identity: Option<goat2_contracts::RepositoryIdentity>,
+    ) -> Result<bool, ProjectsError> {
+        let _op = self.op_lock();
+        let mut file = self.lock();
+        let Some(index) = file.projects.iter().position(|p| {
+            &p.id == project_id
+                && p.deleted_at.is_none()
+                && p.workspace_root.as_str() == workspace_root
+        }) else {
+            return Ok(false);
+        };
+        if file.projects[index].repository_identity == identity {
+            return Ok(false);
+        }
+        let mut staged = ProjectsFile {
+            version: PROJECTS_FILE_VERSION,
+            projects: file.projects.clone(),
+            receipts: file.receipts.clone(),
+        };
+        staged.projects[index].repository_identity = identity;
+        let not_durable = self.write(&staged, "set-repository-identity", Some(project_id))?;
+        self.live.send_replace(live_rows(&staged));
+        *file = staged;
+        if let Some(detail) = not_durable {
+            self.undurable
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            return Err(ProjectsError::NotDurable {
+                operation: "set-repository-identity",
+                project_id: Some(project_id.clone()),
+                detail,
+            });
+        }
+        Ok(true)
+    }
+
     /// The replay of a keyed call, if its key has an unexpired receipt (see [Self::replay]), under the
     /// operations lock. For callers that must answer a stored outcome before their own checks.
     pub fn replayed(

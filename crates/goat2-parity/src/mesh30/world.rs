@@ -188,6 +188,7 @@ impl World {
                     options: None,
                 };
                 cards.push(ThreadCard {
+                    goal: None,
                     interaction_mode: None,
                     handoff_pending: None,
                     id: thread_id(m, n),
@@ -252,8 +253,10 @@ impl World {
                     card_seq: index as u64 + 1,
                     open_asks: u32::from(needs_you),
                     unread: false,
+                    woke_at: None,
                     context_usage: None,
                     open_resends: None,
+                    bot_work_kind: None,
                 });
                 machine_of.push(m);
                 base_titles.push(title);

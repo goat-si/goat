@@ -15,6 +15,17 @@ export interface DesktopUpdateStatusSummary {
   readonly actionLabel: string | null;
   readonly actionKind: DesktopUpdateActionKind | null;
   readonly busy: boolean;
+  /** After a failed install or download (GOAT 1 #3993): the version's release page, to install it by hand. */
+  readonly manualDownload?: { readonly version: string; readonly url: string };
+}
+
+// GOAT 2 releases publish to goat-si/goat2-releases under goat2-v<version> (.github/workflows/goat2-release.yml).
+export function desktopReleasePageUrl(version: string): string {
+  return `https://github.com/goat-si/goat2-releases/releases/tag/goat2-v${encodeURIComponent(version)}`;
+}
+
+function manualDownload(version: string | null): { manualDownload?: { version: string; url: string } } {
+  return version ? { manualDownload: { version, url: desktopReleasePageUrl(version) } } : {};
 }
 
 export interface DesktopUpdatesStore {
@@ -96,6 +107,16 @@ export function describeDesktopUpdateStatus(
     }
     case "downloaded": {
       const version = state.downloadedVersion ? ` v${state.downloadedVersion}` : "";
+      if (state.errorContext === "install" && state.message) {
+        // GOAT 1 #3993: a failed install says so and offers the retry, instead of "ready to install" again.
+        return {
+          description: webT("desktop.updates.installFailedDescription", { version, message: state.message }, locale),
+          actionLabel: webT("desktop.updates.retryInstallAction", undefined, locale),
+          actionKind: "install",
+          busy: false,
+          ...manualDownload(state.downloadedVersion ?? state.availableVersion),
+        };
+      }
       const base =
         state.pendingRestartReason === "running-work"
           ? webT("desktop.updates.downloadedWaitingDescription", { version }, locale)
@@ -120,6 +141,7 @@ export function describeDesktopUpdateStatus(
           : webT("desktop.updates.checkAction", undefined, locale),
         actionKind: retryDownload ? "download" : "check",
         busy: false,
+        ...(retryDownload ? manualDownload(state.availableVersion) : {}),
       };
     }
     case "idle":

@@ -18,8 +18,8 @@ use tokio::sync::mpsc;
 
 use super::{
     EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession,
-    ProgramStatus, RequestAnswer, RunningProgram, SessionSpec, SteerResult, TurnOutcome,
-    TurnSettings, TurnStartResult,
+    ProgramStatus, RequestAnswer, RunningProgram, SEND_REFUSED_MEMORY_WITHDRAWN, SendGate,
+    SessionSpec, SteerResult, TurnOutcome, TurnSettings, TurnStartResult,
 };
 use crate::util::{new_id, now_rfc3339};
 
@@ -63,6 +63,11 @@ impl Default for FakeScript {
 /// A call the host made, for assertions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FakeCall {
+    GoalRecorded {
+        thread_id: ThreadId,
+        goal: Option<goat2_contracts::ProviderGoal>,
+        recorded: bool,
+    },
     Start {
         thread_id: ThreadId,
         resume: Option<String>,
@@ -129,6 +134,8 @@ struct Shared {
     all_turn_start_hold: Option<tokio::sync::watch::Receiver<bool>>,
     /// start_turn calls waiting on that hold now.
     turn_starts_held_by_all: usize,
+    /// Starts and turns a [SendGate] refused (nothing recorded for them).
+    refused_sends: usize,
     calls: Vec<FakeCall>,
     turn_attempts: Vec<(ThreadId, Vec<String>)>,
     /// The attachments of every input start_turn and steer were handed, in order.
@@ -294,6 +301,11 @@ impl FakeEngine {
     }
 
     /// start_turn calls waiting on [FakeEngine::hold_all_turn_starts] now.
+    /// Starts and turns whose [SendGate] refused them (P0-01.8).
+    pub fn refused_sends(&self) -> usize {
+        self.shared.lock().expect("fake").refused_sends
+    }
+
     pub fn turn_starts_held_by_all(&self) -> usize {
         self.shared.lock().expect("fake").turn_starts_held_by_all
     }
@@ -1189,6 +1201,20 @@ impl EngineFactory for FakeEngine {
     }
 
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
+        self.start_gated(spec, None).await
+    }
+
+    fn send_gate_support(&self) -> bool {
+        true
+    }
+
+    /// Like a real driver: the gate is passed right before the session's instructions are
+    /// "written" (recorded), after the start holds; a refusal records nothing.
+    async fn start_gated(
+        &self,
+        spec: SessionSpec,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> Result<EngineHandle, EngineError> {
         let now = self.starting.fetch_add(1, Ordering::SeqCst) + 1;
         self.max_starting.fetch_max(now, Ordering::SeqCst);
         loop {
@@ -1206,6 +1232,18 @@ impl EngineFactory for FakeEngine {
         if let Some(reason) = script.fail_start {
             return Err(EngineError::StartFailed(reason));
         }
+        let _permit = match gate {
+            Some(gate) => match gate.acquire().await {
+                Ok(permit) => Some(permit),
+                Err(_) => {
+                    self.shared.lock().expect("fake").refused_sends += 1;
+                    return Err(EngineError::NotAllowed(
+                        SEND_REFUSED_MEMORY_WITHDRAWN.into(),
+                    ));
+                }
+            },
+            None => None,
+        };
         let (tx, rx) = mpsc::unbounded_channel();
         let engine_id = spec
             .resume
@@ -1271,10 +1309,37 @@ impl EngineSession for FakeSession {
         }
         Ok(None)
     }
+    fn goal_recorded(&self, goal: Option<goat2_contracts::ProviderGoal>, recorded: bool) {
+        self.engine
+            .shared
+            .lock()
+            .expect("fake")
+            .calls
+            .push(FakeCall::GoalRecorded {
+                thread_id: self.thread_id.clone(),
+                goal,
+                recorded,
+            });
+    }
     async fn start_turn(
         &self,
         inputs: Vec<EngineInput>,
         settings: &TurnSettings,
+    ) -> TurnStartResult {
+        self.start_turn_gated(inputs, settings, None).await
+    }
+
+    fn send_gate_support(&self) -> bool {
+        true
+    }
+
+    /// Like a real driver: the gate is passed after the start holds, right before the turn is
+    /// "written" (recorded); a refusal records nothing.
+    async fn start_turn_gated(
+        &self,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+        gate: Option<Arc<dyn SendGate>>,
     ) -> TurnStartResult {
         let hold = {
             let mut shared = self.engine.shared.lock().expect("fake");
@@ -1293,6 +1358,18 @@ impl EngineSession for FakeSession {
             let _held = HeldTurnStart(self.engine.shared.clone());
             wait_for_release(hold).await;
         }
+        let _permit = match gate {
+            Some(gate) => match gate.acquire().await {
+                Ok(permit) => Some(permit),
+                Err(_) => {
+                    self.engine.shared.lock().expect("fake").refused_sends += 1;
+                    return TurnStartResult::Declined {
+                        reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
+                    };
+                }
+            },
+            None => None,
+        };
         let (result, script, started) = {
             let mut shared = self.engine.shared.lock().expect("fake");
             if shared.exited_sessions.contains(&self.thread_id) {
@@ -1420,6 +1497,29 @@ impl EngineSession for FakeSession {
             });
         }
         result
+    }
+
+    /// Like a real driver: the gate is passed right before the continuation is written.
+    async fn start_continuation_gated(
+        &self,
+        key: &str,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> TurnStartResult {
+        let _permit = match gate {
+            Some(gate) => match gate.acquire().await {
+                Ok(permit) => Some(permit),
+                Err(_) => {
+                    self.engine.shared.lock().expect("fake").refused_sends += 1;
+                    return TurnStartResult::Declined {
+                        reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
+                    };
+                }
+            },
+            None => None,
+        };
+        self.start_continuation(key, inputs, settings).await
     }
 
     async fn start_continuation(

@@ -20,6 +20,11 @@ export interface NodeOptions {
   nodeId: string;
   noisePub: string;
   relays: string[];
+  /**
+   * The machine's direct addresses from its pairing QR (CONTRACT v1.7 "Pairing QR"), canonical ip:port, raced beside
+   * LAN discovery's and the relays; Go drops any it cannot dial. A machine paired from a relay-less QR has only these.
+   */
+  direct?: string[];
   service: string;
   timeoutMs: number;
 }
@@ -320,7 +325,11 @@ function checkHttpBaseUrl(baseUrl: string, label: string): void {
 }
 function checkNode(options: NodeOptions): void {
   checkKey(options.noiseKey, 32); checkKey(options.noisePub, 32);
-  if (!Array.isArray(options.relays) || options.relays.length === 0 || options.relays.some((relay) => typeof relay !== "string" || relay.trim() === "" || relay.includes("\n"))) throw new TypeError("at least one relay is required");
+  const line = (value: unknown) => typeof value !== "string" || value.trim() === "" || value.includes("\n");
+  if (!Array.isArray(options.relays) || options.relays.some(line)) throw new TypeError("each relay is one non-empty line");
+  const direct = options.direct ?? [];
+  if (!Array.isArray(direct) || direct.length > 16 || direct.some(line)) throw new TypeError("direct addresses are at most 16 lines");
+  if (options.relays.length === 0 && direct.length === 0) throw new TypeError("at least one relay or direct address is required");
   checkTimeout(options.timeoutMs);
   if (!options.nodeId || !options.service) throw new TypeError("nodeId and service are required");
 }

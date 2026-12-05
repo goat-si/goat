@@ -45,6 +45,14 @@ pub struct ThreadStartMcpInput {
         deserialize_with = "crate::serde_util::present_nonnull"
     )]
     #[ts(optional)]
+    #[schemars(with = "ChildInteractionMode")]
+    pub interaction_mode: Option<ChildInteractionMode>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
     #[schemars(with = "ThreadStartMcpRole")]
     pub role: Option<ThreadStartMcpRole>,
     #[serde(
@@ -83,6 +91,18 @@ pub struct ThreadStartMcpInput {
     #[ts(optional)]
     #[schemars(with = "crate::subscribe::ClosedMachineRef")]
     pub machine: Option<crate::MachineRef>,
+    /// What this work is for ([crate::BotWorkKind]); only a bot's thread (its session thread, or
+    /// a thread that carries a kind) may set it. The host records it on the new thread's card as `botWorkKind`. Absent: the
+    /// host records GOAT 1's rule for a bot (a worktree outside Scratch is coding, anything else
+    /// general) and nothing for other callers. Null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::BotWorkKindKnown")]
+    pub bot_work_kind: Option<crate::BotWorkKindKnown>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -295,6 +315,12 @@ struct ThreadStartRaw {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::serde_util::present_nonnull"
     )]
+    interaction_mode: Option<ChildInteractionMode>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
     role: Option<ThreadStartMcpRole>,
     #[serde(
         default,
@@ -320,6 +346,12 @@ struct ThreadStartRaw {
         deserialize_with = "crate::subscribe::closed_optional_machine_ref"
     )]
     machine: Option<crate::MachineRef>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    bot_work_kind: Option<crate::BotWorkKindKnown>,
 }
 impl ThreadStartRaw {
     fn valid(&self) -> bool {
@@ -345,6 +377,7 @@ impl<'de> Deserialize<'de> for ThreadStartMcpInput {
             model: r.model,
             target: r.target,
             runtime_mode: r.runtime_mode.map(Into::into),
+            interaction_mode: r.interaction_mode,
             role: r.role,
             continue_from: r.continue_from,
             isolation: r.isolation,
@@ -352,6 +385,7 @@ impl<'de> Deserialize<'de> for ThreadStartMcpInput {
             timeout_ms: r.timeout_ms,
             client_request_id: r.client_request_id,
             machine: r.machine,
+            bot_work_kind: r.bot_work_kind,
         })
     }
 }
@@ -370,6 +404,7 @@ impl Serialize for ThreadStartMcpInput {
             model: self.model.clone(),
             target: self.target.clone(),
             runtime_mode,
+            interaction_mode: self.interaction_mode,
             role: self.role,
             continue_from: self.continue_from.clone(),
             isolation: self.isolation,
@@ -377,6 +412,7 @@ impl Serialize for ThreadStartMcpInput {
             timeout_ms: self.timeout_ms,
             client_request_id: self.client_request_id.clone(),
             machine: self.machine.clone(),
+            bot_work_kind: self.bot_work_kind,
         };
         if !r.valid() {
             return Err(serde::ser::Error::custom("invalid thread start input"));
@@ -664,6 +700,14 @@ pub enum LaunchMemoryCeiling {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum LaunchInteractionMode {
+    Default,
+    Plan,
+}
+/// Child launch mode; `inherit` has the same meaning as omission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChildInteractionMode {
+    Inherit,
     Default,
     Plan,
 }
@@ -1074,6 +1118,18 @@ pub struct ThreadLaunchMcpInput {
     #[ts(optional)]
     #[schemars(with = "KeyedClientRequestId")]
     pub client_request_id: Option<KeyedClientRequestId>,
+    /// What this work is for ([crate::BotWorkKind]); only a bot's thread (its session thread, or
+    /// a thread that carries a kind) may set it. The host records it on the new thread's card as `botWorkKind`. Absent: the
+    /// host records GOAT 1's rule for a bot (a worktree outside Scratch is coding, anything else
+    /// general) and nothing for other callers. Null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::BotWorkKindKnown")]
+    pub bot_work_kind: Option<crate::BotWorkKindKnown>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1211,6 +1267,12 @@ struct ThreadLaunchRaw {
         deserialize_with = "crate::serde_util::present_nonnull"
     )]
     client_request_id: Option<KeyedClientRequestId>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    bot_work_kind: Option<crate::BotWorkKindKnown>,
 }
 impl ThreadLaunchRaw {
     fn valid(&self) -> bool {
@@ -1316,6 +1378,7 @@ impl<'de> Deserialize<'de> for ThreadLaunchMcpInput {
             provider_notes: r.provider_notes,
             placement: r.placement,
             client_request_id: r.client_request_id,
+            bot_work_kind: r.bot_work_kind,
         })
     }
 }
@@ -1345,6 +1408,7 @@ impl Serialize for ThreadLaunchMcpInput {
             provider_notes: self.provider_notes.clone(),
             placement: self.placement.clone(),
             client_request_id: self.client_request_id.clone(),
+            bot_work_kind: self.bot_work_kind,
         };
         if !r.valid() {
             return Err(serde::ser::Error::custom("invalid thread launch input"));

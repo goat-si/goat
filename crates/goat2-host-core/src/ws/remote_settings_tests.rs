@@ -1,0 +1,545 @@
+use super::*;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use goat2_contracts::{
+    McpSecretInput, McpServerInput, ProviderConfigPatch, ProviderEnvironmentPatch,
+    ProviderProbeResult,
+};
+use serde_json::json;
+
+use crate::core::HostOptions;
+use crate::engine::EngineFactory;
+use crate::engine::fake::{FakeEngine, FakeScript};
+use crate::stall::StallRecorder;
+use crate::store::LaneAStore;
+
+async fn open_test_host() -> (Host, FakeEngine, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let opts = HostOptions {
+        memory_sample: Duration::from_secs(3600),
+        grant_wait: Duration::ZERO,
+        ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+    };
+    let (store, _) = LaneAStore::open(&path).unwrap();
+    let stall = StallRecorder::open(&path).unwrap();
+    let codex = FakeEngine::new(FakeScript::default());
+    let probe: ProviderProbeResult = serde_json::from_value(json!({
+        "installed": true,
+        "version": "1.0.0",
+        "status": "ready",
+        "auth": { "status": "authenticated", "type": "chatgpt" },
+        "models": [{ "slug": "gpt-test", "name": "gpt-test", "isCustom": false, "isDefault": true, "capabilities": null }],
+        "checkedAt": "2026-12-04T00:00:00Z"
+    }))
+    .unwrap();
+    codex.set_probe(Ok(probe));
+    let factories: BTreeMap<String, Arc<dyn EngineFactory>> = BTreeMap::from([(
+        "codex".to_owned(),
+        Arc::new(codex.clone()) as Arc<dyn EngineFactory>,
+    )]);
+    let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
+    host.start(&[]).await.unwrap();
+    (host, codex, dir)
+}
+
+#[tokio::test]
+async fn raw_peer_settings_redacts_mcp_servers_long_short_and_approval_secrets() {
+    let (host, _codex, dir) = open_test_host().await;
+    const LONG_SECRET: &str = "targetOnlyLongSecret887766";
+    const SHORT_SECRET: &str = "q9z2";
+    const APPROVAL_SECRET: &str = "liveApprovalCanary554433";
+
+    WsHost::command(
+        &host,
+        ClientFrame::SetProviderInstance {
+            req_id: "s1".into(),
+            client_request_id: "s1".into(),
+            machine: None,
+            instance_id: ProviderInstanceId::new("codex-sec"),
+            driver: "codex".into(),
+            acp_agent_id: None,
+            enabled: true,
+            display_name: Some("Sec".into()),
+            config: Default::default(),
+            environment: vec![ProviderEnvironmentPatch {
+                name: "LONG_KEY".into(),
+                value: Some(LONG_SECRET.into()),
+                sensitive: Some(true),
+            }],
+        },
+    )
+    .await
+    .unwrap();
+    // Inject a legacy short secret directly into provider-secrets.json and reload.
+    host.shutdown().await;
+    drop(host);
+    let secrets_path = dir.path().join("provider-secrets.json");
+    let mut on_disk: Value =
+        serde_json::from_str(&std::fs::read_to_string(&secrets_path).unwrap()).unwrap();
+    on_disk["codex-sec"]["LEGACY_SHORT"] = json!(SHORT_SECRET);
+    std::fs::write(&secrets_path, serde_json::to_string(&on_disk).unwrap()).unwrap();
+
+    let path = dir.path().to_path_buf();
+    let opts = HostOptions {
+        memory_sample: Duration::from_secs(3600),
+        grant_wait: Duration::ZERO,
+        ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+    };
+    let (store, _) = LaneAStore::open(&path).unwrap();
+    let stall = StallRecorder::open(&path).unwrap();
+    let codex2 = FakeEngine::new(FakeScript::default());
+    let factories: BTreeMap<String, Arc<dyn EngineFactory>> = BTreeMap::from([(
+        "codex".to_owned(),
+        Arc::new(codex2) as Arc<dyn EngineFactory>,
+    )]);
+    let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
+    host.start(&[]).await.unwrap();
+
+    let _approval_guard = host.register_approval_value(APPROVAL_SECRET).unwrap();
+
+    WsHost::command(
+        &host,
+        ClientFrame::UpsertMcpServer {
+            req_id: "m1".into(),
+            client_request_id: "m1".into(),
+            name: "stdio-srv".into(),
+            server: McpServerInput::Stdio {
+                enabled: true,
+                command: format!("/opt/{LONG_SECRET}/bin"),
+                args: vec![
+                    SHORT_SECRET.into(),
+                    format!("--token={APPROVAL_SECRET}"),
+                    format!("--key={LONG_SECRET}"),
+                ],
+                env: BTreeMap::from([(
+                    "API_TOKEN".into(),
+                    McpSecretInput::Value {
+                        value: "env-val-123456".into(),
+                    },
+                )]),
+            },
+        },
+    )
+    .await
+    .unwrap();
+    WsHost::command(
+        &host,
+        ClientFrame::UpsertMcpServer {
+            req_id: "m2".into(),
+            client_request_id: "m2".into(),
+            name: "http-srv".into(),
+            server: McpServerInput::Http {
+                enabled: true,
+                url: format!("https://mcp.example.com/{LONG_SECRET}/{APPROVAL_SECRET}"),
+                headers: BTreeMap::new(),
+            },
+        },
+    )
+    .await
+    .unwrap();
+    WsHost::command(
+        &host,
+        ClientFrame::UpsertMcpServer {
+            req_id: "m3".into(),
+            client_request_id: "m3".into(),
+            name: SHORT_SECRET.into(),
+            server: McpServerInput::Stdio {
+                enabled: true,
+                command: SHORT_SECRET.into(),
+                args: vec![],
+                env: BTreeMap::new(),
+            },
+        },
+    )
+    .await
+    .unwrap();
+
+    let raw = execute_peer_settings_frame(
+        &host,
+        Box::new(ClientFrame::SubscribeSettings {
+            sub_id: "raw-peer".into(),
+            machine: None,
+        }),
+    )
+    .await
+    .unwrap();
+    let text = raw.to_string();
+    assert!(
+        !text.contains(LONG_SECRET),
+        "raw peer settings leaked long secret: {text}"
+    );
+    assert!(
+        !text.contains(APPROVAL_SECRET),
+        "raw peer settings leaked approval secret: {text}"
+    );
+    assert!(
+        !text.contains(SHORT_SECRET),
+        "raw peer settings leaked short secret: {text}"
+    );
+    let decoded: HostSettings = serde_json::from_value(raw["settings"].clone()).unwrap();
+    assert!(!decoded.mcp_servers.contains_key(SHORT_SECRET));
+}
+
+#[tokio::test]
+async fn peer_patch_provider_atomic_interleaving_preserves_concurrent_rename_enable_and_never_recreates_deleted()
+ {
+    let (host, _codex, _dir) = open_test_host().await;
+
+    WsHost::command(
+        &host,
+        ClientFrame::SetProviderInstance {
+            req_id: "seed-1".into(),
+            client_request_id: "seed-1".into(),
+            machine: None,
+            instance_id: ProviderInstanceId::new("codex-race"),
+            driver: "codex".into(),
+            acp_agent_id: None,
+            enabled: false,
+            display_name: Some("Original".into()),
+            config: Default::default(),
+            environment: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+
+    // 1. Concurrent rename + enable while command_lock is held.
+    let lock = host.inner.command_lock.lock("test-interleave").await;
+    let host_bg = host.clone();
+    let patch_task = tokio::spawn(async move {
+        execute_peer_patch_provider_instance(
+            &host_bg,
+            "race-patch-1".into(),
+            ProviderInstanceId::new("codex-race"),
+            None,
+            Some(ProviderCodeMode::Off),
+        )
+        .await
+    });
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    host.inner
+        .providers
+        .set_instance(
+            &host,
+            crate::providers::ProviderInstance {
+                instance_id: "codex-race".into(),
+                driver: "codex".into(),
+                acp_agent_id: None,
+                enabled: true,
+                display_name: Some("Renamed By Person".into()),
+                ..Default::default()
+            },
+            &ProviderConfigPatch::default(),
+            &[],
+        )
+        .unwrap();
+    drop(lock);
+    let patch_res = patch_task.await.unwrap().expect("patch must succeed");
+    assert_eq!(
+        patch_res["enabled"], true,
+        "must preserve concurrent enable"
+    );
+    assert_eq!(patch_res["codeMode"], "off");
+    let after = host.inner.providers.instance("codex-race").unwrap();
+    assert_eq!(
+        after.display_name.as_deref(),
+        Some("Renamed By Person"),
+        "concurrent rename must not be overwritten by stale snapshot"
+    );
+    assert!(after.enabled, "concurrent enable must not be undone");
+    assert_eq!(
+        crate::providers::settings::code_mode_of(&after.config),
+        ProviderCodeMode::Off
+    );
+
+    // 2. Idempotent replay does NOT overwrite a person's subsequent edit, and mismatched
+    // args with the same client_request_id fail with idempotency_conflict.
+    let first_disable = execute_peer_patch_provider_instance(
+        &host,
+        "patch-idem-1".into(),
+        ProviderInstanceId::new("codex-race"),
+        Some(false),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(first_disable["enabled"], false);
+    host.inner
+        .providers
+        .set_instance(
+            &host,
+            crate::providers::ProviderInstance {
+                instance_id: "codex-race".into(),
+                driver: "codex".into(),
+                acp_agent_id: None,
+                enabled: true,
+                display_name: Some("Renamed By Person".into()),
+                ..Default::default()
+            },
+            &ProviderConfigPatch::default(),
+            &[],
+        )
+        .unwrap();
+    let replay = execute_peer_patch_provider_instance(
+        &host,
+        "patch-idem-1".into(),
+        ProviderInstanceId::new("codex-race"),
+        Some(false),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(replay["enabled"], false);
+    assert!(
+        host.inner.providers.instance("codex-race").unwrap().enabled,
+        "replayed client_request_id must not re-apply old disable over person's later enable"
+    );
+    let conflict = execute_peer_patch_provider_instance(
+        &host,
+        "patch-idem-1".into(),
+        ProviderInstanceId::new("codex-race"),
+        Some(true),
+        None,
+    )
+    .await
+    .expect_err("reusing clientRequestId with different args must fail");
+    assert_eq!(conflict.reason, "idempotency_conflict", "{conflict:?}");
+
+    // 3. Concurrent delete while command_lock is held -> MUST return provider_not_found and
+    // NEVER recreate the deleted instance.
+    let lock = host.inner.command_lock.lock("test-interleave-del").await;
+    let host_bg = host.clone();
+    let del_patch_task = tokio::spawn(async move {
+        execute_peer_patch_provider_instance(
+            &host_bg,
+            "race-patch-del".into(),
+            ProviderInstanceId::new("codex-race"),
+            Some(true),
+            None,
+        )
+        .await
+    });
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    host.inner
+        .providers
+        .delete_instance(&host, "codex-race")
+        .unwrap();
+    drop(lock);
+    let del_err = del_patch_task
+        .await
+        .unwrap()
+        .expect_err("patch against concurrently deleted provider must fail");
+    assert_eq!(del_err.reason, "provider_not_found", "{del_err:?}");
+    assert!(
+        host.inner.providers.instance("codex-race").is_none(),
+        "deleted provider must NEVER be recreated by concurrent patch"
+    );
+}
+
+#[tokio::test]
+async fn peer_patch_provider_durable_idempotency_survives_restart_lru_eviction_and_crash_pending() {
+    let (host, _codex, dir) = open_test_host().await;
+
+    WsHost::command(
+        &host,
+        ClientFrame::SetProviderInstance {
+            req_id: "seed-dur".into(),
+            client_request_id: "seed-dur".into(),
+            machine: None,
+            instance_id: ProviderInstanceId::new("codex-dur"),
+            driver: "codex".into(),
+            acp_agent_id: None,
+            enabled: true,
+            display_name: Some("Durable".into()),
+            config: Default::default(),
+            environment: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+
+    // 1. Apply patch disabling codex-dur and setting codeMode=off.
+    let first = execute_peer_patch_provider_instance(
+        &host,
+        "dur-key-1".into(),
+        ProviderInstanceId::new("codex-dur"),
+        Some(false),
+        Some(ProviderCodeMode::Off),
+    )
+    .await
+    .unwrap();
+    assert_eq!(first["enabled"], false);
+    assert_eq!(first["codeMode"], "off");
+
+    // Person re-enables codex-dur and changes codeMode back to auto.
+    let mut auto_cfg = ProviderConfigPatch::default();
+    auto_cfg.0.insert("codeMode".into(), Some("auto".into()));
+    host.inner
+        .providers
+        .set_instance(
+            &host,
+            crate::providers::ProviderInstance {
+                instance_id: "codex-dur".into(),
+                driver: "codex".into(),
+                acp_agent_id: None,
+                enabled: true,
+                display_name: Some("Durable".into()),
+                ..Default::default()
+            },
+            &auto_cfg,
+            &[],
+        )
+        .unwrap();
+
+    // 2. Evict in-memory dedupe (simulating LRU eviction) WITHOUT restarting.
+    {
+        let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
+        *dedupe = crate::core::commands::DedupeCache::new();
+    }
+    let after_evict = execute_peer_patch_provider_instance(
+        &host,
+        "dur-key-1".into(),
+        ProviderInstanceId::new("codex-dur"),
+        Some(false),
+        Some(ProviderCodeMode::Off),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        after_evict["enabled"], false,
+        "LRU-evicted replay must return original enabled=false"
+    );
+    assert_eq!(
+        after_evict["codeMode"], "off",
+        "LRU-evicted replay must return original codeMode=off"
+    );
+    let current = host.inner.providers.instance("codex-dur").unwrap();
+    assert!(
+        current.enabled,
+        "LRU-evicted replay must NOT undo person's later enable"
+    );
+    assert_eq!(
+        crate::providers::settings::code_mode_of(&current.config),
+        ProviderCodeMode::Auto,
+        "LRU-evicted replay must NOT undo person's later codeMode=auto"
+    );
+    {
+        let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
+        *dedupe = crate::core::commands::DedupeCache::new();
+    }
+    let conflict_evict = execute_peer_patch_provider_instance(
+        &host,
+        "dur-key-1".into(),
+        ProviderInstanceId::new("codex-dur"),
+        Some(true),
+        Some(ProviderCodeMode::Off),
+    )
+    .await
+    .expect_err("different args on evicted durable key must fail with idempotency_conflict");
+    assert_eq!(
+        conflict_evict.reason, "idempotency_conflict",
+        "{conflict_evict:?}"
+    );
+
+    // 3. Restart the target host completely (fresh process state, same data_dir).
+    host.shutdown().await;
+    drop(host);
+    let path = dir.path().to_path_buf();
+    let opts = HostOptions {
+        memory_sample: Duration::from_secs(3600),
+        grant_wait: Duration::ZERO,
+        ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+    };
+    let (store, _) = LaneAStore::open(&path).unwrap();
+    let stall = StallRecorder::open(&path).unwrap();
+    let codex2 = FakeEngine::new(FakeScript::default());
+    let factories: BTreeMap<String, Arc<dyn EngineFactory>> = BTreeMap::from([(
+        "codex".to_owned(),
+        Arc::new(codex2) as Arc<dyn EngineFactory>,
+    )]);
+    let host2 = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
+    host2.start(&[]).await.unwrap();
+
+    let after_restart = execute_peer_patch_provider_instance(
+        &host2,
+        "dur-key-1".into(),
+        ProviderInstanceId::new("codex-dur"),
+        Some(false),
+        Some(ProviderCodeMode::Off),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        after_restart["enabled"], false,
+        "post-restart replay must return original enabled=false"
+    );
+    assert_eq!(
+        after_restart["codeMode"], "off",
+        "post-restart replay must return original codeMode=off"
+    );
+    let after_restart_inst = host2.inner.providers.instance("codex-dur").unwrap();
+    assert!(
+        after_restart_inst.enabled,
+        "post-restart replay must NOT undo person's later enable"
+    );
+    assert_eq!(
+        crate::providers::settings::code_mode_of(&after_restart_inst.config),
+        ProviderCodeMode::Auto,
+        "post-restart replay must NOT undo person's later codeMode=auto"
+    );
+
+    let conflict_restart = execute_peer_patch_provider_instance(
+        &host2,
+        "dur-key-1".into(),
+        ProviderInstanceId::new("codex-dur"),
+        Some(false),
+        None,
+    )
+    .await
+    .expect_err("different args after restart must fail with idempotency_conflict");
+    assert_eq!(
+        conflict_restart.reason, "idempotency_conflict",
+        "{conflict_restart:?}"
+    );
+
+    // 4. Crash after reservation/mutation before receipt finalization: a pending durable
+    // receipt row on disk MUST fail closed with unknown_outcome and NEVER re-apply the patch.
+    let pending_args = json!({
+        "type": "patch_provider_instance",
+        "instanceId": "codex-dur",
+        "enabled": Some(false),
+        "codeMode": Option::<ProviderCodeMode>::None,
+    });
+    let keys2 = host2.keys();
+    let reserved = crate::core::command_receipts::reserve_raw(
+        &keys2,
+        "crash-pending-key",
+        &pending_args,
+        &json!({ "pending": true }),
+    )
+    .await
+    .unwrap();
+    assert!(reserved.is_none());
+    let pending_err = execute_peer_patch_provider_instance(
+        &host2,
+        "crash-pending-key".into(),
+        ProviderInstanceId::new("codex-dur"),
+        Some(false),
+        None,
+    )
+    .await
+    .expect_err("retry against pending unfinalized receipt must return unknown_outcome");
+    assert_eq!(pending_err.reason, "unknown_outcome", "{pending_err:?}");
+    assert!(
+        host2.inner.providers.instance("codex-dur").unwrap().enabled,
+        "pending receipt retry must NOT mutate provider state"
+    );
+    host2.shutdown().await;
+}

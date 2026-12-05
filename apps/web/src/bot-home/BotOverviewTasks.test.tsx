@@ -5,8 +5,10 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ThreadCard } from "../host/wire.ts";
+import { threadKey } from "../host/threadIdentity.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { BotOverviewTasks } from "./BotOverviewTasks.tsx";
+import { taskListState } from "./taskListState.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -95,7 +97,10 @@ describe("BotOverviewTasks", () => {
     );
 
     const rows = [...host.querySelectorAll<HTMLButtonElement>("button[data-task]")];
-    expect(rows.map((r) => r.getAttribute("data-task"))).toEqual(["need-1", "fail-1", "run-1", "done-1"]);
+    // Remote rows carry their machine-scoped store key (threadKey), as the store keys remote cards.
+    const FAIL_KEY = threadKey("fail-1", { nodeId: "peer-2" });
+    const RUN_KEY = threadKey("run-1", { nodeId: "peer-1" });
+    expect(rows.map((r) => r.getAttribute("data-task"))).toEqual(["need-1", FAIL_KEY, RUN_KEY, "done-1"]);
     // All rows are native buttons with zero div[role="button"].
     expect(host.querySelectorAll('div[role="button"]')).toHaveLength(0);
     for (const row of rows) {
@@ -106,8 +111,8 @@ describe("BotOverviewTasks", () => {
     // Distinct status glyphs: NEVER show a checkmark path on failed or needs_you!
     const CHECKMARK_PATH = "M20 6 9 17l-5-5";
     const needGlyph = host.querySelector<HTMLElement>('[data-task="need-1"] [data-task-glyph="needs_you"]');
-    const failGlyph = host.querySelector<HTMLElement>('[data-task="fail-1"] [data-task-glyph="failed"]');
-    const runGlyph = host.querySelector<HTMLElement>('[data-task="run-1"] [data-task-glyph="running"]');
+    const failGlyph = host.querySelector<HTMLElement>(`[data-task='${FAIL_KEY}'] [data-task-glyph="failed"]`);
+    const runGlyph = host.querySelector<HTMLElement>(`[data-task='${RUN_KEY}'] [data-task-glyph="running"]`);
     const doneGlyph = host.querySelector<HTMLElement>('[data-task="done-1"] [data-task-glyph="done"]');
 
     expect(needGlyph).not.toBeNull();
@@ -125,14 +130,14 @@ describe("BotOverviewTasks", () => {
     // Remote tasks show quiet peer pill; local tasks show none.
     expect(host.querySelector('[data-task="need-1"] [data-task-peer]')).toBeNull();
     expect(host.querySelector('[data-task="done-1"] [data-task-peer]')).toBeNull();
-    expect(host.querySelector('[data-task="fail-1"] [data-task-peer]')?.textContent).toBe("Build Linux");
-    expect(host.querySelector('[data-task="run-1"] [data-task-peer]')?.textContent).toBe("Mac Studio");
+    expect(host.querySelector(`[data-task='${FAIL_KEY}'] [data-task-peer]`)?.textContent).toBe("Build Linux");
+    expect(host.querySelector(`[data-task='${RUN_KEY}'] [data-task-peer]`)?.textContent).toBe("Mac Studio");
 
-    // Clicking a task row invokes onOpenTask with its threadId.
+    // Clicking a task row invokes onOpenTask with its store key (machine-scoped for a remote task).
     act(() => {
       rows[1]!.click();
     });
-    expect(onOpenTask).toHaveBeenCalledWith("fail-1");
+    expect(onOpenTask).toHaveBeenCalledWith(FAIL_KEY);
   });
 
   it("collapses done rows after 5 behind 'Show N done' / 'Hide done' in EN and KO while keeping active rows visible", () => {
@@ -238,5 +243,142 @@ describe("BotOverviewTasks", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("BotOverviewTasks list states (UX-STATE-01)", () => {
+  it("shows a loading skeleton while cards load instead of the empty state", () => {
+    setWebLocaleForTest("en");
+    const host = render(createElement(BotOverviewTasks, { tasks: [], now: new Date("2026-12-01T12:00:00Z"), onOpenTask: vi.fn(), listState: "loading" }));
+    const loading = host.querySelector('[data-tasks-loading][role="status"]');
+    expect(loading?.getAttribute("aria-label")).toBe("Loading tasks");
+    expect(host.querySelector("[data-tasks-empty]")).toBeNull();
+  });
+
+  it("says the host is out of reach when offline, and keeps saved tasks visible under an offline note", () => {
+    setWebLocaleForTest("en");
+    const host = render(createElement(BotOverviewTasks, { tasks: [], now: new Date("2026-12-01T12:00:00Z"), onOpenTask: vi.fn(), listState: "offline" }));
+    expect(host.querySelector("[data-tasks-offline]")?.textContent).toBe("Can't reach your host. Tasks show here when it reconnects.");
+    expect(host.querySelector("[data-tasks-empty]")).toBeNull();
+    cleanup?.();
+    cleanup = null;
+
+    const withTasks = render(createElement(BotOverviewTasks, { tasks: [makeTask("a", { title: "Saved task" })], now: new Date("2026-12-01T12:00:00Z"), onOpenTask: vi.fn(), listState: "offline" }));
+    expect(withTasks.querySelector("[data-tasks-offline]")?.textContent).toBe("Offline · showing saved tasks");
+    expect(withTasks.querySelector('[data-task="a"]')).not.toBeNull();
+  });
+
+  it("explains an empty list and names the next action, in EN and KO", () => {
+    setWebLocaleForTest("en");
+    const host = render(createElement(BotOverviewTasks, { tasks: [], now: new Date("2026-12-01T12:00:00Z"), onOpenTask: vi.fn(), listState: "ready" }));
+    expect(host.querySelector("[data-tasks-empty]")?.textContent).toBe("No tasks yet.");
+    expect(host.querySelector("[data-tasks-empty-hint]")?.textContent).toBe("Ask in the chat; work the bot starts shows up here.");
+    cleanup?.();
+    cleanup = null;
+    setWebLocaleForTest("ko");
+    const ko = render(createElement(BotOverviewTasks, { tasks: [], now: new Date("2026-12-01T12:00:00Z"), onOpenTask: vi.fn(), listState: "offline" }));
+    expect(ko.querySelector("[data-tasks-offline]")?.textContent).toBe("호스트에 연결할 수 없어요. 다시 연결되면 작업이 여기에 표시돼요.");
+  });
+});
+
+describe("taskListState", () => {
+  it("is loading until the first connection settles the cards, offline once it drops, ready when settled", () => {
+    expect(taskListState({ connection: "connecting", everConnected: false, fromCache: false, settled: false })).toBe("loading");
+    expect(taskListState({ connection: "open", everConnected: true, fromCache: false, settled: false })).toBe("loading");
+    expect(taskListState({ connection: "open", everConnected: true, fromCache: false, settled: true })).toBe("ready");
+    expect(taskListState({ connection: "closed", everConnected: true, fromCache: false, settled: true })).toBe("offline");
+    expect(taskListState({ connection: "connecting", everConnected: true, fromCache: false, settled: true })).toBe("offline");
+    expect(taskListState({ connection: "connecting", everConnected: false, fromCache: true, settled: false })).toBe("offline");
+    expect(taskListState({ connection: "closed", everConnected: false, fromCache: false, settled: false })).toBe("offline");
+  });
+});
+
+describe("BotOverviewTasks remote tasks (terra P1)", () => {
+  it("opens a remote task by its machine-scoped key and keeps a same-id local task apart", () => {
+    setWebLocaleForTest("en");
+    const onOpenTask = vi.fn();
+    const machine = { nodeId: "peer-1", name: "Mac Studio" };
+    const host = render(createElement(BotOverviewTasks, {
+      tasks: [makeTask("t-same", { title: "Local twin" }), makeTask("t-same", { title: "Remote twin", machine })],
+      now: new Date("2026-12-01T12:00:00Z"),
+      onOpenTask,
+    }));
+    const rows = [...host.querySelectorAll<HTMLButtonElement>("[data-task]")];
+    expect(rows.map((r) => r.getAttribute("data-task"))).toEqual(["t-same", threadKey("t-same", machine)]);
+    act(() => rows[1]!.click());
+    act(() => rows[0]!.click());
+    expect(onOpenTask.mock.calls).toEqual([[threadKey("t-same", machine)], ["t-same"]]);
+  });
+});
+
+
+describe("BotOverviewTasks running spinner (visible-animate-spin)", () => {
+  it("spins only while the row is on screen and the window is visible", () => {
+    setWebLocaleForTest("en");
+    const observers: Array<{ cb: IntersectionObserverCallback; observed: Element[]; self: IntersectionObserver }> = [];
+    class FakeIntersectionObserver {
+      readonly observed: Element[] = [];
+      constructor(cb: IntersectionObserverCallback) {
+        observers.push({ cb, observed: this.observed, self: this as unknown as IntersectionObserver });
+      }
+      observe(el: Element) { this.observed.push(el); }
+      unobserve() {}
+      disconnect() {}
+      takeRecords() { return []; }
+    }
+    let visibility: DocumentVisibilityState = "visible";
+    vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }));
+    const visibilitySpy = vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+    try {
+      const host = render(
+        createElement(BotOverviewTasks, {
+          tasks: [makeTask("t-run", { status: "running", activeRunStartedAt: "2026-12-01T11:59:00Z" })],
+          now: new Date("2026-12-01T12:00:00Z"),
+          onOpenTask: vi.fn(),
+        }),
+      );
+      const glyph = host.querySelector<HTMLElement>('[data-task-glyph="running"]');
+      expect(glyph).not.toBeNull();
+      // The always-on [data-spin] animation is gone; the visible-only utility replaces it.
+      expect(glyph?.hasAttribute("data-spin")).toBe(false);
+      expect(glyph?.classList.contains("goat2-visible-animate-spin")).toBe(true);
+      expect(glyph?.style.getPropertyValue("--visible-animation-state")).toBe("paused");
+
+      const observer = observers.at(-1);
+      expect(observer?.observed).toContain(glyph);
+      const fire = (isIntersecting: boolean) =>
+        observer?.cb([{ target: glyph, isIntersecting } as unknown as IntersectionObserverEntry], observer.self);
+      fire(true);
+      expect(glyph?.style.getPropertyValue("--visible-animation-state")).toBe("running");
+      fire(false);
+      expect(glyph?.style.getPropertyValue("--visible-animation-state")).toBe("paused");
+      fire(true);
+      visibility = "hidden";
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(glyph?.style.getPropertyValue("--visible-animation-state")).toBe("paused");
+      visibility = "visible";
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(glyph?.style.getPropertyValue("--visible-animation-state")).toBe("running");
+    } finally {
+      cleanup?.();
+      cleanup = null;
+      visibilitySpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("ships its own unscoped spinner rule: v1's utility is scoped to [data-v1] and never reaches the bot home", () => {
+    // postcss.config.js runs Tailwind on src/v1 only and wraps v1 rules in :where([data-v1]); the panel is outside any
+    // [data-v1] boundary, so the spinner needs a GOAT 2 stylesheet. A real-browser check showed animation-name "none"
+    // with the v1 class alone.
+    const component = readFileSync(path.resolve(import.meta.dirname, "VisibleSpin.tsx"), "utf8");
+    expect(component).toContain('import "./visibleSpin.css";');
+    const css = readFileSync(path.resolve(import.meta.dirname, "visibleSpin.css"), "utf8");
+    const rule = /\.goat2-visible-animate-spin\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(rule).toMatch(/animation:\s*goat2-visible-spin\s[^;]*infinite/);
+    expect(rule).toContain("animation-play-state: var(--visible-animation-state, paused)");
+    expect(css).toMatch(/@keyframes goat2-visible-spin/);
+    expect(css).toMatch(/prefers-reduced-motion: reduce\)\s*\{\s*\.goat2-visible-animate-spin\s*\{\s*animation: none;/);
   });
 });

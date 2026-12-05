@@ -97,10 +97,11 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
   const [sendError, setSendError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
   const loadedTargetRef = useRef<{ target: string; available: boolean }>({ target: '', available: false })
+  const childThreadTarget = agent.viewThreadId ?? agent.childThreadId
   useEffect(() => {
     if (!visible) return
-    const target = JSON.stringify([agent.key, agent.runId, agent.origin, agent.itemId, agent.childThreadId, attempt])
-    if (!agent.canOpenDetail || (agent.origin === 'provider_native' && !agent.itemId) || (agent.origin === 'app_owned' && !agent.childThreadId)) {
+    const target = JSON.stringify([agent.key, agent.runId, agent.origin, agent.itemId, childThreadTarget, attempt])
+    if (!agent.canOpenDetail || (agent.origin === 'provider_native' && !agent.itemId) || (agent.origin === 'app_owned' && !childThreadTarget)) {
       loadedTargetRef.current = { target, available: false }
       setState({ kind: 'unavailable', reason: agent.origin === 'provider_native' ? tr('agents.detail.unavailableNative') : tr('agents.detail.unavailableDefault') })
       return
@@ -127,19 +128,19 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
       },
     )
     return () => controller.abort()
-  }, [agent.key, agent.runId, agent.origin, agent.itemId, agent.childThreadId, agent.canOpenDetail, agent.origin === 'provider_native' ? agent.updatedAt : null, agent.origin === 'provider_native' ? agent.lifecycle : null, visible, loadDetail, attempt])
+  }, [agent.key, agent.runId, agent.origin, agent.itemId, childThreadTarget, agent.canOpenDetail, agent.origin === 'provider_native' ? agent.updatedAt : null, agent.origin === 'provider_native' ? agent.lifecycle : null, visible, loadDetail, attempt])
   const name = agentName(agent)
   const reason = agent.origin === 'provider_native'
     ? (agent.lifecycle === 'done' ? tr('agents.detail.subagentFinished') : tr('agents.detail.cannotMessageYet'))
-    : !agent.childThreadId || !sendMessage ? tr('agents.detail.messagingUnavailable') : null
+    : !childThreadTarget || !sendMessage ? tr('agents.detail.messagingUnavailable') : null
   const submit = async () => {
     const text = (editorRef.current?.getValue() ?? draft).trim()
-    if (!text || reason || !agent.childThreadId || !sendMessage || sendingRef.current) return
+    if (!text || reason || !childThreadTarget || !sendMessage || sendingRef.current) return
     sendingRef.current = true
     setSending(true)
     setSendError(null)
     try {
-      await sendMessage(agent.childThreadId, text)
+      await sendMessage(childThreadTarget, text)
       setDraft(current => current.trim() === text ? '' : current)
       if (editorRef.current && editorRef.current.getValue().trim() === text) {
         editorRef.current.setValue('')

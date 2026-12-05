@@ -13,7 +13,7 @@ import { ProviderInstanceId } from "@goat/contracts";
 import { resolveProviderSkillsForCwd, resolveProviderSlashCommandsForCwd } from "../../packages/client-runtime/src/providerSkills.ts";
 import { useProviderWorkspaceSnapshotRefresh } from "../../components/chat/useProviderWorkspaceSnapshotRefresh.ts";
 import { GOAT2_ENVIRONMENT_ID } from "./environment.ts";
-import { toServerProvider } from "./providerPort.ts";
+import { tryToServerProvider } from "./providerPort.ts";
 export { useComposerAttachmentUploads } from "./useComposerAttachmentUploads.ts";
 import { toastManager } from "../../components/ui/toast";
 import { projectGroupTitleNeedsUpdate } from "../../components/settings/ProjectSettingsPanel.logic";
@@ -217,8 +217,8 @@ export const useV1ComposerTriggers: typeof Api.useV1ComposerTriggers = useCompos
 export const useV1ProviderCommands: typeof Api.useV1ProviderCommands = (entry, cwd) => {
   const { refresh } = useProviderWorkspaceSnapshotRefresh({ environmentId: GOAT2_ENVIRONMENT_ID,
     gitCwd: cwd, instanceId: entry ? ProviderInstanceId.make(entry.instanceId) : undefined });
-  const provider = entry ? toServerProvider(entry) : undefined;
-  return { commands: provider ? resolveProviderSlashCommandsForCwd(provider, cwd) : [], skills: provider ? resolveProviderSkillsForCwd(provider, cwd) : [], refresh };
+  const decoded = entry ? tryToServerProvider(entry) : null;
+  return { commands: decoded ? resolveProviderSlashCommandsForCwd(decoded, cwd) : [], skills: decoded ? resolveProviderSkillsForCwd(decoded, cwd) : [], refresh };
 };
 export const V1BotFace: typeof Api.V1BotFace = BotFaceForCards;
 export const V1BotFaceAt: typeof Api.V1BotFaceAt = BotFaceDrawing;
@@ -407,12 +407,17 @@ export const showThreadDeletedUndoToast: typeof Api.showThreadDeletedUndoToast =
 export const notifyDeleteReceiptsChanged: typeof Api.notifyDeleteReceiptsChanged = notifyDeleteReceiptsChangedFn;
 export const subscribeDeleteReceiptsChanged: typeof Api.subscribeDeleteReceiptsChanged = subscribeDeleteReceiptsChangedFn;
 export const ProviderUpdatesAction: typeof Api.ProviderUpdatesAction = ProviderUpdatesActionComp;
+import { RailHostPressureWarning as RailHostPressureWarningComp } from "./RailHostPressureWarning.tsx";
+export const RailHostPressureWarning: typeof Api.RailHostPressureWarning = RailHostPressureWarningComp;
 export const UpdateEverythingDialog: typeof Api.UpdateEverythingDialog = UpdateEverythingDialogComp;
 
+import { ComposerQueuedMessages as ComposerQueuedMessagesComp } from "./composer/ComposerQueuedMessages.tsx";
 import { ThreadComposerBannerStack as ThreadComposerBannerStackComp } from "./composer/ThreadComposerBannerStack.tsx";
-import { deriveStopAgentsTargetsForChildren as deriveStopAgentsTargetsForChildrenFn, pendingBackgroundWorkHoldsTurn as pendingBackgroundWorkHoldsTurnFn } from "./composer/threadComposerBanners.ts";
+import { deriveStopAgentsTargetsForChildren as deriveStopAgentsTargetsForChildrenFn, pendingBackgroundWorkHoldsTurn as pendingBackgroundWorkHoldsTurnFn, stopParentBackgroundWork as stopParentBackgroundWorkFn } from "./composer/threadComposerBanners.ts";
 import { cardActiveRun as cardActiveRunFn } from "./timeline/timelineHelpers.tsx";
+export const V1QueuedMessagesBanner: typeof Api.V1QueuedMessagesBanner = ComposerQueuedMessagesComp;
 export const V1ThreadComposerBannerStack: typeof Api.V1ThreadComposerBannerStack = ThreadComposerBannerStackComp;
 export const deriveStopAgentsTargetsForChildren: typeof Api.deriveStopAgentsTargetsForChildren = deriveStopAgentsTargetsForChildrenFn;
 export const pendingBackgroundWorkHoldsTurn: typeof Api.pendingBackgroundWorkHoldsTurn = pendingBackgroundWorkHoldsTurnFn;
+export const stopParentBackgroundWork: typeof Api.stopParentBackgroundWork = stopParentBackgroundWorkFn;
 export const cardActiveRun: typeof Api.cardActiveRun = cardActiveRunFn;

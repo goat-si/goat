@@ -22,6 +22,7 @@ import { THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS } from "../../../components/chat/
 import { OpenInPicker } from "../../../components/chat/OpenInPicker";
 import { FolderIcon, GitBranchIcon, SquareMenuIcon } from "../../../components/solar";
 import { ComputerUseHistorySection } from "../../../components/chat/ComputerUseHistorySection";
+import { ThreadDetailsMachineLoad } from "../../components/chat/ThreadDetailsMachineLoad";
 import { ThreadAutomationsPanel } from "../../../components/chat/ThreadAutomationsPanel";
 import { PopoverCreateHandle, PopoverTrigger } from "../../../components/ui/popover";
 import { Toggle } from "../../../components/ui/toggle";
@@ -44,7 +45,7 @@ import { GOAT2_SCRATCH_PROJECT_ID, listedProjects, useNewThreadDraft } from "../
 import type { GitStatusSnapshot } from "../forge/V1GitActionsControl";
 import { V1ThreadPrChip } from "../forge/V1ThreadPrChip";
 import { GOAT2_SCRIPTS_UNAVAILABLE } from "../NewThreadCanvas";
-import { toServerProvider } from "../providerPort";
+import { tryToServerProvider } from "../providerPort";
 import { openThreadPullRequest, rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
 import { ThreadProjectScriptsControl } from "../terminal/projectScripts";
 import { ComputerUseAppsSection } from "./ComputerUseAppsSection";
@@ -129,12 +130,13 @@ function StartedThreadLimits({ card }: { readonly card: ThreadCard }) {
   const entries = useProviderEntries();
   const feed = useProviderFeed();
   if (feed?.status !== "live" || entries === null) return null;
-  const providers = entries.map((entry: ServerProviderEntry) => {
-    const provider = toServerProvider(entry);
+  const providers = entries.flatMap((entry: ServerProviderEntry) => {
+    const provider = tryToServerProvider(entry);
+    if (provider === null) return [];
     const usageLimits = entry.usage?.status === "stale" || entry.usage?.status === "unavailable"
       ? null
       : providerUsageToV1Limits(entry);
-    return usageLimits === null ? provider : { ...provider, usageLimits };
+    return [usageLimits === null ? provider : { ...provider, usageLimits }];
   });
   return <ThreadDetailsLimits
     providerInstanceId={ProviderInstanceId.make(card.engine.providerInstanceId)}
@@ -219,6 +221,7 @@ function Details({ card, threadId, agents, density, stamp }: {
         onOpenPullRequest={(summary) => openThreadPullRequest(threadId, summary)} /></>}</div>
     </ThreadDetailsSection>}
     {density !== "essential" ? <StartedThreadLimits card={card} /> : null}
+    {density === "full" ? <ThreadDetailsMachineLoad nodeId={card.machine?.nodeId ?? null} /> : null}
     {/* Computer-use grants and history live on the machine that runs the thread; this host has none for a remote one. */}
     {card.machine ? null : <><ComputerUseAppsSection threadId={threadId} />
     <ComputerUseHistorySection environmentId={GOAT2_ENVIRONMENT_ID} threadId={id} hideWithoutPermission /></>}

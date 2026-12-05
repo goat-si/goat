@@ -4,7 +4,7 @@ import { goat2PerfHook } from "../../../../host/perfHook.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
 import { cardSnoozed } from "../../../../host/cardSnooze.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { DndContext, closestCenter, useSensor, useSensors, type CollisionDetection, type DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, arrayMove, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { restrictToFirstScrollableAncestor, restrictToVerticalAxis } from "@dnd-kit/modifiers";
@@ -13,11 +13,7 @@ import { OrchestrationProjectShell, type ScopedThreadRef } from "@goat/contracts
 import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
 import type { EnvironmentProject, EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import { foldedUnseenUnder, launchRootKey, liftedChildAttention } from "@goat/client-runtime/state/launch-fold";
-import {
-  markPriorityRead, resolveThreadPriorityRank,
-  selectPriorityClear, selectPriorityMarkReadTargets, withFoldedUnseen,
-  type ThreadPriorityRank, type ThreadPriorityReadPlan,
-} from "@goat/client-runtime/state/thread-list-priority";
+import { markPriorityRead, resolveThreadPriorityRank, selectPriorityClear, selectPriorityMarkReadTargets, withFoldedUnseen, type ThreadPriorityRank, type ThreadPriorityReadPlan } from "@goat/client-runtime/state/thread-list-priority";
 import { SidebarSearchResultRow, SortableThreadRow } from "../../../components/sidebar/SidebarThreadRow.tsx";
 import { SidebarOpenSubagent } from "../../../components/sidebar/SidebarOpenSubagent.tsx";
 import { useLaunchGroups } from "../../../components/sidebar/useLaunchGroups.ts";
@@ -39,7 +35,8 @@ import { environmentProjectsOf, rowProjectOf, scopedProjectIdsOf, scopedProjectK
 import { createSidebarListMotion } from "../../../components/Sidebar.motion.ts";
 import { SIDEBAR_DRAG_DISTANCE, SidebarPointerSensor } from "../../../components/Sidebar.pointer.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
-import { cardEnvironmentId, cardShell, projectFolderOf, type Goat2SidebarCard } from "./cardShell.ts";
+import { cardEnvironmentId, cardShell, effectiveWokeAt, projectFolderOf, resolveCardWokeAt, type Goat2EnvironmentThreadShell, type Goat2SidebarCard } from "./cardShell.ts";
+import { useUiStateStore } from "../../uiStateStore.ts";
 import { Goat2SidebarLaunchGroup } from "./Goat2SidebarLaunchGroup.tsx";
 import { shownLaunchChildrenWithAttention } from "./launchFoldFamilies.ts";
 import { deriveSidebarPartition, deriveSidebarShells, type SidebarPartitionResult } from "./sidebarPartitionCache.ts";
@@ -55,13 +52,9 @@ import { remoteActionDetail } from "../../../../host/remoteAction.ts";
 import { useRemoteThreadCommands } from "../../../../host/remoteThreadCommands.ts";
 import { openSubagent } from "./subagentIndex.ts";
 import { ThreadSidebarProjectsView } from "./ThreadSidebarProjectsView.tsx";
-import { SidebarThreadHoverPreview } from "../preview/SidebarThreadHoverPreview.tsx";
+import { SidebarRowItem, useClosedLaunchGroups } from "./SidebarRowItem.tsx";
 import { SidebarThreadUndoNotice } from "../../components/sidebar/SidebarThreadUndoNotice.tsx";
-import {
-  buildSidebarVirtualItems, providerEntriesOf, SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, ShowMoreRow,
-  SIDEBAR_VIRTUALIZE_THRESHOLD, SidebarSnoozedRow, ThreadSidebarVirtualList,
-  topOfPinnedRunOrderKey, windowRows, type Goat2SidebarProvider,
-} from "./ThreadSidebarVirtualList.tsx";
+import { buildSidebarVirtualItems, providerEntriesOf, SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, ShowMoreRow, SIDEBAR_VIRTUALIZE_THRESHOLD, SidebarSnoozedRow, ThreadSidebarVirtualList, topOfPinnedRunOrderKey, windowRows, type Goat2SidebarProvider } from "./ThreadSidebarVirtualList.tsx";
 import { SidebarSearchResults } from "./SidebarSearchResults.tsx";
 export { SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, SIDEBAR_VIRTUALIZE_THRESHOLD, topOfPinnedRunOrderKey, windowRows, type Goat2SidebarProvider };
 import "./sidebar.css";
@@ -72,10 +65,7 @@ const SEARCH_ENVIRONMENT_IDS = [GOAT2_ENVIRONMENT_ID] as const;
 const PIN_DROP_SETTLE_MS = 10_000;
 
 /** A pinned drop still being written (v1 optimisticDrop): the shown order and the keys it writes. */
-interface PinDrop {
-  readonly order: ReadonlyArray<string>;
-  readonly assigned: ReadonlyMap<string, string>;
-}
+interface PinDrop { readonly order: ReadonlyArray<string>; readonly assigned: ReadonlyMap<string, string>; }
 
 /** The pinned rows in a dropped order; rows the drop did not list (pinned since) keep their place after it. */
 export function heldPinOrder<T extends Pick<EnvironmentThreadShell, "environmentId" | "id">>(rows: ReadonlyArray<T>, order: ReadonlyArray<string>): T[] {
@@ -132,11 +122,14 @@ const keyOf = (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => 
 const rankCache = new WeakMap<object, ThreadPriorityRank | null>();
 const markableCache = new WeakMap<object, boolean>();
 const clearableCache = new WeakMap<object, { readonly attention: ReturnType<typeof liftedChildAttention>; readonly yes: boolean }>();
-const ownRank = (thread: EnvironmentThreadShell): ThreadPriorityRank | null => {
-  if (rankCache.has(thread)) return rankCache.get(thread)!;
+const ownRank = (thread: Goat2EnvironmentThreadShell): ThreadPriorityRank | null => {
+  if (rankCache.has(thread) && resolveCardWokeAt(thread, new Date().toISOString()) === null) return rankCache.get(thread)!;
   const rank = resolveThreadPriorityRank({ thread, wokeAt: null, hasChildAttention: false });
   rankCache.set(thread, rank);
   return rank;
+};
+const ACK_WOKE = (threadRef: ScopedThreadRef, visitedAt: string) => {
+  useUiStateStore.getState().markThreadVisited(scopedThreadKey(threadRef), visitedAt);
 };
 const decodeProject = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationProjectShell));
 const projectCache = new Map<string, EnvironmentProject>();
@@ -244,6 +237,8 @@ function useListProps(props: ThreadSidebarListProps): ShownProps {
 /** The list's props plus how it asks for pending cards now. */
 type ShownProps = ThreadSidebarListProps & { readonly takePendingCards: () => void };
 
+
+
 export function ThreadSidebarList(props: ThreadSidebarListProps) {
   return <ThreadSidebarListShown {...useListProps(props)} />;
 }
@@ -251,6 +246,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
 const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: ShownProps) {
   const { cards, activeThreadId } = props;
   const rowLayout = useSidebarRowLayout();
+  const threadLastVisitedAtById = useUiStateStore((s) => s.threadLastVisitedAtById);
   const openedChild = openSubagent(cards, activeThreadId);
   const openChildShell = openedChild ? cardShell(openedChild.child, cards) : null;
   const shellsData = deriveSidebarShells(cards, keyOf);
@@ -456,15 +452,20 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const finishPinDrag = useCallback((started: boolean) => {
     if (started) motion.current?.release();
   }, []);
-  const dndSensors = useSensors(
-    useSensor(SidebarPointerSensor, { distance: SIDEBAR_DRAG_DISTANCE, onAttach: noop, onFinish: finishPinDrag }),
-  );
-  const pinnedSortable = (isProjectsView || virtualized ? pinnedRows : pinnedWindow.shown).map(keyOf);
-  const pinnedSortableSet = new Set(pinnedSortable);
+  // One options object (finishPinDrag never changes): useSensor memoizes on it, and new sensors give DndContext new
+  // activators, which re-rendered every row.
+  const pointerSensorOptions = useRef({ distance: SIDEBAR_DRAG_DISTANCE, onAttach: noop, onFinish: finishPinDrag }).current;
+  const dndSensors = useSensors(useSensor(SidebarPointerSensor, pointerSensorOptions));
+  // The same keys keep the same array and collision function (PERF-P0-05): dnd-kit's SortableContext and DndContext
+  // hand every row a new context value when either changes, which re-rendered every row on each card frame.
+  const pinnedSortableKeys = (isProjectsView || virtualized ? pinnedRows : pinnedWindow.shown).map(keyOf).join("\n");
+  const pinnedSortable = useMemo(() => (pinnedSortableKeys === "" ? [] : pinnedSortableKeys.split("\n")), [pinnedSortableKeys]);
   // Only another shown pinned row is a target: every other row is a sortable that never drags (GOAT 2 has no drag
   // into or out of Pinned yet).
-  const pinnedCollision: CollisionDetection = (args) =>
-    closestCenter({ ...args, droppableContainers: args.droppableContainers.filter((c) => pinnedSortableSet.has(String(c.id))) });
+  const pinnedCollision = useCallback<CollisionDetection>((args) => {
+    const pinnedSortableSet = new Set(pinnedSortable);
+    return closestCenter({ ...args, droppableContainers: args.droppableContainers.filter((c) => pinnedSortableSet.has(String(c.id))) });
+  }, [pinnedSortable]);
   // v1 handleThreadDragEnd, plan "reorder-pinned" (Sidebar.tsx:1796-1945, planPinnedReorder): the moved row gets a
   // key between its new neighbours, or the shown pins get spread keys when there is no room; the writes go one by one
   // and stop at the first refusal.
@@ -510,8 +511,10 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const [stoppingDelegatedChildKey, setStoppingDelegatedChildKey] = useState<string | null>(null);
 
   // v1 Sidebar.tsx:2331-2422 (onStopDelegatedChild / onDelegatedChildContextMenu).
+  const delegatedChildKey = (ref: ScopedThreadRef) => threadKey(threadIdOf(ref),
+    ref.environmentId === GOAT2_ENVIRONMENT_ID ? null : { nodeId: ref.environmentId });
   const stopDelegatedChild = (threadRef: ScopedThreadRef) => {
-    const childId = threadIdOf(threadRef);
+    const childId = delegatedChildKey(threadRef);
     const childCard = cards[childId];
     if (stoppingDelegatedChildKeyRef.current !== null || !childCard || !canStopTaskChild(childCard)) return;
     const key = scopedThreadKey(threadRef);
@@ -523,15 +526,15 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     });
   };
   const openDelegatedChildMenu = (threadRef: ScopedThreadRef, position: { x: number; y: number }) => {
-    const childId = threadIdOf(threadRef);
-    const childCard = cards[childId];
+    const childCard = cards[delegatedChildKey(threadRef)];
     const childShell = childCard ? cardShell(childCard, cards) : null;
     if (!childShell || !childCard) return;
+    const childOpenKey = threadKey(childCard.id, childCard.machine);
     const items = delegatedChildMenuItems(childShell, { isStopping: stoppingDelegatedChildKeyRef.current !== null, canStop: canStopTaskChild(childCard) });
     void showContextMenuFallback(items, position).then((picked) => {
-      if (picked === "open") props.onOpenThread(childId);
+      if (picked === "open") props.onOpenThread(childOpenKey);
       else if (picked === "stop") stopDelegatedChild(threadRef);
-      else if (picked === "archive") props.onArchive(childId);
+      else if (picked === "archive") props.onArchive(childOpenKey);
     });
   };
   const delegatedHandlersRef = useRef({ stop: stopDelegatedChild, contextMenu: openDelegatedChildMenu });
@@ -571,12 +574,12 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // Stable row callbacks (perf.md #12): useListProps already wraps props.on* stably, so memoized SortableThreadRow
   // instances keep referential equality across unrelated row updates instead of re-rendering every row per card frame.
   const handleOpenThreadRef = useCallback((ref: ScopedThreadRef) => {
-    const card = cardByKeyRef.current.get(scopedThreadKey(ref));
-    props.onOpenThread(threadKey(threadIdOf(ref), card?.machine));
+    props.onOpenThread(threadKey(threadIdOf(ref), ref.environmentId === GOAT2_ENVIRONMENT_ID ? null : { nodeId: ref.environmentId }));
   }, [props.onOpenThread]);
   const handleThreadClick = useCallback((_event: unknown, ref: ScopedThreadRef) => {
     const card = cardByKeyRef.current.get(scopedThreadKey(ref));
-    props.onOpenThread(threadKey(threadIdOf(ref), card?.machine));
+    const fallbackMachine = ref.environmentId === GOAT2_ENVIRONMENT_ID ? undefined : { nodeId: ref.environmentId };
+    props.onOpenThread(threadKey(threadIdOf(ref), card?.machine ?? fallbackMachine));
   }, [props.onOpenThread]);
   const handleStartRename = useCallback((ref: ScopedThreadRef, title: string) => {
     const card = cardByKeyRef.current.get(scopedThreadKey(ref));
@@ -625,6 +628,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   }, [props.onUnpin]);
   const providerEntries = providerEntriesOf(props.providers);
 
+  const { toggleGroup, showAllGroup, launchGroupOf } = useClosedLaunchGroups(groups, (childKey) => (fold.stateByKey.get(childKey) ?? "finished") + "/" + (dotStateByKey.get(childKey) ?? "finished"));
   const foldedSectionOf = (child: EnvironmentThreadShell): SidebarSection => cardSnoozed(cardByKey.get(keyOf(child))!, nowMs) ? "snoozed" : child.pinnedAt != null ? "pinned" : ownRank(child) !== null ? "priority" : "settled";
   const renderRow = (thread: EnvironmentThreadShell, section: SidebarSection, parentKey?: string, parentVariant?: "card" | "slim"): ReactNode => {
     const rowVariant = resolveSidebarRowVariant(section, parentVariant, rowLayout);
@@ -644,9 +648,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       ? snoozeWakeLabel(thread.snoozedUntil, { now })
       : null;
     return (
-      <SidebarThreadHoverPreview key={key} threadId={card.id} environmentId={thread.environmentId} threadKey={key} threadTitle={card.title} card={card}
-        isActive={key === activeKey} dragging={draggingPinKey !== null} onOpenThread={(id) => props.onOpenThread(threadKey(id, card.machine))}>
-        <SortableThreadRow
+      <SidebarRowItem key={key} hoverCard={card} hoverKey={key} hoverDragging={draggingPinKey !== null} onOpenHoverThread={props.onOpenThread}
           sortableId={key}
           sortableDisabled={!reorderablePin}
           contextDrag={false}
@@ -654,13 +656,13 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           section={isSnoozed ? "snoozed" : section}
           reorderable={reorderablePin}
           dropPending={pinDrop !== null}
-          openSubagent={openedChild?.ownerId === card.id ? openChildShell : null}
+          openSubagent={openedChild?.ownerId === threadKey(card.id, card.machine) ? openChildShell : null}
           childAttention={childAttentionOf(key)}
-          launchGroup={children === undefined ? undefined : <Goat2SidebarLaunchGroup parentKey={key} threads={children} stateByKey={fold.stateByKey} dotStateByKey={dotStateByKey} shownChildren={shownChildrenOf(key)} expanded={expanded} onToggle={groups.toggle} onShowAll={groups.showAll} keyOf={keyOf} renderRow={(child) => renderRow(child, foldedSectionOf(child), key, rowVariant)} />}
+          launchGroup={children === undefined ? undefined : launchGroupOf(key, children.map(keyOf), expanded, () => <Goat2SidebarLaunchGroup parentKey={key} threads={children} stateByKey={fold.stateByKey} dotStateByKey={dotStateByKey} shownChildren={shownChildrenOf(key)} expanded={expanded} onToggle={toggleGroup} onShowAll={showAllGroup} keyOf={keyOf} renderRow={(child) => renderRow(child, foldedSectionOf(child), key, rowVariant)} />)}
           onOpenDelegatedChild={handleOpenThreadRef}
           onStopDelegatedChild={delegatedHandlers.stop}
           onDelegatedChildContextMenu={delegatedHandlers.contextMenu}
-          isStoppingOpenSubagent={openedChild?.ownerId === card.id && openChildShell !== null && stoppingDelegatedChildKey === keyOf(openChildShell)}
+          isStoppingOpenSubagent={openedChild?.ownerId === threadKey(card.id, card.machine) && openChildShell !== null && stoppingDelegatedChildKey === keyOf(openChildShell)}
           variant={rowVariant}
           navigationParent={parentKey ?? (section === "settled" || section === "snoozed" ? `shelf:${section}` : undefined)}
           variantAction={variantAction}
@@ -672,7 +674,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           dragOverPinned={false}
           sweepAction={null}
           snoozeWakeLabelText={snoozeWakeLabelText}
-          wokeAt={null}
+          wokeAt={effectiveWokeAt(thread as Goat2EnvironmentThreadShell, now, threadLastVisitedAtById)}
           isActive={key === activeKey}
           isRouteThread={key === selectedKey}
           readOpensPullRequestsInRightPanel={returnFalse}
@@ -699,9 +701,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           onSnooze={handleSnooze}
           onUnsnooze={handleUnsnooze}
           onUnpin={handleUnpin}
-          onAcknowledgeWoke={noop}
+          onAcknowledgeWoke={ACK_WOKE}
         />
-      </SidebarThreadHoverPreview>
     );
   };
 
@@ -736,11 +737,13 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     });
   const markReadTargetsOf = (threads: readonly EnvironmentThreadShell[]) =>
     selectPriorityMarkReadTargets({ threads, localLastVisitedAtByKey: {}, canOperate: () => true });
+  const wokeAtMapOf = (threads: readonly EnvironmentThreadShell[]) =>
+    new Map(threads.map((row) => [keyOf(row), effectiveWokeAt(row as Goat2EnvironmentThreadShell, now, threadLastVisitedAtById)]));
   const clearOf = (threads: readonly EnvironmentThreadShell[]) =>
     selectPriorityClear({
       threads,
       localLastVisitedAtByKey: {},
-      wokeAtByKey: new Map(),
+      wokeAtByKey: wokeAtMapOf(threads),
       attentionByOwnerKey: new Map(threads.filter((row) => childAttentionOf(keyOf(row))).map((row) => [keyOf(row), true])),
       canOperate: () => true,
     });
@@ -843,7 +846,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         onContextMenu={(_ref, position) => openMenu(key, position, true)}
         onFileDropThreads={noop}
       />
-      {!searchResults.some((t) => t.id === openedChild?.child.id) && openedChild?.ownerId === card.id && openChildShell ? <SidebarOpenSubagent thread={openChildShell} onOpen={handleOpenThreadRef} onStop={delegatedHandlers.stop} onContextMenu={delegatedHandlers.contextMenu} isStopping={stoppingDelegatedChildKey === keyOf(openChildShell)} /> : null}
+      {!searchResults.some((t) => keyOf(t) === (openChildShell ? keyOf(openChildShell) : null)) && openedChild?.ownerId === threadKey(card.id, card.machine) && openChildShell ? <SidebarOpenSubagent thread={openChildShell} onOpen={handleOpenThreadRef} onStop={delegatedHandlers.stop} onContextMenu={delegatedHandlers.contextMenu} isStopping={stoppingDelegatedChildKey === keyOf(openChildShell)} /> : null}
       </Fragment>
     );
   };
@@ -931,7 +934,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             onToggleSnoozed={() => props.onSnoozedOpenChange(!props.snoozedOpen)}
             onToggleFold={() => props.onFoldOpenChange(!props.foldOpen)}
             renderThreadRow={(thread, section) => renderRow(thread, section)}
-            extraData={{ rowLayout, launchGroups: [...fold.childrenByParentKey.keys()].map((key) => [key, groups.isExpanded(key), shownChildrenOf(key).map(keyOf)]), activeKey, openedChildId: openedChild?.child.id ?? null, stoppingDelegatedChildKey, renaming, pinDrop, canMarkAllRead, canClearRead, providerEntries, timestampFormat, remoteHueKey: remoteHues.key }}
+            extraData={{ rowLayout, launchGroups: [...fold.childrenByParentKey.keys()].map((key) => [key, groups.isExpanded(key), shownChildrenOf(key).map(keyOf)]), activeKey, openedChildKey: openedChild ? threadKey(openedChild.child.id, openedChild.child.machine) : null, stoppingDelegatedChildKey, renaming, pinDrop, canMarkAllRead, canClearRead, providerEntries, timestampFormat, remoteHueKey: remoteHues.key }}
           />
         ) : (
         <ul ref={attachList} role="presentation" data-goat2-thread-list="" data-sidebar-view="activity" className="relative flex min-w-0 flex-1 flex-col gap-px">

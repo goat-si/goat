@@ -27,6 +27,13 @@ use tokio::task::JoinSet;
 
 use goat2_host_kit::alias::normalize_alias;
 
+use super::fleet_latest::{
+    DEFAULT_AGY_MANIFEST_BASE_URL, DEFAULT_OPENCODEX_LATEST_URL, LatestVersionMiss,
+    LatestVersionSource, REMOTE_PLATFORM_PROBE, RuntimePlatform, agy_manifest_target,
+    latest_version_source, local_platform, parse_agy_manifest, parse_opencodex_latest,
+    parse_remote_platform, runtime_update_available,
+};
+
 /// Provider CLI runtimes scanned and updated in-place across fleet machines.
 pub const PROVIDER_CLI_RUNTIMES: &[&str] = &["codex", "claude", "agy", "cursor", "opencode", "pi"];
 
@@ -320,6 +327,7 @@ impl FleetUpdater {
                         host: "fleet".to_owned(),
                         error,
                     }],
+                    auto_update: Vec::new(),
                 };
             }
         };
@@ -522,6 +530,7 @@ impl FleetUpdater {
             runtimes,
             timed_out_hosts,
             errors,
+            auto_update: Vec::new(),
         };
 
         let mut snapshot = CachedFleetSnapshot {
@@ -579,6 +588,19 @@ impl FleetUpdater {
         server_ids: Vec<String>,
         runtime_ids: Vec<String>,
     ) -> FleetUpdateApplyResult {
+        self.apply_expecting(server_ids, runtime_ids, &HashMap::new())
+            .await
+    }
+
+    /// [FleetUpdater::apply], refusing a runtime whose offered version is no longer the one in
+    /// `expected` (id -> version): automatic updates validate a version (a Child against its
+    /// Home) and must not apply a newer offer a concurrent check put in the shared snapshot.
+    pub async fn apply_expecting(
+        &self,
+        server_ids: Vec<String>,
+        runtime_ids: Vec<String>,
+        expected: &HashMap<String, String>,
+    ) -> FleetUpdateApplyResult {
         let server_ids = dedup_preserve_order(server_ids);
         let runtime_ids = dedup_preserve_order(runtime_ids);
 
@@ -609,6 +631,24 @@ impl FleetUpdater {
 
         for (idx, req_id) in runtime_ids.iter().enumerate() {
             if let Some((entry, target)) = resolve_runtime_entry(&snapshot, req_id) {
+                if let Some(want) = expected.get(req_id)
+                    && entry.available_version.as_deref() != Some(want.as_str())
+                {
+                    pre_failed_runtimes.push(FleetApplyItemResult {
+                        id: entry.id.clone(),
+                        host: entry.host.clone(),
+                        target: entry.runtime.clone(),
+                        status: FleetApplyItemStatus::Skipped,
+                        from_version: entry.current_version.clone(),
+                        to_version: None,
+                        open_codex_role: entry.open_codex_role,
+                        error: Some(format!(
+                            "the offered version changed from {want} to {}; it is checked again",
+                            entry.available_version.as_deref().unwrap_or("unknown")
+                        )),
+                    });
+                    continue;
+                }
                 match entry.kind {
                     FleetRuntimeKind::ProviderCli => {
                         if let Some(short_circuit) = check_runtime_entry_actionable(entry) {
@@ -1047,6 +1087,7 @@ impl FleetUpdater {
                 runtimes: Vec::new(),
                 timed_out_hosts: Vec::new(),
                 errors: Vec::new(),
+                auto_update: Vec::new(),
             },
             server_targets: HashMap::new(),
             runtime_targets: HashMap::new(),
@@ -1305,7 +1346,7 @@ fn build_runtime_entry(
     snap: RuntimeProbeSnapshot,
 ) -> FleetRuntimeUpdateEntry {
     let id = format!("{}:{}", target.id, snap.runtime);
-    let update_available = is_update_available(
+    let update_available = runtime_update_available(
         snap.current_version.as_deref(),
         snap.available_version.as_deref(),
     );
@@ -1485,6 +1526,12 @@ fn runtime_outcome_to_result(
         open_codex_role: entry.open_codex_role,
         error: None,
     }
+}
+
+/// The part of a failed command's output kept in a fleet error (GOAT 1 #3262, P0-01.5): the
+/// error reaches apply results (the UI) and the host log, so it is redacted and bounded here.
+fn failure_detail(output: &str) -> String {
+    crate::ssh::host_prepare::command_output_detail(output, None)
 }
 
 fn failed_server_result(entry: &FleetServerUpdateEntry, error: String) -> FleetApplyItemResult {
@@ -1925,7 +1972,24 @@ fn parse_answering_host_status(raw: &str) -> Result<Option<String>, ()> {
         .and_then(extract_version_token))
 }
 
+/// A version read from a command's output, redacted and bounded: probe snapshots keep it.
 fn extract_version_token(raw: &str) -> Option<String> {
+    extract_version_text(raw)
+        .map(|v| crate::ssh::host_prepare::command_output_text(&v, None, MAX_VERSION_TEXT_BYTES))
+}
+
+/// Most bytes of a version a probe keeps.
+const MAX_VERSION_TEXT_BYTES: usize = 128;
+
+/// A runtime name a remote probe reported: the names GOAT runs are short and plain.
+fn is_runtime_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn extract_version_text(raw: &str) -> Option<String> {
     let first_line = raw.lines().find(|l| !l.trim().is_empty())?.trim();
     if let Ok(json) = serde_json::from_str::<serde_json::Value>(first_line)
         && let Some(v) = json.get("version").and_then(serde_json::Value::as_str)
@@ -1972,19 +2036,11 @@ fn runtime_update_shell_command(runtime: &str) -> Option<&'static str> {
 }
 
 const DEFAULT_NPM_REGISTRY_BASE_URL: &str = "https://registry.npmjs.org";
+/// Reads a latest version out of a feed's response body.
+type VersionParser = fn(&[u8]) -> Option<String>;
 const VERSION_FETCH_TIMEOUT: Duration = Duration::from_secs(4);
 const VERSION_CACHE_TTL: Duration = Duration::from_secs(60);
 const MAX_VERSION_RESPONSE_BYTES: usize = 64 * 1024;
-
-fn npm_package_for_runtime(runtime: &str) -> Option<&'static str> {
-    match runtime {
-        "codex" => Some("@openai/codex"),
-        "claude" => Some("@anthropic-ai/claude-code"),
-        "opencode" => Some("opencode-ai"),
-        "pi" => Some("@mariozechner/pi-coding-agent"),
-        _ => None,
-    }
-}
 
 fn build_remote_runtimes_probe_command() -> String {
     let cli_list = PROVIDER_CLI_RUNTIMES.join(" ");
@@ -2004,7 +2060,7 @@ if [ -n \"$ocx_bin\" ]; then\n\
   role_json=$(\"$ocx_bin\" link status --json </dev/null 2>/dev/null || \"$ocx_bin\" status --json </dev/null 2>/dev/null || true)\n\
   role_one=$(printf '%s' \"$role_json\" | tr '\\t\\r\\n' '   ')\n\
   printf 'OCX_ROLE\\t%s\\n' \"$role_one\"\n\
-fi"
+fi\n{REMOTE_PLATFORM_PROBE}"
     )
 }
 
@@ -2020,7 +2076,7 @@ pub fn parse_combined_remote_runtimes_output(
             && let Some((name, raw_ver)) = rest.split_once('\t')
         {
             let name = name.trim();
-            if !name.is_empty()
+            if is_runtime_name(name)
                 && let Some(ver) = extract_version_token(raw_ver)
             {
                 versions.push((name.to_owned(), ver));
@@ -2130,6 +2186,8 @@ pub struct LiveFleetBackend {
     local_version: String,
     release_base_url: Option<String>,
     npm_registry_base_url: String,
+    opencodex_latest_url: String,
+    agy_manifest_base_url: String,
     remote_peers: RemotePeersFn,
     ssh_config_path: Option<PathBuf>,
     /// This host's GOAT 2 desktop app bundle, reported as the local desktop row when installed.
@@ -2154,6 +2212,8 @@ impl LiveFleetBackend {
             local_version: local_version.into(),
             release_base_url: release_base_url.filter(|s| !s.trim().is_empty()),
             npm_registry_base_url: DEFAULT_NPM_REGISTRY_BASE_URL.to_string(),
+            opencodex_latest_url: DEFAULT_OPENCODEX_LATEST_URL.to_string(),
+            agy_manifest_base_url: DEFAULT_AGY_MANIFEST_BASE_URL.to_string(),
             remote_peers,
             ssh_config_path,
             desktop_app_path: None,
@@ -2191,6 +2251,20 @@ impl LiveFleetBackend {
     #[must_use]
     pub fn with_npm_registry_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.npm_registry_base_url = base_url.into();
+        self
+    }
+
+    /// Overrides the OpenCodex release `latest.json` URL (deterministic loopback tests).
+    #[must_use]
+    pub fn with_opencodex_latest_url(mut self, url: impl Into<String>) -> Self {
+        self.opencodex_latest_url = url.into();
+        self
+    }
+
+    /// Overrides the Antigravity CLI manifest base URL (deterministic loopback tests).
+    #[must_use]
+    pub fn with_agy_manifest_base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.agy_manifest_base_url = base_url.into();
         self
     }
 
@@ -2234,45 +2308,58 @@ impl LiveFleetBackend {
         resolved
     }
 
-    /// Resolves the latest available version for a provider CLI or OpenCodex runtime.
-    pub async fn fetch_latest_runtime_version(&self, runtime: &str) -> Option<String> {
-        let cache_key = format!("runtime:{runtime}");
+    /// Resolves the latest published version of a provider CLI or OpenCodex runtime on a machine
+    /// of `platform` (only Antigravity's feed is per platform), or says why it cannot
+    /// ([`super::fleet_latest`]).
+    pub async fn fetch_latest_runtime_version(
+        &self,
+        runtime: &str,
+        platform: Option<RuntimePlatform>,
+    ) -> Result<String, LatestVersionMiss> {
+        let (cache_key, url_str, parse): (String, String, VersionParser) =
+            match latest_version_source(runtime) {
+                LatestVersionSource::None => return Err(LatestVersionMiss::NoFeed),
+                LatestVersionSource::Npm(pkg) => {
+                    let base = self.npm_registry_base_url.trim_end_matches('/');
+                    let encoded = pkg.replace('/', "%2f");
+                    (
+                        format!("runtime:{runtime}"),
+                        format!("{base}/{encoded}/latest"),
+                        |body| {
+                            serde_json::from_slice::<serde_json::Value>(body)
+                                .ok()
+                                .and_then(|json| extract_json_version_field(&json))
+                        },
+                    )
+                }
+                LatestVersionSource::OpenCodexRelease => (
+                    format!("runtime:{runtime}"),
+                    self.opencodex_latest_url.clone(),
+                    parse_opencodex_latest,
+                ),
+                LatestVersionSource::AgyManifest => {
+                    let target =
+                        agy_manifest_target(platform.ok_or(LatestVersionMiss::PlatformUnknown)?);
+                    let base = self.agy_manifest_base_url.trim_end_matches('/');
+                    (
+                        format!("runtime:{runtime}:{target}"),
+                        format!("{base}/{target}.json"),
+                        parse_agy_manifest,
+                    )
+                }
+            };
         if let Some(hit) = self.cached_version(&cache_key) {
-            return hit;
+            return hit.ok_or(LatestVersionMiss::FeedUnreachable);
         }
-
-        let resolved = if let Some(pkg) = npm_package_for_runtime(runtime) {
-            let base_trimmed = self.npm_registry_base_url.trim_end_matches('/');
-            let encoded_pkg = pkg.replace('/', "%2f");
-            let url_str = format!("{base_trimmed}/{encoded_pkg}/latest");
-            if let Ok(url) = url::Url::parse(&url_str)
-                && let Some((200, body)) = fetch_bounded_text(&url, VERSION_FETCH_TIMEOUT).await
-                && let Ok(json) = serde_json::from_slice::<serde_json::Value>(&body)
-            {
-                extract_json_version_field(&json)
-            } else {
-                None
-            }
-        } else if runtime == OPENCODEX_RUNTIME {
-            match self
-                .run_local_command(
-                    "ocx",
-                    &["update", "--check", "--json"],
-                    VERSION_FETCH_TIMEOUT,
-                )
-                .await
-            {
-                Ok((true, stdout, _)) => serde_json::from_str::<serde_json::Value>(stdout.trim())
-                    .ok()
-                    .and_then(|v| extract_json_version_field(&v)),
+        let resolved = match url::Url::parse(&url_str) {
+            Ok(url) => match fetch_bounded_text(&url, VERSION_FETCH_TIMEOUT).await {
+                Some((200, body)) => parse(&body),
                 _ => None,
-            }
-        } else {
-            None
+            },
+            Err(_) => None,
         };
-
         self.store_cached_version(cache_key, resolved.clone());
-        resolved
+        resolved.ok_or(LatestVersionMiss::FeedUnreachable)
     }
 
     async fn run_local_command(
@@ -2374,7 +2461,7 @@ impl LiveFleetBackend {
         if !ok {
             return Err(format!(
                 "remote CLI probe for `{bin}` on `{host}` failed: {}",
-                stderr.trim()
+                failure_detail(&stderr)
             ));
         }
         Ok(extract_version_token(&stdout))
@@ -2383,20 +2470,28 @@ impl LiveFleetBackend {
     async fn probe_remote_runtimes_combined(
         &self,
         host: &str,
-    ) -> Result<(Vec<(String, String)>, Option<OpenCodexRole>), String> {
+    ) -> Result<
+        (
+            Vec<(String, String)>,
+            Option<OpenCodexRole>,
+            Option<RuntimePlatform>,
+        ),
+        String,
+    > {
         let cmd = build_remote_runtimes_probe_command();
         let (ok, stdout, stderr) = self
             .run_ssh_command(host, &cmd, self.command_timeout)
             .await?;
         if !ok {
-            let detail = stderr.trim();
+            let detail = failure_detail(&stderr);
             return Err(if detail.is_empty() {
                 format!("remote runtime probe failed on `{host}`")
             } else {
                 format!("remote runtime probe failed on `{host}`: {detail}")
             });
         }
-        Ok(parse_combined_remote_runtimes_output(&stdout))
+        let (versions, role) = parse_combined_remote_runtimes_output(&stdout);
+        Ok((versions, role, parse_remote_platform(&stdout)))
     }
 }
 
@@ -2524,7 +2619,7 @@ impl FleetBackend for LiveFleetBackend {
             Err(())
         };
         let Ok(current_version) = current_version else {
-            let detail = stderr.trim();
+            let detail = failure_detail(&stderr);
             return Err(format!(
                 "GOAT server unavailable or status invalid on `{}` (SSH login data directory){}",
                 target.host,
@@ -2570,37 +2665,41 @@ impl FleetBackend for LiveFleetBackend {
         &self,
         target: &FleetTarget,
     ) -> Result<Vec<RuntimeProbeSnapshot>, String> {
-        let (installed, ocx_role): (Vec<(String, String)>, Option<OpenCodexRole>) =
-            if target.is_local {
-                let mut found = Vec::new();
-                for &runtime in PROVIDER_CLI_RUNTIMES {
-                    let Some(bin) = runtime_binary_name(runtime) else {
-                        continue;
-                    };
-                    if let Some(version) = self.probe_local_cli_version(bin).await {
-                        found.push((runtime.to_string(), version));
-                    }
-                }
-                let role = if let Some(version) = self.probe_local_cli_version("ocx").await {
-                    found.push((OPENCODEX_RUNTIME.to_string(), version));
-                    self.probe_local_opencodex_role().await
-                } else {
-                    None
+        let (installed, ocx_role, platform): (
+            Vec<(String, String)>,
+            Option<OpenCodexRole>,
+            Option<RuntimePlatform>,
+        ) = if target.is_local {
+            let mut found = Vec::new();
+            for &runtime in PROVIDER_CLI_RUNTIMES {
+                let Some(bin) = runtime_binary_name(runtime) else {
+                    continue;
                 };
-                (found, role)
+                if let Some(version) = self.probe_local_cli_version(bin).await {
+                    found.push((runtime.to_string(), version));
+                }
+            }
+            let role = if let Some(version) = self.probe_local_cli_version("ocx").await {
+                found.push((OPENCODEX_RUNTIME.to_string(), version));
+                self.probe_local_opencodex_role().await
             } else {
-                // Single combined SSH round-trip; surfaces SSH failures as Err instead of swallowing them.
-                self.probe_remote_runtimes_combined(&target.host).await?
+                None
             };
+            (found, role, local_platform())
+        } else {
+            // Single combined SSH round-trip; surfaces SSH failures as Err instead of swallowing them.
+            self.probe_remote_runtimes_combined(&target.host).await?
+        };
 
         let mut snapshots = Vec::new();
         for (runtime, version) in installed {
             let is_ocx = runtime == OPENCODEX_RUNTIME;
-            let available_version = self.fetch_latest_runtime_version(&runtime).await;
+            let latest = self.fetch_latest_runtime_version(&runtime, platform).await;
+            let available_version = latest.as_ref().ok().cloned();
             let update_avail =
-                is_update_available(Some(version.as_str()), available_version.as_deref());
-            let (selectable, reason) = if available_version.is_none() {
-                (false, Some("latest_version_unknown".to_string()))
+                runtime_update_available(Some(version.as_str()), available_version.as_deref());
+            let (selectable, reason) = if let Err(miss) = latest {
+                (false, Some(miss.reason().to_string()))
             } else if !update_avail {
                 (false, Some("up_to_date".to_string()))
             } else {
@@ -2675,7 +2774,10 @@ impl FleetBackend for LiveFleetBackend {
                 )
                 .await?;
             if !ok {
-                return Err(format!("local server update failed: {}", stderr.trim()));
+                return Err(format!(
+                    "local server update failed: {}",
+                    failure_detail(&stderr)
+                ));
             }
         } else {
             let prep_req = crate::ssh::host_prepare::SshHostPrepareRequest {
@@ -2723,7 +2825,7 @@ impl FleetBackend for LiveFleetBackend {
         target: &FleetTarget,
         entry: &FleetRuntimeUpdateEntry,
     ) -> Result<ApplyStepOutcome, String> {
-        let Some(update_cmd) = runtime_update_shell_command(&entry.runtime) else {
+        let Some(default_cmd) = runtime_update_shell_command(&entry.runtime) else {
             return Err(format!("unsupported runtime for update: {}", entry.runtime));
         };
         if entry.available_version.is_none() {
@@ -2740,16 +2842,34 @@ impl FleetBackend for LiveFleetBackend {
             });
         }
 
+        // OpenCodex goes to exactly the version the check offered (ocx's orchestrated apply,
+        // `ocx update --yes --json --version`): a release published after the check must not
+        // move a Child past its Home.
+        let pinned_ocx = entry
+            .available_version
+            .as_deref()
+            .filter(|v| entry.runtime == OPENCODEX_RUNTIME && is_valid_version_string(v));
+        let update_cmd = match pinned_ocx {
+            Some(version) => format!("ocx update --yes --json --version {version}"),
+            None => default_cmd.to_owned(),
+        };
+        let update_cmd = update_cmd.as_str();
         let apply_timeout = Duration::from_secs(120);
         if target.is_local {
+            // Windows has no `sh`; the update commands are plain program invocations cmd runs.
+            let (shell, flag) = if cfg!(windows) {
+                ("cmd", "/C")
+            } else {
+                ("sh", "-c")
+            };
             let (ok, _stdout, stderr) = self
-                .run_local_command("sh", &["-c", update_cmd], apply_timeout)
+                .run_local_command(shell, &[flag, update_cmd], apply_timeout)
                 .await?;
             if !ok {
                 return Err(format!(
                     "local update for `{}` failed: {}",
                     entry.runtime,
-                    stderr.trim()
+                    failure_detail(&stderr)
                 ));
             }
         } else {
@@ -2761,7 +2881,7 @@ impl FleetBackend for LiveFleetBackend {
                     "remote update for `{}` on `{}` failed: {}",
                     entry.runtime,
                     target.host,
-                    stderr.trim()
+                    failure_detail(&stderr)
                 ));
             }
         }
@@ -2779,6 +2899,12 @@ impl FleetBackend for LiveFleetBackend {
             None
         }
         .or_else(|| entry.available_version.clone());
+
+        if let (Some(pinned), Some(actual)) = (pinned_ocx, to_version.as_deref())
+            && actual.trim().trim_start_matches('v') != pinned.trim().trim_start_matches('v')
+        {
+            return Err(format!("OpenCodex came up on {actual} instead of {pinned}"));
+        }
 
         Ok(ApplyStepOutcome {
             status: FleetApplyItemStatus::Updated,
@@ -2807,11 +2933,11 @@ impl FleetBackend for LiveFleetBackend {
             if fallback_ok {
                 return Ok(parse_opencodex_sync_models_count(&fallback_out));
             }
-            let detail = if fallback_err.trim().is_empty() {
-                stderr.trim()
+            let detail = failure_detail(if fallback_err.trim().is_empty() {
+                &stderr
             } else {
-                fallback_err.trim()
-            };
+                &fallback_err
+            });
             Err(format!("local ocx sync failed: {detail}"))
         } else {
             let cmd = "ocx sync --json 2>/dev/null || ocx sync";
@@ -2822,7 +2948,7 @@ impl FleetBackend for LiveFleetBackend {
                 return Err(format!(
                     "remote ocx sync failed on `{}`: {}",
                     target.host,
-                    stderr.trim()
+                    failure_detail(&stderr)
                 ));
             }
             Ok(parse_opencodex_sync_models_count(&stdout))
@@ -3131,6 +3257,60 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     use super::test_support::*;
+
+    /// GOAT 1 #3262 (P0-01.5): a failed command's output is redacted and bounded before it
+    /// becomes an error, which apply results carry to the UI and `tracing::warn!` writes to the
+    /// host log.
+    #[test]
+    fn failure_detail_is_redacted_and_bounded() {
+        let token = "ghp_0123456789abcdefghijklmnopqrstuvwxyzAB";
+        let output = format!(
+            "npm ERR! code E401\nfatal: Authorization: Bearer {token}\n{}\nnpm ERR! end\n",
+            "x".repeat(100_000)
+        );
+        let detail = failure_detail(&output);
+        assert!(!detail.contains(token), "command output kept a token");
+        assert!(
+            detail.len() <= crate::ssh::host_prepare::MAX_COMMAND_OUTPUT_DETAIL_BYTES,
+            "command output kept unbounded: {} bytes",
+            detail.len()
+        );
+        assert!(detail.starts_with("npm ERR! code E401"), "keeps the start");
+        assert!(detail.ends_with("npm ERR! end"), "keeps the end");
+        assert_eq!(failure_detail("  \n "), "");
+        assert_eq!(failure_detail(" plain error \n"), "plain error");
+    }
+
+    /// Review R1 P1: names and versions a successful probe keeps are validated, redacted and
+    /// bounded.
+    #[test]
+    fn probed_runtime_names_and_versions_are_checked() {
+        let token = "ghp_0123456789abcdefghijklmnopqrstuvwxyzAB";
+        let long = "z".repeat(10_000);
+        let stdout = format!(
+            "RUNTIME\tcodex\tAuthorization: Bearer {token} {long}\n\
+             RUNTIME\tBearer {token}\t1.2.3\n\
+             RUNTIME\t{long}\t1.2.3\n\
+             RUNTIME\tclaude\t2.1.3 (Claude Code)\n"
+        );
+        let (versions, _) = parse_combined_remote_runtimes_output(&stdout);
+        let names: Vec<&str> = versions.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["codex", "claude"]);
+        for (_, version) in &versions {
+            assert!(!version.contains(token), "version kept a token");
+            assert!(
+                version.len() <= MAX_VERSION_TEXT_BYTES,
+                "{} bytes",
+                version.len()
+            );
+        }
+        assert_eq!(versions[1].1, "2.1.3");
+        assert!(
+            !extract_version_token(&format!("{{\"version\":\"Bearer {token}\"}}"))
+                .expect("version")
+                .contains(token)
+        );
+    }
 
     #[tokio::test]
     async fn unavailable_remote_server_suppresses_runtimes() {
@@ -4320,15 +4500,15 @@ mod tests {
         assert!(host_snap.selectable);
         assert_eq!(host_snap.reason, None);
 
-        // Runtime lookup resolves real npm version for codex and returns None for unknown 404 package.
+        // Runtime lookup resolves real npm version for codex; a 404 package reads as an unreachable feed.
         assert_eq!(
-            backend
-                .fetch_latest_runtime_version("codex")
-                .await
-                .as_deref(),
-            Some("0.170.0")
+            backend.fetch_latest_runtime_version("codex", None).await,
+            Ok("0.170.0".to_string())
         );
-        assert_eq!(backend.fetch_latest_runtime_version("claude").await, None);
+        assert_eq!(
+            backend.fetch_latest_runtime_version("claude", None).await,
+            Err(LatestVersionMiss::FeedUnreachable)
+        );
 
         // Apply on unknown-version entry fails closed instead of returning AlreadyCurrent.
         let unknown_entry = FleetRuntimeUpdateEntry {

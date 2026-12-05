@@ -367,6 +367,8 @@ async fn host_status_advertises_remote_panels_capability() {
     })
     .await;
     assert_eq!(frame["remotePanels"], true, "{frame}");
+    // backlog P1.md:318: this host keeps checkpoint revert markers (TurnCheckpoint.reverted).
+    assert_eq!(frame["checkpointRevertMarkers"], true, "{frame}");
     mesh.close().await;
 }
 
@@ -1047,6 +1049,30 @@ async fn remote_git_status_actions_branches_refs_diff_and_role_authorization() {
         "{diff}"
     );
 
+    // 4b. vcs_diff_file_contents on Host B returns full old/new blobs for README.md
+    send_json(
+        &mut ws,
+        json!({
+            "type": "vcs_diff_file_contents",
+            "reqId": "g-fc",
+            "threadId": remote_tid.as_str(),
+            "from": diff["diff"]["from"],
+            "to": diff["diff"]["to"],
+            "oldPath": "README.md",
+            "newPath": "README.md",
+            "changeType": "change",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let fc = read_until(&mut ws, |v| {
+        v["type"] == "vcs_diff_file_contents" && v["reqId"] == "g-fc"
+    })
+    .await;
+    assert_eq!(fc["machine"]["nodeId"], "device-b", "{fc}");
+    assert_eq!(fc["contents"]["oldContents"], "base\n", "{fc}");
+    assert_eq!(fc["contents"]["newContents"], "modified-on-b\n", "{fc}");
+
     // 5. Authorization fail-closed: demote node-a to Worker -> ControlThreads denied!
     mesh.access.set_member_role("node-a", PeerRole::Worker);
     send_json(
@@ -1226,6 +1252,98 @@ async fn outdated_peer_without_ui_remote_panels_returns_remote_outdated() {
     ui_server.abort();
 }
 
+/// Lane goat2_git_sync wiring: Git Pull on a thread that lives on another machine is forwarded to
+/// the owner, fast-forwards the owner's checkout and keeps the same peer role gate as the other
+/// git panel writes (GOAT 1 vcs.pull, packages/contracts/src/git.ts:129-132 @ 064e2b2814d).
+#[tokio::test]
+async fn remote_git_pull_fast_forwards_the_owner_checkout() {
+    let mesh = Mesh::new(false).await;
+    let root = tempfile::tempdir().unwrap();
+    let bare = root.path().join("origin.git");
+    let work = root.path().join("work");
+    let other = root.path().join("other");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "-q", "--bare", "-b", "main"]);
+    git(
+        root.path(),
+        &[
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            work.to_str().unwrap(),
+        ],
+    );
+    git(&work, &["config", "user.name", "Test User"]);
+    git(&work, &["config", "user.email", "test@example.com"]);
+    std::fs::write(work.join("README.md"), "base\n").unwrap();
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-q", "-m", "initial"]);
+    git(&work, &["push", "-q", "-u", "origin", "main"]);
+    git(
+        root.path(),
+        &[
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            other.to_str().unwrap(),
+        ],
+    );
+    git(&other, &["config", "user.name", "Test User"]);
+    git(&other, &["config", "user.email", "test@example.com"]);
+    std::fs::write(other.join("README.md"), "upstream change\n").unwrap();
+    git(&other, &["commit", "-q", "-am", "upstream"]);
+    git(&other, &["push", "-q"]);
+    let upstream_head = git(&other, &["rev-parse", "HEAD"]);
+    let before = git(&work, &["rev-parse", "HEAD"]);
+    assert_ne!(before, upstream_head);
+
+    let remote_tid = start_thread_in(&mesh.b.host, &work).await;
+    let remote_cwd = work.to_str().unwrap();
+    let mut ws = mesh.connect().await;
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_pull",
+            "reqId": "g-pull",
+            "clientRequestId": "gc-pull",
+            "cwd": remote_cwd,
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let pulled = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "g-pull"
+    })
+    .await;
+    assert_eq!(pulled["ok"], true, "{pulled}");
+    assert_eq!(pulled["value"]["gitPull"]["status"], "pulled", "{pulled}");
+    assert_eq!(pulled["value"]["gitPull"]["refName"], "main", "{pulled}");
+    assert_eq!(git(&work, &["rev-parse", "HEAD"]), upstream_head);
+
+    // Same fail-closed role gate as git_run_action: a Worker peer may not pull on host B.
+    mesh.access.set_member_role("node-a", PeerRole::Worker);
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_pull",
+            "reqId": "g-pull-denied",
+            "clientRequestId": "gc-pull-denied",
+            "cwd": remote_cwd,
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let denied = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "g-pull-denied"
+    })
+    .await;
+    assert_eq!(denied["ok"], false, "{denied}");
+    mesh.close().await;
+}
+
 #[tokio::test]
 async fn remote_preparing_worktree_refuses_writes_git_and_terminal() {
     let mesh = Mesh::new(cfg!(unix)).await;
@@ -1280,6 +1398,7 @@ async fn remote_preparing_worktree_refuses_writes_git_and_terminal() {
                     interaction_mode: None,
                 },
                 follow_up_mode: FollowUpMode::Followup,
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -1631,6 +1750,7 @@ async fn workspaceless_bot_thread_refuses_remote_read_terminal_and_git() {
                     interaction_mode: None,
                 },
                 follow_up_mode: FollowUpMode::Followup,
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -1975,6 +2095,27 @@ async fn remote_panel_refuses_symlink_cwd_escape_and_parent_git_repo_above_works
     .await;
     assert_eq!(patch_err["code"], "not_allowed", "{patch_err}");
 
+    send_json(
+        &mut ws,
+        json!({
+            "type": "vcs_diff_file_contents",
+            "reqId": "parent-vcs-fc",
+            "threadId": sub_tid.as_str(),
+            "from": head_before,
+            "to": head_before,
+            "oldPath": "README.md",
+            "newPath": "README.md",
+            "changeType": "change",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let fc_err = read_until(&mut ws, |v| {
+        v["type"] == "error" && v["reqId"] == "parent-vcs-fc"
+    })
+    .await;
+    assert_eq!(fc_err["code"], "not_allowed", "{fc_err}");
+
     mesh.close().await;
 }
 
@@ -2190,5 +2331,43 @@ async fn revoking_peer_discards_queued_terminal_input_before_pty() {
         "queued input sent after peer revocation must never reach PTY: {log:?}"
     );
 
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn remote_publish_repository_reaches_owner() {
+    let mesh = Mesh::new(false).await;
+    let work = tempfile::tempdir().unwrap();
+    let tid = start_thread_in(&mesh.b.host, work.path()).await;
+    let mut ws = mesh.connect().await;
+    send_json(&mut ws, json!({"type":"publish_repository", "expectedAccount":"owner", "reqId":"remote-publish", "clientRequestId":"remote-publish", "cwd":work.path().to_str().unwrap(), "threadId":tid.as_str(), "machine":remote_machine(), "provider":"gitlab", "repository":"owner/repo", "visibility":"private", "remoteName":"origin", "protocol":"ssh"})).await;
+    let reply = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "remote-publish"
+    })
+    .await;
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(
+        reply["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("only for GitHub"),
+        "{reply}"
+    );
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn remote_git_init_initializes_owner_workspace() {
+    let mesh = Mesh::new(false).await;
+    let work = tempfile::tempdir().unwrap();
+    let tid = start_thread_in(&mesh.b.host, work.path()).await;
+    let mut ws = mesh.connect().await;
+    send_json(&mut ws, json!({"type":"git_init", "reqId":"remote-init", "clientRequestId":"remote-init", "cwd":work.path().to_str().unwrap(), "threadId":tid.as_str(), "machine":remote_machine()})).await;
+    let reply = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "remote-init"
+    })
+    .await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(work.path().join(".git").exists());
     mesh.close().await;
 }

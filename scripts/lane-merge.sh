@@ -33,6 +33,7 @@
 # Post-push check red (only after a fast path) = goat2 is broken by YOUR merge: fix forward at once, first thing.
 # Env: GOAT2_MERGE_DRY=1 -> everything except the goat2 push and lock (uses refs/locks/goat2-merge-dry, push --dry-run).
 #      GOAT2_MERGE_SKIP_TESTS="<test names>" -> owner-waived tests only (named in the commit message).
+#      GOAT2_MERGE_JOBS=<n>, GOAT2_MERGE_TEST_THREADS=<n> -> replace the gate's memory budget (see gate_budget below).
 #      GOAT2_MERGE_SKIP_GATES=1, GOAT2_MERGE_TEST_BASE=<rev> -> testing this script only; never for a real merge.
 # The whole script is one brace group that ends in exit (lane C, P5-M report 2026-12-01): bash then parses all of
 # it before running anything and never reads this file again. Lanes run the script from the worktree it checks out
@@ -95,6 +96,11 @@ RL=refs/locks/goat2-merge; [ -n "$DRY" ] && RL=refs/locks/goat2-merge-dry
 RLV=""
 SHARED='^(Cargo\.toml|Cargo\.lock|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|rust-toolchain\.toml|[^/]+/[^/]+/Cargo\.toml|[^/]+/[^/]+/package\.json)$'
 
+# Paths no Rust build or test reads (crates include files from pen/, scripts/, packages/secret-redaction/,
+# apps/server/, run apps/*-helper and embed their own *.md, so none of those are here). A goat2 move inside these
+# keeps a cargo pass valid.
+RUST_FREE='^(apps/web/|apps/mobile/|apps/desktop/src/|packages/v1/|docs/|design/)'
+NO_CARGO=""; CARGO_BASE=""; CHECK_ONLY=""
 back() { git checkout -q "$ORIG_REF" 2>/dev/null || true; }
 markers() { git grep -n -E '^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)( |$)' -- . ':!design' && return 1; return 0; }
 # pen/ (Pen 2, Go, own go.mod): gofmt + vet + test, only when the candidate changes pen/ (R-D, ~40 s).
@@ -162,6 +168,28 @@ print(("+" if unowned else "") + " ".join(sorted(hit)))
   elif [ -n "$crates" ]; then echo "SCOPED $crates"
   else echo NONE; fi
 }
+# Memory budget for the gate's cargo (P1 backlog 2026-12-03: four host-test OOM kills, N9/N8/N4/N5, on 48 and 64 GB
+# Macs). cargo builds one job per core and every test binary runs one test thread per core unless told otherwise, and
+# goat2-host's tests start hosts, stores and fake engines per test. The gate builds with one job per
+# GOAT2_MERGE_GB_PER_JOB (4) GB of RAM, at most one per core, and runs RUST_TEST_THREADS=4, the setting every Dev and
+# train gate already uses (AGENTS.md "Tests with a fake child", PART_HOT section 5). The caller's CARGO_BUILD_JOBS and
+# RUST_TEST_THREADS are replaced; GOAT2_MERGE_JOBS / GOAT2_MERGE_TEST_THREADS set the budget by hand.
+gate_budget() {
+  local cores mem_gb jobs threads per=${GOAT2_MERGE_GB_PER_JOB:-4}
+  [[ "$per" =~ ^[1-9][0-9]*$ ]] || { echo "gate budget: GOAT2_MERGE_GB_PER_JOB must be a positive integer"; return 1; }
+  cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
+  if [ -r /proc/meminfo ]; then mem_gb=$(awk '/^MemTotal:/ { print int($2 / 1048576) }' /proc/meminfo)
+  else mem_gb=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 17179869184) / 1073741824 )); fi
+  jobs=$(( mem_gb / per ))
+  [ "$jobs" -gt "$cores" ] && jobs=$cores
+  [ "$jobs" -lt 1 ] && jobs=1
+  threads=4; [ "$cores" -lt 4 ] && threads=$cores
+  jobs=${GOAT2_MERGE_JOBS:-$jobs}; threads=${GOAT2_MERGE_TEST_THREADS:-$threads}
+  [[ "$jobs" =~ ^[1-9][0-9]*$ && "$threads" =~ ^[1-9][0-9]*$ ]] ||
+    { echo "gate budget: GOAT2_MERGE_JOBS / GOAT2_MERGE_TEST_THREADS must be positive integers"; return 1; }
+  export CARGO_BUILD_JOBS=$jobs RUST_TEST_THREADS=$threads
+  echo "gate budget: CARGO_BUILD_JOBS=$jobs RUST_TEST_THREADS=$threads ($cores cores, $mem_gb GB RAM)"
+}
 gates() {
   [ -n "$SKIP" ] && { echo "(gates skipped: GOAT2_MERGE_SKIP_GATES)"; markers; return; }
   (
@@ -170,14 +198,26 @@ gates() {
   changed=$(git diff --name-only "${BASE:-HEAD~1}" HEAD)
   scope=$(rust_scope) || return 1
   mode=${scope%% *}; crates=""; [ "$mode" = "$scope" ] || crates=${scope#* }
+  # goat2 moved only in paths no Rust build or test reads (RUST_FREE) since cargo passed on CARGO_BASE: the Rust
+  # inputs of this tip are byte-identical to the ones that passed, so cargo is not run again (owner 2026-12-04).
+  local scope_mode=$mode
+  if [ -n "$NO_CARGO" ] && [ "$mode" != NONE ]; then
+    echo "gate scope: $mode, cargo skipped (goat2 moved only in TS/docs paths since cargo passed on ${CARGO_BASE:0:11})"
+    mode=HELD
+  fi
   pnpm install --frozen-lockfile >/dev/null || return 1
+  case "$mode" in FULL | SHARED | SCOPED) gate_budget || return 1 ;; esac
   if [ "$mode" = FULL ]; then
     echo "gate scope: whole workspace"
-    cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings &&
+    # Compile first: a squash that does not build fails here in minutes (exit 3), and the bisect then compiles only.
+    cargo fmt --check && cargo check --workspace --all-targets --locked || return 3
+    [ -n "$CHECK_ONLY" ] && return 0
+    cargo clippy --workspace --all-targets -- -D warnings &&
       cargo test --workspace ${SKIPARGS[@]+"${SKIPARGS[@]}"} || return 1
   elif [ "$mode" = SHARED ] || [ "$mode" = SCOPED ]; then
     echo "gate scope: $mode (workspace compile check; tests for: ${crates:-no crate})"
-    cargo fmt --check && cargo check --workspace --all-targets --locked || return 1
+    cargo fmt --check && cargo check --workspace --all-targets --locked || return 3
+    [ -n "$CHECK_ONLY" ] && return 0
     if [ -n "$crates" ]; then
       for c in $crates; do pkgs+=(-p "$c"); done
       # goat2-host's screen supervisor tests spawn target/debug/goat2-screen-cell (another crate's binary), which a
@@ -189,11 +229,12 @@ gates() {
       cargo clippy "${pkgs[@]}" --all-targets -- -D warnings &&
         cargo test "${pkgs[@]}" ${SKIPARGS[@]+"${SKIPARGS[@]}"} || return 1
     fi
-  else
+  elif [ "$mode" != HELD ]; then
     echo "gate scope: no Rust crate touched (cargo skipped)"
   fi
+  [ -n "$CHECK_ONLY" ] && return 0
   # crates/goat2-contracts generates the TS contracts, so a contracts change typechecks the TS side too.
-  if grep -Eq '^(apps/|packages/|crates/goat2-contracts/|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig)' <<<"$changed" || [ "$mode" = FULL ]; then
+  if grep -Eq '^(apps/|packages/|crates/goat2-contracts/|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig)' <<<"$changed" || [ "$scope_mode" = FULL ]; then
     pnpm -r typecheck || return 1
   fi
   pnpm check:ratchets || return 1
@@ -259,9 +300,11 @@ bisect_train() {
   echo "BROKEN BY squash $hi of ${#SQUASHES[@]}: ${SQSPEC[$((hi - 1))]} (squashes 1..$((hi - 1)) gate green; 1..$hi is red, so it breaks alone or together with the squashes before it). goat2 untouched: drop or fix it and rerun the train."
 }
 
-for round in 1 2 3 4; do
+for round in 1 2 3 4 5 6 7 8; do
   git fetch -q origin goat2 || exit 1   # every round starts from the current goat2
-  git checkout -q --detach "${GOAT2_MERGE_TEST_BASE:-origin/goat2}" || exit 1
+  # GOAT2_MERGE_TEST_BASE (fixture test only) pins the first round's base; later rounds take the current goat2.
+  ROUND_BASE=origin/goat2; [ "$round" = 1 ] && ROUND_BASE=${GOAT2_MERGE_TEST_BASE:-origin/goat2}
+  git checkout -q --detach "$ROUND_BASE" || exit 1
   BASE=$(git rev-parse HEAD)
   SQUASHES=(); SQSPEC=()
   for i in "${!SRCS[@]}"; do
@@ -280,16 +323,27 @@ for round in 1 2 3 4; do
   done
   if [ "${#SQUASHES[@]}" -eq 0 ]; then echo "nothing to merge: every branch of the train is already in goat2"; exit 0; fi
   CAND=$(git rev-parse HEAD)
+  # The no-cargo decision was taken against the goat2 seen at the last lock; check it again against this round's base
+  # (a push that bypassed the lock, or another move since, may have changed Rust inputs).
+  if [ -n "$NO_CARGO" ] && [ -n "$(git diff --no-renames --name-only "$CARGO_BASE" "$BASE" | grep -Ev "$RUST_FREE")" ]; then
+    NO_CARGO=""; CARGO_BASE=""; echo "goat2 ${BASE:0:11} changed Rust inputs since the cargo pass: full gate"
+  fi
   if [ -z "$BATCH" ]; then echo "round $round: gating squash $CAND on goat2 $BASE (no lock held)"
   else echo "round $round: gating ${#SQUASHES[@]} squashes (tip $CAND) on goat2 $BASE (no lock held)"; fi
-  if ! gates; then
+  gates; rc=$?
+  if [ "$rc" -ne 0 ]; then
     echo "GATE FAILED on $CAND"
+    # A compile failure (exit 3) is bisected with cargo fmt + cargo check only: minutes, not a test run per step.
+    # The cargo pass behind a no-cargo round covered the whole tip only, so prefixes are gated with cargo again.
+    NO_CARGO=""; CARGO_BASE=""
+    [ "$rc" = 3 ] && { CHECK_ONLY=1; echo "compile failed: the bisect runs cargo fmt --check + cargo check only"; }
     if [ -n "$BATCH" ]; then
       if [ "${#SQUASHES[@]}" -gt 1 ]; then bisect_train
       else echo "BROKEN BY squash 1 of 1: ${SQSPEC[0]}. goat2 untouched."; fi
     fi
     git reset -q --hard "$BASE"; exit 1
   fi
+  [ -z "$NO_CARGO" ] && CARGO_BASE=$BASE   # cargo ran and passed on this base (or the train has no Rust)
 
   lock
   NEW=$(git rev-parse origin/goat2)
@@ -311,9 +365,17 @@ for round in 1 2 3 4; do
   fi
   git cherry-pick --abort 2>/dev/null; git reset -q --hard
   release
-  echo "origin moved to ${NEW:0:11} with overlap (${OVER:+paths: $(echo $OVER | head -c 200)} ${RISK}): re-gating on the new goat2"
+  # goat2 moved only in RUST_FREE paths since cargo passed: the next round re-gates without cargo (TS, ratchets,
+  # Pen/mobile gates, markers). Any other path (crates/, manifests, contracts, pen/, scripts/ ...) re-gates in full.
+  if [ -n "$CARGO_BASE" ] && [ -z "$(git diff --no-renames --name-only "$CARGO_BASE" "$NEW" | grep -Ev "$RUST_FREE")" ]; then
+    NO_CARGO=1
+    echo "origin moved to ${NEW:0:11} with overlap (${OVER:+paths: $(echo $OVER | head -c 200)} ${RISK}): re-gating on the new goat2 without cargo (goat2 moved only in TS/docs paths since cargo passed on ${CARGO_BASE:0:11})"
+  else
+    NO_CARGO=""; CARGO_BASE=""
+    echo "origin moved to ${NEW:0:11} with overlap (${OVER:+paths: $(echo $OVER | head -c 200)} ${RISK}): re-gating on the new goat2"
+  fi
 done
-[ -n "${PUSHED:-}" ] || { echo "gave up after 4 rounds; rerun"; exit 1; }
+[ -n "${PUSHED:-}" ] || { echo "gave up after 8 rounds; rerun"; exit 1; }
 # Owner rule 2026-11-30: host changes get a post-merge run on the other OS.
 # HEAD~N..HEAD is this merge's N squashes alone (N = 1 for a single branch): on the fast path $BASE is the old goat2,
 # and BASE..HEAD would also count the commits other lanes landed meanwhile (M-A 5c40cbd96a got a goat2-host reminder
@@ -347,7 +409,7 @@ if [ -n "$FAST" ] && [ -z "$SKIP" ]; then
   if ! ( scrub_self_hosting_env; pnpm install --frozen-lockfile ) > "$POSTLOG.install.log" 2>&1; then
     post_red "$POSTLOG.install.log" -m 20 -i 'err'; POST_RED=1
   # tee keeps the live output; pipefail (set at the top) makes the pipeline fail when the check does.
-  elif [ "${post_scope%% *}" != NONE ] && ! ( scrub_self_hosting_env; cargo check --workspace --all-targets ) 2>&1 | tee "$POSTLOG.cargo.log"; then
+  elif [ "${post_scope%% *}" != NONE ] && ! ( scrub_self_hosting_env; gate_budget && cargo check --workspace --all-targets ) 2>&1 | tee "$POSTLOG.cargo.log"; then
     post_red "$POSTLOG.cargo.log" -m 20 -A 8 '^error'; POST_RED=1
   elif ! ( scrub_self_hosting_env; pnpm -r typecheck ) 2>&1 | tee "$POSTLOG.typecheck.log"; then
     post_red "$POSTLOG.typecheck.log" -m 40 'error TS'; POST_RED=1

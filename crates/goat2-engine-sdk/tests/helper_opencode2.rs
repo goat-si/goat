@@ -102,6 +102,7 @@ async fn v2_probe_capabilities_and_turn_cross_the_helper() {
                 attachments: vec![],
             }],
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: model.clone(),
                 runtime_mode: RuntimeMode::FullAccess,
@@ -160,6 +161,7 @@ async fn v2_probe_capabilities_and_turn_cross_the_helper() {
     assert!(matches!(
         v1.session
             .set_config(&TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: model,
                 runtime_mode: RuntimeMode::ApprovalRequired

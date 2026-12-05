@@ -69,10 +69,17 @@ impl HelperEngine {
     }
 }
 
+/// V8 old-space ceiling of the shipped engine helper, one process per Cursor, OpenCode or Muse thread
+/// (PERF-P1-04). Idle it holds about 9 MB of heap; the SDK's session and transcripts grow it. Past the ceiling the
+/// helper dies with V8's out-of-memory error and only that thread's run ends.
+pub const ENGINE_HELPER_HEAP_MB: u32 = 1024;
+
 /// How to start the helper: a Node binary and the helper's entry file.
 #[derive(Debug, Clone)]
 pub struct HelperLaunch {
     pub node: PathBuf,
+    /// Node flags before the entry: the shipped helper's heap ceiling ([ENGINE_HELPER_HEAP_MB]).
+    pub node_args: Vec<OsString>,
     pub entry: PathBuf,
     /// Extra variables for the helper process (test fakes, `NODE_OPTIONS`).
     pub env: Vec<(OsString, OsString)>,
@@ -82,6 +89,7 @@ impl HelperLaunch {
     pub fn new(node: impl Into<PathBuf>, entry: impl Into<PathBuf>) -> Self {
         Self {
             node: node.into(),
+            node_args: Vec::new(),
             entry: entry.into(),
             env: Vec::new(),
         }
@@ -124,6 +132,9 @@ impl HelperLaunch {
             }
         };
         let mut launch = Self::new(node, entry);
+        launch.node_args = vec![goat2_engine_api::process::node_heap_limit_arg(
+            ENGINE_HELPER_HEAP_MB,
+        )];
         if run_as_node.is_some_and(|value| value == "1") {
             launch = launch.with_env("ELECTRON_RUN_AS_NODE", "1");
         }
@@ -230,9 +241,9 @@ impl HelperFactory {
 
     /// Start a helper process with its stdio connected.
     fn spawn(&self, cwd: Option<PathBuf>) -> Result<Spawned, EngineError> {
-        let mut launch = Launch::new(&self.launch.node)
-            .arg(&self.launch.entry)
-            .without_host_identity();
+        let mut launch = Launch::new(&self.launch.node);
+        launch.args.extend(self.launch.node_args.iter().cloned());
+        let mut launch = launch.arg(&self.launch.entry).without_host_identity();
         launch.cwd = cwd;
         launch.env_set.extend(self.launch.env.iter().cloned());
         let mut process = ChildProcess::spawn(&launch).map_err(|error| {
@@ -400,6 +411,27 @@ impl HelperFactory {
         );
         params
     }
+}
+
+fn sanitize_opt_string(value: Option<String>) -> Option<String> {
+    value.and_then(|s| {
+        let trimmed = s.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    })
+}
+
+fn sanitize_probe_result(mut probe: ProviderProbeResult) -> ProviderProbeResult {
+    probe.version = sanitize_opt_string(probe.version);
+    probe.installed_version = probe.installed_version.map(sanitize_opt_string);
+    probe.binary_path = sanitize_opt_string(probe.binary_path);
+    probe.message = sanitize_opt_string(probe.message);
+    probe.auth.auth_type = sanitize_opt_string(probe.auth.auth_type);
+    probe.auth.label = sanitize_opt_string(probe.auth.label);
+    probe.auth.email = sanitize_opt_string(probe.auth.email);
+    probe.auth.profile_id = sanitize_opt_string(probe.auth.profile_id);
+    probe.auth.workspace_id = sanitize_opt_string(probe.auth.workspace_id);
+    probe.auth.endpoint = sanitize_opt_string(probe.auth.endpoint);
+    probe
 }
 
 /// Attach optional external-server fields (`serverUrl` and, only when `serverUrl` is present,
@@ -850,6 +882,7 @@ impl HelperFactory {
                     serde_json::from_value(value).map_err(|error| {
                         EngineError::Transport(format!("invalid probe result: {error}"))
                     })?;
+                let result = sanitize_probe_result(result);
                 let reported = match reported {
                     Some(raw) => Some(
                         serde_json::from_value::<ProviderCapabilities>(raw).map_err(|error| {
@@ -1408,6 +1441,7 @@ fn settings_json(settings: &TurnSettings) -> Value {
     json!({
         "modelSelection": settings.model_selection,
         "runtimeMode": safe_runtime_mode(&settings.runtime_mode),
+        "interactionMode": settings.interaction_mode,
     })
 }
 
@@ -2004,6 +2038,29 @@ mod auth_tests {
     use super::*;
 
     #[test]
+    fn settings_serialize_each_interaction_mode() {
+        use goat2_contracts::{ModelSelection, ProviderInteractionMode, RuntimeMode};
+        let mut settings = TurnSettings {
+            model_selection: ModelSelection {
+                instance_id: "cursor".into(),
+                model: "model".into(),
+                options: None,
+            },
+            runtime_mode: RuntimeMode::FullAccess,
+            interaction_mode: ProviderInteractionMode::Default,
+            run_id: None,
+        };
+        for (mode, expected) in [
+            (ProviderInteractionMode::Default, "default"),
+            (ProviderInteractionMode::Plan, "plan"),
+            (ProviderInteractionMode::Default, "default"),
+        ] {
+            settings.interaction_mode = mode;
+            assert_eq!(settings_json(&settings)["interactionMode"], expected);
+        }
+    }
+
+    #[test]
     fn plan_support_uses_probed_opencode_generation() {
         let launch = HelperLaunch::new("node", "helper.js");
         let opencode = HelperFactory::new(EngineDriver::Opencode, launch.clone()).unwrap();
@@ -2068,6 +2125,11 @@ mod auth_tests {
             (entry.as_path(), node.as_path())
         );
         assert!(launch.env.is_empty());
+        // PERF-P1-04: the shipped helper runs under its heap ceiling.
+        assert_eq!(
+            launch.node_args,
+            vec![OsString::from("--max-old-space-size=1024")]
+        );
         // The desktop app's variables win over anything beside the host.
         let launch = HelperLaunch::from_parts(
             Some("/app/engine-helper/dist/main.js".into()),
@@ -2084,6 +2146,10 @@ mod auth_tests {
         assert_eq!(
             launch.env,
             vec![("ELECTRON_RUN_AS_NODE".into(), "1".into())]
+        );
+        assert_eq!(
+            launch.node_args,
+            vec![OsString::from("--max-old-space-size=1024")]
         );
     }
 

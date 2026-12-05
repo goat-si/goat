@@ -2,7 +2,7 @@
 // with the approved provider frames (docs/part2/provider-wire.md) on a HostClient, real host or fake host alike.
 // v1 methods GOAT 2 does not serve in Part 2 are refused with a plain sentence instead of pretending to work.
 import type { HostClient, ProviderFeedState } from "../host/client.ts";
-import type { ClientFrame } from "@goat2/contracts-rs";
+import type { ClientFrame, MachineRef } from "@goat2/contracts-rs";
 import type { ProviderPortMethod, ProviderPortShape, ProviderPortStream } from "../v1/seam/goat2/surfaces.types.ts";
 import type { ProviderAuthState, ProviderCommandBody, ProviderCommandValue, ProviderInstallState, ServerProviderEntry } from "./wire.ts";
 
@@ -174,6 +174,17 @@ export type PortProviderState = ProviderFeedState | (Omit<ProviderFeedState, "st
 
 const CLOSED = "The provider connection was closed.";
 
+const REMOTE_ALLOWED_PROVIDER_METHODS = new Set<HostProviderMethod>([
+  "server.refreshProviders",
+  "goat2.setProviderInstance",
+  "goat2.deleteProviderInstance",
+]);
+
+function remoteProviderMethodUnsupportedMessage(machine: MachineRef): string {
+  const label = machine.name.trim() || machine.nodeId;
+  return `Interactive sign-in, install, and registry flows run directly on ${label}. Open GOAT on ${label} to run this step.`;
+}
+
 /**
  * One providers subscription for the port's life; subscribe and watch streams fan out from it, so no call leaves a
  * subscription behind. A refresh resolves with the list the host sent for it. The wire orders that: every
@@ -182,8 +193,12 @@ const CLOSED = "The provider connection was closed.";
  * so the newest frame received between the request and its result is the refreshed list, or a later one if another
  * change landed in between. A result with no frame since the request breaks that order and is an error; nothing waits
  * past the result, so no later, unrelated frame can answer it. Other commands resolve from their command_result alone.
+ *
+ * When `machine` is supplied (another machine in the fleet), subscriptions and allowlisted provider commands route to
+ * that machine over `remote_settings`, while local-only interactive install/auth/registry flows refuse cleanly.
  */
-export function hostProviderPort(client: HostClient): HostProviderPort {
+export function hostProviderPort(client: HostClient, machine?: MachineRef | null): HostProviderPort {
+  const targetMachine = machine ?? null;
   let latest: ServerProviderEntry[] | null = null;
   let frames = 0;
   let disposed = false;
@@ -193,48 +208,80 @@ export function hostProviderPort(client: HostClient): HostProviderPort {
   // Declared before any client watch: the client replays its cached list synchronously to a later port.
   let refusal: string | null = null;
   const refusedListeners = new Set<(message: string) => void>();
-  const stop = client.watchProviders((list) => {
+  const onList = (list: ServerProviderEntry[]) => {
     latest = list;
     frames += 1;
     refusal = null;
-    for (const listener of [...listeners]) listener(list);
-  });
+    for (const listener of [...listeners]) {
+      if (!listeners.has(listener)) continue;
+      try { listener(list); } catch (error) { console.warn("[goat2] provider port subscriber failed", error); }
+    }
+  };
+  const stop = targetMachine
+    ? client.watchMachineProviders(targetMachine, onList)
+    : client.watchProviders(onList);
   const listen = (listener: (list: ServerProviderEntry[]) => void) => {
     if (disposed) return () => {};
     listeners.add(listener);
-    if (latest) listener(latest);
+    if (latest) {
+      try { listener(latest); } catch (error) { console.warn("[goat2] provider port subscriber failed", error); }
+    }
     return () => { listeners.delete(listener); };
   };
   /** The command's result, or a rejection as soon as the port is disposed. */
   const send = (body: HostProviderCommandBody) => new Promise<Awaited<ReturnType<HostClient["providerCommand"]>>>((resolve, reject) => {
     const abort = (error: Error) => { inFlight.delete(abort); reject(error); };
     inFlight.add(abort);
-    client.providerCommand(body).then(
+    const scopedBody = targetMachine
+      ? ({ ...body, machine: targetMachine } as HostProviderCommandBody)
+      : body;
+    client.providerCommand(scopedBody).then(
       (r) => { if (!inFlight.delete(abort)) return; resolve(r); },
       (e: unknown) => { if (!inFlight.delete(abort)) return; reject(e instanceof Error ? e : new Error(String(e))); },
     );
   });
-  const stopRefusal = client.onProvidersRefused((message) => {
+  const onRefuse = (message: string) => {
     refusal = message;
-    for (const l of [...refusedListeners]) l(message);
-  });
+    for (const l of [...refusedListeners]) {
+      if (!refusedListeners.has(l)) continue;
+      try { l(message); } catch (error) { console.warn("[goat2] provider port refusal listener failed", error); }
+    }
+  };
+  const stopRefusal = targetMachine
+    ? client.onMachineProvidersRefused(targetMachine, onRefuse)
+    : client.onProvidersRefused(onRefuse);
   let lastState: PortProviderState | null = null;
   const stateListeners = new Set<(state: PortProviderState) => void>();
-  const stopState = client.watchProviderState((state) => {
+  const onState = (state: ProviderFeedState) => {
     lastState = state;
-    for (const l of [...stateListeners]) if (stateListeners.has(l)) l(state);
-  });
+    for (const l of [...stateListeners]) {
+      if (!stateListeners.has(l)) continue;
+      try { l(state); } catch (error) { console.warn("[goat2] provider port state listener failed", error); }
+    }
+  };
+  const stopState = targetMachine
+    ? client.watchMachineProviderState(targetMachine, onState)
+    : client.watchProviderState(onState);
   return {
     watchState: (listener) => {
-      if (disposed) { if (lastState) listener(lastState); return () => {}; }
+      if (disposed) {
+        if (lastState) {
+          try { listener(lastState); } catch (error) { console.warn("[goat2] provider port state listener failed", error); }
+        }
+        return () => {};
+      }
       stateListeners.add(listener);
-      if (lastState) listener(lastState);
+      if (lastState) {
+        try { listener(lastState); } catch (error) { console.warn("[goat2] provider port state listener failed", error); }
+      }
       return () => { stateListeners.delete(listener); };
     },
     onRefused: (listener) => {
       if (disposed) return () => {};
       refusedListeners.add(listener);
-      if (refusal) listener(refusal);
+      if (refusal) {
+        try { listener(refusal); } catch (error) { console.warn("[goat2] provider port refusal listener failed", error); }
+      }
       return () => { refusedListeners.delete(listener); };
     },
     subscribe: (listener) => listen(listener),
@@ -242,6 +289,9 @@ export function hostProviderPort(client: HostClient): HostProviderPort {
       if (disposed) throw new Error(CLOSED);
       if (isUnservedProviderMethod(method)) {
         throw new ProviderLifecycleUnsupportedError(PROVIDER_LIFECYCLE_CAPABILITIES[method]);
+      }
+      if (targetMachine && !REMOTE_ALLOWED_PROVIDER_METHODS.has(method)) {
+        throw new Error(remoteProviderMethodUnsupportedMessage(targetMachine));
       }
       const body = toCommand(method, payload);
       if (!body) throw new Error(`GOAT does not serve ${method}.`);
@@ -271,7 +321,9 @@ export function hostProviderPort(client: HostClient): HostProviderPort {
       stopState();
       if (lastState) {
         lastState = Object.freeze({ ...lastState, status: "disposed" as const });
-        for (const l of [...stateListeners]) l(lastState);
+        for (const l of [...stateListeners]) {
+          try { l(lastState); } catch (error) { console.warn("[goat2] provider port state listener failed", error); }
+        }
       }
       stateListeners.clear();
       refusedListeners.clear();

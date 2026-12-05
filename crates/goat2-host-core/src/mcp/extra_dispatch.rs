@@ -4150,6 +4150,7 @@ async fn handle_ssh_thread_launch(host: &Host, caller: &Caller, args: Value) -> 
         return invalid_params("title must not be empty.");
     }
     let launch_args = ThreadLaunchArgs {
+        interaction_mode: None,
         title: args.title,
         host: Some(args.host),
         project_id: None,
@@ -4163,6 +4164,7 @@ async fn handle_ssh_thread_launch(host: &Host, caller: &Caller, args: Value) -> 
         notify_on_completion: None,
         report_delivery: None,
         client_request_id: args.client_request_id,
+        bot_work_kind: args.bot_work_kind,
     };
     if let Err(err) = super::remote_dispatch::precheck_thread_launch(caller, &launch_args) {
         return err;
@@ -4679,6 +4681,7 @@ pub mod test_support {
             client_request_id: "init-refresh".to_owned(),
             instance_id: None,
             refresh_models: Some(true),
+            machine: None,
         })
         .await
         .unwrap();
@@ -4838,11 +4841,12 @@ pub mod test_support {
         cwd: &str,
         runtime_mode: RuntimeMode,
         options: Option<Vec<goat2_contracts::ProviderOptionSelection>>,
+        interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
     ) -> (ThreadId, Caller) {
         let id = host
             .command(ClientFrame::StartThread {
                 context_records: None,
-                interaction_mode: None,
+                interaction_mode,
                 attachments: None,
                 machine: None,
                 req_id: "r".into(),
@@ -7315,6 +7319,7 @@ mod tests {
                 }),
                 side_chat_of: None,
                 engine: make_engine(),
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -7341,6 +7346,7 @@ mod tests {
                 }),
                 side_chat_of: None,
                 engine: make_engine(),
+                bot_work_kind: None,
             },
         )
         .unwrap();
@@ -9332,6 +9338,7 @@ mod tests {
     async fn plan_mode_hard_refuses_cua_and_write_actions_with_plan_mode_read_only() {
         let desk = Arc::new(HostDesk::default());
         let (host, codex, dir) = make_host_with_desk(Some(desk)).await;
+        codex.set_supports_plan_mode(true);
         let cwd = dir.path().display().to_string();
         let plan_opts = Some(vec![goat2_contracts::ProviderOptionSelection {
             id: "interactionMode".to_owned(),
@@ -9344,6 +9351,7 @@ mod tests {
             &cwd,
             RuntimeMode::FullAccess,
             plan_opts,
+            Some(goat2_contracts::ProviderInteractionMode::Plan),
         )
         .await;
 
@@ -9396,7 +9404,7 @@ mod tests {
             "read-only pull_request.list should succeed in Plan mode: {pr_list:?}"
         );
 
-        // `planMode: true` flag option and `agent: "plan"` also hard-refuse CUA and writes.
+        // Explicit Plan remains read-only alongside legacy provider options.
         let (_tid2, caller2) = start_thread_with_options(
             &host,
             &codex,
@@ -9407,6 +9415,7 @@ mod tests {
                 id: "planMode".to_owned(),
                 value: goat2_contracts::ProviderOptionSelectionValue::Flag(true),
             }]),
+            Some(goat2_contracts::ProviderInteractionMode::Plan),
         )
         .await;
         let cua_plan = handle_host(
@@ -9429,6 +9438,7 @@ mod tests {
 
         // Forward-compatible `RuntimeMode::Unknown("plan")` card is also detected as Plan mode.
         let mut unknown_plan_card = host.store().card(&tid).unwrap();
+        unknown_plan_card.engine.interaction_mode = None;
         unknown_plan_card.engine.model_selection.options = None;
         unknown_plan_card.engine.runtime_mode = RuntimeMode::Unknown("plan".to_owned());
         assert!(crate::core::is_plan_mode_card(&unknown_plan_card));

@@ -45,19 +45,20 @@ use goat2_contracts::{
 };
 use goat2_engine_api::{
     EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession,
-    RequestAnswer, SessionSpec, SteerResult, TurnOutcome, TurnSettings, TurnStartResult,
+    RequestAnswer, SEND_REFUSED_MEMORY_WITHDRAWN, SendGate, SessionSpec, SteerResult, TurnOutcome,
+    TurnSettings, TurnStartResult, is_send_refused,
 };
 use serde_json::{Map, Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+use tokio::io::AsyncBufReadExt;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::approval_identity::{self, Resolution};
 use crate::elicitation::{ElicitationForm, parse_elicitation_form};
 use crate::flavor::{
-    AcpFlavor, AgentEnv, AuthFailure, AuthPolicy, ConfigWrite, ExtAnswer, ExtRequest, FlavorEvent,
-    IdleTurnSettlement, ModeContext, ModeWrite, ModelWrite, NativeElicitationForm,
-    PromptAttachment, PromptContext, PromptError, ResumeMethod, StderrLine, StdoutLine,
-    TranscriptSettlementPolicy,
+    AcpFlavor, AgentEnv, AuthFailure, AuthPolicy, BackgroundStatus, ConfigWrite, ExtAnswer,
+    ExtRequest, FlavorEvent, IdleTurnSettlement, ModeContext, ModeWrite, ModelWrite,
+    NativeElicitationForm, PromptAttachment, PromptContext, PromptError, ResumeMethod, StderrLine,
+    StdoutLine, TranscriptSettlementPolicy,
 };
 use crate::items::{TurnProjector, now_ms, rfc3339_ms, unfinished_stop_message, user_message_text};
 use crate::mcp::McpBridgeCommand;
@@ -74,6 +75,27 @@ use crate::wire::{
 };
 
 type Conn = agent_client_protocol::ConnectionTo<Agent>;
+
+/// Why [Shared::send_prompt] did not send its prompt.
+#[derive(Debug)]
+enum PromptNotSent {
+    /// The gate refused it: nothing was written (P0-01.8).
+    Refused,
+    /// The connection ended while the prompt waited for its permit: nothing was written.
+    NotWritten,
+    /// The prompt could not be built or its write failed part way.
+    Failed(String),
+}
+
+impl std::fmt::Display for PromptNotSent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused => f.write_str(SEND_REFUSED_MEMORY_WITHDRAWN),
+            Self::NotWritten => f.write_str("the agent process has ended"),
+            Self::Failed(reason) => f.write_str(reason),
+        }
+    }
+}
 type ValueResponder = Responder<Value>;
 
 /// Finds the saved file of an attachment (the host knows the thread folder; v1
@@ -118,6 +140,10 @@ impl Default for AcpTimeouts {
 /// v1 `ACP_DEFERRED_FINALIZE_DEBOUNCE` (deferredBackground.ts:45-47): Grok summaries can trail
 /// hydrated tools by over two seconds.
 pub const DEFERRED_FINALIZE_DEBOUNCE: Duration = Duration::from_millis(3000);
+/// v1 Antigravity `postSettleCommandHold.timeout` (`AntigravityAdapterV2.ts:266-271`): agy
+/// sometimes never reports a background command's end; a run held only for such commands ends
+/// after this long without any update (30 minutes still leaves long commands room).
+pub const BACKGROUND_COMMAND_HOLD: Duration = Duration::from_secs(30 * 60);
 
 /// The ACP version `initialize` offers (v1 AcpSessionRuntime.ts:1427).
 pub const OFFERED_PROTOCOL_VERSION: u16 = 2;
@@ -158,6 +184,9 @@ pub struct AcpEngineFactory {
     pub(crate) probe_config: Arc<crate::probe::ProbeConfig>,
     /// How long a deferred turn waits after its background work ended before it finishes.
     deferred_finalize: Duration,
+    /// How long a run held only for native background commands may go without any update
+    /// before it is ended anyway ([BACKGROUND_COMMAND_HOLD]).
+    background_command_hold: Duration,
     /// Optional test override for [AcpFlavor::idle_turn_settlement] (`None` uses the flavor's).
     idle_turn_settlement: Option<Option<IdleTurnSettlement>>,
     /// Optional test override for [AcpFlavor::transcript_settlement] (`None` uses the flavor's).
@@ -170,7 +199,13 @@ pub struct AcpEngineFactory {
     /// A provider sign-in, sign-out or sign-in method discovery on this process (see
     /// [crate::sign_in]). Used with [Self::for_probe]: no other sign-in runs.
     sign_in: Option<Arc<crate::sign_in::SignInRun>>,
+    /// Sees each line written to the agent's stdin right after its write and flush (tests: what
+    /// a gated write held when it went out, P0-01.8).
+    write_hook: Option<WriteHook>,
 }
+
+/// [AcpEngineFactory::with_write_hook].
+pub type WriteHook = Arc<dyn Fn(&str) + Send + Sync>;
 
 impl AcpEngineFactory {
     pub fn new(flavor: Arc<dyn AcpFlavor>) -> Self {
@@ -184,6 +219,7 @@ impl AcpEngineFactory {
             text_generation: false,
             probe_config: Arc::default(),
             deferred_finalize: DEFERRED_FINALIZE_DEBOUNCE,
+            background_command_hold: BACKGROUND_COMMAND_HOLD,
             idle_turn_settlement: None,
             transcript_settlement: None,
             advertisement_graces: (
@@ -192,7 +228,14 @@ impl AcpEngineFactory {
             ),
             url_auth: None,
             sign_in: None,
+            write_hook: None,
         }
+    }
+
+    /// Call `hook` with every line right after it was written and flushed to the agent (tests).
+    pub fn with_write_hook(mut self, hook: WriteHook) -> Self {
+        self.write_hook = Some(hook);
+        self
     }
 
     /// Run `run` right after `initialize` (v1 provider-acp-registry auth.ts: the sign-in runtime).
@@ -211,6 +254,12 @@ impl AcpEngineFactory {
     /// Use this debounce instead of [DEFERRED_FINALIZE_DEBOUNCE] (tests).
     pub fn with_deferred_finalize(mut self, debounce: Duration) -> Self {
         self.deferred_finalize = debounce;
+        self
+    }
+
+    /// Use this hold instead of [BACKGROUND_COMMAND_HOLD] (tests).
+    pub fn with_background_command_hold(mut self, hold: Duration) -> Self {
+        self.background_command_hold = hold;
         self
     }
 
@@ -390,6 +439,10 @@ struct ActiveTurn {
     prompt_settled: Option<Result<Value, String>>,
     /// Bumped by every update during the deferral; a scheduled finalize runs only if current.
     finalize_generation: u64,
+    /// When the deferred turn last saw an update (the background command hold counts from it).
+    last_deferred_update: std::time::Instant,
+    /// The background command hold timer runs for this turn ([BACKGROUND_COMMAND_HOLD]).
+    background_hold_armed: bool,
     /// An interrupt of a settled prompt keeps the agent running (v1 settled soft interrupt).
     preserve_runtime: bool,
     /// Prompt blocks sent on negotiated ACP v2, so an echoed `user_message` / `user_message_chunk`
@@ -410,6 +463,12 @@ struct ActiveTurn {
     /// non-empty, short schedule idle settlement waits for matching `Task id "<id>" finished`
     /// notices or `manage_task(kill)`.
     background_command_tasks: HashSet<String>,
+    /// Entries of `background_command_tasks` keyed by their tool call id because the agent named
+    /// no task: no report can match them, so they never hold a finished prompt open.
+    unnamed_background_command_tasks: HashSet<String>,
+    /// The finished prompt was held open only for native background commands (a flavor that does
+    /// not defer for subagents, GOAT 1 #3822): running subagents do not hold it further.
+    background_only_deferral: bool,
     /// `manage_task(kill)` tool call ids already applied to `background_command_tasks`, so
     /// repeated terminal updates for the same call cannot pop an unrelated task.
     processed_task_kills: HashSet<String>,
@@ -700,6 +759,7 @@ struct Shared {
     /// Approved `execute` permissions that open client terminals under an asking policy.
     execute_grants: Mutex<ExecuteGrants>,
     deferred_finalize: Duration,
+    background_command_hold: Duration,
     idle_turn_settlement: Option<IdleTurnSettlement>,
     transcript_settlement: Option<TranscriptSettlementPolicy>,
     cwd: String,
@@ -712,6 +772,13 @@ struct Shared {
     /// Fresh per engine launch: the turn counter restarts with each launch, and a relaunch on
     /// the same resumed session must not reuse an earlier launch's turn and item ids.
     launch_nonce: String,
+    /// P0-01.8: requests whose write carries GOAT memory, by JSON-RPC id ([crate::send_gate]).
+    gated: Arc<crate::send_gate::GatedRequests>,
+    /// P0-01.8: the gate of the session's instructions ([EngineFactory::start_gated]): their
+    /// session/new, load or resume, and the first prompt when they go in front of it.
+    session_gate: Option<Arc<dyn SendGate>>,
+    /// P0-01.8: a gate refused a write of this session (nothing was written).
+    send_refused: AtomicBool,
 }
 
 impl Drop for Shared {
@@ -774,9 +841,19 @@ fn meta_of(map: Option<Map<String, Value>>) -> Option<agent_client_protocol::v1:
 }
 
 /// v1 `hasAcpDeferredBackgroundWork` (deferredBackground.ts:13-43): background tasks the turn
-/// waits for, or subagents it started that still run.
+/// waits for, subagents it started that still run, or native background commands that have not
+/// reported yet (GOAT 1 #3822).
+/// A native background command the turn can still be told has ended (one with a named task).
+fn awaits_background_command_report(turn: &ActiveTurn) -> bool {
+    turn.background_command_tasks
+        .iter()
+        .any(|task| !turn.unnamed_background_command_tasks.contains(task))
+}
+
 fn deferred_work(state: &State, turn: &ActiveTurn) -> bool {
-    turn.projector.has_deferred_background_work() || state.subagents.blocks_turn(&turn.turn_id)
+    turn.projector.has_deferred_background_work()
+        || awaits_background_command_report(turn)
+        || (!turn.background_only_deferral && state.subagents.blocks_turn(&turn.turn_id))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -950,6 +1027,72 @@ impl Shared {
             .ok_or_else(agent_client_protocol::Error::internal_error)?;
         let message = UntypedMessage::new(method, params)?;
         match tokio::time::timeout(timeout, conn.send_request(message).block_task()).await {
+            Ok(result) => result,
+            Err(_) => Err(agent_client_protocol::Error::new(
+                agent_client_protocol::ErrorCode::INTERNAL_ERROR,
+                format!("{method} timed out after {} s", timeout.as_secs()),
+            )),
+        }
+    }
+
+    /// [Self::request] whose write carries GOAT memory: with a gate, the request is written only
+    /// under a permit of it (see [crate::send_gate]). The deadline covers the gate wait too; a
+    /// request still waiting at its deadline is never written. A refusal writes nothing, marks the
+    /// session refused ([Self::send_refused]) and is an error here (never retried).
+    async fn request_gated(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        gate: Option<&Arc<dyn SendGate>>,
+    ) -> Result<Value, agent_client_protocol::Error> {
+        let Some(gate) = gate else {
+            return self.request(method, params, timeout).await;
+        };
+        let conn = self
+            .conn
+            .get()
+            .ok_or_else(agent_client_protocol::Error::internal_error)?;
+        let prepared = conn.prepare_request(UntypedMessage::new(method, params)?);
+        let id = serde_json::to_string(prepared.raw_id()).unwrap_or_default();
+        let verdict = self.gated.register(id.clone(), Arc::clone(gate));
+        let response = prepared.block_task();
+        let refusal = || {
+            self.send_refused.store(true, Ordering::SeqCst);
+            agent_client_protocol::Error::new(
+                agent_client_protocol::ErrorCode::INTERNAL_ERROR,
+                format!("{method}: {SEND_REFUSED_MEMORY_WITHDRAWN}"),
+            )
+        };
+        let answer = async {
+            tokio::pin!(response);
+            tokio::pin!(verdict);
+            tokio::select! {
+                biased;
+                sent = &mut verdict => match sent {
+                    Ok(crate::send_gate::Sent::Written) => response.await,
+                    Ok(crate::send_gate::Sent::Refused) => Err(refusal()),
+                    Ok(crate::send_gate::Sent::WriteFailed) | Err(_) => Err(
+                        agent_client_protocol::Error::new(
+                            agent_client_protocol::ErrorCode::INTERNAL_ERROR,
+                            format!("{method} was not sent: the ACP connection closed"),
+                        ),
+                    ),
+                },
+                // Answered (so written), or failed before the writer's verdict (the connection
+                // closed or it was never published): then it is dropped unwritten.
+                answer = &mut response => {
+                    if answer.is_err() {
+                        self.gated.forget(&id);
+                        if verdict.try_recv() == Ok(crate::send_gate::Sent::Refused) {
+                            return Err(refusal());
+                        }
+                    }
+                    answer
+                }
+            }
+        };
+        match tokio::time::timeout(timeout, answer).await {
             Ok(result) => result,
             Err(_) => Err(agent_client_protocol::Error::new(
                 agent_client_protocol::ErrorCode::INTERNAL_ERROR,
@@ -1380,6 +1523,7 @@ impl Shared {
                 && turn.prompt_settled.is_some()
             {
                 turn.finalize_generation += 1;
+                turn.last_deferred_update = std::time::Instant::now();
             }
             // v1 adapter.ts:3911-3929: drop a v2 agent's echoed prompt before user-message
             // handlers see it.
@@ -1524,10 +1668,17 @@ impl Shared {
                     }
                 }
                 if let Some(text) = user_wake_text.as_deref() {
-                    for task_id in flavor.finished_background_command_task_ids(text) {
+                    for (task_id, status) in flavor.ended_background_command_tasks(text) {
                         active.background_command_tasks.remove(&task_id);
+                        // The command handed to this task ends with it (GOAT 1 #3822).
+                        active
+                            .projector
+                            .background_task(&task_id, status, None, &mut out);
                     }
                 }
+                // Native background tasks this tool call ended (a report or a kill): their
+                // commands end with them, so a run held open for them can finish (GOAT 1 #3822).
+                let mut ended = Vec::new();
                 if let Some(tool_id) = updated_tool_id
                     && let Some(tool) = active.projector.tool(&tool_id)
                 {
@@ -1539,6 +1690,11 @@ impl Shared {
                     }
                     if tool.is_terminal() {
                         if let Some(task_id) = flavor.background_command_task_id(tool) {
+                            if task_id == tool.tool_call_id {
+                                active
+                                    .unnamed_background_command_tasks
+                                    .insert(task_id.clone());
+                            }
                             active.background_command_tasks.insert(task_id);
                         }
                         if let Some(task_id) = flavor.cleared_background_command_task_id(tool)
@@ -1546,9 +1702,22 @@ impl Shared {
                                 .processed_task_kills
                                 .insert(tool.tool_call_id.clone())
                         {
-                            active.background_command_tasks.remove(&task_id);
+                            ended.push((task_id, BackgroundStatus::Completed));
                         }
+                        ended.extend(
+                            flavor
+                                .background_task_completions(tool)
+                                .into_iter()
+                                .filter(|c| c.status != BackgroundStatus::Running)
+                                .map(|c| (c.task_id, c.status)),
+                        );
                     }
+                }
+                for (task_id, status) in ended {
+                    active.background_command_tasks.remove(&task_id);
+                    active
+                        .projector
+                        .background_task(&task_id, status, None, &mut out);
                 }
             }
         }
@@ -2504,16 +2673,29 @@ impl Shared {
                 }
                 Err(_) => false,
             };
-            if finished
-                && !turn.interrupted
-                && self
+            if finished && !turn.interrupted {
+                let defers = self
                     .init
                     .get()
-                    .is_some_and(|init| self.flavor.defers_finalize_for_initialized_agent(init))
-                && deferred_work(state, turn)
-            {
-                state.turn.as_mut().expect("turn").prompt_settled = Some(result);
-                return true;
+                    .is_some_and(|init| self.flavor.defers_finalize_for_initialized_agent(init));
+                // GOAT 1 #3822: a command the agent handed to a native background task holds the
+                // run open after `end_turn` until the task reports, on every flavor; running
+                // subagents hold it only where the flavor defers.
+                let background_only = !defers
+                    && (turn.projector.has_deferred_background_work()
+                        || awaits_background_command_report(turn));
+                if background_only || (defers && deferred_work(state, turn)) {
+                    let turn = state.turn.as_mut().expect("turn");
+                    turn.background_only_deferral = background_only;
+                    turn.prompt_settled = Some(result);
+                    if background_only {
+                        turn.background_hold_armed = true;
+                        turn.last_deferred_update = std::time::Instant::now();
+                        drop(guard);
+                        self.arm_background_hold(turn_id.to_owned(), prompt_seq);
+                    }
+                    return true;
+                }
             }
         }
         self.finalize(turn_id, prompt_seq, result)
@@ -2529,7 +2711,18 @@ impl Shared {
             let Some(turn) = state.turn.as_ref() else {
                 return;
             };
-            if turn.prompt_settled.is_none() || turn.interrupted || deferred_work(state, turn) {
+            if turn.prompt_settled.is_none() || turn.interrupted {
+                return;
+            }
+            if deferred_work(state, turn) {
+                if turn.background_only_deferral && !turn.background_hold_armed {
+                    let turn = state.turn.as_mut().expect("turn");
+                    turn.background_hold_armed = true;
+                    turn.last_deferred_update = std::time::Instant::now();
+                    let (turn_id, prompt_seq) = (turn.turn_id.clone(), turn.prompt_seq);
+                    drop(guard);
+                    self.arm_background_hold(turn_id, prompt_seq);
+                }
                 return;
             }
             let turn = state.turn.as_mut().expect("turn");
@@ -2565,6 +2758,73 @@ impl Shared {
             };
             if let Some(result) = result {
                 shared.finalize_deferred(&turn_id, prompt_seq, generation, result);
+            }
+        });
+    }
+
+    /// v1 Antigravity `postSettleCommandHold` (`AntigravityAdapterV2.ts:266-271`,
+    /// `deferredBackground.ts:183-220`): a finished prompt held only for native background
+    /// commands ends after [Self::background_command_hold] without any update, as done, with a
+    /// notice, when agy never reports the command's end.
+    fn arm_background_hold(self: &Arc<Self>, turn_id: String, prompt_seq: u64) {
+        let shared = Arc::clone(self);
+        let hold = self.background_command_hold;
+        tokio::spawn(async move {
+            loop {
+                let wait = {
+                    let mut guard = shared.state.lock().expect("state");
+                    let state = &mut *guard;
+                    let Some(turn) = state.turn.as_mut() else {
+                        return;
+                    };
+                    if turn.turn_id != turn_id
+                        || turn.prompt_seq != prompt_seq
+                        || turn.prompt_settled.is_none()
+                        || turn.interrupted
+                    {
+                        return;
+                    }
+                    if !deferred_work(state, state.turn.as_ref().expect("turn")) {
+                        // Ended normally; the deferred finalize owns it. A later hold re-arms.
+                        state.turn.as_mut().expect("turn").background_hold_armed = false;
+                        return;
+                    }
+                    let turn = state.turn.as_mut().expect("turn");
+                    let left = hold.saturating_sub(turn.last_deferred_update.elapsed());
+                    if left.is_zero() {
+                        // Nothing will report these commands any more: end the run with them.
+                        let mut out = Vec::new();
+                        turn.projector.notice(
+                            format!(
+                                "No update for {} min while waiting for a background command to report; the turn ended without its result.",
+                                hold.as_secs().div_ceil(60)
+                            ),
+                            true,
+                            &mut out,
+                        );
+                        for task in std::mem::take(&mut turn.background_command_tasks) {
+                            turn.projector.background_task(
+                                &task,
+                                BackgroundStatus::Completed,
+                                None,
+                                &mut out,
+                            );
+                        }
+                        turn.unnamed_background_command_tasks.clear();
+                        turn.projector.end_background_tasks(&mut out);
+                        let result = turn.prompt_settled.clone();
+                        drop(guard);
+                        for event in out {
+                            emit(&shared, event);
+                        }
+                        if let Some(result) = result {
+                            shared.finalize(&turn_id, prompt_seq, result);
+                        }
+                        return;
+                    }
+                    left
+                };
+                tokio::time::sleep(wait).await;
             }
         });
     }
@@ -3161,28 +3421,76 @@ impl Shared {
     }
 
     /// Send one `session/prompt` for `turn_id`; its answer settles the turn in the background.
-    fn send_prompt(
+    /// With a gate (P0-01.8: the prompt carries the session's preamble or recalled memory) the
+    /// prompt is written only under a permit of it, and this waits for the writer's verdict: a
+    /// refused prompt is never written ([PromptNotSent::Refused]) and its answer is never awaited.
+    async fn send_prompt(
         self: &Arc<Self>,
         turn_id: String,
         prompt_seq: u64,
         blocks: Vec<ContentBlock>,
-    ) -> Result<(), String> {
-        let conn = self.conn().map_err(|e| e.to_string())?.clone();
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> Result<(), PromptNotSent> {
+        let failed = |e: &dyn std::fmt::Display| PromptNotSent::Failed(e.to_string());
+        let conn = self.conn().map_err(|e| failed(&e))?.clone();
         self.flavor.prompt_sent(&self.session_id());
         let mut request = PromptRequest::new(self.session_id(), blocks);
         if let Some(meta) = meta_of(self.flavor.prompt_meta(&prompt_id_of(&turn_id, prompt_seq))) {
             request = request.meta(meta);
         }
-        let message = UntypedMessage::new("session/prompt", request).map_err(|e| e.to_string())?;
+        let message = UntypedMessage::new("session/prompt", request).map_err(|e| failed(&e))?;
         // v1 `watchPromptOutcome` (adapter.ts:6812-6830) starts before the prompt is sent.
         let watch = self
             .flavor
             .watch_prompt_outcome(&self.session_id(), &self.agent_env);
-        let sent = conn.send_request(message);
+        let prepared = conn.prepare_request(message);
+        let gated = gate.map(|gate| {
+            let id = serde_json::to_string(prepared.raw_id()).unwrap_or_default();
+            let verdict = self.gated.register(id.clone(), gate);
+            (id, verdict)
+        });
+        let mut response = Box::pin(prepared.block_task());
+        let mut answered = None;
+        if let Some((id, mut verdict)) = gated {
+            tokio::select! {
+                biased;
+                sent = &mut verdict => match sent {
+                    Ok(crate::send_gate::Sent::Written) => {}
+                    Ok(crate::send_gate::Sent::Refused) => return Err(PromptNotSent::Refused),
+                    Ok(crate::send_gate::Sent::WriteFailed) => {
+                        return Err(PromptNotSent::Failed(
+                            "the session/prompt write to the agent failed".into(),
+                        ));
+                    }
+                    Err(_) => return Err(PromptNotSent::NotWritten),
+                },
+                // An answer means the prompt was written. A failure before the writer's
+                // verdict (the connection closed, or the prompt was never published) counts as
+                // written only when the writer already said so; otherwise the prompt is dropped
+                // unwritten (the writer never writes a line whose caller stopped waiting).
+                answer = &mut response => {
+                    if answer.is_err() {
+                        self.gated.forget(&id);
+                        match verdict.try_recv() {
+                            Ok(crate::send_gate::Sent::Written) => {}
+                            Ok(crate::send_gate::Sent::Refused) => {
+                                return Err(PromptNotSent::Refused);
+                            }
+                            _ => return Err(PromptNotSent::NotWritten),
+                        }
+                    }
+                    answered = Some(answer);
+                }
+            }
+        }
         let shared = Arc::clone(self);
         let task_turn_id = turn_id.clone();
         let handle = tokio::spawn(async move {
-            match sent.block_task().await {
+            let answer = match answered {
+                Some(answer) => answer,
+                None => response.await,
+            };
+            match answer {
                 Ok(response) => {
                     let failure = match watch {
                         Some(check) => {
@@ -3879,12 +4187,17 @@ impl AcpSession {
     }
 }
 
-#[async_trait]
-impl EngineSession for AcpSession {
-    async fn start_turn(
+impl AcpSession {
+    /// [EngineSession::start_turn]; P0-01.8: the session/prompt goes through `gate` (the turn's
+    /// recalled memory, which also covers the session's policy), or through the session's own
+    /// gate when the prompt carries the session's instructions as its preamble. A gated turn is
+    /// answered once the writer wrote or refused its prompt: a refusal writes nothing, keeps the
+    /// preamble for the next prompt and is Declined(SEND_REFUSED), never retried here.
+    async fn start_turn_with(
         &self,
         inputs: Vec<EngineInput>,
         settings: &TurnSettings,
+        gate: Option<Arc<dyn SendGate>>,
     ) -> TurnStartResult {
         let shared = &self.shared;
         if shared.exited.load(Ordering::SeqCst) || shared.closing.load(Ordering::SeqCst) {
@@ -3913,10 +4226,11 @@ impl EngineSession for AcpSession {
                 .await;
         }
         let preamble = shared.state.lock().expect("state").preamble.clone();
-        let (blocks, sent_preamble) = match shared.prompt_blocks(&inputs, preamble) {
+        let (blocks, sent_preamble) = match shared.prompt_blocks(&inputs, preamble.clone()) {
             Ok(prompt) => prompt,
             Err(reason) => return TurnStartResult::Declined { reason },
         };
+        let gate = gate.or_else(|| sent_preamble.then(|| shared.session_gate.clone()).flatten());
         let transcript_baseline = if shared.transcript_settlement.is_some() {
             let flavor = Arc::clone(&shared.flavor);
             let session_id = shared.session_id();
@@ -3927,7 +4241,7 @@ impl EngineSession for AcpSession {
         } else {
             None
         };
-        let (turn_id, prompt_seq) = {
+        let (turn_id, prompt_seq, turn_before) = {
             let mut state = shared.state.lock().expect("state");
             if state.turn.is_some() {
                 return TurnStartResult::Declined {
@@ -3963,6 +4277,8 @@ impl EngineSession for AcpSession {
                 work_accepted: false,
                 prompt_settled: None,
                 finalize_generation: 0,
+                last_deferred_update: std::time::Instant::now(),
+                background_hold_armed: false,
                 preserve_runtime: false,
                 outgoing_prompt,
                 consumed_prompt_message_id: None,
@@ -3970,7 +4286,9 @@ impl EngineSession for AcpSession {
                 schedule_tool_calls: HashSet::new(),
                 schedule_settle_ready: false,
                 background_command_tasks: HashSet::new(),
+                unnamed_background_command_tasks: HashSet::new(),
                 processed_task_kills: HashSet::new(),
+                background_only_deferral: false,
                 idle_generation: 0,
                 idle_timer: None,
                 transcript_baseline,
@@ -3981,24 +4299,88 @@ impl EngineSession for AcpSession {
                 pending_token_usage: None,
                 prompt_abort: None,
             });
-            shared.any_turn_started.store(true, Ordering::SeqCst);
+            let turn_before = shared.any_turn_started.swap(true, Ordering::SeqCst);
             if sent_preamble {
                 state.preamble = None;
             }
-            (turn_id, state.prompt_counter)
+            (turn_id, state.prompt_counter, turn_before)
         };
-        match shared.send_prompt(turn_id.clone(), prompt_seq, blocks) {
+        match shared
+            .send_prompt(turn_id.clone(), prompt_seq, blocks, gate)
+            .await
+        {
             Ok(()) => {
                 shared.rearm_idle_settlement();
                 shared.rearm_transcript_settlement();
                 TurnStartResult::Accepted { turn_id }
             }
-            Err(reason) => {
+            Err(not_sent) => {
                 let mut state = shared.state.lock().expect("state");
-                state.turn = None;
-                TurnStartResult::Unknown { reason }
+                if state
+                    .turn
+                    .as_ref()
+                    .is_some_and(|turn| turn.turn_id == turn_id)
+                {
+                    state.turn = None;
+                }
+                match not_sent {
+                    PromptNotSent::Failed(reason) => TurnStartResult::Unknown { reason },
+                    // Nothing reached the agent: the session's preamble still goes in front of
+                    // its next prompt, and replay before a first live prompt stays dropped.
+                    not_written => {
+                        if sent_preamble && state.preamble.is_none() {
+                            state.preamble = preamble;
+                        }
+                        if !turn_before {
+                            shared.any_turn_started.store(false, Ordering::SeqCst);
+                        }
+                        TurnStartResult::Declined {
+                            reason: not_written.to_string(),
+                        }
+                    }
+                }
             }
         }
+    }
+}
+
+#[async_trait]
+impl EngineSession for AcpSession {
+    async fn start_turn(
+        &self,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+    ) -> TurnStartResult {
+        self.start_turn_with(inputs, settings, None).await
+    }
+
+    /// P0-01.8: the session's instructions (session/new, load, resume, or the first prompt's
+    /// preamble) and turn prompts go through their gates ([AcpSession::start_turn_with]).
+    fn send_gate_support(&self) -> bool {
+        true
+    }
+
+    async fn start_turn_gated(
+        &self,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> TurnStartResult {
+        self.start_turn_with(inputs, settings, gate).await
+    }
+
+    /// P0-01.8: an ACP continuation writes nothing to the agent (it replays a wake the agent
+    /// already ran on its own, [EngineSession::start_continuation] below), and the host appends
+    /// no recall to one, so there is no write to gate.
+    async fn start_continuation_gated(
+        &self,
+        key: &str,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> TurnStartResult {
+        let _ = gate;
+        self.start_continuation(key, inputs, settings).await
     }
 
     async fn start_continuation(
@@ -4052,6 +4434,8 @@ impl EngineSession for AcpSession {
                 work_accepted: false,
                 prompt_settled: Some(Ok(json!({"stopReason": "end_turn"}))),
                 finalize_generation: 0,
+                last_deferred_update: std::time::Instant::now(),
+                background_hold_armed: false,
                 preserve_runtime: false,
                 outgoing_prompt,
                 consumed_prompt_message_id: None,
@@ -4059,7 +4443,9 @@ impl EngineSession for AcpSession {
                 schedule_tool_calls: HashSet::new(),
                 schedule_settle_ready: false,
                 background_command_tasks: HashSet::new(),
+                unnamed_background_command_tasks: HashSet::new(),
                 processed_task_kills: HashSet::new(),
+                background_only_deferral: false,
                 idle_generation: 0,
                 idle_timer: None,
                 transcript_baseline: None,
@@ -4154,13 +4540,20 @@ impl EngineSession for AcpSession {
                 }
             }
         };
-        match shared.send_prompt(turn_id.to_owned(), prompt_seq, blocks) {
+        // P0-01.8: a steer carries no GOAT memory (no preamble, and the host appends recall
+        // only to a turn start's input), so it is written ungated.
+        match shared
+            .send_prompt(turn_id.to_owned(), prompt_seq, blocks, None)
+            .await
+        {
             Ok(()) => {
                 shared.rearm_idle_settlement();
                 shared.rearm_transcript_settlement();
                 SteerResult::Accepted
             }
-            Err(reason) => SteerResult::Unknown { reason },
+            Err(not_sent) => SteerResult::Unknown {
+                reason: not_sent.to_string(),
+            },
         }
     }
 
@@ -4709,6 +5102,15 @@ fn handshake_error(
     EngineError::StartFailed(crate::stderr::redact_extra_secrets(&raw, extra_secrets))
 }
 
+/// P0-01.8: a start whose instructions the send gate refused; nothing with them was written.
+fn refused() -> EngineError {
+    EngineError::NotAllowed(SEND_REFUSED_MEMORY_WITHDRAWN.into())
+}
+
+fn is_refusal(error: &EngineError) -> bool {
+    matches!(error, EngineError::NotAllowed(reason) if is_send_refused(reason))
+}
+
 /// A failed start, with the initialize result when the agent got that far.
 pub(crate) struct StartFailure {
     pub error: EngineError,
@@ -4895,6 +5297,8 @@ fn signin_links(events: Option<mpsc::UnboundedReceiver<EngineEvent>>) -> Vec<Eng
 struct SigninPending {
     factory: AcpEngineFactory,
     spec: SessionSpec,
+    /// P0-01.8: the session's gate ([EngineFactory::start_gated]), for the later start.
+    session_gate: Option<Arc<dyn SendGate>>,
     events: mpsc::UnboundedSender<EngineEvent>,
     /// The start error, answered to the first turn.
     error: Mutex<Option<String>>,
@@ -4909,6 +5313,7 @@ impl SigninPending {
     fn handle(
         factory: AcpEngineFactory,
         spec: SessionSpec,
+        session_gate: Option<Arc<dyn SendGate>>,
         error: EngineError,
         links: Vec<EngineEvent>,
     ) -> EngineHandle {
@@ -4925,6 +5330,7 @@ impl SigninPending {
             session: Box::new(Self {
                 factory,
                 spec,
+                session_gate,
                 events,
                 error: Mutex::new(Some(error.to_string())),
                 live: Mutex::new(None),
@@ -4939,14 +5345,14 @@ impl SigninPending {
     fn live(&self) -> Option<Arc<AcpSession>> {
         self.live.lock().expect("live").clone()
     }
-}
 
-#[async_trait]
-impl EngineSession for SigninPending {
-    async fn start_turn(
+    /// [EngineSession::start_turn]; P0-01.8: the start goes through the session's gate (a
+    /// refusal starts no agent and declines with SEND_REFUSED), the turn through `gate`.
+    async fn start_turn_with(
         &self,
         inputs: Vec<EngineInput>,
         settings: &TurnSettings,
+        gate: Option<Arc<dyn SendGate>>,
     ) -> TurnStartResult {
         let starting = self.starting.lock().await;
         if self.stopped.load(Ordering::SeqCst) {
@@ -4956,12 +5362,16 @@ impl EngineSession for SigninPending {
         }
         if let Some(live) = self.live() {
             drop(starting);
-            return live.start_turn(inputs, settings).await;
+            return live.start_turn_with(inputs, settings, gate).await;
         }
         if let Some(reason) = self.error.lock().expect("error").take() {
             return TurnStartResult::Declined { reason };
         }
-        match self.factory.start_inner(self.spec.clone()).await {
+        match self
+            .factory
+            .start_inner_gated(self.spec.clone(), self.session_gate.clone())
+            .await
+        {
             Ok(started) => {
                 let live = Arc::new(started.session);
                 *self.live.lock().expect("live") = Some(Arc::clone(&live));
@@ -4975,8 +5385,11 @@ impl EngineSession for SigninPending {
                     }
                 });
                 drop(starting);
-                live.start_turn(inputs, settings).await
+                live.start_turn_with(inputs, settings, gate).await
             }
+            Err(failure) if is_refusal(&failure.error) => TurnStartResult::Declined {
+                reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
+            },
             Err(failure) => {
                 for link in signin_links(failure.events) {
                     let _ = self.events.send(link);
@@ -4986,6 +5399,31 @@ impl EngineSession for SigninPending {
                 }
             }
         }
+    }
+}
+
+#[async_trait]
+impl EngineSession for SigninPending {
+    async fn start_turn(
+        &self,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+    ) -> TurnStartResult {
+        self.start_turn_with(inputs, settings, None).await
+    }
+
+    /// P0-01.8: as [AcpSession], and the later start goes through the session's gate.
+    fn send_gate_support(&self) -> bool {
+        true
+    }
+
+    async fn start_turn_gated(
+        &self,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> TurnStartResult {
+        self.start_turn_with(inputs, settings, gate).await
     }
 
     async fn steer(&self, turn_id: &str, inputs: Vec<EngineInput>) -> SteerResult {
@@ -5070,6 +5508,21 @@ pub struct StartedAcp {
 #[async_trait]
 impl EngineFactory for AcpEngineFactory {
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
+        self.start_gated(spec, None).await
+    }
+
+    /// P0-01.8: the session's instructions go through `gate` wherever they are written (see
+    /// [AcpEngineFactory::start_inner_gated]); the session keeps the gate for its first prompt
+    /// and for a restart after a sign-in.
+    fn send_gate_support(&self) -> bool {
+        true
+    }
+
+    async fn start_gated(
+        &self,
+        spec: SessionSpec,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> Result<EngineHandle, EngineError> {
         let factory = self.for_target(spec.instance.as_ref())?;
         let max_retries = if factory.probe || factory.sign_in.is_some() {
             0
@@ -5078,7 +5531,7 @@ impl EngineFactory for AcpEngineFactory {
         };
         let mut attempt = 0;
         loop {
-            match factory.start_inner(spec.clone()).await {
+            match factory.start_inner_gated(spec.clone(), gate.clone()).await {
                 Ok(started) => {
                     return Ok(EngineHandle {
                         session: Box::new(started.session),
@@ -5087,11 +5540,16 @@ impl EngineFactory for AcpEngineFactory {
                     });
                 }
                 Err(failure) => {
+                    // A refusal wrote nothing and is never retried here.
+                    if is_refusal(&failure.error) {
+                        return Err(failure.error);
+                    }
                     let links = signin_links(failure.events);
                     if !links.is_empty() && !factory.probe {
                         return Ok(SigninPending::handle(
                             factory.into_owned(),
                             spec,
+                            gate,
                             failure.error,
                             links,
                         ));
@@ -5282,6 +5740,18 @@ impl AcpEngineFactory {
 
     /// [Self::start_acp], keeping what a probe needs when the start fails.
     pub(crate) async fn start_inner(&self, spec: SessionSpec) -> Result<StartedAcp, StartFailure> {
+        self.start_inner_gated(spec, None).await
+    }
+
+    /// [Self::start_inner] for a session whose instructions carry GOAT memory (P0-01.8): a start
+    /// the gate already refuses starts no process (NotAllowed(SEND_REFUSED)); the session/new,
+    /// load or resume that carries the instructions (each retry too) is written only under a
+    /// permit of `session_gate`, and the session keeps it for a first prompt that carries them.
+    pub(crate) async fn start_inner_gated(
+        &self,
+        spec: SessionSpec,
+        session_gate: Option<Arc<dyn SendGate>>,
+    ) -> Result<StartedAcp, StartFailure> {
         let flavor = Arc::clone(&self.flavor);
         let (events_tx, events_rx) = mpsc::unbounded_channel();
         let mut launch = match launch_for(flavor.as_ref(), &spec) {
@@ -5395,6 +5865,7 @@ impl AcpEngineFactory {
             terminals,
             execute_grants: Mutex::new(ExecuteGrants::default()),
             deferred_finalize: self.deferred_finalize,
+            background_command_hold: self.background_command_hold,
             idle_turn_settlement: (!self.probe)
                 .then(|| {
                     self.idle_turn_settlement
@@ -5418,6 +5889,9 @@ impl AcpEngineFactory {
             ),
             extra_secrets: extra_secrets.clone(),
             launch_nonce: launch_nonce(),
+            gated: Arc::default(),
+            session_gate: session_gate.clone(),
+            send_refused: AtomicBool::new(false),
         });
 
         let stderr_hook = {
@@ -5468,6 +5942,13 @@ impl AcpEngineFactory {
                 );
             }
         }
+        // The launch carries no memory; this only keeps a start the gate already refuses from
+        // starting an agent (the permit is dropped right after the check).
+        if let Some(gate) = &session_gate
+            && gate.acquire().await.is_err()
+        {
+            return Err(StartFailure::new(refused(), None, events_rx));
+        }
         let mut child =
             ChildProcess::spawn_with_stderr_and_secrets(&launch, Some(stderr_hook), extra_secrets)
                 .map_err(|e| {
@@ -5487,12 +5968,16 @@ impl AcpEngineFactory {
         *shared.child.lock().await = Some(child);
 
         // Transport: newline-delimited JSON with the flavor looking at every stdout line first.
-        let outgoing = futures::sink::unfold(stdin, |mut stdin, line: String| async move {
-            stdin.write_all(line.as_bytes()).await?;
-            stdin.write_all(b"\n").await?;
-            stdin.flush().await?;
-            Ok::<_, std::io::Error>(stdin)
-        });
+        // P0-01.8: one writer task owns stdin; gated requests wait there for their permit while
+        // other lines keep going (crate::send_gate).
+        let (writer_tx, writer_rx) = mpsc::unbounded_channel();
+        tokio::spawn(crate::send_gate::write_lines(
+            stdin,
+            writer_rx,
+            Arc::clone(&shared.gated),
+            self.write_hook.clone(),
+        ));
+        let outgoing = crate::send_gate::sink(writer_tx, Arc::clone(&shared.gated));
         let incoming = {
             let weak = Arc::downgrade(&shared);
             let flavor = Arc::clone(&flavor);
@@ -5877,6 +6362,12 @@ impl AcpEngineFactory {
                 )));
         }
 
+        // P0-01.8: the session/new, load or resume that carries the instructions (a system prompt
+        // or the flavor's session meta) is written only under a permit of the session's gate,
+        // each retry below too; otherwise they go in front of the first prompt (its gate).
+        let setup_gate = (via_meta || via_system_prompt)
+            .then(|| shared.session_gate.clone())
+            .flatten();
         let mut resume_id = spec
             .resume
             .as_ref()
@@ -5892,6 +6383,7 @@ impl AcpEngineFactory {
             let timeouts = self.timeouts.clone();
             let shared = Arc::clone(shared);
             let flavor = Arc::clone(flavor);
+            let gate = setup_gate.clone();
             async move {
                 if let Some(session_id) = resume_target {
                     let method = match flavor.resume_method() {
@@ -5934,7 +6426,9 @@ impl AcpEngineFactory {
                     };
                     let _load_guard = (method == "session/load")
                         .then(|| LoadingSessionGuard::enter(&shared.loading_session));
-                    let value = shared.request(method, params, timeout).await?;
+                    let value = shared
+                        .request_gated(method, params, timeout, gate.as_ref())
+                        .await?;
                     Ok(SessionSetup::from_value(&value, Some(&session_id)).unwrap_or_default())
                 } else {
                     let mut request = NewSessionRequest::new(cwd).mcp_servers(mcp_servers);
@@ -5945,7 +6439,12 @@ impl AcpEngineFactory {
                         request = request.meta(meta);
                     }
                     let value = shared
-                        .request("session/new", json_or_null(&request), timeouts.request)
+                        .request_gated(
+                            "session/new",
+                            json_or_null(&request),
+                            timeouts.request,
+                            gate.as_ref(),
+                        )
                         .await?;
                     SessionSetup::from_value(&value, None).ok_or_else(|| {
                         agent_client_protocol::Error::new(
@@ -5956,8 +6455,12 @@ impl AcpEngineFactory {
                 }
             }
         };
+        // A refusal wrote nothing: the start is NotAllowed(SEND_REFUSED), never retried or
+        // signed in again.
+        let was_refused = || shared.send_refused.load(Ordering::SeqCst);
         let setup = match setup_once(resume_id.clone()).await {
             Ok(setup) => setup,
+            Err(_) if was_refused() => return Err(HandshakeFailure::permanent(refused())),
             // v1 auth.ts:294-304,320-326: the session check after sign-in.
             Err(error) if self.sign_in.is_some() => {
                 let run = self.sign_in.as_ref().expect("checked");
@@ -6047,6 +6550,9 @@ impl AcpEngineFactory {
                 }
                 match setup_once(resume_id.clone()).await {
                     Ok(setup) => setup,
+                    Err(_) if was_refused() => {
+                        return Err(HandshakeFailure::permanent(refused()));
+                    }
                     Err(e) => {
                         // v1 `requiresSignIn` (adapter.ts:8419): still unsigned after sign-in.
                         if let AuthFailure::SignIn(message) =
@@ -6077,6 +6583,9 @@ impl AcpEngineFactory {
                 resume_id = None;
                 match setup_once(None).await {
                     Ok(setup) => setup,
+                    Err(_) if was_refused() => {
+                        return Err(HandshakeFailure::permanent(refused()));
+                    }
                     Err(e) => {
                         let tail = stderr().await;
                         return Err(HandshakeFailure::transient(handshake_error(
@@ -6140,6 +6649,7 @@ impl AcpEngineFactory {
             flavor.available_commands_updated(&shared.provider_instance_key, &commands);
         }
         let settings = TurnSettings {
+            interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
             run_id: None,
             model_selection: spec.engine.model_selection.clone(),
             runtime_mode: spec.engine.runtime_mode.clone(),
@@ -6570,6 +7080,7 @@ mod protocol_v2_tests {
             terminals: None,
             execute_grants: Mutex::new(ExecuteGrants::default()),
             deferred_finalize: Duration::from_secs(3600),
+            background_command_hold: BACKGROUND_COMMAND_HOLD,
             idle_turn_settlement: None,
             transcript_settlement: None,
             cwd: String::new(),
@@ -6577,6 +7088,9 @@ mod protocol_v2_tests {
             tool_redaction: Arc::new(crate::tool_redaction::ToolRedaction::new("", None)),
             extra_secrets: Vec::new(),
             launch_nonce: "test".into(),
+            gated: Arc::default(),
+            session_gate: None,
+            send_refused: AtomicBool::new(false),
         });
         (shared, rx)
     }
@@ -6869,6 +7383,8 @@ mod protocol_v2_tests {
             work_accepted: false,
             prompt_settled: None,
             finalize_generation: 0,
+            last_deferred_update: std::time::Instant::now(),
+            background_hold_armed: false,
             preserve_runtime: false,
             outgoing_prompt: outgoing_v2_prompt(Some(&init), &blocks),
             consumed_prompt_message_id: None,
@@ -6876,7 +7392,9 @@ mod protocol_v2_tests {
             schedule_tool_calls: HashSet::new(),
             schedule_settle_ready: false,
             background_command_tasks: HashSet::new(),
+            unnamed_background_command_tasks: HashSet::new(),
             processed_task_kills: HashSet::new(),
+            background_only_deferral: false,
             idle_generation: 0,
             idle_timer: None,
             transcript_baseline: None,

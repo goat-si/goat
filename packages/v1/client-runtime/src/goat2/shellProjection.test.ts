@@ -1,9 +1,11 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 import * as DateTime from "effect/DateTime";
-import { OrchestrationV2ShellSnapshot, OrchestrationV2ShellStreamItem } from "@goat/contracts";
+import { EnvironmentId, OrchestrationV2ShellSnapshot, OrchestrationV2ShellStreamItem } from "@goat/contracts";
 import type { DecisionItem, Project, ThreadCard } from "@goat2/contracts-rs";
-import { hasUnseenCompletion } from "../state/threadListPriority.ts";
+import { hasUnseenCompletion, isThreadWoke } from "../state/threadListPriority.ts";
+import { presentThreadShell } from "../state/models.ts";
+import { threadWokeAt } from "../state/threadSettled.ts";
 import { applyCardChanged, applyCardRemoved, isGoat2FolderProjectId, projectShellSnapshot, STAND_IN_FIELDS } from "./shellProjection.ts";
 
 const at = "2026-11-01T00:00:00Z";
@@ -21,6 +23,56 @@ const valid = (snapshot: ReturnType<typeof projectShellSnapshot>) => {
 const iso = (date: DateTime.Utc | null | undefined) => date ? DateTime.formatIso(date) : null;
 
 describe("GOAT 2 shell projection", () => {
+  it("projects goal changes into the phone thread shell", () => {
+    const goal = { objective: "Ship", status: "paused" as const, tokensUsed: 12, tokenBudget: null, timeUsedSeconds: 2 };
+    const withGoal = card("goal", { goal });
+    const shell = projectShellSnapshot([withGoal], [], "host").threads[0]!;
+    expect(presentThreadShell(EnvironmentId.make("host"), shell).goal).toEqual(goal);
+    const update = applyCardChanged(card("goal", { cardSeq: 2, goal: { ...goal, status: "active" } }))!;
+    expect(update.kind === "thread.updated" && update.thread.goal?.status).toBe("active");
+    const cleared = applyCardChanged(card("goal", { cardSeq: 3 }))!;
+    expect(cleared.kind === "thread.updated" && (cleared.thread.goal ?? null)).toBeNull();
+    const future = projectShellSnapshot([card("future", { goal: { ...goal, status: "future_status" } })], [], "host");
+    expect(future.threads).toHaveLength(1);
+    expect(future.threads[0]?.goal).toBeNull();
+  });
+  it("passes a bot's work kind through unchanged and leaves it absent when the card has none", () => {
+    const kinds = { coding: "coding", general: "general", newer: "review" } as const;
+    const cards = [
+      ...Object.entries(kinds).map(([id, botWorkKind]) => card(id, { botWorkKind, status: "running", activeRunId: "run" })),
+      card("absent"),
+      // A malformed kind from a broken peer drops the kind, never the thread.
+      card("malformed", { botWorkKind: 7 as unknown as NonNullable<ThreadCard["botWorkKind"]> }),
+    ];
+    const snap = projectShellSnapshot(cards, [], "host");
+    valid(snap);
+    const kindOf = (id: string) => snap.threads.find((t) => t.id === id);
+    expect(kindOf("coding")).toMatchObject({ botWorkKind: "coding", activeRunId: "run" });
+    expect(kindOf("general")?.botWorkKind).toBe("general");
+    expect(kindOf("newer")?.botWorkKind).toBe("review");
+    expect(kindOf("absent")).toBeDefined();
+    expect(kindOf("absent")).not.toHaveProperty("botWorkKind");
+    expect(kindOf("malformed")).toBeDefined();
+    expect(kindOf("malformed")).not.toHaveProperty("botWorkKind");
+    // Live updates carry it the same way, and the client shell keeps it on its source.
+    const changed = applyCardChanged(card("live", { botWorkKind: "coding", activeRunId: "run", status: "running" }));
+    if (changed?.kind !== "thread.updated") throw new Error("expected thread.updated");
+    expect(changed.thread.botWorkKind).toBe("coding");
+    expect(presentThreadShell(EnvironmentId.make("env"), changed.thread).source.botWorkKind).toBe("coding");
+  });
+  it("keeps the kind on coding a bot started as its session's child (thread.start)", () => {
+    const session = card("goat-bot-session:conversation", { botId: "bot" });
+    const child = card("bot-child", {
+      botId: "bot", botWorkKind: "coding", status: "running", activeRunId: "run",
+      parent: { threadId: session.id, byItemId: "item" },
+    });
+    const snap = projectShellSnapshot([session, child], [], "host");
+    valid(snap);
+    expect(snap.threads.find((t) => t.id === "bot-child")).toMatchObject({
+      botWorkKind: "coding", activeRunId: "run",
+      lineage: { parentThreadId: session.id, relationshipToParent: "subagent" },
+    });
+  });
   it("projects real and folder projects, card fields, lineage and local sequence", () => {
     const project = { id: "real", title: "Real", workspaceRoot: "/real", defaultModelSelection: { instanceId: "codex", model: "m", options: null }, scripts: [], createdAt: at, updatedAt: at, deletedAt: null } as Project;
     const cards = [card("root", { projectId: "real", unread: true, pinnedAt: at, pinOrderKey: "x", latestAnswerExcerpt: "x".repeat(200), activeRunId: "run", activeRunStartedAt: at, latestRunCompletedAt: later, status: "running" }),
@@ -75,7 +127,7 @@ describe("GOAT 2 shell projection", () => {
     cards.push(card("missing", { status: "needs_you", needsYou: { kind: "question", summary: "ask" } }), card("fenced", { status: "running", activeRunId: "run", fenced: { at, reason: "write_failed" } as NonNullable<ThreadCard["fenced"]> }), card("future", { status: "future" as ThreadCard["status"] }));
     const snap = projectShellSnapshot(cards, [], "host", kinds.map(decision));
     valid(snap);
-    expect(snap.threads.slice(0, 5).map((t) => t.pendingRuntimeRequest?.kind)).toEqual(["permission", "user_input", "auth_refresh", undefined, "user_input"]);
+    expect(snap.threads.slice(0, 5).map((t) => t.pendingRuntimeRequest?.kind)).toEqual(["permission", "user_input", "auth_refresh", "user_input", "user_input"]);
     expect(snap.threads[0]?.pendingRuntimeRequest?.id).toBe("request");
     expect(iso(snap.threads[0]?.pendingRuntimeRequest?.createdAt)).toBe("2026-11-01T00:00:00.000Z");
     expect(snap.threads[5]?.pendingRuntimeRequest).toBeNull();
@@ -96,5 +148,69 @@ describe("GOAT 2 shell projection", () => {
     // An off-contract null (C5-34 makes the field absent-only) is still tolerated.
     const absent = { ...card("null", { lastActivityAt: later }), latestUserMessageAt: null } as unknown as ThreadCard;
     expect(projectShellSnapshot([absent], [], "host").threads[0]?.latestUserMessageAt).toBeNull();
+  });
+  it("projects host-authoritative wokeAt while ignoring manual unsnooze or host-dismissed wakes", () => {
+    const wokeAt = "2026-11-01T12:00:00.000Z";
+    const afterWake = "2026-11-01T12:05:00.000Z";
+    const snap = projectShellSnapshot(
+      [
+        // Host timer wake with unread=false: wokeAt is set -> Woke active.
+        card("timer-woke", {
+          snoozedUntil: null,
+          snoozedAt: null,
+          lastSnoozeWakeAt: wokeAt,
+          wokeAt,
+          updatedAt: afterWake,
+          unread: false,
+        }),
+        // Host timer wake with unread=true: both Woke and unread active.
+        card("timer-woke-unread", {
+          snoozedUntil: null,
+          snoozedAt: null,
+          lastSnoozeWakeAt: wokeAt,
+          wokeAt,
+          updatedAt: afterWake,
+          unread: true,
+        }),
+        // Expired snooze before host timer retired it, with unread=true updating later: Woke stays active.
+        card("expired-unread", {
+          snoozedAt: at,
+          snoozedUntil: wokeAt,
+          updatedAt: afterWake,
+          unread: true,
+        }),
+        // Manual unsnooze or already-dismissed wake: lastSnoozeWakeAt set, host wokeAt omitted -> NOT Woke.
+        card("manual-unsnooze", {
+          snoozedUntil: null,
+          snoozedAt: null,
+          lastSnoozeWakeAt: wokeAt,
+          updatedAt: afterWake,
+          unread: false,
+        }),
+        card("manual-unsnooze-unread", {
+          snoozedUntil: null,
+          snoozedAt: null,
+          lastSnoozeWakeAt: wokeAt,
+          updatedAt: afterWake,
+          unread: true,
+        }),
+      ],
+      [],
+      "host",
+    );
+    valid(snap);
+    const byId = new Map<string, ReturnType<typeof presentThreadShell>>(
+      snap.threads.map((t) => [t.id, presentThreadShell(EnvironmentId.make("host"), t)]),
+    );
+    const wokeOf = (id: string) => {
+      const shell = byId.get(id)!;
+      const candidate = threadWokeAt(shell, { now: afterWake });
+      return isThreadWoke(candidate, shell.lastVisitedAt ?? undefined) ? candidate : null;
+    };
+    expect(wokeOf("timer-woke")).toBe(wokeAt);
+    expect(wokeOf("timer-woke-unread")).toBe(wokeAt);
+    expect(wokeOf("expired-unread")).toBe(wokeAt);
+    expect(wokeOf("manual-unsnooze")).toBeNull();
+    expect(wokeOf("manual-unsnooze-unread")).toBeNull();
   });
 });

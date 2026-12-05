@@ -232,10 +232,30 @@ function effectiveChildTimingAndStatus(
   readonly updatedAt: DateTime.Utc;
   readonly result: string | null;
 } {
+  const cardUpdatedAt = parseDate(card?.updatedAt);
   const cardStatus = card ? resolveChildCardSubagentStatus(card, draft.reportedStatus) : undefined;
+  const cardCompletionAt =
+    card !== undefined ? (parseDate(card.latestRunCompletedAt) ?? cardUpdatedAt) : null;
+  const cardOlderThanRestart =
+    !card?.fenced &&
+    draft.status === "running" &&
+    draft.startedAt !== null &&
+    cardCompletionAt !== null &&
+    DateTime.toEpochMillis(cardCompletionAt) < DateTime.toEpochMillis(draft.startedAt);
+
   let status: SubagentStatus = draft.status;
   if (cardStatus !== undefined) {
     if (cardStatus === "running" || cardStatus === "pending" || cardStatus === "waiting") {
+      status = cardStatus;
+    } else if (cardOlderThanRestart) {
+      // Child was restarted (new `child.started` after the cached card's last finished run):
+      // keep the new run active until a fresh card or wake arrives.
+      status = draft.status;
+    } else if (
+      (cardStatus === "failed" || cardStatus === "interrupted") &&
+      cardUpdatedAt !== null &&
+      DateTime.toEpochMillis(cardUpdatedAt) > DateTime.toEpochMillis(draft.updatedAt)
+    ) {
       status = cardStatus;
     } else if (draft.reportedStatus !== undefined) {
       status = mapChildSubagentStatus(draft.reportedStatus);
@@ -250,7 +270,6 @@ function effectiveChildTimingAndStatus(
   const completedAt = isTerminalSubagentStatus(status)
     ? (draft.completedAt ?? parseDate(card?.latestRunCompletedAt) ?? parseDate(card?.updatedAt))
     : null;
-  const cardUpdatedAt = parseDate(card?.updatedAt);
   const updatedAt =
     cardUpdatedAt !== null && DateTime.toEpochMillis(cardUpdatedAt) > DateTime.toEpochMillis(draft.updatedAt)
       ? cardUpdatedAt
@@ -464,12 +483,29 @@ export function projectGoat2Subagents(input: {
     if (Option.isSome(decoded)) out.push(decoded.value);
   };
 
+  const findCardForDraft = (bareChildId: string): { readonly key: string; readonly card: ThreadCard | undefined } => {
+    const remote = decodeRemoteMachineThreadId(input.threadId);
+    if (remote) {
+      const scopedKey = encodeRemoteMachineThreadId(remote.nodeId, bareChildId);
+      const scoped = input.childCardsById.get(scopedKey);
+      if (scoped !== undefined) return { key: scopedKey, card: scoped };
+    }
+    const localCard = input.childCardsById.get(bareChildId);
+    if (localCard !== undefined && (!localCard.machine || localCard.machine.nodeId === remote?.nodeId)) {
+      return { key: bareChildId, card: localCard };
+    }
+    return { key: bareChildId, card: undefined };
+  };
+
+  const matchedKeys = new Set<string>();
   for (const [childId, draft] of input.childDrafts) {
-    pushAppOwned(childId, draft, input.childCardsById.get(childId));
+    const found = findCardForDraft(childId);
+    if (found.card !== undefined) matchedKeys.add(found.key);
+    pushAppOwned(childId, draft, found.card);
   }
-  for (const [childId, card] of input.childCardsById) {
-    if (!input.childDrafts.has(childId)) {
-      pushAppOwned(childId, undefined, card);
+  for (const [cardKey, card] of input.childCardsById) {
+    if (!matchedKeys.has(cardKey) && !input.childDrafts.has(cardKey)) {
+      pushAppOwned(card.id, undefined, card);
     }
   }
 

@@ -22,7 +22,39 @@ pub type MachineId = String;
 /// the record (host wiring, Part 4 stage D). Until then no record exists anywhere, so apply rules
 /// may still change under version 1; after it, any change to how an entry is applied needs a new
 /// version, with the old version's rules kept for replay.
-pub const ENTRY_VERSION: u16 = 1;
+///
+/// Version 2 adds the Pool commands ([`pool`]) and nothing else: every other command is still
+/// written and applied as version 1, so a version-1 build keeps reading them. Version 3 adds the
+/// brain commands ([`pool_brain`]); the version-2 commands are still written as version 2.
+pub const ENTRY_VERSION: u16 = 3;
+
+mod pool;
+mod pool_brain;
+pub use pool::{
+    POOL_ENTRY_VERSION, PoolBots, PoolMain, PoolMember, PoolRefusal, pool_display_name,
+    pool_member_key,
+};
+pub use pool_brain::{
+    MAX_BRAIN_SKEW_MS, MAX_BRAIN_TTL_MS, POOL_BRAIN_ENTRY_VERSION, PendingTakeover, PoolBrainLease,
+    pool_worker_key,
+};
+
+/// Desired-state key under which node `id` records the newest entry format its build applies
+/// ([`ControlState::entry_format_of`]). Written with `DesiredSet`, a format-1 command every build
+/// applies the same way, so the record itself knows which voters can read a newer format.
+pub fn entry_format_key(node: u64) -> String {
+    format!("control/format/{node}")
+}
+
+/// Desired-state key naming the node whose machine formed the Pool: the leader that admitted the
+/// first other machine (or a record's only voter). Its machine decides the main bot first.
+pub const POOL_FOUNDER_KEY: &str = "pool/founder";
+
+/// Desired-state key by which node `node` says its machine holds no main bot (a worker), so
+/// it does not hold up other machines' claims as founder.
+pub fn pool_no_main_key(node: u64) -> String {
+    format!("pool/no-main/{node}")
+}
 
 /// Snapshot format written by this build (v2 = `G2CS` binary zstd); a node reads snapshots up to
 /// this version (including legacy JSON v1) and refuses newer ones.
@@ -91,9 +123,10 @@ pub struct ControlEntry {
 
 impl ControlEntry {
     pub fn new(at_ms: u64, cmd: &Command) -> Self {
+        let v = cmd.entry_version();
         let cmd = serde_json::to_value(cmd).expect("commands serialize");
         Self {
-            v: ENTRY_VERSION,
+            v,
             at_ms,
             cmd,
             origin: None,
@@ -111,7 +144,10 @@ impl ControlEntry {
         if self.v > ENTRY_VERSION {
             return None;
         }
-        serde_json::from_value(self.cmd.clone()).ok()
+        let cmd: Command = serde_json::from_value(self.cmd.clone()).ok()?;
+        // A command newer than the format its entry claims is not applied: a version-1 build
+        // would not have applied it either, and every voter must agree.
+        (cmd.entry_version() <= self.v).then_some(cmd)
     }
 }
 
@@ -224,9 +260,65 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         holder: Option<MachineId>,
     },
+    /// Make `bot_id` on `machine` the Pool's main bot unless one is set (compare-and-set on an
+    /// empty slot). Answered [`Response::PoolMain`] with the main that holds the slot afterwards.
+    PoolMainClaim {
+        bot_id: String,
+        machine: MachineId,
+        /// The claiming machine's node: a node other than the founder waits for the founder.
+        node: u64,
+    },
+    /// Add `machine`'s member bot `bot_id` to the Pool once; a repeat gets the first entry back.
+    /// `name` is its name on the machine, `machine_label` the machine's name for a suffix.
+    PoolMemberImport {
+        machine: MachineId,
+        machine_label: String,
+        bot_id: String,
+        name: String,
+    },
+    /// Take, renew or wait for the Pool's brain lease ([`pool_brain`]); answered
+    /// [`Response::PoolBrain`]. Refused for a worker machine.
+    PoolBrainAcquire {
+        machine: MachineId,
+        node: u64,
+        ttl_ms: u64,
+        /// The requester's clock when it asked ([`MAX_BRAIN_SKEW_MS`]).
+        wall_ms: u64,
+        /// How long the requester has waited on its monotonic clock since the record's answer
+        /// showed its pending takeover (0 when it has not); a takeover needs a full ttl of it.
+        #[serde(default)]
+        waited_ms: u64,
+    },
+    /// Is `fence` still `machine`'s live brain lease with `margin_ms` to spare, at this entry's
+    /// time? Answered [`Response::PoolBrainFence`]; changes nothing but the clock.
+    PoolBrainCheck {
+        machine: MachineId,
+        fence: u64,
+        margin_ms: u64,
+        /// The requester's clock when it asked ([`MAX_BRAIN_SKEW_MS`]).
+        wall_ms: u64,
+    },
+    /// The primary computer (`Some`, never a worker) or Auto (`None`); answered
+    /// [`Response::PoolPrimary`].
+    PoolPrimarySet {
+        machine: Option<MachineId>,
+    },
     /// A command this build does not know (written by a newer node).
     #[serde(other)]
     Unknown,
+}
+
+impl Command {
+    /// The entry format this command needs: [`POOL_BRAIN_ENTRY_VERSION`] for the brain commands,
+    /// [`POOL_ENTRY_VERSION`] for the other Pool commands, 1 for the rest (so a version-1 voter
+    /// keeps applying them).
+    pub fn entry_version(&self) -> u16 {
+        match self {
+            _ if self.is_brain() => POOL_BRAIN_ENTRY_VERSION,
+            Self::PoolMainClaim { .. } | Self::PoolMemberImport { .. } => POOL_ENTRY_VERSION,
+            _ => 1,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -306,6 +398,47 @@ pub enum Response {
     StateFull {
         max_bytes: usize,
         estimated_bytes: usize,
+    },
+    /// The Pool's main bot after a claim; `won` when it is the claimant's (also on its retry).
+    PoolMain {
+        bot_id: String,
+        machine: MachineId,
+        fence: u64,
+        won: bool,
+    },
+    /// Nothing decided: the Pool's founder `founder` has neither claimed the main nor said it holds
+    /// none, and it decides first.
+    PoolMainWait {
+        founder: u64,
+    },
+    /// A member bot's Pool entry; `created` when this command made it. `source_name` is the name
+    /// the entry was imported under (a retry may send another); None from a W2-Pool-1 leader.
+    PoolMember {
+        key: String,
+        name: String,
+        created: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_name: Option<String>,
+    },
+    /// The brain lease after an acquire; `granted` when the requester holds it now.
+    PoolBrain {
+        lease: PoolBrainLease,
+        granted: bool,
+    },
+    /// A brain fence check: `live` when the fence may still answer; `lease` is the record's.
+    PoolBrainFence {
+        live: bool,
+        lease: Option<PoolBrainLease>,
+        /// The record's clock at the check.
+        checked_at_ms: u64,
+    },
+    /// The primary computer after a set (None = Auto).
+    PoolPrimary {
+        machine: Option<MachineId>,
+    },
+    /// Refused, nothing applied.
+    PoolRefused {
+        reason: PoolRefusal,
     },
 }
 
@@ -544,6 +677,11 @@ pub struct ControlState {
     /// (the person confirmed the old Home is gone); the host shows it.
     #[serde(default)]
     pub recovered_from: Option<RecoveredFrom>,
+    /// The Pool's main bot, imported member bots ([`pool`]), primary computer and brain lease
+    /// ([`pool_brain`]). Absent while empty, so records
+    /// and snapshots written before it existed read as empty and empty ones encode as before.
+    #[serde(default, skip_serializing_if = "PoolBots::is_empty")]
+    pub pool: PoolBots,
     #[serde(skip)]
     pub(crate) cached_bytes: BudgetCache,
 }
@@ -700,6 +838,18 @@ impl ControlState {
         total = total.saturating_add(json_str_len(&self.lineage.id));
         if let Some(rec) = &self.recovered_from {
             total = total.saturating_add(json_str_len(&rec.lineage.id).saturating_add(64));
+        }
+        if let Some(main) = &self.pool.main {
+            total = total.saturating_add(pool::pool_main_bytes(main));
+        }
+        for (k, m) in &self.pool.members {
+            total = total.saturating_add(pool::pool_member_bytes(k, m));
+        }
+        if let Some(primary) = &self.pool.primary_machine {
+            total = total.saturating_add(pool_brain::primary_bytes(primary));
+        }
+        if let Some(lease) = &self.pool.brain_lease {
+            total = total.saturating_add(pool_brain::brain_bytes(lease));
         }
         total
     }
@@ -1143,7 +1293,159 @@ impl ControlState {
                 self.adjust_budget(new_len, old_len);
                 Response::HomeSet
             }
+            Command::PoolMainClaim {
+                bot_id,
+                machine,
+                node,
+            } => self.pool_main_claim(index, now, bot_id, machine, *node),
+            Command::PoolMemberImport {
+                machine,
+                machine_label,
+                bot_id,
+                name,
+            } => self.pool_member_import(index, now, machine, machine_label, bot_id, name),
+            Command::PoolBrainAcquire {
+                machine,
+                node,
+                ttl_ms,
+                wall_ms,
+                waited_ms,
+            } => self.pool_brain_acquire(
+                index,
+                now,
+                pool_brain::BrainAsk {
+                    machine,
+                    node: *node,
+                    ttl_ms: *ttl_ms,
+                    wall_ms: *wall_ms,
+                    waited_ms: *waited_ms,
+                },
+            ),
+            Command::PoolBrainCheck {
+                machine,
+                fence,
+                margin_ms,
+                wall_ms,
+            } => self.pool_brain_check(now, machine, *fence, *margin_ms, *wall_ms),
+            Command::PoolPrimarySet { machine } => self.pool_primary_set(machine.as_deref()),
             Command::Unknown => Response::Unsupported,
+        }
+    }
+
+    /// The Pool's founder node ([`POOL_FOUNDER_KEY`]), if one is recorded.
+    pub fn pool_founder(&self) -> Option<u64> {
+        self.desired
+            .get(POOL_FOUNDER_KEY)
+            .and_then(|d| d.spec_json.trim().parse().ok())
+    }
+
+    /// Compare-and-set on the empty main slot ([`pool`]); while it is empty only the founder's
+    /// machine may take it, until the founder says it holds no main bot.
+    fn pool_main_claim(
+        &mut self,
+        index: u64,
+        now: u64,
+        bot_id: &str,
+        machine: &str,
+        node: u64,
+    ) -> Response {
+        if let Some(actual_bytes) = pool::over_cap(&[bot_id, machine]) {
+            return Response::PayloadTooLarge {
+                max_bytes: MAX_METADATA_STRING_BYTES,
+                actual_bytes,
+            };
+        }
+        if !pool::fields_ok(&[bot_id, machine], bot_id) {
+            return Response::PoolRefused {
+                reason: PoolRefusal::BadField,
+            };
+        }
+        if let Some(main) = &self.pool.main {
+            return Response::PoolMain {
+                bot_id: main.bot_id.clone(),
+                machine: main.machine.clone(),
+                fence: main.fence,
+                won: main.bot_id == bot_id && main.machine == machine,
+            };
+        }
+        if let Some(founder) = self.pool_founder()
+            && founder != node
+            && !self.desired.contains_key(&pool_no_main_key(founder))
+        {
+            return Response::PoolMainWait { founder };
+        }
+        let main = PoolMain {
+            bot_id: bot_id.to_owned(),
+            machine: machine.to_owned(),
+            fence: index,
+            claimed_at_ms: now,
+        };
+        let added = pool::pool_main_bytes(&main);
+        if let Some(full) = self.check_budget(added) {
+            return full;
+        }
+        self.pool.main = Some(main);
+        self.adjust_budget(added, 0);
+        Response::PoolMain {
+            bot_id: bot_id.to_owned(),
+            machine: machine.to_owned(),
+            fence: index,
+            won: true,
+        }
+    }
+
+    /// Imports a member bot once per (machine, bot id) under a name unique in the Pool ([`pool`]).
+    fn pool_member_import(
+        &mut self,
+        index: u64,
+        now: u64,
+        machine: &str,
+        machine_label: &str,
+        bot_id: &str,
+        name: &str,
+    ) -> Response {
+        if let Some(actual_bytes) = pool::over_cap(&[machine, machine_label, bot_id, name]) {
+            return Response::PayloadTooLarge {
+                max_bytes: MAX_METADATA_STRING_BYTES,
+                actual_bytes,
+            };
+        }
+        if !pool::fields_ok(&[machine, machine_label, bot_id, name], bot_id) {
+            return Response::PoolRefused {
+                reason: PoolRefusal::BadField,
+            };
+        }
+        let key = pool_member_key(machine, bot_id);
+        if let Some(existing) = self.pool.members.get(&key) {
+            return Response::PoolMember {
+                key,
+                name: existing.name.clone(),
+                created: false,
+                source_name: Some(existing.source_name.clone()),
+            };
+        }
+        let member = PoolMember {
+            bot_id: bot_id.to_owned(),
+            machine: machine.to_owned(),
+            machine_label: machine_label.trim().to_owned(),
+            source_name: name.to_owned(),
+            name: pool_display_name(&self.pool.members, name, machine_label),
+            fence: index,
+            imported_at_ms: now,
+        };
+        let added = pool::pool_member_bytes(&key, &member);
+        if let Some(full) = self.check_budget(added) {
+            return full;
+        }
+        let name = member.name.clone();
+        let source_name = Some(member.source_name.clone());
+        self.pool.members.insert(key.clone(), member);
+        self.adjust_budget(added, 0);
+        Response::PoolMember {
+            key,
+            name,
+            created: true,
+            source_name,
         }
     }
 
@@ -1153,6 +1455,16 @@ impl ControlState {
     /// after a linearizable barrier.
     pub fn lease_fence_ok(&self, key: &str, holder: &str, fence: u64, now_ms: u64) -> bool {
         self.lease_live(key, Some(holder), fence, now_ms)
+    }
+
+    /// The newest entry format node `node` has recorded it applies (1 when it recorded none: a
+    /// build from before the record kept formats).
+    pub fn entry_format_of(&self, node: u64) -> u16 {
+        self.desired
+            .get(&entry_format_key(node))
+            .and_then(|d| d.spec_json.trim().parse::<u16>().ok())
+            .unwrap_or(1)
+            .max(1)
     }
 
     fn lease_live(&self, key: &str, holder: Option<&str>, fence: u64, now_ms: u64) -> bool {
@@ -1176,6 +1488,7 @@ impl ControlState {
                 lease.expires_at_ms = lease.expires_at_ms.max(now.saturating_add(lease.ttl_ms));
             }
         }
+        self.brain_term_grace(last_stamp, now);
     }
 
     fn lease_acquire(
@@ -1542,3 +1855,9 @@ pub fn decode_snapshot(bytes: &[u8]) -> std::io::Result<ControlState> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod pool_tests;
+
+#[cfg(test)]
+mod pool_brain_tests;

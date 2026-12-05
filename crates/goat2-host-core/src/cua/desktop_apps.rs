@@ -1415,12 +1415,11 @@ mod macos {
     }
 
     fn run_command_bounded(cmd: &mut Command, timeout: Duration) -> Option<Vec<u8>> {
-        let mut child = cmd
-            .stdin(Stdio::null())
+        cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
+            .stderr(Stdio::null());
+        // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
+        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).ok()?;
         let mut stdout = child.stdout.take()?;
         let reader = std::thread::spawn(move || {
             let mut buf = Vec::new();

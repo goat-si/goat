@@ -147,6 +147,7 @@ async fn turn(
         .start_turn(
             inputs,
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: model.clone(),
                 runtime_mode: mode,
@@ -542,6 +543,7 @@ async fn model_change_writes_model_then_thinking_level() {
         .start_turn(
             input("x"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: selection("gemini-unknown", None),
                 runtime_mode: RuntimeMode::ApprovalRequired,
@@ -844,6 +846,7 @@ async fn update_steps_become_the_plan() {
         .start_turn(
             input("go"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::FullAccess,
@@ -1181,6 +1184,7 @@ async fn steering_by_prompt_from_1_5() {
             .start_turn(
                 input("start"),
                 &TurnSettings {
+                    interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                     run_id: None,
                     model_selection: low(),
                     runtime_mode: RuntimeMode::FullAccess,
@@ -1750,6 +1754,7 @@ async fn idle_settlement_delivers_delayed_post_schedule_reply_before_settling() 
         .start_turn(
             input("remind me and explain"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::FullAccess,
@@ -1859,6 +1864,7 @@ async fn idle_settlement_ignores_failed_native_schedule_tool() {
         .start_turn(
             input("bad schedule"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::FullAccess,
@@ -1974,6 +1980,7 @@ async fn idle_settlement_never_cuts_short_active_work_or_background_commands() {
         .start_turn(
             input("work"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::FullAccess,
@@ -2121,6 +2128,7 @@ async fn idle_settlement_respects_open_permissions_even_with_active_schedule() {
         .start_turn(
             input("ask me"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::ApprovalRequired,
@@ -2229,6 +2237,7 @@ async fn idle_settlement_is_cancelled_when_steered_mid_window() {
         .start_turn(
             input("start"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::FullAccess,
@@ -2301,6 +2310,7 @@ async fn wedged_antigravity_prompt_stops_fast_and_respawned_session_succeeds() {
         .start_turn(
             input("wedged turn"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::FullAccess,
@@ -2370,6 +2380,7 @@ async fn wedged_antigravity_prompt_stops_fast_and_respawned_session_succeeds() {
         .start_turn(
             input("after stop"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::FullAccess,
@@ -2432,6 +2443,7 @@ async fn antigravity_post_interrupt_restarts_process_and_resumes_next_turn() {
         .start_turn(
             input("cancel me"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::FullAccess,
@@ -2500,6 +2512,7 @@ async fn antigravity_post_interrupt_restarts_process_and_resumes_next_turn() {
         .start_turn(
             input("follow-up after restart"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::FullAccess,
@@ -2629,6 +2642,7 @@ async fn antigravity_session_load_replay_never_leaks_into_live_turn() {
         .start_turn(
             input("live turn 223"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::FullAccess,
@@ -2766,6 +2780,7 @@ async fn transcript_fast_done_settles_open_prompt_and_emits_token_usage() {
         .start_turn(
             input("finish via transcript"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::FullAccess,
@@ -2948,6 +2963,7 @@ async fn transcript_fast_done_blocks_while_tool_in_progress_and_settles_after_co
         .start_turn(
             input("run checks"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::FullAccess,
@@ -3116,6 +3132,7 @@ async fn normal_finalize_emits_transcript_token_usage_once_and_keeps_session_ali
         .start_turn(
             input("normal turn"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::FullAccess,
@@ -3266,6 +3283,7 @@ async fn transcript_fast_done_does_not_cut_short_native_schedule_turn() {
         .start_turn(
             input("set a timer"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::FullAccess,
@@ -3345,4 +3363,355 @@ async fn transcript_fast_done_does_not_cut_short_native_schedule_turn() {
     assert!(reply.contains("Schedule fired!"), "reply={reply:?}");
     assert!(!handle.session.is_exited());
     handle.session.shutdown().await;
+}
+
+/// GOAT 1 #3822 (fix #3823): agy hands a `run_command` to a native background task, says it will
+/// wait, and answers `session/prompt` with `end_turn`. The run must stay open (its command item
+/// still running, not closed with no output) until the task ends, so the agent's follow-up lands in
+/// the same run instead of being lost. The task ends by an injected `Task id "<id>" finished`
+/// message, a report on another command call, or a `manage_task` kill; an ACK that names no task
+/// can never be matched and holds nothing.
+#[tokio::test]
+async fn end_turn_waits_for_native_background_commands_to_report() {
+    let in_progress = (
+        "in_progress",
+        json!({"content": [{"type": "content", "content": {"type": "text",
+            "text": "Tool is running as a background task with task id: conv-1/task-60"}}]}),
+    );
+    let completed = (
+        "completed",
+        json!({"rawOutput": "Command is still running in the background as task conv-1/task-60."}),
+    );
+    let finished_text = json!({"update": {"sessionUpdate": "user_message_chunk", "content": {"type": "text",
+        "text": "Task id \"conv-1/task-60\" finished with result:\nCommand exited with code 0."}}});
+    let report_call = json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "report-1",
+        "title": "Run run_command", "kind": "execute", "status": "completed",
+        "content": [{"type": "content", "content": {"type": "text",
+            "text": "Task id \"conv-1/task-60\" finished with result:\nCommand exited with code 0."}}]}});
+    // agy reports on the call that started the task: rawOutput keeps the ACK, content the report.
+    let same_call_report = json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "bg-1",
+        "status": "completed",
+        "content": [{"type": "content", "content": {"type": "text",
+            "text": "Task id \"conv-1/task-60\" finished with result:\nCommand exited with code 0."}}]}});
+    let kill_call = json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "kill-1",
+        "title": "Run manage_task", "kind": "other", "status": "completed",
+        "rawInput": {"Action": "kill", "TaskId": "conv-1/task-60"}}});
+    for (case, (status, ack), ending) in [
+        (
+            "message ends in-progress",
+            in_progress.clone(),
+            finished_text.clone(),
+        ),
+        ("message ends completed", completed.clone(), finished_text),
+        (
+            "report ends in-progress",
+            in_progress.clone(),
+            report_call.clone(),
+        ),
+        ("report ends completed", completed.clone(), report_call),
+        (
+            "same-call report ends completed",
+            completed.clone(),
+            same_call_report,
+        ),
+        ("kill ends in-progress", in_progress, kill_call.clone()),
+        ("kill ends completed", completed, kill_call),
+    ] {
+        background_command_case(case, status, &ack, Some(ending)).await;
+    }
+    // No task id: nothing could ever match it, so end_turn ends the run as before.
+    background_command_case(
+        "unnamed",
+        "completed",
+        &json!({"rawOutput": "Command is still running in the background."}),
+        None,
+    )
+    .await;
+}
+
+async fn background_command_case(case: &str, status: &str, ack: &Value, ending: Option<Value>) {
+    let dir = tempfile::tempdir().unwrap();
+    let responded = dir.path().join("responded");
+    let release = dir.path().join("release");
+    let mut tool = json!({"sessionUpdate": "tool_call", "toolCallId": "bg-1",
+        "title": "Run run_command", "kind": "execute", "status": status,
+        "rawInput": {"CommandLine": "cargo test", "WaitMsBeforeAsync": 10000}});
+    for (key, value) in ack.as_object().unwrap() {
+        tool[key] = value.clone();
+    }
+    let mut steps = vec![
+        json!({"update": tool}),
+        json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "I'll wait for the checks."}}}),
+        json!({"respond": {"stopReason": "end_turn"}}),
+        json!({"appendFile": responded.to_str().unwrap(), "lines": [1]}),
+    ];
+    let held = ending.is_some();
+    if let Some(ending) = ending {
+        steps.push(json!({"waitFor": release.to_str().unwrap()}));
+        steps.push(ending);
+        steps.push(json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Checks passed."}}}));
+    }
+    let script = write_script(dir.path(), &steps);
+    let mut run = start(
+        &[("GOAT_ACP_SCRIPT", script.to_str().unwrap())],
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    let started = run
+        .handle
+        .session
+        .start_turn(
+            input("check and commit"),
+            &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
+                run_id: None,
+                model_selection: low(),
+                runtime_mode: RuntimeMode::FullAccess,
+            },
+        )
+        .await;
+    assert!(
+        matches!(started, TurnStartResult::Accepted { .. }),
+        "{case}"
+    );
+
+    let mut events = Vec::new();
+    if held {
+        // The agent proves it answered end_turn before the quiet window is armed.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !responded.exists() {
+                while let Ok(event) = run.handle.events.try_recv() {
+                    events.push(event);
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the agent answered end_turn");
+        let quiet = tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                let event = run.handle.events.recv().await.expect("event");
+                let finished = matches!(event, EngineEvent::TurnFinished { .. });
+                events.push(event);
+                if finished {
+                    return;
+                }
+            }
+        })
+        .await;
+        assert!(
+            quiet.is_err(),
+            "{case}: the run ended at end_turn: {events:#?}"
+        );
+        if status == "in_progress" {
+            assert!(
+                completed(&events)
+                    .iter()
+                    .all(|item| !item.id.0.contains("bg-1")),
+                "{case}: the background command was closed early: {events:#?}"
+            );
+        }
+        std::fs::write(&release, "go").unwrap();
+    }
+    let outcome = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let event = run.handle.events.recv().await.expect("event");
+            if let EngineEvent::TurnFinished { outcome, .. } = &event {
+                let outcome = outcome.clone();
+                events.push(event);
+                break outcome;
+            }
+            events.push(event);
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{case}: the run ends once the task ended"));
+    assert_eq!(outcome, TurnOutcome::Done, "{case}");
+    if held {
+        assert!(answer_text(&events).contains("Checks passed."), "{case}");
+    }
+    let command = completed(&events)
+        .into_iter()
+        .rfind(|item| item.id.0.contains("bg-1"))
+        .unwrap_or_else(|| panic!("{case}: the command item completes"));
+    assert_eq!(command.status, TurnItemStatus::Completed, "{case}");
+    match &command.body {
+        TurnItemBody::CommandExecution { output, .. } => assert!(
+            output.as_deref().is_some_and(|o| o.contains("background")),
+            "{case}: {output:?}"
+        ),
+        other => panic!("{other:?}"),
+    }
+    run.handle.session.shutdown().await;
+}
+
+/// GOAT 1 #3822 (v1 #3823 `isAntigravityBackgroundTaskWakeNotification`): a task report that
+/// arrives after the run already ended (here the ACK named no task, so nothing held the run)
+/// asks the host to continue the thread instead of being dropped.
+#[tokio::test]
+async fn a_task_report_after_the_run_ended_requests_a_continuation() {
+    let dir = tempfile::tempdir().unwrap();
+    let release = dir.path().join("release");
+    let script = write_script(
+        dir.path(),
+        &[
+            json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "bg-1", "title": "Run run_command",
+                "kind": "execute", "status": "completed",
+                "rawInput": {"CommandLine": "cargo test", "WaitMsBeforeAsync": 10000},
+                "rawOutput": "Command is still running in the background."}}),
+            json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "I'll wait for the checks."}}}),
+            json!({"respond": {"stopReason": "end_turn"}}),
+            json!({"waitFor": release.to_str().unwrap()}),
+            json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text",
+                "text": "Task id \"conv-1/task-60\" finished with result:\nCommand exited with code 0."}}}),
+        ],
+    );
+    let mut run = start(
+        &[("GOAT_ACP_SCRIPT", script.to_str().unwrap())],
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    let started = run
+        .handle
+        .session
+        .start_turn(
+            input("check and commit"),
+            &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
+                run_id: None,
+                model_selection: low(),
+                runtime_mode: RuntimeMode::FullAccess,
+            },
+        )
+        .await;
+    assert!(matches!(started, TurnStartResult::Accepted { .. }));
+    let outcome = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let EngineEvent::TurnFinished { outcome, .. } =
+                run.handle.events.recv().await.expect("event")
+            {
+                break outcome;
+            }
+        }
+    })
+    .await
+    .expect("the run ends at end_turn");
+    assert_eq!(outcome, TurnOutcome::Done);
+
+    std::fs::write(&release, "go").unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if matches!(
+                run.handle.events.recv().await.expect("event"),
+                EngineEvent::ContinuationRequested { .. }
+            ) {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("the late task report requests a continuation");
+    run.handle.session.shutdown().await;
+}
+
+/// v1 Antigravity `postSettleCommandHold` (30 minutes, `AntigravityAdapterV2.ts:266-271`;
+/// v1 test "settles a silent background command after the post-settle hold timeout"): when agy
+/// never reports a background command's end, the held run ends after the hold without any update,
+/// as done, with a visible notice, instead of running until Stop.
+#[tokio::test]
+async fn a_background_command_that_never_reports_ends_the_run_after_the_hold() {
+    let dir = tempfile::tempdir().unwrap();
+    let responded = dir.path().join("responded");
+    let script = write_script(
+        dir.path(),
+        &[
+            json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "bg-1", "title": "Run run_command",
+                "kind": "execute", "status": "in_progress",
+                "rawInput": {"CommandLine": "cargo test", "WaitMsBeforeAsync": 10000},
+                "content": [{"type": "content", "content": {"type": "text",
+                    "text": "Tool is running as a background task with task id: conv-1/task-60"}}]}}),
+            json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "I'll wait for the checks."}}}),
+            json!({"respond": {"stopReason": "end_turn"}}),
+            json!({"appendFile": responded.to_str().unwrap(), "lines": [1]}),
+        ],
+    );
+    let work = dir.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let log = dir.path().join("log.jsonl");
+    let handle = AcpEngineFactory::new(Arc::new(Antigravity::default()))
+        .with_mcp_bridge(goat2_engine_acp::McpBridgeCommand::new(
+            TEST_BRIDGE,
+            Vec::<String>::new(),
+        ))
+        .with_background_command_hold(Duration::from_millis(300))
+        .start(spec(
+            &work,
+            &log,
+            RuntimeMode::FullAccess,
+            &low(),
+            &[
+                ("GOAT_ACP_ANTIGRAVITY", "1"),
+                ("GOAT_ACP_SCRIPT", script.to_str().unwrap()),
+            ],
+            None,
+        ))
+        .await
+        .unwrap();
+    let mut run = Run {
+        handle,
+        log,
+        _dir: dir,
+    };
+    let started = run
+        .handle
+        .session
+        .start_turn(
+            input("check and commit"),
+            &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
+                run_id: None,
+                model_selection: low(),
+                runtime_mode: RuntimeMode::FullAccess,
+            },
+        )
+        .await;
+    assert!(matches!(started, TurnStartResult::Accepted { .. }));
+    // The agent proves it answered end_turn before the deadline below is armed.
+    let mut events = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !responded.exists() {
+            while let Ok(event) = run.handle.events.try_recv() {
+                events.push(event);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the agent answered end_turn");
+    let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let event = run.handle.events.recv().await.expect("event");
+            if let EngineEvent::TurnFinished { outcome, .. } = &event {
+                let outcome = outcome.clone();
+                events.push(event);
+                break outcome;
+            }
+            events.push(event);
+        }
+    })
+    .await
+    .expect("the hold ends a run whose background command never reports");
+    assert_eq!(outcome, TurnOutcome::Done);
+    let items = completed(&events);
+    assert!(
+        items.iter().any(|item| matches!(&item.body,
+            TurnItemBody::SystemNotice { message, .. } if message.contains("background command"))),
+        "{items:#?}"
+    );
+    let command = items
+        .iter()
+        .rfind(|item| item.id.0.contains("bg-1"))
+        .expect("the command item ends");
+    assert_eq!(command.status, TurnItemStatus::Completed);
+    run.handle.session.shutdown().await;
 }

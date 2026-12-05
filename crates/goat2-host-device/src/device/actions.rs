@@ -502,8 +502,7 @@ pub(crate) async fn run_direct_command(
             Stdio::null()
         })
         .kill_on_drop(true);
-    let mut child = cmd
-        .spawn()
+    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
         .map_err(|err| format!("Failed to spawn {program}: {err}"))?;
     if let Some(bytes) = stdin_bytes
         && let Some(mut stdin) = child.stdin.take()

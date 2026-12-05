@@ -2,6 +2,27 @@ use goat2_contracts::{ThreadStartMcpInput, ThreadStartMcpResult};
 use serde_json::{Value, json};
 
 #[test]
+fn child_interaction_mode_contract() {
+    let schema = goat2_contracts::codegen::schema_value::<ThreadStartMcpInput>();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    for mode in ["inherit", "default", "plan"] {
+        let value = json!({"task":"work", "interactionMode":mode});
+        assert!(validator.is_valid(&value), "{mode}");
+        let input: ThreadStartMcpInput = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            serde_json::to_value(input).unwrap()["interactionMode"],
+            mode
+        );
+    }
+    let invalid = json!({"task":"work", "interactionMode":"future"});
+    assert!(!validator.is_valid(&invalid));
+    assert!(serde_json::from_value::<ThreadStartMcpInput>(invalid).is_err());
+    let null = json!({"task":"work", "interactionMode":null});
+    assert!(!validator.is_valid(&null));
+    assert!(serde_json::from_value::<ThreadStartMcpInput>(null).is_err());
+}
+
+#[test]
 fn thread_start_boundaries_and_fixed_errors() {
     for bad in [
         json!({"task":"  "}),

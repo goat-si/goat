@@ -26,6 +26,7 @@ fn factory(profile: PiProfile) -> PiFactory {
 }
 fn settings() -> TurnSettings {
     TurnSettings {
+        interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
         run_id: None,
         model_selection: model(),
         runtime_mode: RuntimeMode::FullAccess,
@@ -1523,6 +1524,7 @@ async fn runtime_mode_reaches_pi_and_omo_with_unknown_as_most_restrictive() {
             moded.engine.runtime_mode = mode.clone();
             let mut h = factory(profile).start(moded).await.expect("fake starts");
             let settings = TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 model_selection: model(),
                 runtime_mode: mode.clone(),
                 run_id: None,
@@ -1911,4 +1913,74 @@ async fn probe_catalog_discovery_never_passes_caller_goat_names() {
         assert!(!listed.contains("goat-env-leaked"), "{cwd:?}: {listed}");
     }
     let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[tokio::test]
+async fn probe_reads_version_from_stderr_when_stdout_is_empty() {
+    let target = goat2_engine_api::ProviderTarget {
+        instance_id: "pi".into(),
+        launch: Some(LaunchSpec {
+            binary: Some(env!("CARGO_BIN_EXE_goat2-fake-pi").into()),
+            args: vec![],
+            env: [("FAKE_PI_VERSION_STDERR".to_owned(), "  0.73.1  ".to_owned())].into(),
+        }),
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    };
+    let probe = factory(PiProfile::Pi)
+        .probe_instance(&target)
+        .await
+        .expect("probe");
+    assert!(probe.installed);
+    assert_eq!(probe.version.as_deref(), Some("0.73.1"));
+}
+
+#[tokio::test]
+async fn probe_returns_none_when_version_output_is_empty_or_whitespace() {
+    for env_key in ["FAKE_PI_VERSION_EMPTY", "FAKE_PI_VERSION_WHITESPACE"] {
+        let target = goat2_engine_api::ProviderTarget {
+            instance_id: "pi".into(),
+            launch: Some(LaunchSpec {
+                binary: Some(env!("CARGO_BIN_EXE_goat2-fake-pi").into()),
+                args: vec![],
+                env: [(env_key.to_owned(), "1".to_owned())].into(),
+            }),
+            home: None,
+            shared_home: None,
+            server_url: None,
+            server_password: None,
+        };
+        let probe = factory(PiProfile::Pi)
+            .probe_instance(&target)
+            .await
+            .expect("probe");
+        assert!(probe.installed, "{env_key}");
+        assert_eq!(probe.version, None, "{env_key}: blank version must be None");
+    }
+
+    // Raw diagnostic / secret stderr without a version token must never leak into probe.version.
+    let target = goat2_engine_api::ProviderTarget {
+        instance_id: "pi".into(),
+        launch: Some(LaunchSpec {
+            binary: Some(env!("CARGO_BIN_EXE_goat2-fake-pi").into()),
+            args: vec![],
+            env: [(
+                "FAKE_PI_VERSION_STDERR".to_owned(),
+                "WARN: Bearer sk-secret-value".to_owned(),
+            )]
+            .into(),
+        }),
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    };
+    let probe = factory(PiProfile::Pi)
+        .probe_instance(&target)
+        .await
+        .expect("probe");
+    assert!(probe.installed);
+    assert_eq!(probe.version, None);
 }

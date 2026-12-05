@@ -10,6 +10,12 @@ const alertSpy = vi.hoisted(() => vi.fn());
 const commandCalls = vi.hoisted(
   () => [] as Array<{ readonly command: unknown; readonly args: unknown }>,
 );
+// What the next command answers; null answers Success.
+const nextCommandResult = vi.hoisted(() => ({ value: null as null | object }));
+// When set, the next command waits for it before it answers: a save still on its way.
+const nextCommandGate = vi.hoisted(() => ({ value: null as null | Promise<void> }));
+// What this phone's preferences store holds, so a test reads what a switch saved.
+const storedPreferences = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
 
 vi.mock("react-native", () => ({
   Alert: { alert: alertSpy },
@@ -109,9 +115,49 @@ vi.mock("@goat/client-runtime/state/runtime", async (original) => ({
   ...(await original<typeof import("@goat/client-runtime/state/runtime")>()),
   runAtomCommand: async (_registry: unknown, command: unknown, args: unknown) => {
     commandCalls.push({ command, args });
-    return { _tag: "Success", value: undefined };
+    const gate = nextCommandGate.value;
+    nextCommandGate.value = null;
+    if (gate !== null) await gate;
+    const result = nextCommandResult.value ?? { _tag: "Success", value: undefined };
+    nextCommandResult.value = null;
+    return result;
   },
 }));
+// The app's real preference state over an in-memory store: the same atoms Thread behavior and the
+// thread list read, so a switch here and there is one value.
+vi.mock("expo-secure-store", () => ({ getItemAsync: vi.fn(), setItemAsync: vi.fn() }));
+vi.mock("../../lib/runtime", async () => {
+  const Layer = await import("effect/Layer");
+  return { runtime: { runPromise: vi.fn() }, layer: Layer.empty };
+});
+vi.mock("../../state/preferences", async () => {
+  const actual =
+    await vi.importActual<typeof import("../../state/preferences")>("../../state/preferences");
+  const Effect = await import("effect/Effect");
+  const Layer = await import("effect/Layer");
+  const { Atom } = await import("effect/reactivity");
+  const { MobilePreferencesStore } = await import("../../persistence/mobile-preferences");
+  const save = (patch: Record<string, unknown>) =>
+    Effect.sync(() => (storedPreferences.value = { ...storedPreferences.value, ...patch }));
+  const state = actual.createMobilePreferencesState(
+    Atom.runtime(
+      Layer.succeed(
+        MobilePreferencesStore,
+        MobilePreferencesStore.of({
+          load: Effect.sync(() => storedPreferences.value),
+          savePatch: save,
+          update: (transform) => save(transform(storedPreferences.value)),
+        }),
+      ),
+    ),
+  );
+  return {
+    ...actual,
+    mobilePreferencesState: state,
+    mobilePreferencesAtom: state.preferencesAtom,
+    updateMobilePreferencesAtom: state.updatePreferencesAtom,
+  };
+});
 // One registry for the app and the screen, so a Save reads the same connection the screen shows.
 vi.mock("../../state/atom-registry", async () => {
   const { AtomRegistry } = await import("effect/reactivity");
@@ -231,6 +277,7 @@ import {
 } from "../goat-bot/useKeptPerComputer";
 import { SettingsGoatBotRouteScreen } from "./SettingsGoatBotRouteScreen";
 import { useMobileGoatBotModel } from "../goat-bot/useMobileGoatBotModel";
+import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";
 
 const presentationsAtom = environmentPresentations.presentationsAtom as unknown as Atom.Writable<
   ReadonlyMap<string, object>
@@ -264,7 +311,11 @@ const config = {
     ],
   },
 };
-const capabilities = { goatBotProfiles: true, goatBotProfileEdit: true, goatBotMembers: true };
+const capabilities: Record<string, boolean> = {
+  goatBotProfiles: true,
+  goatBotProfileEdit: true,
+  goatBotMembers: true,
+};
 const home = (phase: string, failure?: { kind: string; reason: string }) =>
   new Map([
     ["env", { connection: { phase, failure }, serverConfig: { environment: { capabilities } } }],
@@ -288,6 +339,8 @@ async function settings(loaded: object | null = null) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   resetKeptPerComputerForTests();
   const registry = appAtomRegistry;
+  delete capabilities.goatBotMemoryIsolation;
+  nextCommandResult.value = null;
   registry.set(presentationsAtom, home("connected"));
   // Before following, so the last test's refusal does not start this computer over.
   const stop = followKeptPerComputerCatalog(registry);
@@ -331,6 +384,12 @@ async function settings(loaded: object | null = null) {
       return found
         ? { label: found.getAttribute("aria-label"), disabled: found.disabled, icon: found.getAttribute("data-icon") }
         : null;
+    },
+    /** Every settings row as a screen reader says it. */
+    get rowLabels() {
+      return [...container.querySelectorAll("[data-settings-row]")].map(
+        (found) => found.getAttribute("aria-label") ?? "",
+      );
     },
     pressRowByLabel: (label: string) =>
       act(async () => {
@@ -571,14 +630,14 @@ it("once the connection is refused, Messages, Workers and Model show none of tha
   expect(screen.toggle("Answer with the bot session")).toBe(null);
   expect(screen.toggle("Automatically choose a worker computer")).toBe(null);
   expect(screen.modelRow).toBe(null);
-  expect(screen.titles).toEqual(["Profile", "Computers", "Messages", "Workers", "Model"]);
+  expect(screen.titles).toEqual(["Profile", "Computers", "Messages", "Workers", "Model", "Visibility"]);
   expect(screen.shown("Couldn't load these settings from Studio.")).toHaveLength(1);
 });
 
 it("offline with no config ever loaded, Messages, Workers and Model keep their titles and say they show when the computer connects (#3503)", async () => {
   await using screen = await settings(null);
   await screen.drop();
-  expect(screen.titles).toEqual(["Profile", "Computers", "Messages", "Workers", "Model"]);
+  expect(screen.titles).toEqual(["Profile", "Computers", "Messages", "Workers", "Model", "Visibility"]);
   expect(screen.shown("Shown when Studio connects.")).toHaveLength(1);
 });
 
@@ -596,7 +655,7 @@ it("connected, a bot-list refusal hides Messages, Workers and Model and closes a
   expect(screen.toggle("Automatically choose a worker computer")).toBe(null);
   expect(screen.modelRow).toBe(null);
   expect(screen.choices).toEqual([]);
-  expect(screen.titles).toEqual(["Profile", "Computers", "Messages", "Workers", "Model"]);
+  expect(screen.titles).toEqual(["Profile", "Computers", "Messages", "Workers", "Model", "Visibility"]);
   expect(screen.shown("Couldn't load these settings from Studio.")).toHaveLength(1);
   // Access back: the list is asked again and has not answered.
   await screen.answer(AsyncResult.waitingFrom(Option.some(refusal)));
@@ -634,7 +693,7 @@ it("a switch or model choice pressed after a bot-list refusal or a drop reaches 
   expect(screen.saves).toBe(0);
 });
 
-it("offers Archive and Restore for member bots (never main), wired to deleteBot and restoreBot", async () => {
+it("offers Archive for active member bots (never main) and folds archived ones under Archived (N) with Restore and no delete, wired to deleteBot and restoreBot", async () => {
   const activeMember = {
     botId: "bot-ci",
     role: "member",
@@ -668,11 +727,24 @@ it("offers Archive and Restore for member bots (never main), wired to deleteBot 
     disabled: false,
     icon: "archivebox",
   });
+  // Archived bots stay folded away until asked for.
+  expect(screen.titles).toEqual(["Profile", "Member bots", "Archived bots", "Computers", "Messages", "Workers", "Model", "Visibility"]);
+  expect(screen.rowByLabel("Docs Helper, Restore")).toBe(null);
+  await screen.pressRowByLabel("Archived (1), Show");
   expect(screen.rowByLabel("Docs Helper, Restore")).toEqual({
     label: "Docs Helper, Restore",
     disabled: false,
     icon: "arrow.uturn.backward",
   });
+  expect(screen.rowByLabel("Archived (1), Hide")).not.toBe(null);
+  // The phone cannot delete a bot for good (the host keeps delete_bot to its own UI); it says where
+  // that is done and offers no button for it.
+  expect(
+    screen.shown(
+      "Archived bots keep their conversation until restored or permanently deleted. To delete a bot permanently, use GOAT on its host computer.",
+    ),
+  ).toHaveLength(1);
+  expect(screen.rowLabels.filter((label) => /delete/i.test(label))).toEqual([]);
 
   // Archiving an active member asks for confirmation before dispatching deleteBot.
   await screen.pressRowByLabel("CI Watcher, Archive");
@@ -705,4 +777,135 @@ it("offers Archive and Restore for member bots (never main), wired to deleteBot 
   await screen.drop();
   expect(screen.rowByLabel("CI Watcher, Offline")).toMatchObject({ disabled: true });
   expect(screen.rowByLabel("Docs Helper, Offline")).toMatchObject({ disabled: true });
+  // Folding again hides the archived rows.
+  await screen.pressRowByLabel("Archived (1), Hide");
+  expect(screen.rowByLabel("Docs Helper, Offline")).toBe(null);
+});
+
+it("Memory isolation: one switch per bot that answers, saved through updateBot's excludeSharedMemory, off offline or without permission with the reason, and put back with the error when a save fails", async () => {
+  const isolatedMember = {
+    botId: "bot-ci",
+    role: "member",
+    name: "CI Watcher",
+    avatar: null,
+    purpose: "",
+    color: null,
+    state: "active",
+    defaultModelSelection: null,
+    excludeSharedMemory: true,
+  };
+  const archivedMember = { ...isolatedMember, botId: "bot-docs", name: "Docs Helper", state: "deleted" };
+  const bots = { bots: [main, isolatedMember, archivedMember] };
+  // An older server, without goatBotMemoryIsolation, shows no switch at all.
+  {
+    await using screen = await settings(config);
+    await screen.answer(AsyncResult.success(bots));
+    expect(screen.titles).not.toContain("Memory");
+    expect(screen.toggle("Keep Scout's memory separate")).toBe(null);
+  }
+  await using screen = await settings(config);
+  capabilities.goatBotMemoryIsolation = true;
+  await screen.reconnect();
+  await screen.answer(AsyncResult.success(bots));
+  expect(screen.toggle("Keep Scout's memory separate")).toEqual({ checked: false, disabled: false });
+  expect(screen.toggle("Keep CI Watcher's memory separate")).toEqual({ checked: true, disabled: false });
+  // An archived bot answers nothing, so it has no switch.
+  expect(screen.toggle("Keep Docs Helper's memory separate")).toBe(null);
+
+  await screen.flip("Keep Scout's memory separate");
+  expect(commandCalls).toEqual([
+    {
+      command: channelEnvironment.updateBot,
+      args: { environmentId: "env", input: { botId: "main", excludeSharedMemory: true } },
+    },
+  ]);
+  // Saved: the switch stays on before the bot list reports it.
+  expect(screen.toggle("Keep Scout's memory separate")).toEqual({ checked: true, disabled: false });
+
+  // A failed save puts the switch back and says why.
+  commandCalls.length = 0;
+  nextCommandResult.value = { _tag: "Failure", cause: Cause.fail(new Error("Bot not found.")) };
+  await screen.flip("Keep CI Watcher's memory separate");
+  expect(commandCalls).toHaveLength(1);
+  expect(screen.toggle("Keep CI Watcher's memory separate")).toEqual({ checked: true, disabled: false });
+  expect(screen.shown("Bot not found.")).toHaveLength(1);
+
+  // Without permission, or offline, the switches keep their values, stay off and say why.
+  await screen.deny();
+  expect(screen.toggle("Keep CI Watcher's memory separate")).toEqual({ checked: true, disabled: true });
+  expect(screen.shown("This device doesn't have permission to change bot memory.")).toHaveLength(1);
+  await screen.drop();
+  expect(screen.toggle("Keep CI Watcher's memory separate")).toEqual({ checked: true, disabled: true });
+  expect(screen.shown("Changing memory needs the computer connected.")).toHaveLength(1);
+  commandCalls.length = 0;
+  await screen.flip("Keep Scout's memory separate");
+  expect(commandCalls).toEqual([]);
+});
+
+it("Memory isolation: a saved switch follows the next bot list read, even one where another device put it back (S2f P2-b)", async () => {
+  await using screen = await settings(config);
+  capabilities.goatBotMemoryIsolation = true;
+  await screen.reconnect();
+  await screen.answer(AsyncResult.success(botList));
+  await screen.flip("Keep Scout's memory separate");
+  expect(screen.toggle("Keep Scout's memory separate")).toEqual({ checked: true, disabled: false });
+  // The save's re-read is still on its way: the last answer is not the bot's word on the save.
+  await screen.answer(AsyncResult.success(botList, { waiting: true }));
+  expect(screen.toggle("Keep Scout's memory separate")).toEqual({ checked: true, disabled: false });
+  // It arrives without the change, because another device turned it off again: the switch says so.
+  await screen.answer(AsyncResult.success({ bots: [{ ...main, excludeSharedMemory: false }] }));
+  expect(screen.toggle("Keep Scout's memory separate")).toEqual({ checked: false, disabled: false });
+
+  // Saved again, a read that agrees keeps it on, and a later one that does not turns it off.
+  await screen.flip("Keep Scout's memory separate");
+  await screen.answer(AsyncResult.success({ bots: [{ ...main, excludeSharedMemory: true }] }));
+  expect(screen.toggle("Keep Scout's memory separate")).toEqual({ checked: true, disabled: false });
+  await screen.answer(AsyncResult.success({ bots: [{ ...main, excludeSharedMemory: false }] }));
+  expect(screen.toggle("Keep Scout's memory separate")).toEqual({ checked: false, disabled: false });
+});
+
+it("Memory isolation: a bot list read that lands while the save is on its way does not flip the saved switch back (S2h P2)", async () => {
+  await using screen = await settings(config);
+  capabilities.goatBotMemoryIsolation = true;
+  await screen.reconnect();
+  await screen.answer(AsyncResult.success(botList));
+  let finishSave!: () => void;
+  nextCommandGate.value = new Promise<void>((resolve) => {
+    finishSave = resolve;
+  });
+  await screen.flip("Keep Scout's memory separate");
+  expect(commandCalls).toHaveLength(1);
+  expect(screen.toggle("Keep Scout's memory separate")).toEqual({ checked: true, disabled: true });
+  // A read asked before the save lands while it is still on its way, still without the change.
+  await screen.answer(AsyncResult.success({ bots: [{ ...main, excludeSharedMemory: false }] }));
+  await act(async () => finishSave());
+  // Saved: that older read is not the bot's word on the save, so the switch stays on.
+  expect(screen.toggle("Keep Scout's memory separate")).toEqual({ checked: true, disabled: false });
+  // The next read decides, as before.
+  await screen.answer(AsyncResult.success({ bots: [{ ...main, excludeSharedMemory: true }] }));
+  expect(screen.toggle("Keep Scout's memory separate")).toEqual({ checked: true, disabled: false });
+  await screen.answer(AsyncResult.success({ bots: [{ ...main, excludeSharedMemory: false }] }));
+  expect(screen.toggle("Keep Scout's memory separate")).toEqual({ checked: false, disabled: false });
+});
+
+it("Visibility: Show GOAT Bot threads is off by default and is the same device-local preference Thread behavior switches", async () => {
+  await using screen = await settings(config);
+  await screen.answer(AsyncResult.success(botList));
+  const shown = () => {
+    const preferences = appAtomRegistry.get(mobilePreferencesAtom);
+    return AsyncResult.isSuccess(preferences) ? preferences.value.showGoatBotThreads : "unloaded";
+  };
+  expect(screen.titles.at(-1)).toBe("Visibility");
+  expect(screen.toggle("Show GOAT Bot threads")).toEqual({ checked: false, disabled: false });
+
+  // On here: the one preference the thread list and Thread behavior read, saved on this phone.
+  await screen.flip("Show GOAT Bot threads");
+  expect(shown()).toBe(true);
+  expect(storedPreferences.value.showGoatBotThreads).toBe(true);
+  expect(screen.toggle("Show GOAT Bot threads")).toEqual({ checked: true, disabled: false });
+
+  // Off from Thread behavior, which writes through the same setter: this switch follows.
+  await act(async () => appAtomRegistry.set(updateMobilePreferencesAtom, { showGoatBotThreads: false }));
+  expect(screen.toggle("Show GOAT Bot threads")).toEqual({ checked: false, disabled: false });
+  expect(storedPreferences.value.showGoatBotThreads).toBe(false);
 });

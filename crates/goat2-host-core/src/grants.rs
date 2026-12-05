@@ -391,15 +391,18 @@ impl Host {
                 let run = caller.run_id.clone();
                 let scope_for_loop = cell_scope.clone();
                 let current = tokio::task::spawn_blocking(move || {
-                    let lines = host.inner.store.read_after(&thread, 0).map_err(|_| ())?;
-                    let events: Vec<&LogEvent> = lines.iter().map(|l| &l.event).collect();
-                    Ok::<Standing, ()>(standing_in_scoped(
-                        &events,
-                        &thread,
-                        &run,
-                        grant,
-                        scope_for_loop.as_ref(),
-                    ))
+                    host.inner
+                        .gate_logs
+                        .with_events(host.inner.store.as_ref(), &thread, |events| {
+                            standing_in_scoped(
+                                events,
+                                &thread,
+                                &run,
+                                grant,
+                                scope_for_loop.as_ref(),
+                            )
+                        })
+                        .map_err(|_| ())
                 })
                 .await
                 .map_err(|_| unavailable())?
@@ -486,21 +489,27 @@ impl Host {
 
     /// The standing from the thread's log; when nothing is open or decided, opens the request
     /// for the person under the caller's held run fence and answers Pending.
-    fn grant_standing_or_ask(
+    pub(crate) fn grant_standing_or_ask(
         &self,
         thread: &ThreadId,
         run: &RunId,
         grant: Grant,
         active_code_cell: Option<&crate::api::ActiveCodeCellCall>,
     ) -> Result<Standing, ()> {
-        let lines = self.inner.store.read_after(thread, 0).map_err(|_| ())?;
-        let events: Vec<&LogEvent> = lines.iter().map(|l| &l.event).collect();
         let cell_scope = active_code_cell.map(CodeCellGrantScope::from_active);
-        let standing = standing_in_scoped(&events, thread, run, grant, cell_scope.as_ref());
+        let (standing, person_run) = self
+            .inner
+            .gate_logs
+            .with_events(self.inner.store.as_ref(), thread, |events| {
+                (
+                    standing_in_scoped(events, thread, run, grant, cell_scope.as_ref()),
+                    person_runs(events.iter().copied()).contains(run),
+                )
+            })
+            .map_err(|_| ())?;
         let Standing::Ask(id) = standing else {
             return Ok(standing);
         };
-        let person_run = person_runs(events.iter().copied()).contains(run);
         let (summary, context) = match grant {
             Grant::TerminalRead => (
                 "Allow this agent to read terminals?",

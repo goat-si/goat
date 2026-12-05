@@ -82,10 +82,13 @@ fn seed_local_index(entries: &[(&str, &str, &str)]) -> (tempfile::TempDir, Arc<S
                         cwd: "/tmp".into(),
                     },
                     follow_up_mode: FollowUpMode::Steer,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();
-        // Pin deterministic timestamp in the local index row for reproducible ordering tests.
+        // Pin deterministic timestamp in the local index row for reproducible ordering tests,
+        // once the indexer wrote the row (store writes hand their index writes off).
+        assert!(index.wait_indexed(std::time::Duration::from_secs(10)));
         let ms = crate::search::parse_ms(at).unwrap_or(0);
         let us = crate::search::parse_us(at).unwrap_or(0);
         let conn = crate::search::lock(&index.write);

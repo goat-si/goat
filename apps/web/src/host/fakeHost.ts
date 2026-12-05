@@ -73,6 +73,9 @@ export interface FakeWorld {
   globalSkillsDir?: string;
   /** W4-3 initial global skills served by rescan_global_skills / remove_global_skill. */
   globalSkills?: GlobalSkillEntry[];
+  /** Skills of threads on other machines by nodeId: host_status remoteSkills, and rescan_global_skills with
+   * `machine` answers that machine's list (H4). */
+  remoteSkills?: Record<string, GlobalSkillEntry[]>;
 }
 export interface FakeOptions {
   /** "never": the socket stays connecting (send-first scenes). */
@@ -214,6 +217,9 @@ export function defaultFakeHostSettings(overrides?: Partial<HostSettings>): Host
     goatBotAlerts: "needs_you",
     newWorktreesStartFromOrigin: true,
     textGenerationModelSelection: { instanceId: "codex", model: "gpt-6-luna", options: [{ id: "reasoningEffort", value: "low" }] },
+    sourceControlWritingStyle: "repo_conventions",
+    sourceControlCustomInstructions: "",
+    followChangeRequestTemplates: true,
     threadTitleInstructions: "",
     disabledGlobalSkills: [],
     agentToolListing: "core",
@@ -397,7 +403,7 @@ export class FakeHost implements Transport {
     if (world.globalSkillsDir !== undefined) this.globalSkillsDir = world.globalSkillsDir;
     if (world.globalSkills !== undefined) this.globalSkills = world.globalSkills.map((s) => ({ ...s }));
     const { fleetUpdates, ...baseOpts } = opts;
-    this.opts = { connect: "open", latency: 0, runStepMs: 400, startDelayMs: 0, planModeEnabled: false, now: () => new Date().toISOString(), ...baseOpts };
+    this.opts = { connect: "open", latency: 0, runStepMs: 400, startDelayMs: 0, planModeEnabled: true, now: () => new Date().toISOString(), ...baseOpts };
     this.fleetUpdates = new FakeFleetUpdateController(fleetUpdates);
     if (world.cleanupPreview) {
       this.cleanupServed = true;
@@ -480,6 +486,7 @@ export class FakeHost implements Transport {
       disk: this.diskUsageSceneLevel !== null ? { level: this.diskUsageSceneLevel, since, availableBytes: 20_000_000_000, totalBytes: 100_000_000_000 } : { level: "ok", since, availableBytes: 0, totalBytes: 0 },
       admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
       ...(this.world.forgePullRequests ? { forge: true } : {}),
+      ...(this.world.remoteSkills ? { remoteSkills: true } : {}),
       ...(this.phonesServed ? { phones: { max: 8 } } : {}),
       ...(this.keepAwakeSupported ? { keepAwakeWhileAgentsWork: true } : {}),
       ...(this.computerUsePermissionsFixture !== null ? { computerUsePermissions: true } : {}),
@@ -938,6 +945,26 @@ export class FakeHost implements Transport {
     }
   }
 
+  /** Ends whatever stream a subId names (unsubscribe, or a subscribe that reuses the subId). */
+  private dropSubscription(subId: string) {
+    this.cleanupSubs.delete(subId);
+    this.cardSubs.delete(subId);
+    this.threadSubs.delete(subId);
+    this.terminals.unsubscribe(subId);
+    this.providerSubs.get(subId)?.();
+    this.providerSubs.delete(subId);
+    this.providerSubEmitters.delete(subId);
+    this.settingsSubs.delete(subId);
+    this.projectSubs.delete(subId);
+    this.projectCloneSubs.delete(subId);
+    this.hostStatusSubs.delete(subId);
+    this.fleetSubs.delete(subId);
+    this.phoneSubs.delete(subId);
+    this.usageSubs.delete(subId);
+    this.previewFrameSubs.delete(subId);
+    this.memory?.unsubscribe(subId);
+  }
+
   send(frame: ClientFrame) {
     if (this.state !== "open") return;
     // The test log never keeps secrets: auth responses and environment values are recorded redacted.
@@ -1021,22 +1048,7 @@ export class FakeHost implements Transport {
         return;
       }
       case "unsubscribe":
-        this.cleanupSubs.delete(frame.subId);
-        this.cardSubs.delete(frame.subId);
-        this.threadSubs.delete(frame.subId);
-        this.terminals.unsubscribe(frame.subId);
-        this.providerSubs.get(frame.subId)?.();
-        this.providerSubs.delete(frame.subId);
-        this.providerSubEmitters.delete(frame.subId);
-        this.settingsSubs.delete(frame.subId);
-        this.projectSubs.delete(frame.subId);
-        this.projectCloneSubs.delete(frame.subId);
-        this.hostStatusSubs.delete(frame.subId);
-        this.fleetSubs.delete(frame.subId);
-        this.phoneSubs.delete(frame.subId);
-        this.usageSubs.delete(frame.subId);
-        this.previewFrameSubs.delete(frame.subId);
-        this.memory?.unsubscribe(frame.subId);
+        this.dropSubscription(frame.subId);
         return;
       // The demo host has no inbox items or bot attention events; settings are served from memory.
       case "subscribe_inbox":
@@ -1106,6 +1118,7 @@ export class FakeHost implements Transport {
           message: "The demo host has no git folders." } });
         return;
       case "vcs_patch":
+      case "vcs_diff_file_contents":
         this.emit({ type: "error", reqId: frame.reqId, code: "not_repository", message: "The demo host has no git folders." });
         return;
       case "subscribe_providers": {
@@ -1154,6 +1167,8 @@ export class FakeHost implements Transport {
         for (const [pairingId, pairing] of this.phonePairings) this.emit({ type: "phone_pairing", subId: frame.subId, pairingId, ...pairing });
         return;
       case "subscribe_pull_request":
+        // As the host: a refused subscription still ends the stream its reused subId named.
+        this.dropSubscription(frame.subId);
         this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "Pull request subscriptions are not available in this demo." });
         return;
       case "resync_item":
@@ -1303,10 +1318,10 @@ export class FakeHost implements Transport {
     // A take over is state-free and repeatable, like the real host: its key is reserved with its
     // arguments (another command reusing it conflicts) but every call is answered afresh. stop_agents
     // likewise (ClientFrame StopAgents): a retry runs again and reports the current state.
-    // get_thread_workspace_status is a read reserved the same way (C5-37 review P1), and search_threads (P5-S) and
-    // workspace search (P3-F).
+    // get_thread_workspace_status is a read reserved the same way (C5-37 review P1), and search_threads (P5-S),
+    // locate_thread and workspace search (P3-F).
     if (frame.type === "handoff_take_over" || frame.type === "stop_agents" || frame.type === "get_thread_workspace_status" || frame.type === "computer_use_permissions" || frame.type === "list_computer_use_apps" || frame.type === "list_desktop_apps" || frame.type === "native_app_icon_url" || frame.type === "list_worktrees" || frame.type === "search_threads"
-      || frame.type === "workspace_search_entries" || frame.type === "workspace_search_contents") {
+      || frame.type === "locate_thread" || frame.type === "workspace_search_entries" || frame.type === "workspace_search_contents") {
       const result = this.run(frame);
       if (!seen) this.results.set(clientRequestId, { args: key, result, rerun: true });
       this.emit({ ...result, reqId } as CommandResult);
@@ -1647,8 +1662,11 @@ export class FakeHost implements Transport {
       }
       case "git_status":
       case "git_run_action":
+      case "git_pull":
       case "git_create_branch":
       case "git_checkout_branch":
+      case "git_init":
+      case "publish_repository":
       case "git_delete_branch":
         return this.fail("not_available", "Forge and Git actions are not available in this demo.");
       case "pull_request_list": {
@@ -1856,6 +1874,9 @@ export class FakeHost implements Transport {
         if (frame.limit !== undefined && (frame.limit < 1 || frame.limit > 50)) return this.fail("invalid_request", "limit must be 1 to 50");
         return this.ok({ searchThreads: searchFakeThreads(Object.values(this.world.threads), frame) });
       }
+      case "locate_thread":
+        // The demo is one machine: a thread is here or nowhere (goat2-host ws/locate_thread.rs asks linked machines).
+        return this.ok({ threadLocation: { threadId: frame.threadId, outcome: this.world.threads[frame.threadId] ? "local" : "not_found" } });
       case "send_input": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
@@ -1957,6 +1978,12 @@ export class FakeHost implements Transport {
       case "change_thread": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
+        if (frame.interactionMode === "plan" || (frame.modelSelection && frame.interactionMode !== "default" && t.card.interactionMode === "plan")) {
+          let providers = this.lastProviders;
+          if (providers.length === 0 && this.world.providers) this.world.providers.onList((list) => { providers = list; })();
+          const support = providers.find((p) => p.instanceId === (frame.modelSelection?.instanceId ?? t.card.engine.providerInstanceId))?.planMode;
+          if (!support?.supported) return this.fail("not_allowed", support?.reason ?? "the selected provider does not support Plan mode");
+        }
         this.append(t, { type: "thread.changed", ...(frame.modelSelection ? { modelSelection: frame.modelSelection } : {}), ...(frame.runtimeMode ? { runtimeMode: frame.runtimeMode } : {}), ...(frame.interactionMode ? { interactionMode: frame.interactionMode } : {}), ...(frame.followUpMode ? { followUpMode: frame.followUpMode } : {}) });
         this.touch(t, { engine: { ...t.card.engine, ...(frame.modelSelection ? { modelSelection: frame.modelSelection } : {}), ...(frame.runtimeMode ? { runtimeMode: frame.runtimeMode } : {}), ...(frame.interactionMode ? { interactionMode: frame.interactionMode } : {}) }, ...(frame.interactionMode ? { interactionMode: frame.interactionMode } : {}), ...(frame.followUpMode ? { followUpMode: frame.followUpMode } : {}) });
         return this.ok({ threadId: t.card.id });
@@ -2154,8 +2181,17 @@ export class FakeHost implements Transport {
         const card = blankCard(id, frame.kind, frame.title ?? (main ? `Side chat: ${main.title}` : "New thread"), now, { botId: frame.botId ?? null, parent: frame.parent ? { threadId: frame.parent, byItemId: "user" } : null, model: modelSelection.model, cwd: frame.cwd ?? project?.workspaceRoot ?? main?.engine.cwd ?? "~" });
         if (project) card.projectId = project.id;
         if (main) card.sideChatOf = main.id;
-        card.engine = { ...card.engine, providerInstanceId: modelSelection.instanceId, modelSelection, runtimeMode: frame.runtimeMode ?? main?.engine.runtimeMode ?? card.engine.runtimeMode, ...(frame.interactionMode !== undefined ? { interactionMode: frame.interactionMode } : main ? (main.engine.interactionMode !== undefined ? { interactionMode: main.engine.interactionMode } : {}) : { interactionMode: "default" }) };
-        card.interactionMode = frame.interactionMode ?? main?.interactionMode ?? "default";
+        const parentMode = frame.kind === "worker" && frame.parent ? this.world.threads[frame.parent]?.card.interactionMode : undefined;
+        if (parentMode === "plan" && frame.interactionMode === "default") return this.fail("not_allowed", "a Plan parent cannot start a Default child");
+        const mode = frame.interactionMode ?? (parentMode === "plan" ? "plan" : "default");
+        if (mode === "plan") {
+          let providers = this.lastProviders;
+          if (providers.length === 0 && this.world.providers) this.world.providers.onList((list) => { providers = list; })();
+          const support = providers.find((p) => p.instanceId === modelSelection.instanceId)?.planMode;
+          if (!support?.supported) return this.fail("not_allowed", support?.reason ?? "the selected provider does not support Plan mode");
+        }
+        card.engine = { ...card.engine, providerInstanceId: modelSelection.instanceId, modelSelection, runtimeMode: frame.runtimeMode ?? main?.engine.runtimeMode ?? card.engine.runtimeMode, interactionMode: mode };
+        card.interactionMode = mode;
         if (frame.workspaceStrategy !== undefined) {
           // Without a cwd the host prepares in the main thread's folder (side chat) or its default folder (commands.rs).
           card.workspace = demoWorkspace(card.engine.cwd, frame.workspaceStrategy, id);
@@ -2322,6 +2358,9 @@ export class FakeHost implements Transport {
         if (frame.goatBotAlerts) this.settings = { ...this.settings, goatBotAlerts: frame.goatBotAlerts };
         if (frame.newWorktreesStartFromOrigin !== undefined) this.settings = { ...this.settings, newWorktreesStartFromOrigin: frame.newWorktreesStartFromOrigin };
         if (frame.textGenerationModelSelection !== undefined) this.settings = { ...this.settings, textGenerationModelSelection: frame.textGenerationModelSelection };
+        if (frame.sourceControlWritingStyle !== undefined) this.settings = { ...this.settings, sourceControlWritingStyle: frame.sourceControlWritingStyle };
+        if (frame.sourceControlCustomInstructions !== undefined) this.settings = { ...this.settings, sourceControlCustomInstructions: frame.sourceControlCustomInstructions.trim() };
+        if (frame.followChangeRequestTemplates !== undefined) this.settings = { ...this.settings, followChangeRequestTemplates: frame.followChangeRequestTemplates };
         if (instructions !== undefined) this.settings = { ...this.settings, threadTitleInstructions: instructions };
         if (frame.disabledGlobalSkills !== undefined) this.settings = { ...this.settings, disabledGlobalSkills: [...frame.disabledGlobalSkills] };
         if (frame.agentToolListing !== undefined) this.settings = { ...this.settings, agentToolListing: frame.agentToolListing };
@@ -2475,6 +2514,11 @@ export class FakeHost implements Transport {
         return this.ok({});
       }
       case "rescan_global_skills": {
+        if (frame.machine) {
+          const remote = this.world.remoteSkills?.[frame.machine.nodeId];
+          if (!remote) return this.fail("invalid_request", "Unsupported remote panel request");
+          return this.ok({ globalSkills: { globalSkillsDir: "", skills: remote } });
+        }
         const disabled = new Set(this.settings.disabledGlobalSkills);
         const goat = this.globalSkills.map((s) => ({ ...s, enabled: !disabled.has(s.name) }));
         if (this.composerSkillRoots === null) {
@@ -2692,6 +2736,9 @@ export class FakeHost implements Transport {
         this.managedSecrets.splice(idx, 1);
         return this.ok({ revokedSecretId: frame.id });
       }
+      case "slack_channel":
+        // The demo host never advertises host_status.slackChannel, so the web never sends this.
+        return this.unavailable("not_available", "unavailable", "Slack is not available on the demo host.");
       case "import_from_dev": {
         if (this.devImportStatus === null || !this.devImportStatus.available) {
           return this.unavailable("not_available", "unavailable", "Import from GOAT 2 (Dev) is not available on this host.");

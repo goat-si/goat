@@ -1,6 +1,6 @@
 // GOAT 2 seam: Checkpoint rollback state, diff-panel revision epoch, thread turn-checkpoint
 // discovery, durable Undo hydration, fresh restoreSafety checks, and revert_checkpoint / undo RPC orchestration.
-import { useEffect } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { create } from "zustand";
 import type { HostClient } from "../../../host/client.ts";
 import { findThreadCard } from "../../../host/threadIdentity.ts";
@@ -476,10 +476,13 @@ export async function executeCheckpointRollback(
     const undoAvailable = revert?.undoAvailable ?? (!undo && restoredFiles);
 
     store.bumpDiffEpoch(threadId);
+    // backlog P1.md:318: a host with checkpointRevertMarkers keeps which turns are reverted (and takes
+    // them back on Undo) itself; this browser then records nothing, and an older record is not read.
+    const hostMarks = client.checkpointRevertMarkers?.() === true;
 
     if (undo) {
       store.clearUndoAvailable(threadId);
-      if (restoredFiles) {
+      if (restoredFiles && !hostMarks) {
         store.undoRevertedState(threadId);
       }
       toastManager.add({
@@ -488,7 +491,7 @@ export async function executeCheckpointRollback(
         description: webT("rollback.undoSuccess.description"),
       });
     } else if (restoredFiles) {
-      if (effectiveTurn !== undefined) {
+      if (effectiveTurn !== undefined && !hostMarks) {
         const latestState = useCheckpointRollbackStore.getState();
         const hostTurns = latestState.checkpointsByThread[threadId]?.turns ?? [];
         const threadLines = client.getSnapshot?.()?.state?.threads?.[threadId]?.lines ?? [];
@@ -602,23 +605,96 @@ export async function refreshThreadCheckpoints(input: {
   readonly client: HostClient;
   readonly threadId: string;
   readonly completedRunCount?: number;
+  readonly isCurrent?: () => boolean;
 }): Promise<CheckpointRestoreSafety | null> {
   const { client, threadId, completedRunCount } = input;
   if (client.getSnapshot().connection !== "open") {
-    return useCheckpointRollbackStore.getState().checkpointsByThread[threadId]?.restoreSafety ?? null;
+    throw new Error("Checkpoint connection is unavailable");
   }
   const list = await client.vcsDiff({
     threadId,
     scope: "turn",
     ignoreWhitespace: true,
   });
+  if (input.isCurrent && !input.isCurrent()) throw new Error("Checkpoint request cancelled");
+  if (list.state === "unavailable" || list.state === "not_repository" || !readDiffListRestoreSafety(list)) {
+    throw new Error("Checkpoint safety information is unavailable");
+  }
   return applyDiffListCheckpoints(client, threadId, list, completedRunCount);
+}
+
+/** Timeline checkpoint state while authoritative turns load: hidden for the first 300 ms (no flicker), then checking; error after a failed read. */
+export type CheckpointPending = "hidden" | "checking" | "error" | null;
+export function useCheckpointPending(threadId: string, eligible: boolean, loaded: boolean, error: string | null): { readonly pending: CheckpointPending; readonly retry: () => void } {
+  const [loadingThreadId, setLoadingThreadId] = useState<string | null>(null);
+  const loading = eligible && !loaded;
+  // ratchet-allow react-effect-hooks -- delay transient checkpoint loading controls to avoid flicker
+  useEffect(() => {
+    if (!loading) { setLoadingThreadId(null); return; }
+    const timer = window.setTimeout(() => setLoadingThreadId(threadId), 300);
+    return () => window.clearTimeout(timer);
+  }, [loading, threadId]);
+  const retry = useCheckpointRetry(threadId, loaded, error);
+  return { pending: error ? "error" : loading ? (loadingThreadId === threadId ? "checking" : "hidden") : null, retry };
+}
+
+/** Coalesce manual retries and cap their delay, cancelling them when the thread changes. */
+export function useCheckpointRetry(threadId: string, loaded: boolean, error: string | null): () => void {
+  const retry = useRef<{ attempts: number; timer: number | null }>({ attempts: 0, timer: null });
+  // ratchet-allow react-effect-hooks -- cancel a queued retry when its thread changes or unmounts
+  useEffect(() => {
+    const state = retry.current;
+    state.attempts = 0;
+    return () => {
+      if (state.timer !== null) window.clearTimeout(state.timer);
+      state.timer = null;
+    };
+  }, [threadId]);
+  // ratchet-allow react-effect-hooks -- reset the delay after an authoritative successful read
+  useEffect(() => {
+    if (loaded && !error) retry.current.attempts = 0;
+  }, [loaded, error]);
+  return () => {
+    const state = retry.current;
+    if (state.timer !== null || error === null) return;
+    const delay = Math.min(200 * 2 ** Math.min(state.attempts, 4), 2000);
+    state.attempts += 1;
+    state.timer = window.setTimeout(() => {
+      state.timer = null;
+      useCheckpointRollbackStore.getState().bumpDiffEpoch(threadId);
+    }, delay);
+  };
 }
 
 /**
  * Fetches and caches the thread's host `vcs_diff` turn checkpoints whenever a run finishes or a rollback completes,
  * hydrating durable Undo availability (`hasUndo`) and external-edit safety (`restoreSafety`) across reloads.
  */
+// backlog P1.md:318: the window coming back (focus, or the tab becoming visible) is when a person looks at a
+// thread another client may have reverted or undone meanwhile; the turn list is read again then.
+let windowReturns = 0;
+const windowReturnListeners = new Set<() => void>();
+function onWindowReturn(): void {
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+  windowReturns += 1;
+  for (const listener of windowReturnListeners) listener();
+}
+function subscribeWindowReturns(listener: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  if (windowReturnListeners.size === 0) {
+    window.addEventListener("focus", onWindowReturn);
+    document.addEventListener("visibilitychange", onWindowReturn);
+  }
+  windowReturnListeners.add(listener);
+  return () => {
+    windowReturnListeners.delete(listener);
+    if (windowReturnListeners.size === 0) {
+      window.removeEventListener("focus", onWindowReturn);
+      document.removeEventListener("visibilitychange", onWindowReturn);
+    }
+  };
+}
+const noConnection = () => () => {};
 export function useThreadCheckpoints(input: {
   readonly client: HostClient | null;
   readonly threadId: string;
@@ -637,6 +713,10 @@ export function useThreadCheckpoints(input: {
 } {
   const { client, threadId, cwd, enabled, completedRunCount, rollbackEpoch, isGitRepoHint } = input;
   const cached = useCheckpointRollbackStore((state) => state.checkpointsByThread[threadId]);
+  // Read again on reconnect and when the window comes back, without showing the list as loading then.
+  const connectionOpen = useSyncExternalStore(client?.subscribe ?? noConnection, () => client?.getSnapshot().connection === "open");
+  const windowReturn = useSyncExternalStore(subscribeWindowReturns, () => windowReturns, () => 0);
+  const loadKey = useRef<string | null>(null);
 
   // ratchet-allow react-effect-hooks -- fetches host checkpoint turn list, durable undo state, and restore safety over WebSocket
   useEffect(() => {
@@ -651,6 +731,17 @@ export function useThreadCheckpoints(input: {
     }
     if (!enabled || !client || !cwd) return;
     if (client.getSnapshot().connection !== "open") return;
+    const key = [threadId, cwd, completedRunCount, rollbackEpoch].join("\0");
+    const freshLoad = loadKey.current !== key;
+    loadKey.current = key;
+    if (freshLoad && useCheckpointRollbackStore.getState().checkpointsByThread[threadId]) {
+      useCheckpointRollbackStore.getState().setThreadCheckpoints(threadId, {
+        turns: EMPTY_TURNS,
+        isGitRepo: false,
+        loaded: false,
+        error: null,
+      });
+    }
     let cancelled = false;
     const controller = new AbortController();
     void backgroundDiff(client, {
@@ -665,6 +756,9 @@ export function useThreadCheckpoints(input: {
         },
         (err: unknown) => {
           if (cancelled) return;
+          // A refresh (reconnect, window back) that fails keeps the list already shown.
+          const shown = useCheckpointRollbackStore.getState().checkpointsByThread[threadId];
+          if (!freshLoad && shown?.loaded === true && !shown.error) return;
           const message =
             err instanceof Error && err.message.trim().length > 0
               ? err.message.trim()
@@ -681,7 +775,7 @@ export function useThreadCheckpoints(input: {
       cancelled = true;
       controller.abort();
     };
-  }, [client, threadId, cwd, enabled, completedRunCount, rollbackEpoch, isGitRepoHint]);
+  }, [client, threadId, cwd, enabled, completedRunCount, rollbackEpoch, isGitRepoHint, connectionOpen, windowReturn]);
 
   if (isGitRepoHint === false) {
     return {

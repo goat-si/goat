@@ -1794,8 +1794,12 @@ async fn narrowed_pairing_scopes_are_advertised_in_phone_hello_and_enforced_by_h
     let (cards_res, _) = until(&mut ws, |f| f["subId"] == "sub-ro").await;
     assert_ne!(cards_res["type"], "error", "{cards_res}");
 
-    // Denied: missing filesystem:read, orchestration:operate, settings:write
+    // Denied: missing filesystem:read, orchestration:operate, settings:write and source-control:write.
     for (req_id, frame) in [
+        (
+            "req-ro-pull",
+            json!({"type": "git_pull", "reqId": "req-ro-pull", "clientRequestId": "cid-ro-pull", "cwd": "/repo", "cwdOnlyIntent": "project"}),
+        ),
         (
             "req-ro-browse",
             json!({
@@ -1817,6 +1821,14 @@ async fn narrowed_pairing_scopes_are_advertised_in_phone_hello_and_enforced_by_h
             }),
         ),
         (
+            "req-ro-git-init",
+            json!({"type":"git_init", "reqId":"req-ro-git-init", "clientRequestId":"cid-ro-git-init", "cwd":"/tmp", "cwdOnlyIntent":"local_draft"}),
+        ),
+        (
+            "req-ro-publish",
+            json!({"type":"publish_repository", "expectedAccount":"owner", "reqId":"req-ro-publish", "clientRequestId":"cid-ro-publish", "cwd":"/tmp", "cwdOnlyIntent":"local_draft", "provider":"github", "repository":"owner/repo", "visibility":"private", "remoteName":"origin", "protocol":"ssh"}),
+        ),
+        (
             "req-ro-rescan",
             json!({
                 "type": "rescan_global_skills",
@@ -1833,4 +1845,27 @@ async fn narrowed_pairing_scopes_are_advertised_in_phone_hello_and_enforced_by_h
         assert_eq!(res["ok"], false, "{req_id}: {res}");
         assert_eq!(res["error"]["reason"], "not_authorized", "{req_id}: {res}");
     }
+}
+
+#[tokio::test]
+async fn owner_phone_can_initialize_git_with_source_control_write_scope() {
+    let h = setup_harness().await;
+    let work = tempfile::tempdir().unwrap();
+    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
+        .await
+        .unwrap();
+    ws.send(Message::text(json!({"type":"start_thread", "reqId":"phone-start-init", "clientRequestId":"phone-start-init", "kind":"user", "title":"Git init", "modelSelection":{"instanceId":"codex","model":"test-model"}, "cwd":work.path().to_string_lossy()}).to_string())).await.unwrap();
+    let (started, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "phone-start-init"
+    })
+    .await;
+    assert_eq!(started["ok"], true, "{started}");
+    let thread_id = started["value"]["threadId"].as_str().unwrap();
+    ws.send(Message::text(json!({"type":"git_init", "reqId":"init-phone", "clientRequestId":"init-phone", "cwd":work.path().to_string_lossy(), "threadId":thread_id}).to_string())).await.unwrap();
+    let (reply, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "init-phone"
+    })
+    .await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(work.path().join(".git").exists());
 }

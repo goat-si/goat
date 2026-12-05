@@ -5,11 +5,14 @@ import { act } from "react";
 import { expect, it, vi } from "vite-plus/test";
 
 import {
+  composer,
   navigation,
   remote,
   render,
   screenSession,
+  setupComposer,
   setupTaskNavigation,
+  typeInto,
 } from "./goatBotScreenTestHarness";
 import { GoatBotScreen } from "./GoatBotScreen";
 vi.mock("../../lib/appState", () => ({
@@ -61,36 +64,84 @@ it.each([
   ["main bot", null],
   ["member bot", scout],
 ] as const)(
-  "%s: offline, a task card in the chat stays listed with Open task closed and says why; reconnecting reopens it without a remount (#3427)",
+  "%s: online or offline, the chat keeps no work card (Home lists it), and a message typed before going offline stays in the box until it can be sent (#3427)",
   async (_name, member) => {
     setupTaskNavigation();
+    setupComposer();
     screenSession.supportsTaskThreads = true;
     screenSession.rows = [card({ kind: "none", label: "Unavailable" })];
     const element = () => <GoatBotScreen visible {...(member ? { member } : {})} />;
     const view = await render(element());
-    const pushed = { taskId: "task-1", ...(member ? { botId: "scout" } : {}) };
-    await act(async () => cardButton(view.container)?.click());
-    expect(navigation.dispatch).toHaveBeenCalledWith({ name: "GoatBot", params: pushed });
-    navigation.dispatch.mockClear();
-    screenSession.homeConnected = false;
-    await view.rerender(element());
-    const closed = cardButton(view.container);
-    expect(closed?.disabled).toBe(true);
-    expect(closed?.getAttribute("aria-label")).toMatch(/Open task, unavailable while offline$/);
-    expect(closed?.textContent).toContain("Open task");
-    await act(async () => closed?.click());
-    expect(navigation.dispatch).not.toHaveBeenCalled();
-    screenSession.homeConnected = true;
-    await view.rerender(element());
-    const open = cardButton(view.container);
-    expect(open?.disabled).toBe(false);
-    expect(open?.getAttribute("aria-label")).toMatch(/Open task$/);
-    await act(async () => open?.click());
-    expect(navigation.dispatch).toHaveBeenCalledTimes(1);
-    expect(navigation.dispatch).toHaveBeenCalledWith({ name: "GoatBot", params: pushed });
-    await view.unmount();
+    try {
+      expect(cardButton(view.container)).toBeUndefined();
+      expect(screenSession.chatTasks.map((task) => task.key)).toEqual(["task-1"]);
+      const box = () =>
+        view.container.querySelector<HTMLInputElement>('[aria-label="Message GOAT Bot"]');
+      const send = () =>
+        view.container.querySelector<HTMLButtonElement>('[aria-label="Send message"]');
+      await typeInto(view.container, "Check the disks again");
+      // The computer drops: the chat still keeps no card, the words stay, and Send holds them.
+      Object.assign(screenSession, { homeConnected: false, availability: "home_offline" });
+      composer.canSend = false;
+      await view.rerender(element());
+      expect(cardButton(view.container)).toBeUndefined();
+      expect(box()?.value).toBe("Check the disks again");
+      expect(send()?.disabled).toBe(true);
+      await act(async () => send()?.click());
+      expect(screenSession.send).not.toHaveBeenCalled();
+      // Back online, the same words go out once.
+      Object.assign(screenSession, { homeConnected: true, availability: "ready" });
+      composer.canSend = true;
+      await view.rerender(element());
+      expect(box()?.value).toBe("Check the disks again");
+      await act(async () => send()?.click());
+      expect(screenSession.send).toHaveBeenCalledTimes(1);
+      expect(screenSession.send.mock.calls[0]?.[0]).toBe("Check the disks again");
+      expect(navigation.dispatch).not.toHaveBeenCalled();
+    } finally {
+      await view.unmount();
+      screenSession.send.mockClear();
+      Object.assign(screenSession, { homeConnected: true, availability: "ready", rows: [] });
+    }
   },
 );
+
+it("opened offline before Home ever read the work list, the chat keeps the work card so it is not lost from both (S2b P2-2)", async () => {
+  setupTaskNavigation();
+  screenSession.supportsTaskThreads = true;
+  Object.assign(screenSession, { homeConnected: false, homeListsWork: false, availability: "home_offline" });
+  screenSession.rows = [card({ kind: "none", label: "Unavailable" })];
+  const view = await render(<GoatBotScreen visible />);
+  try {
+    expect(cardButton(view.container)).toBeDefined();
+    // Home gets nothing to list it from, so the chat is its one place.
+    expect(screenSession.chatTasks).toEqual([]);
+    // Once a list is known (connected, or read before a drop), Home lists it and the chat drops it.
+    Object.assign(screenSession, { homeConnected: true, homeListsWork: true, availability: "ready" });
+    await view.rerender(<GoatBotScreen visible />);
+    expect(cardButton(view.container)).toBeUndefined();
+    expect(screenSession.chatTasks.map((task) => task.key)).toEqual(["task-1"]);
+  } finally {
+    await view.unmount();
+    setupTaskNavigation();
+    screenSession.availability = "ready";
+  }
+});
+
+it("hands Home the work list the chat keeps, so both list the same work offline (S2f P2-a)", async () => {
+  setupTaskNavigation();
+  screenSession.supportsTaskThreads = true;
+  const keptWork = { scope: JSON.stringify(["env", null]), list: { rows: [], remoteWork: [] } };
+  Object.assign(screenSession, { homeConnected: false, availability: "home_offline", keptWork });
+  const view = await render(<GoatBotScreen visible />);
+  try {
+    expect(screenSession.homeWork).toBe(keptWork);
+  } finally {
+    await view.unmount();
+    Object.assign(screenSession, { availability: "ready", keptWork: null, homeWork: undefined });
+    setupTaskNavigation();
+  }
+});
 
 it("offline, a card without Open task still opens its reachable work thread", async () => {
   setupTaskNavigation();
@@ -143,7 +194,7 @@ it("a home that refused this phone says so in the banner and the empty chat, nev
   }
 });
 
-it("guard: a home that is only unreachable keeps the offline banner and the usual empty chat (#3550)", async () => {
+it("guard: a home that is only unreachable keeps the offline banner and says the chat waits for it (#3550)", async () => {
   try {
     Object.assign(screenSession, {
       availability: "home_offline",
@@ -157,7 +208,8 @@ it("guard: a home that is only unreachable keeps the offline banner and the usua
     const text = view.container.textContent ?? "";
     expect(text).toContain("GOAT Bot runs on Mac Studio, which isn't connected.");
     expect(text).not.toContain("did not accept");
-    expect(text).toContain("Ask GOAT Bot for anything");
+    expect(text).toContain("Messages show here once GOAT Bot's computer is back online.");
+    expect(text).not.toContain("Ask GOAT Bot for anything");
     await view.unmount();
   } finally {
     Object.assign(screenSession, {

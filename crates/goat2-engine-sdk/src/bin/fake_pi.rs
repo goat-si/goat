@@ -31,7 +31,16 @@ fn finish(text: &str, aborted: bool) {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version") {
-        println!("0.0.0-fake");
+        if let Ok(stderr_version) = std::env::var("FAKE_PI_VERSION_STDERR") {
+            eprintln!("{stderr_version}");
+        } else if std::env::var("FAKE_PI_VERSION_EMPTY").is_ok() {
+            // Intentionally print nothing to stdout or stderr.
+        } else if std::env::var("FAKE_PI_VERSION_WHITESPACE").is_ok() {
+            print!("   \n\t ");
+            eprint!("  \n ");
+        } else {
+            println!("0.0.0-fake");
+        }
         return;
     }
     let mut session = args

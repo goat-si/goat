@@ -137,6 +137,7 @@ impl World {
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
         host.command(ClientFrame::SetProviderInstance {
+            machine: None,
             req_id: "provider".into(),
             client_request_id: "private".into(),
             instance_id: "claude-private".into(),
@@ -150,6 +151,7 @@ impl World {
         .await
         .unwrap();
         host.command(ClientFrame::RefreshProviders {
+            machine: None,
             cwd: None,
             req_id: "refresh".into(),
             client_request_id: "refresh".into(),

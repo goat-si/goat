@@ -16,6 +16,14 @@ pub trait GitTextGenerator: Send + Sync {
         prompt: &str,
         output_schema: Value,
     ) -> Result<Value, GitActionError>;
+
+    /// Whether the generator can answer right now (the host's gitTextGeneration readiness).
+    /// While false a git action runs as without a generator: an empty commit message is refused
+    /// and a PR takes its title from the commit, as the clients expect when they show no
+    /// "leave blank to generate" affordance.
+    fn available(&self) -> bool {
+        true
+    }
 }
 
 // v1 apps/server/src/git/promptContextLimits.ts:5-8 @ 064e2b2814d.
@@ -300,7 +308,7 @@ pub(super) async fn generate_commit(
     summary: &str,
     patch: &str,
     include_branch: bool,
-    examples: &str,
+    policy: &str,
 ) -> Result<CommitSuggestion, GitActionError> {
     let (mut prompt, schema) = commit_prompt(
         branch,
@@ -308,11 +316,7 @@ pub(super) async fn generate_commit(
         &limit_context(patch, 50000),
         include_branch,
     );
-    let policy = repository_policy(
-        "Follow the repository's established commit message style when examples are available.",
-        examples,
-    );
-    insert_policy(&mut prompt, &["\n\nBranch:"], &policy);
+    insert_policy(&mut prompt, &["\n\nBranch:"], policy);
     let result = generator
         .generate(cwd, &prompt, schema)
         .await
@@ -360,7 +364,27 @@ pub(super) fn repository_policy(instruction: &str, examples: &str) -> String {
     }
 }
 
+pub(super) fn writing_policy(options: &super::GitTextOptions, pr: bool, examples: &str) -> String {
+    use goat2_contracts::SourceControlWritingStyle;
+    match options.style {
+        SourceControlWritingStyle::RepoConventions => repository_policy(if pr {
+            "Follow the repository's established change request title and body style when examples are available."
+        } else {
+            "Follow the repository's established commit message style when examples are available."
+        }, examples),
+        SourceControlWritingStyle::ConventionalCommits => if pr {
+            "Keep the change request title concise. When the listed commits use Conventional Commits, write the title as a Conventional Commit subject too, for example 'feat(web): add a recorder', with the narrowest accurate type, a scope only when obvious, and a lowercase description. Otherwise do not force Conventional Commit syntax into the title."
+        } else {
+            "Use Conventional Commits when generating commit subjects. Prefer the narrowest accurate type and include a scope only when it is obvious from the diff. Start the description after the colon with a lowercase word, never a proper noun or acronym, because commitlint rejects a capitalized description."
+        }.to_owned(),
+        SourceControlWritingStyle::Custom => options.custom_instructions.trim().to_owned(),
+    }
+}
+
 pub(super) fn insert_policy(prompt: &mut String, boundaries: &[&str], policy: &str) {
+    if policy.is_empty() {
+        return;
+    }
     if let Some(index) = boundaries
         .iter()
         .filter_map(|boundary| prompt.find(boundary))

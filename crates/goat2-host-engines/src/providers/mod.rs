@@ -56,6 +56,89 @@ const SECRETS_FILE: &str = "provider-secrets.json";
 /// whole-field equality (core/mcp_ops.rs provider_list).
 pub const MIN_SECRET_CHARS: usize = 6;
 
+fn trim_non_empty_opt(value: Option<String>) -> Option<String> {
+    value.and_then(|text| {
+        let trimmed = text.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    })
+}
+
+/// Normalize every optional/nullable string field on a probe so blank values never reach the wire.
+fn sanitize_probe(mut probe: ProviderProbeResult) -> ProviderProbeResult {
+    probe.version = trim_non_empty_opt(probe.version);
+    probe.installed_version = probe.installed_version.map(trim_non_empty_opt);
+    probe.binary_path = trim_non_empty_opt(probe.binary_path);
+    probe.message = trim_non_empty_opt(probe.message);
+    probe.auth.auth_type = trim_non_empty_opt(probe.auth.auth_type);
+    probe.auth.label = trim_non_empty_opt(probe.auth.label);
+    probe.auth.email = trim_non_empty_opt(probe.auth.email);
+    probe.auth.profile_id = trim_non_empty_opt(probe.auth.profile_id);
+    probe.auth.workspace_id = trim_non_empty_opt(probe.auth.workspace_id);
+    probe.auth.endpoint = trim_non_empty_opt(probe.auth.endpoint);
+    for model in &mut probe.models {
+        model.short_name = trim_non_empty_opt(model.short_name.take());
+        model.sub_provider = trim_non_empty_opt(model.sub_provider.take());
+        if let Some(aliases) = model.aliases.take() {
+            let cleaned: Vec<String> = aliases
+                .into_iter()
+                .filter_map(|alias| trim_non_empty_opt(Some(alias)))
+                .collect();
+            model.aliases = (!cleaned.is_empty()).then_some(cleaned);
+        }
+        if let Some(caps) = model.capabilities.as_mut()
+            && let Some(descriptors) = caps.option_descriptors.as_mut()
+        {
+            for descriptor in descriptors {
+                match descriptor {
+                    goat2_contracts::ProviderOptionDescriptor::Select {
+                        description,
+                        options,
+                        current_value,
+                        prompt_injected_values,
+                        ..
+                    } => {
+                        *description = trim_non_empty_opt(description.take());
+                        *current_value = trim_non_empty_opt(current_value.take());
+                        for choice in options {
+                            choice.description = trim_non_empty_opt(choice.description.take());
+                        }
+                        if let Some(values) = prompt_injected_values.take() {
+                            let cleaned: Vec<String> = values
+                                .into_iter()
+                                .filter_map(|value| trim_non_empty_opt(Some(value)))
+                                .collect();
+                            *prompt_injected_values = (!cleaned.is_empty()).then_some(cleaned);
+                        }
+                    }
+                    goat2_contracts::ProviderOptionDescriptor::Boolean { description, .. } => {
+                        *description = trim_non_empty_opt(description.take());
+                    }
+                }
+            }
+        }
+    }
+    if let Some(commands) = probe.slash_commands.as_mut() {
+        for command in commands {
+            command.description = trim_non_empty_opt(command.description.take());
+            if let Some(input) = command.input.as_mut() {
+                match trim_non_empty_opt(Some(std::mem::take(&mut input.hint))) {
+                    Some(hint) => input.hint = hint,
+                    None => command.input = None,
+                }
+            }
+        }
+    }
+    if let Some(skills) = probe.skills.as_mut() {
+        for skill in skills {
+            skill.description = trim_non_empty_opt(skill.description.take());
+            skill.scope = trim_non_empty_opt(skill.scope.take());
+            skill.display_name = trim_non_empty_opt(skill.display_name.take());
+            skill.short_description = trim_non_empty_opt(skill.short_description.take());
+        }
+    }
+    probe
+}
+
 /// The refusal for a non-empty secret shorter than [MIN_SECRET_CHARS]. Names only, never values.
 fn short_secret(name: &str, value: &str) -> Option<String> {
     let count = value.chars().count();
@@ -939,7 +1022,7 @@ impl Providers {
                         if probe.slash_commands.is_some() || probe.skills.is_some() {
                             state.probe_catalog_epochs.insert(id.clone(), epoch);
                         }
-                        state.probes.insert(id.clone(), probe);
+                        state.probes.insert(id.clone(), sanitize_probe(probe));
                         state.host_skills.insert(id.clone(), machine_skills);
                         state.row_gens.insert(id.clone(), generation);
                         if turned_off {
@@ -1676,13 +1759,123 @@ impl Providers {
                 if next.driver == ACP_REGISTRY {
                     self.forget_registry_sign_in(&mut state, &next);
                 }
+            }
+        }
+        self.publish(host);
+        for card in host
+            .store()
+            .cards()
+            .into_iter()
+            .filter(|card| card.engine.provider_instance_id.as_str() == next.instance_id)
+        {
+            host.publish_refreshed(&card.id);
+        }
+        Ok(())
+    }
+
+    /// Atomically patches `enabled` and/or `codeMode` on an ALREADY-EXISTING provider instance
+    /// under `self.writer`. Never recreates a deleted instance (`ProviderRefusal::NotFound`), and
+    /// preserves the target host's latest `driver`, `acp_agent_id`, `display_name`, secrets, and
+    /// unrelated config keys across concurrent person edits.
+    pub fn patch_existing_instance(
+        &self,
+        host: &dyn ProvidersHost,
+        instance_id: &str,
+        enabled: Option<bool>,
+        code_mode: Option<goat2_contracts::ProviderCodeMode>,
+    ) -> Result<(bool, goat2_contracts::ProviderCodeMode), ProviderRefusal> {
+        if enabled.is_none() && code_mode.is_none() {
+            return Err(ProviderRefusal::Invalid(
+                "at least one of enabled or codeMode must be provided".into(),
+            ));
+        }
+        let mut config_patch = goat2_contracts::ProviderConfigPatch::default();
+        if let Some(mode) = code_mode {
+            let val = match mode {
+                goat2_contracts::ProviderCodeMode::Auto => "auto",
+                goat2_contracts::ProviderCodeMode::Off => "off",
+            };
+            config_patch
+                .0
+                .insert(settings::CODE_MODE.to_owned(), Some(val.to_owned()));
+        }
+        let _writer = self.writer.lock().expect("provider settings writer");
+        let (next, instances, secrets, full_config, version, effective_code_mode) = {
+            let state = self.state.lock().expect("providers");
+            let mut instances = state.instances.clone();
+            let Some(existing_idx) = instances.iter().position(|i| i.instance_id == instance_id)
+            else {
+                return Err(ProviderRefusal::NotFound(format!(
+                    "No provider instance named '{instance_id}'."
+                )));
+            };
+            let mut next = instances[existing_idx].clone();
+            if let Some(next_enabled) = enabled {
+                next.enabled = next_enabled;
+            }
+            let existing_secrets = state.secrets.get(&next.instance_id);
+            let current_full_config = merged_config(&next, existing_secrets);
+            let full_config = if code_mode.is_some() {
+                let updated = settings::apply_config(
+                    &next.driver,
+                    next.instance_id == next.driver,
+                    &current_full_config,
+                    &config_patch,
+                )
+                .map_err(ProviderRefusal::Invalid)?;
+                let mut non_secret_config = BTreeMap::new();
+                for (k, v) in &updated {
+                    if !settings::is_secret_config_key(&next.driver, k) {
+                        non_secret_config.insert(k.clone(), v.clone());
+                    }
+                }
+                next.config = non_secret_config;
+                updated
+            } else {
+                current_full_config
+            };
+            let effective_code_mode = settings::code_mode_of(&next.config);
+            instances[existing_idx] = next.clone();
+            (
+                next,
+                instances,
+                state.secrets.clone(),
+                full_config,
+                state.settings_version,
+                effective_code_mode,
+            )
+        };
+        save(&self.path, &instances)
+            .map_err(|e| ProviderRefusal::Internal(format!("provider instances not saved: {e}")))?;
+        {
+            let mut state = self.state.lock().expect("providers");
+            self.apply_settings(&mut state, version, instances, secrets);
+            invalidate_probes(&mut state, &next.instance_id);
+            if next.driver == ACP_REGISTRY
+                && let Some(registry) = self.registry.get()
+            {
+                registry.sync_instance(&next);
+            }
+            if next.driver == crate::engine::acp::ANTIGRAVITY {
+                crate::engine::acp::update_antigravity_auth(
+                    &self.data_dir,
+                    &next.instance_id,
+                    &full_config,
+                );
+            }
+            if !next.enabled {
+                state.probes.insert(
+                    next.instance_id.clone(),
+                    status_only(ServerProviderState::Disabled, "Turned off in settings."),
+                );
+                if next.driver == ACP_REGISTRY {
+                    self.forget_registry_sign_in(&mut state, &next);
+                }
             } else if state
                 .probes
                 .get(&next.instance_id)
                 .is_none_or(|p| p.status == ServerProviderState::Disabled)
             {
-                // Turned back on, or new: listed as being checked until its probe lands (a
-                // frame is the whole list, so the row must not vanish meanwhile).
                 state.probes.insert(
                     next.instance_id.clone(),
                     status_only(ServerProviderState::Warning, CHECKING),
@@ -1698,7 +1891,7 @@ impl Providers {
         {
             host.publish_refreshed(&card.id);
         }
-        Ok(())
+        Ok((next.enabled, effective_code_mode))
     }
 
     /// Import sanitized `ProviderInstance` entries into `<dataDir>/provider-instances.json` only
@@ -2255,7 +2448,7 @@ impl Providers {
             let Some(probe) = state.probes.get(&instance.instance_id) else {
                 continue;
             };
-            let mut probe = probe.clone();
+            let mut probe = sanitize_probe(probe.clone());
             let own_skills = probe.skills.take();
             let machine_skills = state.host_skills.get(&instance.instance_id);
             probe.skills = row_skills(
@@ -2348,15 +2541,22 @@ impl Providers {
                 .expect("provider inventories serialize");
                 Some(format!("{:x}", Sha256::digest(inventory)))
             };
+            let plan_mode = plan_mode_support(
+                &instance.driver,
+                factory.as_ref(),
+                &probe,
+                host.plan_mode_enabled(),
+            );
             out.push(ServerProviderEntry {
-                show_interaction_mode_toggle: factory.supports_plan_mode(&probe),
+                show_interaction_mode_toggle: plan_mode.supported,
+                plan_mode,
                 workspace_snapshots,
                 catalog_digest,
                 instance_id: ProviderInstanceId::new(instance.instance_id.clone()),
                 driver: instance.driver.clone(),
-                display_name: instance.display_name.clone(),
+                display_name: trim_non_empty_opt(instance.display_name.clone()),
                 enabled: instance.enabled,
-                acp_agent_id: instance.acp_agent_id.clone(),
+                acp_agent_id: trim_non_empty_opt(instance.acp_agent_id.clone()),
                 setup: Some(self.setup_of(instance, factory.as_ref())),
                 capabilities: factory.capabilities(),
                 probe,
@@ -2539,6 +2739,18 @@ pub fn invalidate_probes(state: &mut State, instance_id: &str) {
         *generation
     };
     state.row_gens.insert(instance_id.to_owned(), generation);
+    // A row from the previous settings cannot describe the new configuration, even if
+    // the old probe had already finished. Keep a visible checking row until a new probe lands.
+    if state
+        .instances
+        .iter()
+        .any(|i| i.instance_id == instance_id && i.enabled)
+    {
+        state.probes.insert(
+            instance_id.to_owned(),
+            status_only(ServerProviderState::Warning, CHECKING),
+        );
+    }
     // The rate limits were the old settings' account (another home, environment or sign-in).
     forget_usage(state, instance_id);
 }
@@ -2936,30 +3148,143 @@ impl Providers {
         launch_args_is_plan_mode(&settings::tokenize_launch_args(&raw))
     }
 
-    pub fn instance_supports_plan_mode(&self, id: &ProviderInstanceId) -> bool {
+    pub async fn instance_plan_mode(
+        &self,
+        host: &dyn ProvidersHost,
+        id: &ProviderInstanceId,
+        enabled: bool,
+    ) -> goat2_contracts::ProviderPlanMode {
+        self.instance_plan_mode_within(host, id, enabled, REFRESH_ANSWER_WITHIN)
+            .await
+    }
+
+    // Called under the command lock after the bounded probe wait. Re-read the current
+    // provider state so a change while the lock was released cannot admit stale support.
+    pub fn instance_plan_mode_now(
+        &self,
+        id: &ProviderInstanceId,
+        enabled: bool,
+    ) -> goat2_contracts::ProviderPlanMode {
         let state = self.state.lock().expect("providers");
-        let Some(instance) = state
+        let support = state
             .instances
             .iter()
             .find(|i| i.instance_id == id.as_str())
-        else {
-            return false;
-        };
-        let Some(probe) = state.probes.get(id.as_str()) else {
-            return false;
-        };
-        self.factory_of(instance)
-            .is_some_and(|factory| factory.supports_plan_mode(probe))
+            .and_then(|instance| self.factory_of(instance).map(|factory| (instance, factory)))
+            .and_then(|(instance, factory)| {
+                state
+                    .probes
+                    .get(id.as_str())
+                    .filter(|p| !is_timed_out_marker(p) && p.message.as_deref() != Some(CHECKING))
+                    .map(|probe| {
+                        plan_mode_support(&instance.driver, factory.as_ref(), probe, enabled)
+                    })
+            });
+        support.unwrap_or_else(|| goat2_contracts::ProviderPlanMode {
+            supported: false,
+            reason: Some("provider status unavailable while determining Plan mode support".into()),
+        })
     }
 
-    pub fn instance_is_pi(&self, id: &ProviderInstanceId) -> bool {
-        self.state
-            .lock()
-            .expect("providers")
-            .instances
-            .iter()
-            .any(|i| i.instance_id == id.as_str() && i.driver == "pi")
+    pub async fn instance_plan_mode_within(
+        &self,
+        host: &dyn ProvidersHost,
+        id: &ProviderInstanceId,
+        enabled: bool,
+        within: Duration,
+    ) -> goat2_contracts::ProviderPlanMode {
+        let unavailable = || goat2_contracts::ProviderPlanMode {
+            supported: false,
+            reason: Some("the selected provider does not support Plan mode".into()),
+        };
+        let deadline = tokio::time::Instant::now() + within;
+        let mut started_generation = None;
+        loop {
+            let row_generation = {
+                let state = self.state.lock().expect("providers");
+                let Some(instance) = state
+                    .instances
+                    .iter()
+                    .find(|i| i.instance_id == id.as_str())
+                else {
+                    return unavailable();
+                };
+                if self.factory_of(instance).is_none() {
+                    return unavailable();
+                }
+                if !enabled {
+                    return goat2_contracts::ProviderPlanMode {
+                        supported: false,
+                        reason: Some("interaction mode is not enabled".into()),
+                    };
+                }
+                let probe = state
+                    .probes
+                    .get(id.as_str())
+                    .filter(|p| !is_timed_out_marker(p) && p.message.as_deref() != Some(CHECKING));
+                if let Some(probe) = probe {
+                    return self
+                        .factory_of(instance)
+                        .map_or_else(unavailable, |factory| {
+                            plan_mode_support(&instance.driver, factory.as_ref(), probe, enabled)
+                        });
+                }
+                state.row_gens.get(id.as_str()).copied().unwrap_or(0)
+            };
+            if started_generation != Some(row_generation) {
+                started_generation = Some(row_generation);
+                let probing = host.clone_host();
+                let id = id.to_string();
+                let task = tokio::spawn(async move {
+                    let _ = probing.providers().refresh(&*probing, Some(&id)).await;
+                });
+                host.track(&task);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return goat2_contracts::ProviderPlanMode {
+                    supported: false,
+                    reason: Some(
+                        "provider status check timed out while determining Plan mode support"
+                            .into(),
+                    ),
+                };
+            }
+            tokio::time::sleep_until(
+                (tokio::time::Instant::now() + Duration::from_millis(20)).min(deadline),
+            )
+            .await;
+        }
     }
+}
+
+fn plan_mode_support(
+    driver: &str,
+    factory: &dyn goat2_engine_api::EngineFactory,
+    probe: &goat2_contracts::ProviderProbeResult,
+    enabled: bool,
+) -> goat2_contracts::ProviderPlanMode {
+    let probe_error = probe.status == ServerProviderState::Error
+        || probe.status == ServerProviderState::Disabled
+        || is_timed_out_marker(probe)
+        || probe.message.as_deref() == Some(CHECKING)
+        || probe.message.as_deref() == Some("This driver cannot report its status yet.");
+    let supported =
+        enabled && !probe_error && driver == "codex" && factory.supports_plan_mode(probe);
+    let reason = if supported {
+        None
+    } else if !enabled {
+        Some("interaction mode is not enabled".into())
+    } else if probe_error {
+        Some(
+            probe
+                .message
+                .clone()
+                .unwrap_or_else(|| "provider status check failed".into()),
+        )
+    } else {
+        Some("the selected provider does not support Plan mode".into())
+    };
+    goat2_contracts::ProviderPlanMode { supported, reason }
 }
 
 pub fn launch_args_is_plan_mode(args: &[String]) -> bool {
@@ -3171,6 +3496,41 @@ fn clean_auth(instance_id: &str, mut state: ProviderAuthState) -> ProviderAuthSt
 mod model_elsewhere_tests {
     use super::*;
 
+    #[test]
+    fn plan_support_only_admits_translated_drivers() {
+        let engine =
+            crate::engine::fake::FakeEngine::new(crate::engine::fake::FakeScript::default());
+        engine.set_supports_plan_mode(true);
+        let probe = entry("codex", "codex", None, &[]).probe;
+        assert!(plan_mode_support("codex", &engine, &probe, true).supported);
+        for driver in [
+            "cursor",
+            "opencode",
+            "claudeAgent",
+            "acpRegistry",
+            "pi",
+            "unknown",
+        ] {
+            let result = plan_mode_support(driver, &engine, &probe, true);
+            assert!(!result.supported);
+            assert_eq!(
+                result.reason.as_deref(),
+                Some("the selected provider does not support Plan mode")
+            );
+        }
+        assert!(!plan_mode_support("codex", &engine, &probe, false).supported);
+        for status in [ServerProviderState::Error, ServerProviderState::Disabled] {
+            let mut failed = probe.clone();
+            failed.status = status;
+            failed.message = Some("probe unavailable".into());
+            let support = plan_mode_support("codex", &engine, &failed, true);
+            assert!(!support.supported);
+            assert_eq!(support.reason.as_deref(), Some("probe unavailable"));
+        }
+        let checking = status_only(ServerProviderState::Warning, CHECKING);
+        assert!(!plan_mode_support("codex", &engine, &checking, true).supported);
+    }
+
     fn entry(id: &str, driver: &str, agent: Option<&str>, models: &[&str]) -> ServerProviderEntry {
         let models: Vec<serde_json::Value> = models
             .iter()
@@ -3180,6 +3540,10 @@ mod model_elsewhere_tests {
             show_interaction_mode_toggle: false,
             workspace_snapshots: None,
             catalog_digest: None,
+            plan_mode: goat2_contracts::ProviderPlanMode {
+                supported: false,
+                reason: Some("the selected provider does not support Plan mode".into()),
+            },
             instance_id: id.into(),
             driver: driver.into(),
             display_name: None,
@@ -3255,6 +3619,46 @@ mod model_elsewhere_tests {
                 .as_deref(),
             Some("claudeAgent")
         );
+    }
+
+    #[test]
+    fn sanitize_probe_turns_blank_version_and_optional_strings_into_none() {
+        let mut raw = entry("pi", "pi", None, &["default"]).probe;
+        raw.version = Some("   ".into());
+        raw.installed_version = Some(Some(" \t ".into()));
+        raw.binary_path = Some("".into());
+        raw.message = Some(" \n ".into());
+        raw.auth.auth_type = Some("".into());
+        raw.auth.label = Some("  Pro  ".into());
+        raw.auth.email = Some(" ".into());
+        raw.auth.profile_id = Some("".into());
+        raw.auth.workspace_id = Some("  ".into());
+        raw.auth.endpoint = Some("".into());
+        raw.models[0].short_name = Some(" ".into());
+        raw.models[0].sub_provider = Some("".into());
+        raw.models[0].aliases = Some(vec![" ".into(), "  pi-def  ".into()]);
+
+        let cleaned = sanitize_probe(raw);
+        assert_eq!(cleaned.version, None);
+        assert_eq!(cleaned.installed_version, Some(None));
+        assert_eq!(cleaned.binary_path, None);
+        assert_eq!(cleaned.message, None);
+        assert_eq!(cleaned.auth.auth_type, None);
+        assert_eq!(cleaned.auth.label.as_deref(), Some("Pro"));
+        assert_eq!(cleaned.auth.email, None);
+        assert_eq!(cleaned.auth.profile_id, None);
+        assert_eq!(cleaned.auth.workspace_id, None);
+        assert_eq!(cleaned.auth.endpoint, None);
+        assert_eq!(cleaned.models[0].short_name, None);
+        assert_eq!(cleaned.models[0].sub_provider, None);
+        assert_eq!(cleaned.models[0].aliases, Some(vec!["pi-def".into()]));
+
+        // Wire JSON must never carry blank strings for version/optional fields.
+        let json = serde_json::to_value(&cleaned).unwrap();
+        assert_eq!(json["version"], serde_json::Value::Null);
+        assert_eq!(json["installedVersion"], serde_json::Value::Null);
+        assert!(json.get("message").is_none());
+        assert!(json.get("binaryPath").is_none());
     }
 }
 

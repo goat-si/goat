@@ -20,7 +20,11 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import type { ThreadHistoryLoadEarlierResult } from "../state/threadHistoryController.ts";
 import type { FrameOf, HostFrame } from "./frames.ts";
-import { decodeRemoteMachineThreadId, wireThread } from "./remoteThreadIdentity.ts";
+import {
+  decodeRemoteMachineThreadId,
+  encodeRemoteMachineThreadId,
+  wireThread,
+} from "./remoteThreadIdentity.ts";
 import {
   getGoat2ProviderCapabilities,
   getGoat2ProviderHandoff,
@@ -31,7 +35,9 @@ import {
 import {
   clearGoat2OpenRequest,
   getGoat2ChildCards,
+  getGoat2ThreadCard,
   onGoat2ChildCardsChange,
+  onGoat2ThreadCardChange,
   recordGoat2AttachmentThread,
   recordGoat2CheckpointTurn,
   recordGoat2OpenRequest,
@@ -113,6 +119,11 @@ export interface Goat2ThreadCursorStore {
   readonly set: (environmentId: string, threadId: string, entry: Goat2ThreadCursorEntry) => void;
   readonly delete: (environmentId: string, threadId: string) => void;
   readonly clear: () => void;
+  /**
+   * Drops every entry `keep` rejects and returns how many went (PERF-P1-06: memory warnings).
+   * Optional so custom stores keep compiling; a store without it is left alone.
+   */
+  readonly retainOnly?: (keep: (environmentId: string, threadId: string) => boolean) => number;
 }
 
 export interface Goat2ThreadCursorPersistence {
@@ -184,11 +195,38 @@ export function createGoat2ThreadCursorStore(
     },
     delete: (environmentId, threadId) => { entries.delete(keyOf(environmentId, threadId)); },
     clear: () => { entries.clear(); },
+    retainOnly: (keep) => {
+      let dropped = 0;
+      for (const key of [...entries.keys()]) {
+        const split = key.indexOf("\0");
+        if (keep(key.slice(0, split), key.slice(split + 1))) continue;
+        entries.delete(key);
+        dropped += 1;
+      }
+      return dropped;
+    },
   };
 }
 
 const defaultThreadCursorStore = createGoat2ThreadCursorStore();
 let defaultThreadCursorPersistence: Goat2ThreadCursorPersistence | null = null;
+// Threads with a live (non-ephemeral) subscription, by `${environmentId}\0${threadId}`, counted so two
+// screens on one thread keep it until both close.
+const liveThreadSubscriptions = new Map<string, number>();
+const liveThreadKey = (environmentId: string, threadId: string) => `${environmentId}\0${threadId}`;
+
+/**
+ * Memory warning eviction (PERF-P1-06): drops the in-memory history of every thread without a live
+ * subscription from the default cursor store. Those entries only speed up a reopen; a reopened
+ * thread resumes from its persisted baseline or the host. Returns the number of threads dropped.
+ */
+export function trimDefaultGoat2ThreadCursorStore(): number {
+  return (
+    defaultThreadCursorStore.retainOnly?.((environmentId, threadId) =>
+      liveThreadSubscriptions.has(liveThreadKey(environmentId, threadId)),
+    ) ?? 0
+  );
+}
 
 export function setDefaultGoat2ThreadCursorPersistence(
   persistence: Goat2ThreadCursorPersistence | null,
@@ -430,6 +468,7 @@ export function subscribeGoat2Thread(
               resolveProviderCapabilities: (instanceId) =>
                 getGoat2ProviderCapabilities(wire, instanceId),
               childCards: getGoat2ChildCards(wire, input.threadId),
+              threadCard: getGoat2ThreadCard(wire, input.threadId) ?? null,
               resolveProviderDriver: (instanceId) =>
                 getGoat2ProvidersState(wire)?.entriesByInstanceId.get(instanceId)?.driver,
             }));
@@ -543,6 +582,14 @@ export function subscribeGoat2Thread(
           saveCursor();
         });
         yield* Effect.addFinalizer(() => Effect.sync(stopChildCardsListen));
+        // Keep the thread's own latest card synced on card_changed (P0 card-ahead-of-log activeRunId & card.fenced parity).
+        const stopOwnCardListen = onGoat2ThreadCardChange(wire, input.threadId, () => {
+          if (!live || closed) return;
+          flushPendingText();
+          emit(emitSnapshot());
+          saveCursor();
+        });
+        yield* Effect.addFinalizer(() => Effect.sync(stopOwnCardListen));
         const flushPendingReplayLines = () => {
           if (pendingReplayLines.length === 0) return;
           const batch = pendingReplayLines;
@@ -623,20 +670,25 @@ export function subscribeGoat2Thread(
               }
             }
           }
-          const childCardsByRawId = new Map(
-            getGoat2ChildCards(wire, input.threadId).map((card) => [card.id, card]),
+          const childCardsByScopedId = new Map(
+            getGoat2ChildCards(wire, input.threadId).map((card) => [
+              card.machine ? encodeRemoteMachineThreadId(card.machine.nodeId, card.id) : card.id,
+              card,
+            ]),
           );
           for (const sub of projection.subagents) {
-            const rawChildId = sub.childThreadId
-              ? (decodeRemoteMachineThreadId(sub.childThreadId)?.threadId ?? sub.childThreadId)
-              : null;
-            const childCard = rawChildId !== null ? childCardsByRawId.get(rawChildId) : undefined;
+            const childCard = sub.childThreadId !== null ? childCardsByScopedId.get(sub.childThreadId) : undefined;
             recordGoat2Subagent(wire, input.threadId, {
               subagentId: sub.id,
               origin: sub.origin,
               driver: sub.driver,
               childThreadId: sub.childThreadId,
               runId: sub.runId,
+              active:
+                sub.status === "pending" ||
+                sub.status === "running" ||
+                sub.status === "waiting",
+              title: sub.title,
               ...(childCard !== undefined ? { childActiveRunId: childCard.activeRunId ?? null } : {}),
             });
           }
@@ -736,7 +788,10 @@ export function subscribeGoat2Thread(
 
         yield* Effect.acquireRelease(
           Effect.sync(() => {
-            if (!ephemeral) registerActiveController(wire, input.threadId, controller);
+            if (ephemeral) return;
+            registerActiveController(wire, input.threadId, controller);
+            const key = liveThreadKey(envId, input.threadId);
+            liveThreadSubscriptions.set(key, (liveThreadSubscriptions.get(key) ?? 0) + 1);
           }),
           () => Effect.sync(() => {
             closed = true;
@@ -744,7 +799,12 @@ export function subscribeGoat2Thread(
             activeLoadId = null;
             pendingReplayLines = [];
             cancelTextFlush();
-            if (!ephemeral) unregisterActiveController(wire, input.threadId, controller);
+            if (ephemeral) return;
+            unregisterActiveController(wire, input.threadId, controller);
+            const key = liveThreadKey(envId, input.threadId);
+            const count = (liveThreadSubscriptions.get(key) ?? 1) - 1;
+            if (count > 0) liveThreadSubscriptions.set(key, count);
+            else liveThreadSubscriptions.delete(key);
           }),
         );
 

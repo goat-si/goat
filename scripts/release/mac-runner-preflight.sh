@@ -52,11 +52,11 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 
-if ! printf '%s' "$team" | grep -Eq '^[A-Z0-9]{10}$'; then
+if ! printf '%s' "$team" | grep -E '^[A-Z0-9]{10}$' >/dev/null; then
   echo "preflight: invalid --team '$team' (expected 10 uppercase alphanumeric characters)" >&2
   exit 2
 fi
-if [ -z "$profile" ] || ! printf '%s' "$profile" | grep -Eq '^[A-Za-z0-9._-]+$'; then
+if [ -z "$profile" ] || ! printf '%s' "$profile" | grep -E '^[A-Za-z0-9._-]+$' >/dev/null; then
   echo "preflight: invalid --profile '$profile'" >&2
   exit 2
 fi
@@ -135,6 +135,9 @@ fi
 os_name="$(uname -s 2>/dev/null || echo unknown)"
 if [ "$os_name" = "Darwin" ]; then
   pass "running on macOS (Darwin)"
+  macos_version="$(sw_vers -productVersion 2>/dev/null || echo unknown)"
+  sdk_version="$(xcrun --show-sdk-version 2>/dev/null || echo unknown)"
+  printf '  info  macOS %s (SDK %s)\n' "$macos_version" "$sdk_version"
 else
   fail "running on '$os_name'" "macOS (Darwin) is required for GOAT 2 Mac release signing and notarization."
 fi
@@ -179,7 +182,7 @@ else
   # 3. Rust toolchain (cargo + aarch64-apple-darwin target).
   if command -v cargo >/dev/null 2>&1 && command -v rustup >/dev/null 2>&1; then
     installed="$(rustup target list --installed 2>/dev/null || true)"
-    if printf '%s\n' "$installed" | grep -qx "aarch64-apple-darwin"; then
+    if printf '%s\n' "$installed" | grep -x "aarch64-apple-darwin" >/dev/null; then
       pass "rust toolchain (cargo + aarch64-apple-darwin)"
     else
       fail "rust target aarch64-apple-darwin" "Run: rustup target add aarch64-apple-darwin"
