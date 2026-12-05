@@ -13,6 +13,17 @@ const ComputerUseCallOwner = {
 const ticketValidation = Schema.Struct({
   ...ComputerUseCallOwner,
   action: Schema.Literal("validate"),
+  /** Native listing from the host proxy. Approval binds to the ticket’s original action. */
+  spaceSwitch: Schema.optionalKey(
+    Schema.Struct({
+      processInstance: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
+      currentSpace: Schema.Int.check(Schema.isGreaterThan(0)),
+      targetSpaces: Schema.Array(Schema.Int.check(Schema.isGreaterThan(0))).check(
+        Schema.isMinLength(1),
+        Schema.isMaxLength(32),
+      ),
+    }),
+  ),
   reservationId: TrimmedNonEmptyString,
 });
 const strictTicketValidation = Schema.declareConstructor<
@@ -51,6 +62,8 @@ export const ComputerUseCallReservation = Schema.Union([
     idleEpoch: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
     name: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
     args: Schema.Unknown,
+    /** Set by a proxy that can check a window against a fresh native Space listing. */
+    supportsSpaceCheck: Schema.optionalKey(Schema.Literal(true)),
     foregroundGrantId: Schema.optionalKey(TurnItemId),
     /** The app the proxy judged this call to act on, by the id its scope check uses. */
     app: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(500))),

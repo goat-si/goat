@@ -7,6 +7,7 @@ export type CuaMovePointer = typeof CuaMovePointer.Type;
 
 /** Computer use fields of `ServerSettings`. */
 export const CuaSettingsFields = {
+  cuaKeepCurrentSpace: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   cuaStrictInputGuards: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   enableCua: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   computerUseKeepTypedText: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
@@ -35,6 +36,7 @@ export const CuaSettingsFields = {
 
 /** Computer use fields of `ServerSettingsPatch`. */
 export const CuaSettingsPatchFields = {
+  cuaKeepCurrentSpace: Schema.optionalKey(Schema.Boolean),
   cuaStrictInputGuards: Schema.optionalKey(Schema.Boolean),
   enableCua: Schema.optionalKey(Schema.Boolean),
   computerUseKeepTypedText: Schema.optionalKey(Schema.Boolean),

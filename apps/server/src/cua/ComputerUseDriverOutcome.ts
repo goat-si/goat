@@ -389,6 +389,7 @@ const REFUSAL_CATEGORY: Partial<Record<ComputerUseRefusalDetail, RefusalCategory
   desktop_capture_off: "fix_input",
   screen_shared: "fix_input",
   token_first: "fix_input",
+  space_switch_blocked: "fix_input",
   pointer_locked: "fix_input",
 };
 

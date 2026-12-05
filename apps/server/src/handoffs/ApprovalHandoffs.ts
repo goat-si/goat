@@ -33,7 +33,7 @@ export class ApprovalHandoffs extends Context.Service<
   {
     readonly request: (input: {
       readonly threadId: ThreadId;
-      readonly providerInstanceId: ProviderInstanceId;
+      readonly providerInstanceId?: ProviderInstanceId;
       readonly targetPath: string;
       readonly title: string;
       readonly reason: string;
@@ -42,10 +42,13 @@ export class ApprovalHandoffs extends Context.Service<
       readonly binding: Binding;
       readonly expiresAt: DateTime.Utc;
     }) => Effect.Effect<HandoffSummary, OrchestratorMcpFailure>;
+    /** Close a request-owned card if the call ends before the person answers. */
+    readonly cancelPending: (threadId: ThreadId, handoffId: TurnItemId) => Effect.Effect<void>;
     /** Succeeds only for an unexpired approval a person gave to exactly this change. */
     readonly verify: (input: {
       readonly threadId: ThreadId;
       readonly handoffId: string;
+      readonly waitUntil?: DateTime.Utc;
       readonly targetPath: string;
       readonly binding: Binding;
     }) => Effect.Effect<void, OrchestratorMcpFailure>;
@@ -87,7 +90,7 @@ const make = Effect.gen(function* () {
           reason: input.reason,
           requestedBy: {
             threadId: input.threadId,
-            providerInstanceId: input.providerInstanceId,
+            providerInstanceId: input.providerInstanceId ?? records.thread.providerInstanceId,
             path: input.targetPath,
           },
           target: { environmentId: yield* environment.getEnvironmentId, path: input.targetPath },
@@ -109,9 +112,10 @@ const make = Effect.gen(function* () {
 
   const verify: ApprovalHandoffs["Service"]["verify"] = Effect.fn("ApprovalHandoffs.verify")(
     function* (input) {
-      const handoff = yield* handoffs
+      const read = handoffs
         .read({ threadId: input.threadId, handoffId: TurnItemId.make(input.handoffId) })
         .pipe(Effect.mapError(() => invalid("That approval was not asked by this thread.")));
+      let handoff = yield* read;
       if (
         handoff.target.path !== input.targetPath ||
         !(yield* handoffs.matchesArgs(handoff, input.binding))
@@ -119,6 +123,12 @@ const make = Effect.gen(function* () {
         return yield* invalid(
           "That approval does not cover this change. Call again without that approval id to request a new one.",
         );
+      while (input.waitUntil && (handoff.state === "pending" || handoff.state === "opened")) {
+        if (DateTime.toEpochMillis(yield* DateTime.now) >= DateTime.toEpochMillis(input.waitUntil))
+          break;
+        yield* Effect.sleep("1 second");
+        handoff = yield* read;
+      }
       if (handoff.state === "pending" || handoff.state === "opened")
         return yield* invalid("That approval is still open; call again once a person answers it.");
       if (handoff.state !== "completed" || handoff.actor.type !== "client")
@@ -162,7 +172,14 @@ const make = Effect.gen(function* () {
     },
   );
 
-  return ApprovalHandoffs.of({ request, verify, markUsed });
+  const cancelPending: ApprovalHandoffs["Service"]["cancelPending"] = (threadId, handoffId) =>
+    handoffs.cancelPending({ threadId, handoffId }, "The computer use request has ended.").pipe(
+      Effect.asVoid,
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Could not close the approval card", { cause }),
+      ),
+    );
+  return ApprovalHandoffs.of({ request, verify, markUsed, cancelPending });
 });
 
 export const layer = Layer.effect(ApprovalHandoffs, make);

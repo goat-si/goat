@@ -90,7 +90,14 @@ export const driverCallDeadline = (
   args: unknown,
   cellDeadline: number,
   now: number,
-): number => Math.min(now + driverCallCapMs(tool, args), cellDeadline - CELL_RESERVE_MS);
+  allowSpaceApproval = false,
+): number =>
+  Math.min(
+    now +
+      driverCallCapMs(tool, args) +
+      (allowSpaceApproval && tool === "bring_to_front" ? 120_000 : 0),
+    cellDeadline - CELL_RESERVE_MS,
+  );
 
 /** A wait in whole or tenth seconds, as the guest reads it. */
 export const seconds = (ms: number) => `${Number((ms / 1_000).toFixed(1))} s`;

@@ -3,6 +3,7 @@ import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Scheduler from "effect/Scheduler";
+import { readSpaceWindow } from "./ComputerUseSpacePolicy.ts";
 import type { Envelope } from "./ComputerUseLeaseProtocol.ts";
 import { proveProxyDisplay, refuseProxyCall } from "./ComputerUseLeaseProxyRefusal.ts";
 import type { LeaseEnd } from "./ComputerUseLeaseMessages.ts";
@@ -78,5 +79,29 @@ export const makeProxyChecks = (input: {
       yield* input.expire;
     return yield* refuseProxyCall(input.refusal(id, message, listApps(canSend), claimPid));
   });
-  return { listApps, proveDisplay, refuseCall };
+  const readSpace = Effect.fn("ComputerUseLeaseProxy.readSpace")(function* (
+    current: Running,
+    target: { pid: number; windowId: number },
+  ) {
+    const id = input.nextId("windows");
+    const answered = yield* Deferred.make<Envelope | undefined>();
+    input.ownAnswers.set(id, answered);
+    const probe = Effect.gen(function* () {
+      if (input.current() !== current) return undefined;
+      yield* current.driver.send(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id,
+          method: "tools/call",
+          params: { name: "list_windows", arguments: { pid: target.pid } },
+        }),
+      );
+      return readSpaceWindow(yield* Deferred.await(answered), target);
+    });
+    return yield* probe.pipe(
+      Effect.timeoutOrElse({ duration: "2 seconds", orElse: () => Effect.void }),
+      Effect.ensuring(Effect.sync(() => input.ownAnswers.delete(id))),
+    );
+  });
+  return { listApps, proveDisplay, refuseCall, readSpace };
 };

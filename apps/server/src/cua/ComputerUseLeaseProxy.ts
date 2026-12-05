@@ -11,11 +11,12 @@ import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
-import { proxyCallAdmission } from "./ComputerUseLeaseCallPermissions.ts";
 import { makeTokenFirst } from "./ComputerUseTokenFirst.ts";
 import { makeLeaseFlags } from "./ComputerUseLeaseProxyFlags.ts";
 import { typeAutomationRefusal } from "./ComputerUseAutomationRefusal.ts";
 import { typeManifestRefusal } from "./ComputerUseManifestRefusal.ts";
+import { forwardProviderInput } from "./ComputerUseProviderInput.ts";
+import { makeProxySpaceGuard, stopSpaceApproval } from "./ComputerUseProxySpaceGuard.ts";
 import * as Admission from "./ComputerUseLeaseProxyAdmission.ts";
 import { makeLeaseProxyLifecycle, type Running } from "./ComputerUseLeaseProxyLifecycle.ts";
 import { makeLeaseProxyHandshake } from "./ComputerUseLeaseProxyHandshake.ts";
@@ -594,7 +595,7 @@ export const runLeaseProxy = Effect.fn("ComputerUseLeaseProxy.run")(function* <E
     Effect.catchCause(() => end("lost")),
     Effect.forkScoped,
   );
-  const { proveDisplay, refuseCall } = makeProxyChecks({
+  const { proveDisplay, refuseCall, readSpace } = makeProxyChecks({
     current: () => lifecycle.current,
     ownAnswers,
     ended,
@@ -629,6 +630,7 @@ export const runLeaseProxy = Effect.fn("ComputerUseLeaseProxy.run")(function* <E
     deadline: () => deadline,
     expire: end("expired"),
   });
+  const confirmDispatch = makeProxySpaceGuard(options, readSpace);
   const refreshManifest = refreshDriverManifest({
     stamp: options.manifestStamp,
     current: () => lifecycle.current,
@@ -641,9 +643,9 @@ export const runLeaseProxy = Effect.fn("ComputerUseLeaseProxy.run")(function* <E
   const forward = Effect.fn("ComputerUseLeaseProxy.forward")(function* (
     incoming: string,
     rawSink: ReplySink,
-
     expectedConnection?: string,
     primitive?: Contracts.ComputerUsePrimitiveRequest,
+    cancel?: Deferred.Deferred<void>,
   ) {
     yield* beginHops(primitive);
     const keyCall = resolveKeyCall(incoming);
@@ -675,7 +677,8 @@ export const runLeaseProxy = Effect.fn("ComputerUseLeaseProxy.run")(function* <E
           selectedForeground !== undefined && !fences.allowsForeground(selectedForeground),
       });
     const primitiveCurrent = () =>
-      primitive === undefined || options.primitiveCancelled?.(primitive.requestId) !== true;
+      (!cancel || !Deferred.isDoneUnsafe(cancel)) &&
+      (primitive === undefined || options.primitiveCancelled?.(primitive.requestId) !== true);
     const primitiveDeadline = primitive?.deadlineMillis ?? Infinity;
     const primitiveAllowed = Clock.currentTimeMillis.pipe(
       Effect.map(
@@ -858,6 +861,7 @@ export const runLeaseProxy = Effect.fn("ComputerUseLeaseProxy.run")(function* <E
     }
     let reservationId: string | undefined;
     let permissionDeadline = Infinity;
+    let checkCurrentSpace = false;
     if (isRequest && message?.method === "tools/call") {
       const admission = yield* Admission.reserveProxyCall(options, {
         id,
@@ -875,6 +879,7 @@ export const runLeaseProxy = Effect.fn("ComputerUseLeaseProxy.run")(function* <E
       reservationId = admission.reservationId;
       if (reservationId !== undefined) sink.setReservation?.(reservationId);
       permissionDeadline = admission.deadline;
+      checkCurrentSpace = admission.checkCurrentSpace === true;
       if (!stillCurrent() || admission.refused !== undefined) {
         if (reservationId !== undefined)
           yield* release({ reservationId, connectionId: current.connectionId }, undefined, true);
@@ -916,33 +921,27 @@ export const runLeaseProxy = Effect.fn("ComputerUseLeaseProxy.run")(function* <E
         return yield* sink.answer(notSent(id));
       }
     }
-    if (
-      isRequest &&
-      message?.method === "tools/call" &&
-      kinds.length > 0 &&
-      options.onAgentInput !== undefined &&
-      reservationId !== undefined
-    ) {
-      const decision = yield* options.reservation({
-        action: "validate",
-        controlId: options.controlId,
-        connectionId: current.connectionId,
-        reservationId,
-      });
-      const confirmation = proxyCallAdmission(
+    if (isRequest && message?.method === "tools/call") {
+      const confirmation = yield* confirmDispatch({
         id,
         message,
-        decision,
-        listed,
-        options.bundleIds,
+        current,
         reservationId,
-      );
+        listed,
+        stillCurrent,
+        checkCurrentSpace,
+        stopWaiting: stopSpaceApproval(options, primitive, cancel, lifecycle.untilCutoff(current)),
+        requireConfirmation: kinds.length > 0 && options.onAgentInput !== undefined,
+      });
       permissionDeadline = Math.min(permissionDeadline, confirmation.deadline);
       if (!stillCurrent() || confirmation.refused !== undefined) {
-        yield* release({ reservationId, connectionId: current.connectionId }, undefined, true);
+        if (reservationId !== undefined)
+          yield* release({ reservationId, connectionId: current.connectionId }, undefined, true);
         yield* agentInput.ended(JSON.stringify(id));
         yield* drawOverlay({ type: "reply", id: JSON.stringify(id), failed: true });
-        return yield* sink.answer(confirmation.refused ?? notSent(id));
+        return yield* sink.answer(
+          stillCurrent() ? (confirmation.refused ?? notSent(id)) : notSent(id),
+        );
       }
     }
     // The last checks, the call's registration and the write run as one step with no scheduler
@@ -977,7 +976,7 @@ export const runLeaseProxy = Effect.fn("ComputerUseLeaseProxy.run")(function* <E
       return yield* sink.answer(unsentOutcome(outcome, id, message?.method, () => notSent(id)));
     }
     if (primitive !== undefined && isRequest)
-      yield* unanswered.watch(JSON.stringify(id), primitiveDeadline);
+      yield* unanswered.watch(JSON.stringify(id), primitiveDeadline, rawSink);
   });
   yield* forwardPrimitiveRequests(
     options.primitiveRequests,
@@ -993,7 +992,9 @@ export const runLeaseProxy = Effect.fn("ComputerUseLeaseProxy.run")(function* <E
         () => false,
       ),
   );
-  yield* options.input.pipe(Stream.runForEach((line) => forward(line, providerSink)));
+  yield* forwardProviderInput(options.input, (line, cancel) =>
+    forward(line, providerSink, undefined, undefined, cancel),
+  );
   if (finished === undefined) yield* end("lost");
   return finished;
 });

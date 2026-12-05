@@ -23,6 +23,8 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import * as HostProcess from "@goat/shared/HostProcess";
+import { ServerSettingsService } from "../serverSettings.ts";
 import * as ComputerUseLeases from "./ComputerUseLeases.ts";
 import { driverCallDeadline, MIN_CALL_MS, seconds } from "./ComputerUseCallCaps.ts";
 import { terminalReplacement } from "./ComputerUseLeaseResponses.ts";
@@ -192,6 +194,8 @@ export class ComputerUsePrimitiveChannel extends Context.Service<
 
 export const make = Effect.gen(function* () {
   const leases = yield* ComputerUseLeases.ComputerUseLeases;
+  const settings = yield* Effect.serviceOption(ServerSettingsService);
+  const platform = yield* HostProcess.Platform;
   const attachments = new Map<ThreadId, Attachment>();
   const waitingEpochs = new Map<string, Map<Control["epoch"], number>>();
   const waitingKey = (threadId: ThreadId, controlId: string) =>
@@ -725,11 +729,20 @@ export const make = Effect.gen(function* () {
       const started = yield* Clock.currentTimeMillis;
       // One deadline from the start covers waiting for a driver too; the proxy waits on it as
       // well, so a driver that never answers is replaced after it.
+      const allowSpaceApproval =
+        input.tool === "bring_to_front" &&
+        platform === "darwin" &&
+        Option.isSome(settings) &&
+        (yield* settings.value.getSettings.pipe(
+          Effect.map((s) => s.cuaKeepCurrentSpace),
+          Effect.orElseSucceed(() => false),
+        ));
       const deadlineMillis = driverCallDeadline(
         input.tool,
         input.args,
         input.deadlineMillis,
         started,
+        allowSpaceApproval,
       );
       const waitUntil = Math.min(deadlineMillis, started + DRIVER_BIND_WAIT_MS);
       let now = started;

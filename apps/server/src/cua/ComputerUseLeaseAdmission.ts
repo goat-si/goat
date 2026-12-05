@@ -6,6 +6,8 @@ import type {
   ThreadId,
   TurnItemId,
 } from "@goat/contracts";
+import * as HostProcess from "@goat/shared/HostProcess";
+import { needsSpaceCheck } from "./ComputerUseSpacePolicy.ts";
 import { cuaAppKey } from "@goat/shared/cuaDriverManifest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -205,6 +207,13 @@ export const makeCallReservation = <C extends AdmissionControl, E>(deps: {
           return { status: "refused", detail, ...inTheWay } as const;
         if (detail !== undefined) return { status: "refused", detail } as const;
         if (state._tag !== "active") return { status: "refused", detail: "replaced" } as const;
+        const checkCurrentSpace =
+          Option.isSome(currentSettings) &&
+          currentSettings.value.cuaKeepCurrentSpace &&
+          (yield* HostProcess.Platform) === "darwin" &&
+          needsSpaceCheck(call);
+        if (checkCurrentSpace && call.supportsSpaceCheck !== true)
+          return { status: "refused", detail: "space_switch_blocked" } as const;
         const nonPerson = controls.get(threadId)?.nonPersonFullAccess === true;
         if (strict && nonPerson && Option.isNone(catalog))
           return { status: "refused", detail: "reconnecting" } as const;
@@ -261,7 +270,7 @@ export const makeCallReservation = <C extends AdmissionControl, E>(deps: {
                 : { reservationId: decision.reservationId, connectionId: call.connectionId },
             );
         }
-        return withCallPermissions(decision, state, strict);
+        return withCallPermissions(decision, state, strict, checkCurrentSpace);
       }).pipe(Effect.provideService(Scheduler.PreventSchedulerYield, true)),
     );
   });

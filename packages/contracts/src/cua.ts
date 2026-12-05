@@ -743,6 +743,8 @@ export const ComputerUseRefusalDetail = Schema.Literals([
   "token_first",
   /** It would move the person's hardware pointer, which this host keeps still (cuaMovePointer). */
   "pointer_locked",
+  /** A requested foreground action could move the person to another macOS Space. */
+  "space_switch_blocked",
   /** The helper may still draw over a capture because its hide was not acknowledged. */
   "capture_hide_unconfirmed",
   /** macOS does not let the holder send this app Apple Events (System Settings > Automation). */
@@ -796,6 +798,7 @@ export const ComputerUseCallAdmission = Schema.Union([
   Schema.Struct({
     status: Schema.Literal("admitted"),
     reservationId: Schema.NullOr(Schema.String),
+    spaceSwitchApproved: Schema.optionalKey(Schema.Literal(true)),
     /** Scope at atomic admission; streamed updates may still be in transit. */
     permissions: Schema.optionalKey(
       Schema.Struct({
@@ -804,6 +807,7 @@ export const ComputerUseCallAdmission = Schema.Union([
           Schema.isGreaterThanOrEqualTo(0),
           Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER),
         ),
+        checkCurrentSpace: Schema.optionalKey(Schema.Literal(true)),
         strictInputGuards: Schema.optionalKey(Schema.Literal(false)),
       }),
     ),

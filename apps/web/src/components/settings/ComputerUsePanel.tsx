@@ -32,6 +32,7 @@ export const COMPUTER_USE_ADVANCED_STORAGE_KEY = "goat:settings:computer-use-adv
 const ADVANCED_TARGETS: ReadonlySet<string> = new Set([
   "computer-use-skill",
   "screen-code-skill",
+  "computer-use-keep-current-space",
   "computer-use-move-pointer",
   "computer-use-strict-input-guards",
   "computer-use-keep-typed-text",
@@ -41,6 +42,7 @@ export interface ComputerUseSettingsPatch {
   readonly enableCua?: boolean;
   readonly disabledBuiltInSkills?: ReadonlyArray<string>;
   readonly cuaStrictInputGuards?: boolean;
+  readonly cuaKeepCurrentSpace?: boolean;
   readonly cuaMovePointer?: "never" | "allowed";
   readonly computerUseKeepTypedText?: boolean;
   readonly cuaAllowedApps?: ReadonlyArray<string>;
@@ -229,6 +231,7 @@ export function ComputerUsePanel({
   localMac,
   localCheck,
   disabledSkills,
+  keepCurrentSpace,
   movePointer,
   strictInputGuards,
   keepTypedText,
@@ -246,6 +249,7 @@ export function ComputerUsePanel({
   /** This desktop runs the host, so it can restart and prove its helper: macOS or Windows. */
   localCheck: boolean;
   disabledSkills: ReadonlyArray<string>;
+  keepCurrentSpace: boolean;
   movePointer: "never" | "allowed";
   strictInputGuards: boolean;
   keepTypedText: boolean;
@@ -376,6 +380,19 @@ export function ComputerUsePanel({
                 ) : null}
               </div>
             ) : null}
+            {status?.platform === "darwin" && (
+              <SettingSwitchRow
+                {...localizedSetting("computer-use-keep-current-space")}
+                settingKey="cuaKeepCurrentSpace"
+                label={gt("Keep my current Space")}
+                description={gt(
+                  "Agents can work in background windows. Bringing a window forward from another Space requires your approval each time.",
+                )}
+                checked={keepCurrentSpace}
+                canConfigure={canConfigure}
+                onChange={(checked) => save({ cuaKeepCurrentSpace: checked })}
+              />
+            )}
             <SettingSwitchRow
               {...localizedSetting("computer-use-move-pointer")}
               settingKey="cuaMovePointer"
@@ -552,6 +569,7 @@ function SettingSwitchRow({
   title: string;
   settingKey:
     | "disabledBuiltInSkills"
+    | "cuaKeepCurrentSpace"
     | "cuaMovePointer"
     | "cuaStrictInputGuards"
     | "computerUseKeepTypedText";
