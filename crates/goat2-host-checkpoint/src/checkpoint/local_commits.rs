@@ -5,8 +5,9 @@ use std::path::Path;
 use goat2_contracts::{LocalGitCommit, LocalGitCommitList, RunId, ThreadId};
 
 use super::CheckpointService;
-use super::authored::list_authored_commits;
+use super::authored::{is_ref_move_subject, list_authored_commits};
 use super::git::{Git, GitError, Overflow};
+use super::turn_start::{checkpoint_position, read_head_moves};
 use super::{branch_base, capture, checkpoint_ref};
 
 const MAX_COMMITS: usize = 200;
@@ -51,8 +52,7 @@ async fn metadata(
     let out = git.run().await?;
     let mut fields = out.stdout.split(|b| *b == 0);
     let mut commits = Vec::new();
-    loop {
-        let Some(sha) = fields.next() else { break };
+    while let Some(sha) = fields.next() {
         if sha.is_empty() {
             break;
         }
@@ -89,36 +89,60 @@ pub(super) async fn turn_commits(
     start_checkpoint: &str,
     end_checkpoint: &str,
 ) -> Result<(Option<String>, LocalGitCommitList), GitError> {
-    async fn checkpoint(cwd: &Path, commit: &str) -> Result<(String, Option<String>), GitError> {
+    async fn checkpoint(
+        cwd: &Path,
+        commit: &str,
+    ) -> Result<(String, Option<String>, String), GitError> {
         let out = Git::new(
             cwd,
             [
                 "show",
                 "-s",
-                "--format=%ct %P",
+                "--format=%ct %P%n%B",
                 &format!("{commit}^{{commit}}"),
             ],
         )
         .run()
         .await?;
-        let line = out.line();
-        let mut parts = line.split_whitespace();
+        let text = out.text();
+        let mut lines = text.lines();
+        let mut parts = lines.next().unwrap_or_default().split_whitespace();
         let time = parts
             .next()
             .ok_or_else(|| error("checkpoint has no commit time"))?
             .to_owned();
-        Ok((time, parts.next().map(str::to_owned)))
+        Ok((
+            time,
+            parts.next().map(str::to_owned),
+            lines.collect::<Vec<_>>().join("\n"),
+        ))
     }
-    let (time, start) = checkpoint(cwd, start_checkpoint).await?;
-    let (_, end) = checkpoint(cwd, end_checkpoint).await?;
+    let (time, start, start_message) = checkpoint(cwd, start_checkpoint).await?;
+    let (_, end, end_message) = checkpoint(cwd, end_checkpoint).await?;
     let Some(end) = end else {
         return Ok((None, empty()));
     };
-    if start.as_deref() == Some(end.as_str()) {
-        return Ok((Some(end), empty()));
-    }
-    let commits =
-        list_authored_commits(cwd, &format!("--since=@{time}"), start.as_deref(), &end).await?;
+    // A turn may commit and then leave a branch, or reset to its original HEAD. The
+    // end commit's ancestry loses those commits and may include unrelated checkout history.
+    // When both captures pinned reflog positions, only read creations within that interval.
+    let moves = read_head_moves(cwd).await;
+    let start_pos = start
+        .as_deref()
+        .and_then(|sha| checkpoint_position(&moves, &start_message, sha));
+    let end_pos = checkpoint_position(&moves, &end_message, &end);
+    let commits = if let Some(window) = end_pos.zip(start_pos).and_then(|(a, b)| moves.get(a..b)) {
+        let mut seen = std::collections::HashSet::new();
+        window
+            .iter()
+            .filter(|m| !is_ref_move_subject(&m.reason) && seen.insert(&m.to))
+            .map(|m| m.to.clone())
+            .collect()
+    } else if start.as_deref() == Some(end.as_str()) {
+        Vec::new()
+    } else {
+        // Older checkpoints and checkouts without retained reflogs use the captured heads.
+        list_authored_commits(cwd, &format!("--since=@{time}"), start.as_deref(), &end).await?
+    };
     if commits.is_empty() {
         return Ok((Some(end), empty()));
     }

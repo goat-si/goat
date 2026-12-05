@@ -3592,3 +3592,35 @@ async fn local_commit_cache_rebuilds_old_indexes_and_follows_workspace_refs() {
         "old workspace commits appeared after a workspace switch"
     );
 }
+
+#[tokio::test]
+async fn turn_commits_keep_work_on_both_sides_of_a_branch_switch() {
+    let f = Fixture::new();
+    git(&f.repo, &["branch", "parallel"]);
+    let run = RunId::new("switching-run");
+    f.run_turn(run.as_str(), |repo| {
+        git(
+            repo,
+            &["commit", "--allow-empty", "-qm", "before switching"],
+        );
+        git(repo, &["checkout", "-q", "parallel"]);
+        write(repo, "after.txt", "after switching\n");
+        git(repo, &["add", "after.txt"]);
+        git(repo, &["commit", "-qm", "after switching"]);
+    })
+    .await;
+    let list = f
+        .svc
+        .local_commits(&f.thread, f.cwd(), Some(&run))
+        .await
+        .unwrap();
+    let subjects: Vec<_> = list.commits.iter().map(|c| c.subject.as_str()).collect();
+    assert_eq!(subjects, ["after switching", "before switching"]);
+    let before = &list.commits[1].sha;
+    let diff = f
+        .svc
+        .commit_diff(&f.thread, f.cwd(), Some(&run), before, false)
+        .await
+        .unwrap();
+    assert_eq!(diff.to.as_ref(), Some(before));
+}
