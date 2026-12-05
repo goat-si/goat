@@ -1019,78 +1019,85 @@ async fn a_bound_bots_card_falls_back_to_its_name_before_the_text_without_custom
     h.host.shutdown().await;
 }
 
-/// The stream's record is on disk before chat.stopStream goes out. A stop whose outcome is
-/// unknown keeps it (the answer is not posted again); a stop Slack refuses drops it (the outbox
-/// posts the answer).
+/// The stream's record covers only text Slack confirmed and is on disk before chat.stopStream
+/// goes out: a stop whose outcome is unknown keeps it (the answer is not posted again); a last
+/// part Slack refused leaves no record (the outbox posts the whole answer).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_stream_record_is_written_before_the_stop_and_kept_unless_slack_refuses_it() {
+async fn the_stream_record_covers_only_confirmed_text_and_precedes_the_stop() {
     let (h, rt, lease_seq) = connected(held()).await;
     let store = rt.conversations().clone();
     let watched: Arc<Mutex<Option<String>>> = Arc::default();
     let recorded_before_stop: Arc<Mutex<Vec<bool>>> = Arc::default();
-    let stop_answer: Arc<Mutex<Option<SlackTransportError>>> = Arc::default();
+    let refuse_appends = Arc::new(std::sync::atomic::AtomicBool::new(false));
     {
         let store = store.clone();
-        let (watched, seen, stop_answer) = (
+        let (watched, seen, refuse) = (
             watched.clone(),
             recorded_before_stop.clone(),
-            stop_answer.clone(),
+            refuse_appends.clone(),
         );
         answer_with(&h, move |method, _| match method {
             "slack/stream_start" => Some(Ok(
                 json!({ "channelId": CHANNEL, "ts": "1700001400.000100" }),
             )),
+            "slack/stream_append" if refuse.load(std::sync::atomic::Ordering::SeqCst) => {
+                Some(Err(slack_refusal("message_not_found")))
+            }
             "slack/stream_append" => Some(Ok(json!({ "ok": true }))),
             "slack/stream_stop" => {
                 let thread = watched.lock().unwrap().clone().unwrap_or_default();
                 seen.lock()
                     .unwrap()
                     .push(!store.streamed(&thread).unwrap().is_empty());
-                Some(match stop_answer.lock().unwrap().clone() {
-                    Some(err) => Err(err),
-                    None => Ok(json!({ "ok": true })),
-                })
+                // The helper timed out holding the stop: its outcome is unknown.
+                Some(Err(SlackTransportError::Timeout(Duration::from_secs(20))))
             }
             _ => None,
         });
     }
-    // Unknown outcome (the helper timed out holding the stop): never posted again.
-    *stop_answer.lock().unwrap() = Some(SlackTransportError::Timeout(Duration::from_secs(20)));
+
     let first = ask_bot(&h, &rt, lease_seq, "EvStop1x", "1700001410.000100").await;
     *watched.lock().unwrap() = Some(first.as_str().to_owned());
-    let seq = stream_answer(&h, &first, "item-unknown", "Checked. Unknown stop.").await;
+    let full = "Checked. Unknown stop.";
+    let seq = stream_answer(&h, &first, "item-unknown", "Checked. ", "Unknown stop.").await;
     wait_for(|| scanned_past(&rt, &first, seq).then_some(())).await;
     flush_once(&rt, DEFAULT_CONNECTION_ID, lease_seq).await;
-    assert_eq!(posts_of(&h, "Checked. Unknown stop."), 0);
+    assert_eq!(posts_of(&h, full), 0, "an unknown stop counts as shown");
+    let tail = h
+        .calls("slack/stream_append")
+        .pop()
+        .expect("the tail was appended");
+    assert_eq!(tail["markdownText"], "Unknown stop.");
 
-    // Refused (Slack answered an error): the outbox posts the whole answer.
-    *stop_answer.lock().unwrap() = Some(slack_refusal("message_not_found"));
+    refuse_appends.store(true, std::sync::atomic::Ordering::SeqCst);
     let second = ask_bot(&h, &rt, lease_seq, "EvStop2x", "1700001420.000100").await;
     *watched.lock().unwrap() = Some(second.as_str().to_owned());
-    stream_answer(&h, &second, "item-refused", "Checked. Refused stop.").await;
-    wait_for(|| (posts_of(&h, "Checked. Refused stop.") == 1).then_some(())).await;
+    stream_answer(&h, &second, "item-refused", "Checked. ", "Refused tail.").await;
+    wait_for(|| (posts_of(&h, "Checked. Refused tail.") == 1).then_some(())).await;
 
     assert_eq!(
         *recorded_before_stop.lock().unwrap(),
-        [true, true],
-        "each record was on disk before its stop went out"
+        [true, false],
+        "a record before the first stop; none for the stream Slack cut short"
     );
     assert!(store.streamed(first.as_str()).unwrap().is_empty());
     assert!(store.streamed(second.as_str()).unwrap().is_empty());
     h.host.shutdown().await;
 }
 
-/// Streams one answer (a delta, its stream, the item and the turn's end) and returns the seq of
-/// the result line that repeats it.
-async fn stream_answer(h: &Harness, thread: &ThreadId, item: &str, full: &str) -> u64 {
+/// Streams one answer (its head opens the stream, its tail comes right before the item ends)
+/// and returns the seq of the result line that repeats it.
+async fn stream_answer(h: &Harness, thread: &ThreadId, item: &str, head: &str, tail: &str) -> u64 {
     let item = ItemId::new(item);
+    let full = format!("{head}{tail}");
     let (starts, stops) = (
         h.calls("slack/stream_start").len(),
         h.calls("slack/stream_stop").len(),
     );
-    say(h, thread, &item, full).await;
+    say(h, thread, &item, head).await;
     wait_for(|| (h.calls("slack/stream_start").len() > starts).then_some(())).await;
-    complete(h, thread, &item, full).await;
+    say(h, thread, &item, tail).await;
+    complete(h, thread, &item, &full).await;
     wait_for(|| (h.calls("slack/stream_stop").len() > stops).then_some(())).await;
     wait_for(|| {
         lines(h, thread).into_iter().find_map(|l| match l.event {

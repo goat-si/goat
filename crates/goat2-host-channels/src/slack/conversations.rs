@@ -187,10 +187,9 @@ impl SlackConversationStore {
         Ok(())
     }
 
-    /// Records text a stream of `run_id` shows in full, before the stream is stopped (a crash
-    /// after this leaves the record: like an ambiguous outbox row, the text is never posted
-    /// again). Records older than `keep_ms` go first (a run's lines follow its stream within
-    /// moments; an unmatched record only waits). Returns the record's id.
+    /// Records text a stream of `run_id` showed in full (Slack confirmed every part). Records
+    /// older than `keep_ms` go first (a run's lines follow its stream within moments; an
+    /// unmatched record only waits). Returns the record's id.
     pub fn record_streamed(
         &self,
         thread_id: &str,
@@ -210,13 +209,6 @@ impl SlackConversationStore {
             params![thread_id, run_id, text, to_i64(now_ms)],
         )?;
         Ok(conn.last_insert_rowid())
-    }
-
-    /// Drops a record whose stream Slack refused to finish: the outbox posts the text.
-    pub fn forget_streamed(&self, id: i64) -> Result<(), SlackConversationError> {
-        self.lock()
-            .execute("DELETE FROM slack_streamed WHERE id = ?1", params![id])?;
-        Ok(())
     }
 
     /// The thread's streamed texts not yet matched, oldest first.

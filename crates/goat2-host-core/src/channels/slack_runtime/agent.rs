@@ -803,95 +803,53 @@ async fn flush(host: &Host, rt: &Arc<SlackRuntime>, thread_id: &str, live: &mut 
     rescan(host, rt, thread_id);
 }
 
-/// The item ended: its stream stops with the rest of its text. The whole item is recorded
-/// durably for its run BEFORE the stop goes out, and the record is dropped only when the stop
-/// was surely refused. So the outbox never posts that text again, even after a crash during or
-/// after the stop: a stop whose outcome is unknown (or never learned) counts as shown, like the
-/// outbox's ambiguous rows. A stream cut before its item ended (no record) is followed by the
-/// whole answer from the outbox.
-async fn finish(host: &Host, rt: &Arc<SlackRuntime>, thread_id: &str, live: LiveText) {
+/// The item ended. Its last text goes out as an append Slack confirms (never inside the stop),
+/// then the item is recorded durably for its run, then the stream stops. The record only ever
+/// covers text Slack took, so a crash after it leaves a stream that already shows the whole
+/// answer, and the outbox never posts that answer again. A tail Slack did not confirm (refused,
+/// or an unknown outcome) breaks the stream: no record, and the outbox posts the whole answer.
+async fn finish(host: &Host, rt: &Arc<SlackRuntime>, thread_id: &str, mut live: LiveText) {
     let Some(ts) = live.ts.clone() else {
         return;
     };
-    if live.broken {
-        stop_stream(rt, thread_id, &live, &ts, None).await;
-    } else {
-        let record = match live.run_id.clone() {
-            Some(run_id) => {
-                let store = rt.conversations.clone();
-                let (id, text) = (thread_id.to_owned(), live.text.clone());
-                tokio::task::spawn_blocking(move || {
-                    store.record_streamed(&id, &run_id, &text, now_ms(), STREAMED_KEEP_MS)
-                })
-                .await
-                .ok()
-                .and_then(Result::ok)
-            }
-            None => None,
-        };
-        if record.is_none() {
+    if !live.broken && live.sent < live.text.len() {
+        flush(host, rt, thread_id, &mut live).await;
+    }
+    if !live.broken
+        && live.sent >= live.text.len()
+        && let Some(run_id) = live.run_id.clone()
+    {
+        let store = rt.conversations.clone();
+        let (id, text) = (thread_id.to_owned(), live.text.clone());
+        let recorded = tokio::task::spawn_blocking(move || {
+            store.record_streamed(&id, &run_id, &text, now_ms(), STREAMED_KEEP_MS)
+        })
+        .await;
+        if !matches!(recorded, Ok(Ok(_))) {
             tracing::debug!(thread = %thread_id, "Slack stream not recorded; the outbox posts its text");
         }
-        let tail = (live.sent < live.text.len()).then(|| live.text[live.sent..].to_owned());
-        if stop_stream(rt, thread_id, &live, &ts, tail).await == Stopped::Refused
-            && let Some(id) = record
-        {
-            let store = rt.conversations.clone();
-            let forgotten = tokio::task::spawn_blocking(move || store.forget_streamed(id)).await;
-            if !matches!(forgotten, Ok(Ok(()))) {
-                tracing::debug!(thread = %thread_id, "Slack stream record not dropped; its text stays covered");
-            }
-        }
     }
+    stop_stream(rt, thread_id, &live, &ts).await;
     rt.agent.set_stream_active(thread_id, false);
     rescan(host, rt, thread_id);
 }
 
-/// How a chat.stopStream went.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stopped {
-    Done,
-    /// Timed out, or the helper went away with it: the text may be in Slack.
-    Unknown,
-    /// Slack or the helper refused it, or it never left: the tail is not in Slack.
-    Refused,
-}
-
-async fn stop_stream(
-    rt: &Arc<SlackRuntime>,
-    thread_id: &str,
-    live: &LiveText,
-    ts: &str,
-    tail: Option<String>,
-) -> Stopped {
+/// Ends the stream in Slack (best effort: its text is already there, or the outbox posts it).
+async fn stop_stream(rt: &Arc<SlackRuntime>, thread_id: &str, live: &LiveText, ts: &str) {
     let Some(target) = rt.agent.target(thread_id) else {
-        return Stopped::Refused;
+        return;
     };
     let Some(lease_seq) = rt.running_lease(&target.connection_id) else {
-        return Stopped::Refused;
+        return;
     };
-    let mut stop = json!({
+    let stop = json!({
         "connectionId": target.connection_id,
         "leaseSeq": lease_seq,
         "channelId": live.channel_id,
         "ts": ts,
     });
-    if let Some(tail) = tail.filter(|t| !t.is_empty()) {
-        stop["markdownText"] = json!(tail);
-    }
-    match call(rt, "slack/stream_stop", stop).await {
-        Ok(_) => Stopped::Done,
-        Err(err) => {
-            debug_failure("stream stop", rt, &target.connection_id, &err);
-            if matches!(
-                err,
-                SlackTransportError::Timeout(_) | SlackTransportError::Lost(_)
-            ) {
-                Stopped::Unknown
-            } else {
-                Stopped::Refused
-            }
-        }
+    if let Err(err) = call(rt, "slack/stream_stop", stop).await {
+        debug_failure("stream stop", rt, &target.connection_id, &err);
     }
 }
 
@@ -1439,17 +1397,12 @@ fn request_opened(
                     entry.1 += 1;
                     entry.1
                 };
-                if attempt > CARD_RETRIES {
-                    tracing::debug!(thread = %thread_id, "Slack request card not posted after retries; the next change of the conversation tries again");
-                    return;
-                }
                 let backoff = CARD_RETRY_BASE
                     .saturating_mul(1 << (attempt - 1).min(6))
                     .min(CARD_RETRY_MAX);
                 let delay = retry_after_ms
                     .map(Duration::from_millis)
-                    .unwrap_or(backoff)
-                    .min(CARD_RETRY_MAX);
+                    .map_or(backoff, |after| after.min(RETRY_AFTER_MAX));
                 let rescan_host = host.clone();
                 let rescan_rt = owner.clone();
                 let id = thread_id.as_str().to_owned();
@@ -1465,10 +1418,12 @@ fn request_opened(
     });
 }
 
-/// A card that surely never reached Slack is tried again at most this often on its own.
-const CARD_RETRIES: u32 = 8;
+/// A card that surely never reached Slack is tried again on its own while its request is open
+/// (and the bridge runs): 1 s doubling to at most a minute apart, or when Slack's retry-after says.
 const CARD_RETRY_BASE: Duration = Duration::from_secs(1);
 const CARD_RETRY_MAX: Duration = Duration::from_secs(60);
+/// A safety bound on Slack's retry-after only.
+const RETRY_AFTER_MAX: Duration = Duration::from_secs(60 * 60);
 
 /// The request is still open in the thread (a fresh read of its fold).
 async fn request_open(
