@@ -518,6 +518,10 @@ pub struct SnapshotRow {
     pub created_at: i64,
     #[serde(default)]
     pub restored_at: Option<i64>,
+    /// Uncompressed Git object bytes reachable from the snapshot but not its original HEAD.
+    /// These objects can be shared; this is not the space recoverable by deleting the ref.
+    #[serde(default)]
+    pub accounted_object_bytes: Option<u64>,
 }
 
 /// v1 `WorktreeSnapshotCaptureInput`.
@@ -597,6 +601,73 @@ pub fn now_ms() -> i64 {
         .unwrap_or_default()
 }
 
+// This runs only at capture, never during a storage scan. Both output and runtime are bounded;
+// an incomplete walk or object lookup is represented as unknown.
+async fn accounted_bytes(git: &Git, cwd: &Path, captured: &Captured) -> Option<u64> {
+    use std::time::Duration;
+    const CAP: usize = 2 << 20;
+    let exclude = format!("^{}", captured.head_sha);
+    let out = git
+        .run(
+            "worktree.snapshot",
+            cwd,
+            &[
+                "rev-list",
+                "--objects",
+                "--no-object-names",
+                &captured.snapshot_sha,
+                &exclude,
+            ],
+            GitOptions {
+                timeout: Some(Duration::from_secs(5)),
+                max_stdout: Some(CAP),
+                ..Default::default()
+            },
+        )
+        .await
+        .ok()?;
+    if out.stdout_truncated {
+        return None;
+    }
+    let ids: Vec<&str> = out.stdout.lines().collect();
+    if ids.is_empty()
+        || ids.iter().any(|id| {
+            !(id.len() == 40 || id.len() == 64) || !id.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+    {
+        return None;
+    }
+    let input = format!("{}\n", ids.join("\n"));
+    let sizes = git
+        .run(
+            "worktree.snapshot",
+            cwd,
+            &["cat-file", "--batch-check=%(objectname) %(objectsize)"],
+            GitOptions {
+                timeout: Some(Duration::from_secs(5)),
+                max_stdout: Some(CAP),
+                stdin: Some(input),
+                ..Default::default()
+            },
+        )
+        .await
+        .ok()?;
+    if sizes.stdout_truncated {
+        return None;
+    }
+    let lines: Vec<_> = sizes.stdout.lines().collect();
+    if lines.len() != ids.len() {
+        return None;
+    }
+    ids.iter().zip(lines).try_fold(0u64, |sum, (id, line)| {
+        let (actual, size) = line.split_once(' ')?;
+        if actual != *id {
+            return None;
+        }
+        sum.checked_add(size.parse::<u64>().ok()?)
+    })
+}
+
 impl SnapshotStore {
     pub fn new(data_dir: &Path) -> Self {
         Self {
@@ -659,6 +730,17 @@ impl SnapshotStore {
         self.read()
     }
 
+    /// Ledger-only inventory for the last 30 days, bounded by `limit` (at most 1000).
+    /// No repository is accessed and recoverable bytes cannot be inferred from object bytes.
+    pub fn storage_rows(&self, now: i64, limit: usize) -> Result<Vec<SnapshotRow>, String> {
+        let cutoff = now.saturating_sub(30 * DAY_MS);
+        let mut rows = self.rows()?;
+        rows.retain(|r| r.created_at >= cutoff && r.created_at <= now);
+        rows.sort_by_key(|r| std::cmp::Reverse(r.created_at));
+        rows.truncate(limit.min(1000));
+        Ok(rows)
+    }
+
     /// v1 `capture`: captures, publishes the ref (create-only), verifies it against a fresh
     /// capture and records the row, returning only after all of that. A failure after the ref
     /// was published deletes it again (compare-and-swap on the captured commit).
@@ -685,6 +767,8 @@ impl SnapshotStore {
         .map_err(|_| fail("snapshot ledger failed"))?;
         let recorded = async {
             verify(git, &input.worktree_path, &snapshot_ref, &captured).await?;
+            let accounted_object_bytes =
+                accounted_bytes(git, &input.workspace_root, &captured).await;
             let row = SnapshotRow {
                 thread_id: input.thread_id.clone(),
                 project_id: input.project_id.clone(),
@@ -698,6 +782,7 @@ impl SnapshotStore {
                 reason: input.reason.clone(),
                 created_at: now,
                 restored_at: None,
+                accounted_object_bytes,
             };
             let stored = row.clone();
             self.update(move |rows| rows.push(stored))
@@ -828,4 +913,84 @@ pub fn sync_dir_after_rename(dir: &std::path::Path) {
     }
     #[cfg(not(unix))]
     let _ = dir;
+}
+
+#[cfg(test)]
+mod storage_tests {
+    use super::*;
+
+    fn git(root: &Path, args: &[&str]) -> String {
+        let output = goat2_host_testkit::git()
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    }
+
+    #[tokio::test]
+    async fn inventory_preserves_snapshot_restore_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        git(&root, &["init", "-q"]);
+        git(&root, &["config", "user.name", "Test"]);
+        git(&root, &["config", "user.email", "test@example.invalid"]);
+        std::fs::write(root.join("file"), "base").unwrap();
+        git(&root, &["add", "file"]);
+        git(&root, &["commit", "-qm", "base"]);
+        std::fs::write(root.join("file"), "changed snapshot data").unwrap();
+        let store = SnapshotStore::new(&dir.path().join("data"));
+        let runner = Git::default();
+        let input = CaptureInput {
+            thread_id: "thread".into(),
+            project_id: None,
+            workspace_root: root.clone(),
+            worktree_path: root.clone(),
+            branch: None,
+            base_ref: None,
+            reason: "test".into(),
+        };
+        let row = store.capture(&runner, &input).await.unwrap();
+        assert!(row.accounted_object_bytes.unwrap() >= 21);
+        assert_eq!(
+            store.latest_for_thread(&runner, "thread").await,
+            Some(row.clone())
+        );
+        let mut historical = serde_json::to_value(&row).unwrap();
+        historical
+            .as_object_mut()
+            .unwrap()
+            .remove("accountedObjectBytes");
+        assert_eq!(
+            serde_json::from_value::<SnapshotRow>(historical)
+                .unwrap()
+                .accounted_object_bytes,
+            None
+        );
+        assert_eq!(
+            store.storage_rows(row.created_at, 1).unwrap(),
+            vec![row.clone()]
+        );
+        assert!(
+            store
+                .storage_rows(row.created_at + 31 * DAY_MS, 10)
+                .unwrap()
+                .is_empty()
+        );
+        store.mark_restored(&row.snapshot_ref).unwrap();
+        assert!(
+            store
+                .latest_for_thread(&runner, "thread")
+                .await
+                .unwrap()
+                .restored_at
+                .is_some()
+        );
+    }
 }
