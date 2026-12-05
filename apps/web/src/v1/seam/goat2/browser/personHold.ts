@@ -63,8 +63,9 @@ export function notePersonInput(threadId: string, runtimeTabId: string, controll
     if (!held) return state;
     const local = { ...state.local };
     const owner = state.owners[runtimeTabId];
-    if (held.personSeen && owner?.owner === "agent" && state.ready.has(threadId) && owner.sequence > held.baseline) delete local[runtimeTabId];
-    else local[runtimeTabId] = { ...held, typing: false };
+    // An agent record received while input was still recent cannot release the hold later
+    // merely because the idle indicator changed. Require another ordered host record.
+    local[runtimeTabId] = { ...held, typing: false, baseline: Math.max(held.baseline, owner?.sequence ?? 0) };
     return { ...state, local };
   });
 }

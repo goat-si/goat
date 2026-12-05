@@ -17,7 +17,8 @@ render in the desktop app and on the phone, like GOAT 1.
 Round 2 fix: expanded hosted cards also mask all human and unknown ownership. Desktop input events carry no window
 identity, so no window can safely infer that a person's hold is its own. Screenshot-only cards remain masked until
 the host can prove a complete desktop tab inventory. A host-lifetime owner epoch distinguishes reconnects from
-restarts; a local hold is released only after a newer person record and then a newer agent record.
+restarts; a local hold is released only after a newer person record and then a newer agent record received after input
+goes idle.
 
 ## Open fix-forward
 

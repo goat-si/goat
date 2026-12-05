@@ -89,6 +89,8 @@ it("does not release a restarted host's claim while local input is still recent"
   owner("agent", 2);
   expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeDefined();
   notePersonInput(threadId, tabId, "none");
+  expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeDefined();
+  owner("agent", 3);
   expect(usePersonHeldBrowserTabs.getState().local[tabId]).toBeUndefined();
 });
 
