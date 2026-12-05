@@ -7166,6 +7166,7 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             default_model_selection,
             instructions,
             exclude_shared_memory,
+            tools,
             approved_fallbacks,
             ..
         } => crate::bot::commands::update_bot_with_memory_isolation(
@@ -7177,6 +7178,7 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 face,
                 default_model_selection,
                 instructions,
+                tools,
                 approved_fallbacks,
             },
             exclude_shared_memory,
@@ -10005,6 +10007,9 @@ impl WsHost for Host {
     }
     fn serves_ssh_connect(&self) -> bool {
         true
+    }
+    fn serves_bot_tools(&self) -> bool {
+        self.inner.opts.bot_tools_enabled
     }
     fn serves_machine_identity(&self) -> bool {
         true

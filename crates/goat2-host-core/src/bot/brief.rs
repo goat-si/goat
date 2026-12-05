@@ -251,6 +251,11 @@ pub struct SessionRecord {
     /// rotates the session so the frozen L1 `<goat_memory>` system block is recomputed.
     #[serde(default, skip_serializing_if = "is_false")]
     pub exclude_shared_memory: bool,
+    /// The bot's tools when this session was briefed. Any change replaces the session (v1 retires
+    /// the bot's sessions on a tools change, `channelBotToolRevocation.ts:43-47` @ 916b5ccc1b2).
+    /// Absent in older records and for a bot with every tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<goat2_contracts::BotTools>,
     /// SHA-256 revision of `<dataDir>/memory/bots/<botId>/MEMORY.md` when L1 delivered it;
     /// a change waits for [deferred_rotation_due], like the standing notes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -620,6 +625,7 @@ pub fn rotation_reason_at(
     }
     if record.identity != identity_section(bot)
         || record.exclude_shared_memory != bot.exclude_shared_memory
+        || record.tools != bot.tools
     {
         return Some("profile");
     }
@@ -992,6 +998,7 @@ fn build_with_handoff_options_and_range(
         rules: Some(rules_fingerprint()),
         standing_notes: snap.standing,
         exclude_shared_memory: bot.exclude_shared_memory,
+        tools: bot.tools.clone(),
         bot_memory_revision,
         delivered_notes: Some(delivered_notes),
         started_at: crate::util::now_rfc3339(),

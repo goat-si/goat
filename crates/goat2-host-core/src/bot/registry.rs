@@ -366,6 +366,7 @@ fn create_bot_chosen_by(
     let face = face_for(&role, face);
     let _write = WRITES.lock().expect("bot writes");
     let profile = BotProfile {
+        tools: None,
         bot_id,
         name,
         purpose,
@@ -823,6 +824,7 @@ mod tests {
     #[test]
     fn bot_record_json_is_backward_compatible_with_plain_bot_profile() {
         let profile = BotProfile {
+            tools: None,
             bot_id: BotId::new("goat"),
             name: "GOAT".into(),
             purpose: "Main".into(),
@@ -989,6 +991,7 @@ mod tests {
         };
         host1
             .command(ClientFrame::UpdateBot {
+                tools: None,
                 req_id: "r".into(),
                 client_request_id: "ub-defer".into(),
                 bot_id: main.bot_id.clone(),
@@ -1123,6 +1126,7 @@ mod tests {
 
         host1
             .command(ClientFrame::UpdateBot {
+                tools: None,
                 req_id: "r".into(),
                 client_request_id: "ub-defer-dis".into(),
                 bot_id: main.bot_id.clone(),

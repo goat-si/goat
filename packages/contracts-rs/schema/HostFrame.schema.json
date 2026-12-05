@@ -655,6 +655,17 @@
         "sessionThreadId": {
           "$ref": "#/$defs/ThreadId",
           "description": "The bot's own `bot` thread (v1 `sessionThreadId`)."
+        },
+        "tools": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotTools"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "v1 `BotProfile.tools` (`botProfile.ts:46`): the MCP servers and skills this bot may use.\nAbsent means all. GOAT 2 cannot apply a narrower list to an engine yet, so as in v1\n(`channelBotTools.ts:16-22`) a bot whose list is narrower than all does not run: its\nrunning work ends with `run.finished` `stoppedBy: \"tools_changed\"` and later starts are\nrefused until its tools are all again."
         }
       },
       "required": [
@@ -673,6 +684,43 @@
       "enum": [
         "main",
         "member"
+      ],
+      "type": "string"
+    },
+    "BotToolAllowlist": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BotToolsAll"
+        },
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "v1 `BotToolAllowlist` (`packages/contracts/src/botProfile.ts:34` @ 916b5ccc1b2): every tool of\na kind, or only the named ones (each a trimmed, non-empty name of at most 256 characters, at\nmost 256 names; the host checks both)."
+    },
+    "BotTools": {
+      "description": "v1 `BotTools` (`botProfile.ts:35-38`): which MCP servers and skills a bot may use.",
+      "properties": {
+        "mcpServers": {
+          "$ref": "#/$defs/BotToolAllowlist"
+        },
+        "skills": {
+          "$ref": "#/$defs/BotToolAllowlist"
+        }
+      },
+      "required": [
+        "mcpServers",
+        "skills"
+      ],
+      "type": "object"
+    },
+    "BotToolsAll": {
+      "description": "The `\"all\"` of a [BotToolAllowlist].",
+      "enum": [
+        "all"
       ],
       "type": "string"
     },
@@ -7683,6 +7731,7 @@
             "failed",
             "interrupted",
             "stopped_by_person",
+            "tools_changed",
             "unknown"
           ],
           "type": "string"
@@ -19223,7 +19272,8 @@
           "enum": [
             "person",
             "host",
-            "engine"
+            "engine",
+            "tools_changed"
           ],
           "type": "string"
         },
@@ -20083,6 +20133,13 @@
             }
           ],
           "description": "Outcome of the last finished run. Absent on old cached cards or before a run finishes;\nabsent means unknown."
+        },
+        "latestRunReason": {
+          "description": "The last finished run's `run.finished` reason, at most [LATEST_RUN_REASON_MAX_CHARS]\ncharacters; absent when it had none (or on cards folded before this field).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "latestUserMessageAt": {
           "$ref": "#/$defs/IsoDateTime",
@@ -24854,6 +24911,10 @@
         },
         "botStallAlerts": {
           "description": "True when this host's bot work watchdog runs (`GOAT2_BOT_WATCHDOG`): a bot's worker quiet\nfor 20 minutes is told on the bot's thread (`user.notified` `stall`) and `work_stall_wait`\nis answered. The Stop/Wait line shows only then. Omitted when false.",
+          "type": "boolean"
+        },
+        "botTools": {
+          "description": "True when this host keeps `BotProfile.tools` from `update_bot.tools` (and stops a bot's\nwork when they narrow). The bot Tools editor shows only then: an older host drops the\nfield and answers ok (GOAT 1 gated it on `capabilities.goatBotTools`,\n`GoatBotEditBotDialog.tsx:33` @ 916b5ccc1b2). Omitted when false.",
           "type": "boolean"
         },
         "botWorkLedger": {

@@ -301,6 +301,13 @@ botWorkLedger?: boolean,
  */
 sshConnect?: boolean,
 /**
+ * True when this host keeps `BotProfile.tools` from `update_bot.tools` (and stops a bot's
+ * work when they narrow). The bot Tools editor shows only then: an older host drops the
+ * field and answers ok (GOAT 1 gated it on `capabilities.goatBotTools`,
+ * `GoatBotEditBotDialog.tsx:33` @ 916b5ccc1b2). Omitted when false.
+ */
+botTools?: boolean,
+/**
  * True when this host answers `identity_read` and `identity_set` (owner and machine name, first run).
  * Omitted when false, as a host before this field sends.
  */

@@ -55,6 +55,43 @@
       ],
       "type": "string"
     },
+    "BotToolAllowlist": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BotToolsAll"
+        },
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "v1 `BotToolAllowlist` (`packages/contracts/src/botProfile.ts:34` @ 916b5ccc1b2): every tool of\na kind, or only the named ones (each a trimmed, non-empty name of at most 256 characters, at\nmost 256 names; the host checks both)."
+    },
+    "BotTools": {
+      "description": "v1 `BotTools` (`botProfile.ts:35-38`): which MCP servers and skills a bot may use.",
+      "properties": {
+        "mcpServers": {
+          "$ref": "#/$defs/BotToolAllowlist"
+        },
+        "skills": {
+          "$ref": "#/$defs/BotToolAllowlist"
+        }
+      },
+      "required": [
+        "mcpServers",
+        "skills"
+      ],
+      "type": "object"
+    },
+    "BotToolsAll": {
+      "description": "The `\"all\"` of a [BotToolAllowlist].",
+      "enum": [
+        "all"
+      ],
+      "type": "string"
+    },
     "ConsentScope": {
       "anyOf": [
         {
@@ -208,6 +245,17 @@
     "sessionThreadId": {
       "$ref": "#/$defs/ThreadId",
       "description": "The bot's own `bot` thread (v1 `sessionThreadId`)."
+    },
+    "tools": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BotTools"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "v1 `BotProfile.tools` (`botProfile.ts:46`): the MCP servers and skills this bot may use.\nAbsent means all. GOAT 2 cannot apply a narrower list to an engine yet, so as in v1\n(`channelBotTools.ts:16-22`) a bot whose list is narrower than all does not run: its\nrunning work ends with `run.finished` `stoppedBy: \"tools_changed\"` and later starts are\nrefused until its tools are all again."
     }
   },
   "required": [

@@ -5,6 +5,7 @@ import type { ApprovedFallback } from "./ApprovedFallback.ts";
 import type { AttachmentUploadRequest } from "./AttachmentUploadRequest.ts";
 import type { BotFace } from "./BotFace.ts";
 import type { BotId } from "./BotId.ts";
+import type { BotTools } from "./BotTools.ts";
 import type { CardCursor } from "./CardCursor.ts";
 import type { CardKey } from "./CardKey.ts";
 import type { CardsOptions } from "./CardsOptions.ts";
@@ -336,6 +337,12 @@ instructions?: string,
  * bot reads and writes only `bots/<botId>/` memory.
  */
 excludeSharedMemory?: boolean,
+/**
+ * `BotProfile.tools` (v1 `ChannelUpdateBotInput.tools`): absent leaves them unchanged.
+ * Narrowing them ends the bot's running work (`run.finished` `stoppedBy:
+ * "tools_changed"`) and replaces its session.
+ */
+tools?: BotTools,
 /**
  * Replaces `BotProfile.approvedFallbacks` (an empty list clears it); absent keeps it.
  * Checked against the bot's model after this change ([crate::validate_approved_fallbacks]):

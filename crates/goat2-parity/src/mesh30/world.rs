@@ -251,6 +251,7 @@ impl World {
                     last_activity_at: Some(now.to_owned()),
                     latest_run_completed_at: None,
                     latest_run_outcome: None,
+                    latest_run_reason: None,
                     last_snooze_wake_at: None,
                     updated_at: now.to_owned(),
                     epoch: epoch.clone(),

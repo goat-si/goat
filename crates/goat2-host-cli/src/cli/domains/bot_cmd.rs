@@ -263,6 +263,7 @@ async fn execute_create(
         let bot_id_text = bot_id.as_str().to_owned();
         let update_req_id = client.next_id("bot-update");
         let update_frame = ClientFrame::UpdateBot {
+            tools: None,
             req_id: update_req_id.clone(),
             client_request_id: client.next_id("req"),
             bot_id,
@@ -459,6 +460,7 @@ async fn execute_update(
 
     let req_id = client.next_id("bot-update");
     let frame = ClientFrame::UpdateBot {
+        tools: None,
         req_id: req_id.clone(),
         client_request_id: client.next_id("req"),
         bot_id: BotId::from(bot_id),

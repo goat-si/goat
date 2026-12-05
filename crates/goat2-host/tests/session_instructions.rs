@@ -494,6 +494,7 @@ async fn bot_threads_retain_existing_bot_persona_and_brief_without_regression() 
         .expect("bot_id");
 
     host.command(ClientFrame::UpdateBot {
+        tools: None,
         req_id: "bot-update".into(),
         client_request_id: "bot-update".into(),
         bot_id,

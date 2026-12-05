@@ -20,6 +20,7 @@ pub mod pool;
 pub mod pool_brain;
 pub mod registry;
 pub mod routing;
+pub mod tools;
 pub mod watchdog;
 pub mod work_ledger;
 #[cfg(test)]

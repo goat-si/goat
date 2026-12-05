@@ -273,6 +273,7 @@
             "failed",
             "interrupted",
             "stopped_by_person",
+            "tools_changed",
             "unknown"
           ],
           "type": "string"
@@ -1107,6 +1108,13 @@
             }
           ],
           "description": "Outcome of the last finished run. Absent on old cached cards or before a run finishes;\nabsent means unknown."
+        },
+        "latestRunReason": {
+          "description": "The last finished run's `run.finished` reason, at most [LATEST_RUN_REASON_MAX_CHARS]\ncharacters; absent when it had none (or on cards folded before this field).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "latestUserMessageAt": {
           "$ref": "#/$defs/IsoDateTime",

@@ -5094,3 +5094,240 @@ async fn a_bot_run_marks_the_persons_message_read_when_it_starts() {
     })
     .await;
 }
+
+fn finished(t: &T, id: &ThreadId) -> Vec<goat2_contracts::RunFinished> {
+    t.host
+        .store()
+        .read_after(id, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|l| match l.event {
+            LogEvent::RunFinished(f) => Some(f),
+            _ => None,
+        })
+        .collect()
+}
+
+async fn set_tools(t: &T, b: &goat2_contracts::BotProfile, key: &str, mcp: serde_json::Value) {
+    command(
+        t,
+        serde_json::json!({
+            "type": "update_bot", "reqId": "r", "clientRequestId": key, "botId": b.bot_id,
+            "tools": { "mcpServers": mcp, "skills": "all" },
+        }),
+    )
+    .await
+    .unwrap();
+}
+
+/// GOAT 1 channelBotToolRevocation.ts:7-48 and channelSessionProfileFence.ts:37-48 @ 916b5ccc1b2:
+/// narrowing a bot's tools ends its running work (its own thread and its worker) with a typed
+/// tools_changed stop and v1's reason, later starts are refused, and once its tools are all again
+/// its next message starts a fresh session.
+#[tokio::test]
+async fn narrowing_a_bots_tools_stops_its_work_refuses_new_runs_and_replaces_its_session() {
+    let t = setup_opts(tools_on).await;
+    let (b, id) = bot(&t);
+    say(&t, &id, "tc-1", "fix the tests in this repo").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let worker = start_worker(&t, &me, "Fix the failing tests in /tmp/repo").await;
+    eventually("worker running", || running(&t, &worker)).await;
+
+    // Adding a server to "all" is no narrowing: nothing stops.
+    set_tools(&t, &b, "tc-all", serde_json::json!("all")).await;
+    assert!(running(&t, &id) && running(&t, &worker));
+
+    set_tools(&t, &b, "tc-narrow", serde_json::json!(["github"])).await;
+    let saved = t
+        .host
+        .bots()
+        .into_iter()
+        .find(|x| x.bot_id == b.bot_id)
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(saved.tools.as_ref().unwrap()).unwrap(),
+        serde_json::json!({ "mcpServers": ["github"], "skills": "all" })
+    );
+    for thread in [&id, &worker] {
+        eventually("stopped", || {
+            t.host.store().card(thread).unwrap().active_run_id.is_none()
+        })
+        .await;
+        let all = finished(&t, thread);
+        let last = all.last().cloned().expect("run.finished");
+        assert_eq!(last.outcome, goat2_contracts::RunOutcome::Interrupted);
+        assert_eq!(
+            last.stopped_by,
+            Some(goat2_contracts::StoppedBy::ToolsChanged)
+        );
+        assert_eq!(
+            last.reason.as_deref(),
+            Some("Stopped: GOAT's tools changed")
+        );
+        let card = t.host.store().card(thread).unwrap();
+        assert_eq!(
+            card.latest_run_outcome,
+            Some(goat2_contracts::LatestRunOutcome::ToolsChanged)
+        );
+        assert_eq!(
+            card.latest_run_reason.as_deref(),
+            Some("Stopped: GOAT's tools changed")
+        );
+    }
+
+    // A bot whose tools are narrower than all does not run (v1 botToolsRefusal).
+    let turns = t.fake.turn_texts(&id).len();
+    say(&t, &id, "tc-2", "and now?").await;
+    eventually("refused", || finished(&t, &id).len() == 2).await;
+    let refused = finished(&t, &id).pop().unwrap();
+    assert_eq!(refused.outcome, goat2_contracts::RunOutcome::Failed);
+    let why = refused.reason.unwrap_or_default();
+    assert!(
+        why.starts_with("GOAT's tool limits can't be applied on "),
+        "{why}"
+    );
+    assert_eq!(
+        t.fake.turn_texts(&id).len(),
+        turns,
+        "nothing reached the engine"
+    );
+
+    // Every tool again: the person resends the refused message and it runs in a fresh session.
+    set_tools(&t, &b, "tc-widen", serde_json::json!("all")).await;
+    let before = starts(&t, &id).len();
+    let resend = t
+        .host
+        .store()
+        .fold(&id)
+        .unwrap()
+        .open_requests
+        .iter()
+        .find(|r| r.kind == goat2_contracts::RequestKind::Resend)
+        .map(|r| r.request_id.clone())
+        .expect("the refused start offers a resend");
+    t.host
+        .command(ClientFrame::ResolveRequest {
+            machine: None,
+            req_id: "r".into(),
+            client_request_id: "tc-resend".into(),
+            thread_id: id.clone(),
+            request_id: resend,
+            outcome: goat2_contracts::RequestOutcome::Resend,
+            text: None,
+            answers: None,
+            option_id: None,
+        })
+        .await
+        .unwrap();
+    eventually("a new session", || starts(&t, &id).len() == before + 1).await;
+    assert_eq!(
+        starts(&t, &id).last().unwrap(),
+        &None,
+        "no resume of the retired session"
+    );
+    eventually("the resent message runs", || {
+        t.fake
+            .turn_texts(&id)
+            .last()
+            .is_some_and(|text| text.ends_with("## Current message\nand now?"))
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn update_bot_refuses_tool_names_v1_would_not_store() {
+    let t = setup_opts(tools_on).await;
+    assert!(WsHost::serves_bot_tools(&t.host), "host_status.botTools");
+    let (b, _) = bot(&t);
+    for bad in [serde_json::json!([" github"]), serde_json::json!([""])] {
+        let refused = command(
+            &t,
+            serde_json::json!({
+                "type": "update_bot", "reqId": "r", "clientRequestId": format!("bad-{bad}"),
+                "botId": b.bot_id, "tools": { "mcpServers": bad, "skills": "all" },
+            }),
+        )
+        .await;
+        assert!(refused.is_err(), "{bad}");
+    }
+    assert!(
+        t.host
+            .bots()
+            .into_iter()
+            .find(|x| x.bot_id == b.bot_id)
+            .unwrap()
+            .tools
+            .is_none()
+    );
+}
+
+/// Review R1 P1: a start that passed the tools fence and still waits for its engine when the
+/// bot's tools narrow never runs its turn (v1 cancels dispatching work too,
+/// channelBotToolRevocation.ts:20).
+#[tokio::test]
+async fn a_start_in_progress_when_the_tools_narrow_never_runs_its_turn() {
+    let t = setup_opts(tools_on).await;
+    let (b, id) = bot(&t);
+    t.fake.hold_starts(true);
+    say(&t, &id, "tr-1", "hello").await;
+    eventually("the start waits for its engine", || {
+        t.fake.starts_in_flight() == 1
+    })
+    .await;
+    set_tools(&t, &b, "tr-narrow", serde_json::json!(["github"])).await;
+    t.fake.hold_starts(false);
+    eventually("the held start returned", || t.fake.starts_in_flight() == 0).await;
+    // Nothing may start after it: give the actor time to act on the finished start.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        t.fake.turn_texts(&id).is_empty(),
+        "{:?}",
+        t.fake.turn_texts(&id)
+    );
+    assert!(!running(&t, &id));
+}
+
+/// Coordinator 2026-12-05: bot tool limits have a host switch (GOAT2_BOT_TOOLS, off by default
+/// until the remote half is closed). Off: host_status.botTools is false and update_bot.tools is
+/// refused (the bot is unchanged); the rest of update_bot works as before.
+#[tokio::test]
+async fn with_the_switch_off_bot_tools_are_not_offered_or_kept() {
+    let t = setup_opts(|o| {
+        quiet(o);
+        o.bot_tools_enabled = false;
+    })
+    .await;
+    assert!(!WsHost::serves_bot_tools(&t.host), "host_status.botTools");
+    let (b, _) = bot(&t);
+    let refused = command(
+        &t,
+        serde_json::json!({
+            "type": "update_bot", "reqId": "r", "clientRequestId": "off-1", "botId": b.bot_id,
+            "tools": { "mcpServers": ["github"], "skills": "all" },
+        }),
+    )
+    .await;
+    assert!(refused.is_err(), "{refused:?}");
+    let kept = t
+        .host
+        .bots()
+        .into_iter()
+        .find(|x| x.bot_id == b.bot_id)
+        .unwrap();
+    assert!(kept.tools.is_none());
+}
+
+fn tools_on(o: &mut HostOptions) {
+    quiet(o);
+    o.bot_tools_enabled = true;
+}
+
+#[test]
+fn bot_tools_are_off_unless_the_switch_is_set() {
+    let o = HostOptions::new("/tmp/x".into(), 1, "t".into(), "/tmp".into());
+    assert_eq!(
+        o.bot_tools_enabled,
+        std::env::var("GOAT2_BOT_TOOLS").as_deref() == Ok("1")
+    );
+}

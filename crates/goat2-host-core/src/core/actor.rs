@@ -864,6 +864,9 @@ pub enum Msg {
     /// preserving wait-child cascade and recording `reason` on `run.finished`.
     CancelTask {
         reason: Option<String>,
+        /// Recorded as `run.finished` `stoppedBy` on a running run; a typed host cancel
+        /// (`tools_changed`) also holds the queue, like a Stop. None for MCP `task.cancel`.
+        stopped_by: Option<goat2_contracts::StoppedBy>,
         reply: Reply<CancelTaskOutcome>,
     },
     ResumeQueue(Reply<()>),
@@ -2780,8 +2783,12 @@ impl Actor {
                     tracing::warn!(thread = %self.id, error = %error.message, "could not cancel pull request wakes");
                 }
             }
-            Msg::CancelTask { reason, reply } => {
-                let outcome = self.cancel_task(reason).await;
+            Msg::CancelTask {
+                reason,
+                stopped_by,
+                reply,
+            } => {
+                let outcome = self.cancel_task(reason, stopped_by).await;
                 let _ = reply.send(Ok(outcome));
             }
             Msg::ResumeQueue(reply) => {
@@ -5455,6 +5462,12 @@ impl Actor {
             self.fail_before_send(permit, &reason).await;
             return;
         }
+        // v1 channelSessionProfileFence.ts:37-48: a bot whose tools are narrower than all does
+        // not run, on its own thread or a worker's (crate::bot::tools).
+        if let Some(reason) = crate::bot::tools::refusal(&self.host, &card) {
+            self.fail_before_send(permit, &reason).await;
+            return;
+        }
         // Bot model policy: a reply whose model cannot run fails before an engine starts for it
         // (begin_run checks again right before the send).
         if let Err((reason, unavailable)) = self.turn_model(&card).await {
@@ -6565,6 +6578,13 @@ impl Actor {
             return;
         };
         if let Some(reason) = unsupported_plan_reason_now(&self.host, &card) {
+            self.fail_before_send(permit, &reason).await;
+            return;
+        }
+        // Again here: a start that passed the fence before the bot's tools narrowed must not run
+        // once its engine is ready (review R1 P1; GOAT 1 checks again before each send,
+        // channelSessionProfileFence.ts:115-137).
+        if let Some(reason) = crate::bot::tools::refusal(&self.host, &card) {
             self.fail_before_send(permit, &reason).await;
             return;
         }
@@ -9827,7 +9847,11 @@ impl Actor {
         }
     }
 
-    async fn cancel_task(&mut self, reason: Option<String>) -> CancelTaskOutcome {
+    async fn cancel_task(
+        &mut self,
+        reason: Option<String>,
+        stopped_by: Option<goat2_contracts::StoppedBy>,
+    ) -> CancelTaskOutcome {
         if matches!(self.phase, Phase::Running(_)) {
             self.stop_screen().await;
         }
@@ -9895,10 +9919,13 @@ impl Actor {
                 if !already_stopping && run.interrupted_by.is_none() && reason.is_some() {
                     run.interrupted_by = Some(Box::new(InterruptedBy {
                         reason: reason.clone(),
-                        stopped_by: None,
+                        stopped_by: stopped_by.clone(),
                     }));
                 }
                 let (run_id, turn_id) = (run.run_id.clone(), run.turn_id.clone());
+                if stopped_by.is_some() {
+                    self.set_held(true);
+                }
                 self.stop_wait_children(&run_id);
                 if !already_stopping {
                     if turn_id.is_empty() {
@@ -13223,6 +13250,7 @@ mod switch_blocker_tests {
 
         // Defer a switch to cursor while codex is running.
         host.command(ClientFrame::UpdateBot {
+            tools: None,
             req_id: "r".into(),
             client_request_id: "drop-ub-1".into(),
             bot_id: main.bot_id.clone(),

@@ -3040,6 +3040,8 @@ async fn host_status(
                         bot_work_ledger: host.serves_bot_work_ledger(),
                         // Add a machine over SSH (lane goat2_ssh_fleet_connect): ssh_hosts_list / ssh_connect / ssh_forget.
                         ssh_connect: host.serves_ssh_connect(),
+                        // lane goat2_p7_host_events S1: update_bot.tools is kept.
+                        bot_tools: host.serves_bot_tools(),
                         // Part 10 first run and account menu: identity_read / identity_set.
                         machine_identity: host.serves_machine_identity(),
                         // N10 Dev-to-Nightly/Release import offer (owner sessions: local UI + owner-paired Pen).
@@ -7257,6 +7259,7 @@ mod tests {
             archived_at: None,
             exclude_shared_memory: false,
             approved_fallbacks: Vec::new(),
+            tools: None,
         };
         let idle = BotProfile {
             bot_id: "c".into(),
@@ -7325,6 +7328,7 @@ mod tests {
             .unwrap();
         assert_eq!(read(&mut ws).await["card"]["title"], "next");
         let bot = BotProfile {
+            tools: None,
             bot_id: "b".into(),
             name: "bot".into(),
             purpose: "test".into(),
@@ -11316,6 +11320,7 @@ mod tests {
 
     fn test_bot(bot_id: &str, instructions: Option<String>) -> BotProfile {
         BotProfile {
+            tools: None,
             bot_id: bot_id.into(),
             name: "bot".into(),
             purpose: "test".into(),

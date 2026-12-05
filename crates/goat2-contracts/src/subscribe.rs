@@ -1746,6 +1746,12 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         exclude_shared_memory: Option<bool>,
+        /// `BotProfile.tools` (v1 `ChannelUpdateBotInput.tools`): absent leaves them unchanged.
+        /// Narrowing them ends the bot's running work (`run.finished` `stoppedBy:
+        /// "tools_changed"`) and replaces its session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        tools: Option<crate::bot::BotTools>,
         /// Replaces `BotProfile.approvedFallbacks` (an empty list clears it); absent keeps it.
         /// Checked against the bot's model after this change ([crate::validate_approved_fallbacks]):
         /// `invalid_request` names the entry that fails.
@@ -8390,6 +8396,13 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         ssh_connect: bool,
+        /// True when this host keeps `BotProfile.tools` from `update_bot.tools` (and stops a bot's
+        /// work when they narrow). The bot Tools editor shows only then: an older host drops the
+        /// field and answers ok (GOAT 1 gated it on `capabilities.goatBotTools`,
+        /// `GoatBotEditBotDialog.tsx:33` @ 916b5ccc1b2). Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        bot_tools: bool,
         /// True when this host answers `identity_read` and `identity_set` (owner and machine name, first run).
         /// Omitted when false, as a host before this field sends.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
