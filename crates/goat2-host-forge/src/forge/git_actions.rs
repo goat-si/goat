@@ -689,6 +689,16 @@ pub async fn read_git_status_with_options(
         if is_non_repository_stderr(&status_out.stderr) {
             return Ok(non_repo_status());
         }
+        if status_out
+            .stderr
+            .to_ascii_lowercase()
+            .contains("index.lock")
+        {
+            return Err(GitActionError::Precondition(
+                "Git index is locked. Status will resume when the index lock is removed."
+                    .to_owned(),
+            ));
+        }
         return Err(GitActionError::GitFailed("Git status failed.".to_owned()));
     }
 

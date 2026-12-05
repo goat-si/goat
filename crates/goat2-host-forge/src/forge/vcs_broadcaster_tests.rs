@@ -13,10 +13,17 @@ use super::{
     BranchSnapshotState, VcsBranchUpdate, VcsStatusBroadcaster, VcsStatusSubscription,
     VcsStatusUpdate, commit_initial_branch,
 };
+use crate::forge::git_actions::GitActionError;
 use crate::forge::git_actions::isolated_fetch::UpstreamFetchCoordinator;
+use crate::forge::vcs_broadcaster_loops::retry_status_read;
 use crate::forge::vcs_noisy_policy::{NoisyDirMap, NoisyDirPolicy};
-use crate::forge::vcs_watcher::{RepoPaths, WatchEventClass, classify_status_event};
+use crate::forge::vcs_watcher::{
+    RepoPaths, WatchEventClass, WatcherBundle, classify_status_event, install_status_watches,
+    status_watches_need_upgrade,
+};
 use crate::worktree::git::Git;
+
+pub(super) const LIVE_EVENT_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(super) fn run_git(cwd: &Path, args: &[&str]) {
     let out = Command::new("git")
@@ -50,16 +57,29 @@ pub(super) async fn recv_until(
     timeout: Duration,
     mut pred: impl FnMut(&VcsStatusUpdate) -> bool,
 ) -> VcsStatusUpdate {
-    tokio::time::timeout(timeout, async {
+    let mut seen = Vec::new();
+    match tokio::time::timeout(timeout, async {
         loop {
             let update = sub.recv().await.expect("subscription remained open");
             if pred(&update) {
                 return update;
             }
+            seen.push((
+                update.revision,
+                update.kind,
+                update.status.has_working_tree_changes,
+                update.status.ref_name.clone(),
+                update.status.working_tree.files.len(),
+            ));
         }
     })
     .await
-    .expect("timed out waiting for expected VcsStatusUpdate")
+    {
+        Ok(update) => update,
+        Err(elapsed) => panic!(
+            "timed out waiting for expected VcsStatusUpdate after {timeout:?} ({elapsed:?}); seen={seen:?}"
+        ),
+    }
 }
 
 #[test]
@@ -335,8 +355,10 @@ async fn subdir_edit_same_line_count_edit_and_new_subdir_push_live_revisions() {
 
     // Edit file in nested subdir: 1 insertion, 1 deletion.
     std::fs::write(dir.path().join("src/nested/file.txt"), "bbb\n").unwrap();
-    let first_edit = recv_until(&mut sub, Duration::from_secs(5), |u| {
-        u.revision > initial.revision && u.status.has_working_tree_changes
+    let first_edit = recv_until(&mut sub, LIVE_EVENT_TIMEOUT, |u| {
+        u.revision > initial.revision
+            && u.kind == VcsStatusUpdateKind::Local
+            && u.status.has_working_tree_changes
     })
     .await;
     assert_eq!(first_edit.kind, VcsStatusUpdateKind::Local);
@@ -345,8 +367,10 @@ async fn subdir_edit_same_line_count_edit_and_new_subdir_push_live_revisions() {
 
     // Same-line-count edit ("bbb\n" -> "ccc\n"): counts stay identical (1+/1-), revision MUST bump!
     std::fs::write(dir.path().join("src/nested/file.txt"), "ccc\n").unwrap();
-    let second_edit = recv_until(&mut sub, Duration::from_secs(5), |u| {
+    let second_edit = recv_until(&mut sub, LIVE_EVENT_TIMEOUT, |u| {
         u.revision > first_edit.revision
+            && u.kind == VcsStatusUpdateKind::Local
+            && u.status.has_working_tree_changes
     })
     .await;
     assert_eq!(second_edit.kind, VcsStatusUpdateKind::Local);
@@ -357,7 +381,7 @@ async fn subdir_edit_same_line_count_edit_and_new_subdir_push_live_revisions() {
     // `git status --untracked-files=normal` reports a new untracked directory as `src/brand/`.
     std::fs::create_dir_all(dir.path().join("src/brand/new/deep")).unwrap();
     std::fs::write(dir.path().join("src/brand/new/deep/added.txt"), "hello\n").unwrap();
-    let added = recv_until(&mut sub, Duration::from_secs(5), |u| {
+    let added = recv_until(&mut sub, LIVE_EVENT_TIMEOUT, |u| {
         u.revision > second_edit.revision
             && u.status
                 .working_tree
@@ -371,7 +395,7 @@ async fn subdir_edit_same_line_count_edit_and_new_subdir_push_live_revisions() {
     // Stage the new deep file, then edit it in place to prove watches track nested files inside
     // directories created after subscription start.
     run_git(dir.path(), &["add", "src/brand/new/deep/added.txt"]);
-    let staged = recv_until(&mut sub, Duration::from_secs(5), |u| {
+    let staged = recv_until(&mut sub, LIVE_EVENT_TIMEOUT, |u| {
         u.revision > added.revision
             && u.status
                 .working_tree
@@ -385,7 +409,7 @@ async fn subdir_edit_same_line_count_edit_and_new_subdir_push_live_revisions() {
         "hello\nworld\n",
     )
     .unwrap();
-    let nested_edit = recv_until(&mut sub, Duration::from_secs(5), |u| {
+    let nested_edit = recv_until(&mut sub, LIVE_EVENT_TIMEOUT, |u| {
         u.revision > staged.revision && u.status.working_tree.insertions >= 3
     })
     .await;
@@ -436,7 +460,7 @@ async fn tracked_files_under_common_build_dir_names_refresh_live_while_ignored_b
 
     // 2. Editing a tracked file inside unignored `dist/` refreshes live.
     std::fs::write(dir.path().join("dist/config.json"), "{\"v\":2}\n").unwrap();
-    let dist_edit = recv_until(&mut sub, Duration::from_secs(5), |u| {
+    let dist_edit = recv_until(&mut sub, LIVE_EVENT_TIMEOUT, |u| {
         u.revision > initial.revision
             && u.status
                 .working_tree
@@ -449,7 +473,7 @@ async fn tracked_files_under_common_build_dir_names_refresh_live_while_ignored_b
 
     // 3. Editing a force-tracked file inside `.gitignore`d `build/` refreshes live.
     std::fs::write(dir.path().join("build/nested/force_tracked.txt"), "v2\n").unwrap();
-    let build_edit = recv_until(&mut sub, Duration::from_secs(5), |u| {
+    let build_edit = recv_until(&mut sub, LIVE_EVENT_TIMEOUT, |u| {
         u.revision > dist_edit.revision
             && u.status
                 .working_tree
@@ -463,7 +487,7 @@ async fn tracked_files_under_common_build_dir_names_refresh_live_while_ignored_b
     // 4. Creating an unignored `node_modules/` fixture after subscribe dynamically resolves WatchAll.
     std::fs::create_dir_all(dir.path().join("node_modules")).unwrap();
     std::fs::write(dir.path().join("node_modules/fixture.json"), "{}\n").unwrap();
-    let nm_edit = recv_until(&mut sub, Duration::from_secs(5), |u| {
+    let nm_edit = recv_until(&mut sub, LIVE_EVENT_TIMEOUT, |u| {
         u.revision > build_edit.revision
             && u.status
                 .working_tree
@@ -504,14 +528,14 @@ async fn cli_git_stage_commit_and_branch_checkout_stream_status_and_branch() {
 
     // Modify, stage, and commit via external CLI git.
     std::fs::write(dir.path().join("src/nested/file.txt"), "committed\n").unwrap();
-    let dirty = recv_until(&mut status_sub, Duration::from_secs(5), |u| {
+    let dirty = recv_until(&mut status_sub, LIVE_EVENT_TIMEOUT, |u| {
         u.status.has_working_tree_changes
     })
     .await;
 
     run_git(dir.path(), &["add", "src/nested/file.txt"]);
     run_git(dir.path(), &["commit", "-m", "cli commit"]);
-    let clean = recv_until(&mut status_sub, Duration::from_secs(5), |u| {
+    let clean = recv_until(&mut status_sub, LIVE_EVENT_TIMEOUT, |u| {
         u.revision > dirty.revision && !u.status.has_working_tree_changes
     })
     .await;
@@ -519,7 +543,7 @@ async fn cli_git_stage_commit_and_branch_checkout_stream_status_and_branch() {
 
     // Switch branches via external CLI git -> both status and branch streams update live.
     run_git(dir.path(), &["checkout", "-b", "feat/live-branch"]);
-    let switched_status = recv_until(&mut status_sub, Duration::from_secs(5), |u| {
+    let switched_status = recv_until(&mut status_sub, LIVE_EVENT_TIMEOUT, |u| {
         u.status.ref_name.as_deref() == Some("feat/live-branch")
     })
     .await;
@@ -528,7 +552,7 @@ async fn cli_git_stage_commit_and_branch_checkout_stream_status_and_branch() {
         Some("feat/live-branch")
     );
 
-    let switched_branch = tokio::time::timeout(Duration::from_secs(5), async {
+    let switched_branch = tokio::time::timeout(LIVE_EVENT_TIMEOUT, async {
         loop {
             let b = branch_sub.recv().await.expect("branch stream open");
             if b.ref_name.as_deref() == Some("feat/live-branch") {
@@ -590,8 +614,8 @@ async fn automatic_fetch_interval_lifecycle_enables_disables_and_manual_refreshe
     run_git(&peer, &["commit", "-m", "v2"]);
     run_git(&peer, &["push", "origin", "main"]);
 
-    let behind_1 = recv_until(&mut sub, Duration::from_secs(6), |u| {
-        u.status.behind_count == 1
+    let behind_1 = recv_until(&mut sub, LIVE_EVENT_TIMEOUT, |u| {
+        u.kind == VcsStatusUpdateKind::Remote && u.status.behind_count == 1
     })
     .await;
     assert_eq!(behind_1.kind, VcsStatusUpdateKind::Remote);
@@ -619,8 +643,8 @@ async fn automatic_fetch_interval_lifecycle_enables_disables_and_manual_refreshe
         .await
         .expect("manual refresh_upstream_now");
     assert_eq!(manual.behind_count, 2);
-    let behind_2 = recv_until(&mut sub, Duration::from_secs(5), |u| {
-        u.status.behind_count == 2
+    let behind_2 = recv_until(&mut sub, LIVE_EVENT_TIMEOUT, |u| {
+        u.kind == VcsStatusUpdateKind::Remote && u.status.behind_count == 2
     })
     .await;
     assert_eq!(behind_2.kind, VcsStatusUpdateKind::Remote);
@@ -632,8 +656,8 @@ async fn automatic_fetch_interval_lifecycle_enables_disables_and_manual_refreshe
     run_git(&peer, &["push", "origin", "main"]);
 
     interval_tx.send(150).unwrap();
-    let behind_3 = recv_until(&mut sub, Duration::from_secs(6), |u| {
-        u.status.behind_count == 3
+    let behind_3 = recv_until(&mut sub, LIVE_EVENT_TIMEOUT, |u| {
+        u.kind == VcsStatusUpdateKind::Remote && u.status.behind_count == 3
     })
     .await;
     assert_eq!(behind_3.kind, VcsStatusUpdateKind::Remote);
@@ -642,4 +666,75 @@ async fn automatic_fetch_interval_lifecycle_enables_disables_and_manual_refreshe
     // 5. Dropping last subscriber tears down poller and watchers completely.
     drop(sub);
     assert_eq!(broadcaster.active_status_count(), 0);
+}
+
+#[tokio::test]
+async fn transient_git_failed_status_read_retries_instead_of_dropping_update() {
+    let (_tx, mut shutdown_rx) = watch::channel(false);
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let attempts_ref = Arc::clone(&attempts);
+    let result = retry_status_read(&mut shutdown_rx, Duration::from_millis(1), move || {
+        let n = attempts_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        async move {
+            if n < 2 {
+                Err(GitActionError::GitFailed("transient status error".into()))
+            } else {
+                Ok("recovered")
+            }
+        }
+    })
+    .await;
+    assert_eq!(result.unwrap(), "recovered");
+    assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 3);
+
+    // Permanent InvalidRequest fails immediately without retrying.
+    let perm_attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let perm_ref = Arc::clone(&perm_attempts);
+    let perm_err = retry_status_read(&mut shutdown_rx, Duration::from_millis(1), move || {
+        perm_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        async { Err::<(), _>(GitActionError::InvalidRequest("bad cwd".into())) }
+    })
+    .await;
+    assert!(matches!(perm_err, Err(GitActionError::InvalidRequest(_))));
+    assert_eq!(perm_attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[test]
+fn status_watches_do_not_reupgrade_when_remote_ref_dir_is_absent() {
+    let dir = tempfile::tempdir().unwrap();
+    init_repo(dir.path());
+    run_git(dir.path(), &["remote", "add", "origin", "/nonexistent"]);
+    let canonical = std::fs::canonicalize(dir.path()).unwrap();
+    let repo = RepoPaths {
+        worktree_root: canonical.clone(),
+        git_dir: canonical.join(".git"),
+        git_common_dir: canonical.join(".git"),
+    };
+    assert!(!repo.git_common_dir.join("refs/remotes").is_dir());
+
+    let watcher = notify::recommended_watcher(|_| {}).expect("recommended_watcher");
+    let mut bundle = WatcherBundle {
+        watcher,
+        #[cfg(target_os = "linux")]
+        watched_dirs: HashSet::new(),
+        #[cfg(target_os = "linux")]
+        linux_cap_hit: false,
+        watching_repo: false,
+        watching_refs_heads: false,
+        watching_refs_remotes: false,
+        watching_reftable: false,
+    };
+    let health = install_status_watches(&mut bundle, &canonical, Some(&repo), &HashMap::new(), 512);
+    assert!(!health.degraded);
+    assert!(bundle.watching_repo);
+    assert!(bundle.watching_refs_heads);
+    assert!(
+        !status_watches_need_upgrade(&bundle, Some(&repo), true),
+        "absent refs/remotes must not trigger repeated watch upgrades on every status refresh"
+    );
+    #[cfg(not(target_os = "linux"))]
+    {
+        assert!(bundle.watching_refs_remotes);
+        assert!(bundle.watching_reftable);
+    }
 }

@@ -420,70 +420,85 @@ pub(super) fn classify_branch_event(
     false
 }
 
-/// Install watches on `.git` metadata directories. Returns `true` if any watch installation failed.
+/// Install watches on `.git` metadata directories in one batched watcher commit so macOS FSEvents
+/// does not stop and restart its stream per directory. Returns `true` if any watch failed.
 pub(super) fn watch_git_metadata(bundle: &mut WatcherBundle, repo: &RepoPaths) -> bool {
     let mut degraded = false;
-    if bundle
-        .watcher
-        .watch(&repo.git_dir, RecursiveMode::NonRecursive)
+    let mut paths = bundle.watcher.paths_mut();
+    if paths
+        .add(&repo.git_dir, RecursiveMode::NonRecursive)
         .is_err()
     {
         degraded = true;
     }
     if repo.git_common_dir != repo.git_dir
-        && bundle
-            .watcher
-            .watch(&repo.git_common_dir, RecursiveMode::NonRecursive)
+        && paths
+            .add(&repo.git_common_dir, RecursiveMode::NonRecursive)
             .is_err()
     {
         degraded = true;
     }
     let refs_dir = repo.git_common_dir.join("refs");
-    if refs_dir.is_dir()
-        && bundle
-            .watcher
-            .watch(&refs_dir, RecursiveMode::NonRecursive)
-            .is_err()
-    {
+    if refs_dir.is_dir() && paths.add(&refs_dir, RecursiveMode::NonRecursive).is_err() {
         degraded = true;
     }
     let refs_heads = refs_dir.join("heads");
+    let mut watched_heads = false;
     if refs_heads.is_dir() && !bundle.watching_refs_heads {
-        if bundle
-            .watcher
-            .watch(&refs_heads, RecursiveMode::Recursive)
-            .is_ok()
-        {
-            bundle.watching_refs_heads = true;
+        if paths.add(&refs_heads, RecursiveMode::Recursive).is_ok() {
+            watched_heads = true;
         } else {
             degraded = true;
         }
     }
     let refs_remotes = refs_dir.join("remotes");
+    let mut watched_remotes = false;
     if refs_remotes.is_dir() && !bundle.watching_refs_remotes {
-        if bundle
-            .watcher
-            .watch(&refs_remotes, RecursiveMode::Recursive)
-            .is_ok()
-        {
-            bundle.watching_refs_remotes = true;
+        if paths.add(&refs_remotes, RecursiveMode::Recursive).is_ok() {
+            watched_remotes = true;
         } else {
             degraded = true;
         }
     }
     let reftable = repo.git_common_dir.join("reftable");
+    let mut watched_reftable = false;
     if reftable.is_dir() && !bundle.watching_reftable {
-        if bundle
-            .watcher
-            .watch(&reftable, RecursiveMode::NonRecursive)
-            .is_ok()
-        {
-            bundle.watching_reftable = true;
+        if paths.add(&reftable, RecursiveMode::NonRecursive).is_ok() {
+            watched_reftable = true;
         } else {
             degraded = true;
         }
     }
+    if paths.commit().is_ok() {
+        bundle.watching_refs_heads |= watched_heads;
+        bundle.watching_refs_remotes |= watched_remotes;
+        bundle.watching_reftable |= watched_reftable;
+    } else {
+        degraded = true;
+    }
     degraded
+}
+
+/// Returns `true` only when a repository's metadata watches can actually be upgraded (avoiding
+/// repeated watcher restarts when e.g. `.git/refs/remotes` does not yet exist on disk).
+pub(super) fn status_watches_need_upgrade(
+    bundle: &WatcherBundle,
+    repo: Option<&RepoPaths>,
+    has_primary_remote: bool,
+) -> bool {
+    if !bundle.watching_repo {
+        return true;
+    }
+    let Some(repo) = repo else {
+        return true;
+    };
+    let refs_dir = repo.git_common_dir.join("refs");
+    let heads_upgrade = !bundle.watching_refs_heads && refs_dir.join("heads").is_dir();
+    let remotes_upgrade =
+        has_primary_remote && !bundle.watching_refs_remotes && refs_dir.join("remotes").is_dir();
+    let reftable_upgrade =
+        !bundle.watching_reftable && repo.git_common_dir.join("reftable").is_dir();
+    heads_upgrade || remotes_upgrade || reftable_upgrade
 }
 
 #[cfg(target_os = "linux")]
@@ -663,19 +678,81 @@ pub(super) fn install_status_watches(
     let mut health = WatchInstallHealth::default();
     match repo {
         Some(repo) => {
-            health.degraded |= watch_git_metadata(bundle, repo);
-            #[cfg(any(target_os = "macos", windows))]
+            #[cfg(not(target_os = "linux"))]
             {
-                if bundle
-                    .watcher
-                    .watch(&repo.worktree_root, RecursiveMode::Recursive)
-                    .is_err()
+                // Batch all recursive worktree + external `.git` paths into one commit so macOS
+                // FSEvents starts a single stream (and never restarts redundantly when `.git`
+                // already lives inside `worktree_root`).
+                let mut paths = bundle.watcher.paths_mut();
+                let worktree_ok = paths
+                    .add(&repo.worktree_root, RecursiveMode::Recursive)
+                    .is_ok();
+                if !worktree_ok {
+                    health.degraded = true;
+                }
+                let git_dir_covered = worktree_ok && repo.git_dir.starts_with(&repo.worktree_root);
+                let common_dir_covered =
+                    worktree_ok && repo.git_common_dir.starts_with(&repo.worktree_root);
+                if !git_dir_covered
+                    && paths
+                        .add(&repo.git_dir, RecursiveMode::NonRecursive)
+                        .is_err()
                 {
+                    health.degraded = true;
+                }
+                let mut watched_heads = common_dir_covered;
+                let mut watched_remotes = common_dir_covered;
+                let mut watched_reftable = common_dir_covered;
+                if !common_dir_covered {
+                    if repo.git_common_dir != repo.git_dir
+                        && paths
+                            .add(&repo.git_common_dir, RecursiveMode::NonRecursive)
+                            .is_err()
+                    {
+                        health.degraded = true;
+                    }
+                    let refs_dir = repo.git_common_dir.join("refs");
+                    if refs_dir.is_dir()
+                        && paths.add(&refs_dir, RecursiveMode::NonRecursive).is_err()
+                    {
+                        health.degraded = true;
+                    }
+                    let refs_heads = refs_dir.join("heads");
+                    if refs_heads.is_dir() && !bundle.watching_refs_heads {
+                        if paths.add(&refs_heads, RecursiveMode::Recursive).is_ok() {
+                            watched_heads = true;
+                        } else {
+                            health.degraded = true;
+                        }
+                    }
+                    let refs_remotes = refs_dir.join("remotes");
+                    if refs_remotes.is_dir() && !bundle.watching_refs_remotes {
+                        if paths.add(&refs_remotes, RecursiveMode::Recursive).is_ok() {
+                            watched_remotes = true;
+                        } else {
+                            health.degraded = true;
+                        }
+                    }
+                    let reftable = repo.git_common_dir.join("reftable");
+                    if reftable.is_dir() && !bundle.watching_reftable {
+                        if paths.add(&reftable, RecursiveMode::NonRecursive).is_ok() {
+                            watched_reftable = true;
+                        } else {
+                            health.degraded = true;
+                        }
+                    }
+                }
+                if paths.commit().is_ok() {
+                    bundle.watching_refs_heads |= watched_heads;
+                    bundle.watching_refs_remotes |= watched_remotes;
+                    bundle.watching_reftable |= watched_reftable;
+                } else {
                     health.degraded = true;
                 }
             }
             #[cfg(target_os = "linux")]
             {
+                health.degraded |= watch_git_metadata(bundle, repo);
                 let sub = watch_linux_worktree_dirs(
                     bundle,
                     &repo.worktree_root,
@@ -685,16 +762,6 @@ pub(super) fn install_status_watches(
                 );
                 health.degraded |= sub.degraded;
                 health.linux_cap_hit |= sub.linux_cap_hit;
-            }
-            #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
-            {
-                if bundle
-                    .watcher
-                    .watch(&repo.worktree_root, RecursiveMode::Recursive)
-                    .is_err()
-                {
-                    health.degraded = true;
-                }
             }
             bundle.watching_repo = true;
         }

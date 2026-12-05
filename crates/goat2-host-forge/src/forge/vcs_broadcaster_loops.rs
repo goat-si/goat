@@ -34,7 +34,7 @@ use super::vcs_noisy_policy::{NoisyDirPolicy, first_noisy_dir_prefix, resolve_no
 use super::vcs_watcher::{
     WatchEventClass, WatcherBundle, classify_branch_event, classify_status_event,
     install_branch_watches, install_status_watches, read_current_branch, resolve_repo_paths,
-    watch_git_metadata,
+    status_watches_need_upgrade, watch_git_metadata,
 };
 #[cfg(target_os = "linux")]
 use super::vcs_watcher::{remove_linux_watches_under, watch_linux_worktree_dirs};
@@ -42,6 +42,7 @@ use super::vcs_watcher::{remove_linux_watches_under, watch_linux_worktree_dirs};
 const LOCAL_DEBOUNCE: Duration = Duration::from_millis(80);
 const INDEX_LOCK_RETRY_BASE: Duration = Duration::from_millis(200);
 const INDEX_LOCK_RETRY_MAX: Duration = Duration::from_secs(30);
+const MAX_TRANSIENT_STATUS_RETRIES: usize = 3;
 const MIN_AUTO_FETCH_INTERVAL_MS: u32 = 100;
 const WINDOWS_RESYNC_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_PENDING_NOISY_PREFIXES: usize = 64;
@@ -112,23 +113,19 @@ pub(super) fn publish_status_update(
     let _ = entry.updates.send(update);
 }
 
-pub(super) async fn read_status_with_lock_retry(
-    git: &Git,
-    canonical_cwd: &Path,
-    include_branch_changes: bool,
+pub(super) async fn retry_status_read<T, F, Fut>(
     shutdown_rx: &mut watch::Receiver<bool>,
-) -> Result<GitStatusResult, GitActionError> {
-    let mut delay = INDEX_LOCK_RETRY_BASE;
+    base_delay: Duration,
+    mut read_once: F,
+) -> Result<T, GitActionError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, GitActionError>>,
+{
+    let mut delay = base_delay;
+    let mut transient_failures = 0usize;
     loop {
-        match read_git_status_with_options(
-            git,
-            canonical_cwd,
-            GitStatusOptions {
-                include_branch_changes,
-            },
-        )
-        .await
-        {
+        match read_once().await {
             Ok(status) => return Ok(status),
             Err(GitActionError::Precondition(msg))
                 if msg.to_ascii_lowercase().contains("index is locked") =>
@@ -141,9 +138,39 @@ pub(super) async fn read_status_with_lock_retry(
                 }
                 delay = (delay * 2).min(INDEX_LOCK_RETRY_MAX);
             }
+            Err(GitActionError::GitFailed(msg))
+                if transient_failures < MAX_TRANSIENT_STATUS_RETRIES =>
+            {
+                transient_failures += 1;
+                tokio::select! {
+                    _ = tokio::time::sleep(delay) => {}
+                    _ = wait_shutdown(shutdown_rx) => {
+                        return Err(GitActionError::GitFailed(msg));
+                    }
+                }
+                delay = (delay * 2).min(INDEX_LOCK_RETRY_MAX);
+            }
             Err(other) => return Err(other),
         }
     }
+}
+
+pub(super) async fn read_status_with_lock_retry(
+    git: &Git,
+    canonical_cwd: &Path,
+    include_branch_changes: bool,
+    shutdown_rx: &mut watch::Receiver<bool>,
+) -> Result<GitStatusResult, GitActionError> {
+    retry_status_read(shutdown_rx, INDEX_LOCK_RETRY_BASE, || {
+        read_git_status_with_options(
+            git,
+            canonical_cwd,
+            GitStatusOptions {
+                include_branch_changes,
+            },
+        )
+    })
+    .await
 }
 
 fn queue_unknown_noisy_paths(
@@ -576,12 +603,15 @@ async fn handle_linux_dir_event(entry: &StatusEntry, git: &Git, dir_event: Linux
 }
 
 async fn maybe_upgrade_status_watches(entry: &StatusEntry, git: &Git, has_primary_remote: bool) {
+    let repo_snapshot = entry
+        .repo_paths
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
     let needs_upgrade = {
         let guard = entry.watcher.lock().unwrap_or_else(|p| p.into_inner());
         guard.as_ref().is_some_and(|b| {
-            !b.watching_repo
-                || !b.watching_refs_heads
-                || (has_primary_remote && !b.watching_refs_remotes)
+            status_watches_need_upgrade(b, repo_snapshot.as_ref(), has_primary_remote)
         })
     };
     if !needs_upgrade {
