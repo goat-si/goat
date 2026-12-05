@@ -1,7 +1,7 @@
 // GOAT 2 seam: Right panel `Pull Request` detail tab (`surface.kind === "pull-request"`).
 // Bound 1:1 to `@goat2/contracts-rs` `pull_request_get` and live `subscribe_pull_request` /
 // `pull_request_changed`. Renders Summary, Timeline, and Code tabs.
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { parsePullRequestAnchor } from "@goat/shared/pullRequestAnchor";
 import type {
   PullRequestDetail,
@@ -50,7 +50,8 @@ import type { PrActionMethod } from "./forgePrActionsPort.ts";
 import type { ForgePort } from "./forgePort.ts";
 import { actionPolicy, PrActionMenu, PrApproveWorkflows, PrAutoMergeStatus, PrDeleteConfirmation, PrDescriptionEditor, PrMergeBox } from "./V1PullRequestActions.tsx";
 import { V1PullRequestDescriptionReactions } from "./V1PullRequestDescriptionReactions.tsx";
-import { V1PullRequestCode } from "./V1PullRequestCode.tsx";
+// Lazy: the Code tab pulls in the diff worker pool (a Vite ?worker import), which must not load with the panel.
+const V1PullRequestCode = lazy(() => import("./V1PullRequestCode.tsx").then((m) => ({ default: m.V1PullRequestCode })));
 import { V1PullRequestTimeline } from "./V1PullRequestTimeline.tsx";
 import { pullRequestKey, resolveScopeMachineNodeId, summaryToRef, useForgePort } from "./forgePort.ts";
 import {
@@ -402,7 +403,7 @@ export function V1PullRequestDetailSurface({
 
       {/* Tab Body */}
       {effectiveTab === "code" && activeDetail && !error && enabled && visible && cwd && port.supportsPullRequestDiff?.() && port.getPullRequestDiff ? (
-        <PullRequestMarkdownContext value={markdownContext}><V1PullRequestCode key={actionScopeKey} initialCommit={selectedCommit} onSelectedCommitChange={setSelectedCommit} revealUrl={revealUrl} onRevealSettled={onRevealSettled} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} /></PullRequestMarkdownContext>
+        <PullRequestMarkdownContext value={markdownContext}><Suspense fallback={null}><V1PullRequestCode key={actionScopeKey} initialCommit={selectedCommit} onSelectedCommitChange={setSelectedCommit} revealUrl={revealUrl} onRevealSettled={onRevealSettled} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} /></Suspense></PullRequestMarkdownContext>
       ) : <ScrollArea className="min-h-0 flex-1">
         <div className="space-y-4 p-3 text-sm">
           {error ? (
