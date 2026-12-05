@@ -33,7 +33,7 @@ export type RemoteHostCapability = "remoteThreadCommands" | "remoteSecretAnswers
 /** Deliberately served by the connected host for any thread (say why). */
 export interface RemoteLocalOp { readonly remote: "local"; readonly why: string }
 /** Not available for a thread on another machine yet; `what` names the action for the person ("Renaming"). */
-export interface RemoteUnsupportedOp { readonly remote: "unsupported"; readonly what: string }
+export interface RemoteUnsupportedOp { readonly remote: "unsupported"; readonly what: string; readonly missingCapability?: RemoteHostCapability }
 export type RemoteThreadOp = RemoteOwnerOp | RemoteLocalOp | RemoteUnsupportedOp;
 
 type OpFor<T> = T extends MachineScopedFrameType ? RemoteThreadOp : RemoteLocalOp | RemoteUnsupportedOp;
@@ -128,13 +128,16 @@ export function remoteThreadOp(type: string, host?: Partial<Record<RemoteHostCap
   if (!Object.hasOwn(REMOTE_THREAD_OPS, type)) return null;
   const op: RemoteThreadOp = REMOTE_THREAD_OPS[type as ThreadScopedFrameType];
   if (op.remote === "owner" && op.since !== undefined && host?.[op.since] !== true) {
-    return { remote: "unsupported", what: op.what ?? "This action on" };
+    return { remote: "unsupported", what: op.what ?? "This action on", missingCapability: op.since };
   }
   return op;
 }
 
 /** What the person reads when an unsupported action is refused for a thread on `machineName`. */
 export function remoteThreadOpRefusal(op: RemoteUnsupportedOp, machineName: string): string {
+  if (op.missingCapability === "remoteThreadWorkspace") {
+    return `Update GOAT 2 on the connected host to use workspace actions on ${machineName}.`;
+  }
   return `${op.what} a thread on ${machineName} isn't available from here yet.`;
 }
 

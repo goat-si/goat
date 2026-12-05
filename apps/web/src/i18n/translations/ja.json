@@ -1,4 +1,10 @@
 {
+  "relay.summary": "リレー: {used}",
+  "relay.warningShort": "警告",
+  "relay.scope": "このホストに紐付くデバイスの24時間",
+  "relay.fleetWarning": "フリート警告：24時間のリレー通信が{threshold}に到達。通信は停止しません。",
+  "relay.deviceWarning": "デバイス警告：24時間のリレー通信が{threshold}に到達。通信は停止しません。",
+  "relay.warningLabel": "フリートの警告しきい値",
   "workspace.conversation": "会話",
   "split.resize": "スレッドペインの幅を変更",
   "split.paneWidth": "ペインの幅",

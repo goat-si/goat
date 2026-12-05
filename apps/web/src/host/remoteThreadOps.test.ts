@@ -137,7 +137,7 @@ describe("HostClient remote thread guard", () => {
     expect(transport.sent.filter(f => frames.some(frame => frame.type === f.type))).toHaveLength(0);
     for (const pending of refused) {
       const result = await pending;
-      expect(result).toMatchObject({ ok: false, error: { reason: "remote_unsupported" } });
+      expect(result).toMatchObject({ ok: false, error: { reason: "remote_unsupported", message: expect.stringContaining("Update GOAT 2 on the connected host") } });
     }
     expect(transport.sent.filter(f => frames.some(frame => frame.type === f.type))).toHaveLength(0);
     hostStatus(transport, { remoteThreadWorkspace: true });

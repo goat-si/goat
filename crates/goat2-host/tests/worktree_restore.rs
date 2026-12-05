@@ -284,6 +284,18 @@ async fn person_handoff_creates_a_managed_worktree_and_replays() {
     }))
     .unwrap();
     let id = t.host.command(start).await.unwrap().thread_id.unwrap();
+    // The handoff decoder accepts a longer prompt than send_input. Refuse it
+    // before touching Git so the same thread can still be handed off.
+    let oversized = serde_json::from_value(serde_json::json!({
+        "type": "handoff_worktree", "reqId": "long", "clientRequestId": "long",
+        "threadId": id, "branch": "oversized", "continuationPrompt": "x".repeat(65537)
+    }))
+    .unwrap();
+    assert_eq!(
+        t.host.command(oversized).await.unwrap_err().reason,
+        "payload_too_large"
+    );
+    assert!(git(&repo, &["branch", "--list", "oversized"]).is_empty());
     let frame: ClientFrame = serde_json::from_value(serde_json::json!({
         "type": "handoff_worktree", "reqId": "handoff", "clientRequestId": "handoff",
         "threadId": id, "branch": "feature/handoff", "baseRef": "main", "startFromOrigin": true

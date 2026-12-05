@@ -1,4 +1,10 @@
 {
+  "relay.summary": "Relay: {used}",
+  "relay.warningShort": "Warning",
+  "relay.scope": "This host’s bound peers, over 24 hours",
+  "relay.fleetWarning": "Fleet relay warning at {threshold} in 24 hours. Nothing is stopped.",
+  "relay.deviceWarning": "Device relay warning at {threshold} in 24 hours. Nothing is stopped.",
+  "relay.warningLabel": "Fleet warning threshold",
   "workspace.conversation": "Conversation",
   "split.resize": "Resize thread pane",
   "split.paneWidth": "Pane width",

@@ -54,6 +54,7 @@ fn stage_from_open_file(
     }
 
     let dir_path = std::env::temp_dir().join(format!("goat2-up-{}", crate::util::new_id("s")));
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
