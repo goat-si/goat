@@ -548,8 +548,8 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                     take_queued(fold, &e.input_id)
                 };
                 note_delivery(card, taken.as_ref(), &e.delivered_as);
-                // An accepted steer is kept until the next run.started: the engine can still
-                // cancel it, and then it comes back as a followup (owner decision 2026-11-29).
+                // An accepted steer is kept until the run finishes: the engine can still
+                // cancel it during the run, and then it comes back as a followup.
                 if e.delivered_as == DeliveredAs::Steer
                     && let Some(input) = taken
                 {
@@ -798,6 +798,7 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                     let i = ensure_resend(fold, &e.run_id, &line.at);
                     fold.held_inputs[i].inputs.extend(pending);
                 }
+                fold.steered_inputs.clear();
                 fold.active_run_id = None;
                 fold.active_run_started_at = None;
                 fold.active_run_reached_engine = false;

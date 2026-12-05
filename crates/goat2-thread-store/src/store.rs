@@ -843,7 +843,7 @@ mod rc2_machine_tests {
     }
 
     #[test]
-    fn restart_holds_accepted_and_pending_steers_once() {
+    fn restart_holds_only_pending_steers_not_accepted_steers() {
         let dir = tempfile::tempdir().unwrap();
         let id = ThreadId::new("restart-steers");
         let run = RunId::new("run");
@@ -930,6 +930,8 @@ mod rc2_machine_tests {
         assert_eq!(report.settled.len(), 1);
         let fold = store.fold(&id).unwrap().unwrap();
         assert!(fold.queued_inputs.is_empty());
+        assert!(fold.steered_inputs.is_empty());
+        assert!(fold.pending_steers.is_empty());
         assert_eq!(fold.held_inputs.len(), 1);
         assert_eq!(
             fold.held_inputs[0]
@@ -937,12 +939,134 @@ mod rc2_machine_tests {
                 .iter()
                 .map(|q| q.input_id.as_str())
                 .collect::<Vec<_>>(),
-            vec!["accepted", "pending"]
+            vec!["pending"]
         );
         drop(store);
         let (store, report) = Store::open(dir.path(), StoreOptions::default()).unwrap();
         assert!(report.settled.is_empty());
         assert_eq!(store.fold(&id).unwrap().unwrap(), fold);
+    }
+
+    #[test]
+    fn restart_with_twenty_accepted_steers_and_one_pending_resends_only_pending() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = ThreadId::new("restart-many-steers");
+        let run = RunId::new("run");
+        let cached: CardFile = serde_json::from_str(include_str!(
+            "../../goat2-contracts/tests/fixtures/card_file/example.json"
+        ))
+        .unwrap();
+        let created = ThreadCreated {
+            kind: ThreadKind::User,
+            title: "test".into(),
+            project_id: None,
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            side_chat_of: None,
+            forked_from: None,
+            engine_ref: None,
+            workspace: None,
+            client_request_id: None,
+            request_hash: None,
+            engine: cached.card.engine,
+            follow_up_mode: FollowUpMode::Steer,
+            bot_work_kind: None,
+        };
+        let input = |id: &str| {
+            LogEvent::InputAccepted(InputAccepted {
+                created_by: None,
+                sender_thread_id: None,
+                creation_source: None,
+                input_id: InputId::new(id),
+                from: InputSource::User,
+                mode: InputMode::Steer,
+                text: id.into(),
+                attachments: vec![],
+                context_records: vec![],
+                client_request_id: id.into(),
+                kind: None,
+                source: None,
+                request_hash: None,
+                starts_run: false,
+                model_override: None,
+            })
+        };
+        let (store, _) = Store::open(dir.path(), StoreOptions::default()).unwrap();
+        store.create_thread(Some(id.clone()), created).unwrap();
+        let mut events = vec![
+            input("turn"),
+            LogEvent::RunStarted(RunStarted {
+                run_id: run.clone(),
+                input_ids: vec![InputId::new("turn")],
+                generation: 1,
+                engine_ref: None,
+            }),
+            LogEvent::InputDelivered(InputDelivered {
+                input_id: InputId::new("turn"),
+                run_id: run.clone(),
+                delivered_as: DeliveredAs::Turn,
+                outcome: DeliveryOutcome::Accepted,
+            }),
+        ];
+        for idx in 0..20 {
+            let sid = format!("accepted-{idx}");
+            events.push(input(&sid));
+            events.push(LogEvent::InputSteering(InputSteering {
+                input_id: InputId::new(&sid),
+                run_id: run.clone(),
+            }));
+            events.push(LogEvent::InputDelivered(InputDelivered {
+                input_id: InputId::new(&sid),
+                run_id: run.clone(),
+                delivered_as: DeliveredAs::Steer,
+                outcome: DeliveryOutcome::Accepted,
+            }));
+        }
+        events.push(input("pending-only"));
+        events.push(LogEvent::InputSteering(InputSteering {
+            input_id: InputId::new("pending-only"),
+            run_id: run.clone(),
+        }));
+        store.append(&id, events).unwrap();
+        testing::crash(store);
+
+        let (store, report) = Store::open(dir.path(), StoreOptions::default()).unwrap();
+        assert_eq!(report.settled.len(), 1);
+        let fold = store.fold(&id).unwrap().unwrap();
+        assert!(fold.steered_inputs.is_empty());
+        assert!(fold.pending_steers.is_empty());
+        assert_eq!(fold.held_inputs.len(), 1);
+        assert_eq!(
+            fold.held_inputs[0]
+                .inputs
+                .iter()
+                .map(|q| q.input_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["pending-only"]
+        );
+
+        let out = store
+            .append(
+                &id,
+                vec![LogEvent::RequestResolved(RequestResolved {
+                    request_id: RequestId::new("resend:run"),
+                    outcome: RequestOutcome::Resend,
+                    option_id: None,
+                    text: None,
+                    answers: None,
+                })],
+            )
+            .unwrap();
+        assert!(out.fold.held_inputs.is_empty());
+        assert_eq!(
+            out.fold
+                .queued_inputs
+                .iter()
+                .map(|q| q.input_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["pending-only"]
+        );
     }
 }
 
@@ -1198,17 +1322,6 @@ impl Store {
                     }
                 })
                 .collect();
-            // An accepted steer has no durable acknowledgement that the child read it. Record
-            // its uncertain delivery before finishing the dead run, so replay creates the same
-            // resend hold as a steer that was still in its send window.
-            events.extend(slot.fold.steered_inputs.iter().map(|input| {
-                LogEvent::InputDelivered(InputDelivered {
-                    input_id: input.input_id.clone(),
-                    run_id: run_id.clone(),
-                    delivered_as: DeliveredAs::Steer,
-                    outcome: DeliveryOutcome::KnownUnknown,
-                })
-            }));
             events.extend(withdrawn);
             events.push(LogEvent::RunFinished(RunFinished {
                 stopped_by: None,

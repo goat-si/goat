@@ -84,11 +84,11 @@ fn an_accepted_steer_the_engine_cancels_goes_to_the_end_of_the_queue_as_a_follow
 }
 
 #[test]
-fn a_cancel_after_run_finished_still_requeues_until_the_next_run_starts() {
+fn run_finished_clears_accepted_steers_and_refuses_a_late_cancel() {
     let dir = tempfile::tempdir().unwrap();
     let store = running_with_queue(dir.path());
     let t = tid("t");
-    store
+    let out = store
         .append(
             &t,
             vec![
@@ -97,27 +97,22 @@ fn a_cancel_after_run_finished_still_requeues_until_the_next_run_starts() {
             ],
         )
         .unwrap();
-    // The checkpoint written with run.finished carries the accepted steer, and a restart keeps it.
-    drop(store);
-    let (store, _) = open(dir.path());
-    assert_eq!(
-        ids(&store.fold(&t).unwrap().unwrap().steered_inputs),
-        vec!["s1"]
-    );
-    let out = store
-        .append(
-            &t,
-            vec![delivered(
-                "s1",
-                "r1",
-                DeliveredAs::Steer,
-                DeliveryOutcome::Declined,
-            )],
-        )
-        .unwrap();
-    assert_eq!(ids(&out.fold.queued_inputs), vec!["q1", "s1"]);
     assert!(out.fold.steered_inputs.is_empty());
     assert_eq!(replay(dir.path(), "t").1, out.fold);
+    // Restarting after run.finished also keeps steered_inputs empty.
+    drop(store);
+    let (store, _) = open(dir.path());
+    assert!(store.fold(&t).unwrap().unwrap().steered_inputs.is_empty());
+    let late = store.append(
+        &t,
+        vec![delivered(
+            "s1",
+            "r1",
+            DeliveredAs::Steer,
+            DeliveryOutcome::Declined,
+        )],
+    );
+    assert!(matches!(late, Err(StoreError::InvalidEvent(_))), "{late:?}");
 }
 
 #[test]
