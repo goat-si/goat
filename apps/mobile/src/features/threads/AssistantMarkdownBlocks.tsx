@@ -40,7 +40,6 @@ const CHART_CARD_SUSPENSE_HEIGHT = 240;
 
 export { splitLiveVisualBlocks, type LiveVisualBlockSegment };
 
-
 export interface MarkdownLinkHandlers {
   readonly onLinkPress: (href: string) => void;
   readonly fileContextMenu: (href: string) => MarkdownFileContextMenu | undefined;
@@ -236,6 +235,7 @@ export function AssistantMarkdownBlocks(props: {
               html={segment.html}
               isFinal={segment.isFinal}
               mode={segment.mode}
+              compact={segment.compact}
               title={segment.title}
               onRequestFix={props.onRequestVisualFix}
             />

@@ -205,7 +205,11 @@ vi.mock("@legendapp/list/keyboard", () => ({
 }));
 vi.mock("@legendapp/list/react-native", () => ({ useViewabilityAmount: () => {} }));
 
-import { deriveIsolatedFeedRowProps, IsolatedFeedEntry } from "./ThreadFeed";
+import {
+  deriveIsolatedFeedRowProps,
+  deriveMobileTurnCopyTextByTerminalId,
+  IsolatedFeedEntry,
+} from "./ThreadFeed";
 
 function computeTerminalAssistantMessageIds(feed: ReadonlyArray<ThreadFeedEntry>): ReadonlySet<string> {
   const terminalIdsByTurn = new Map<RunId, string>();
@@ -529,5 +533,38 @@ describe("ThreadFeed streaming row memoization", () => {
     expect(groupExpanded.rowExpandedKey).not.toBe(collapsed.rowExpandedKey);
     expect(childExpanded.rowExpandedKey).not.toBe(collapsed.rowExpandedKey);
     expect(groupExpanded.rowExpandedKey).not.toBe(childExpanded.rowExpandedKey);
+  });
+
+  it("joins all visible assistant segments in a multi-segment turn for Mobile Copy button while excluding folded entries", () => {
+    const runId = RunId.make("run-mobile-copy");
+    const visibleFeed = buildThreadFeed([
+      projected(
+        {
+          ...assistantMessage("2026-06-20T00:00:01.000Z"),
+          id: TurnItemId.make("m-seg-1"),
+          messageId: MessageId.make("m-seg-1"),
+          runId,
+          text: "Initial analysis before tools.",
+        },
+        0,
+      ),
+      projected(
+        {
+          ...assistantMessage("2026-06-20T00:00:03.000Z"),
+          id: TurnItemId.make("m-seg-2"),
+          messageId: MessageId.make("m-seg-2"),
+          runId,
+          text: "Final summary after tools.",
+        },
+        1,
+      ),
+    ]);
+    const terminalIds = computeTerminalAssistantMessageIds(visibleFeed);
+    const map = deriveMobileTurnCopyTextByTerminalId(visibleFeed, terminalIds);
+    expect(map.get("m-seg-2")).toBe("Initial analysis before tools.\n\nFinal summary after tools.");
+
+    // Single visible segment (e.g. earlier segment folded out of presentedFeed) stays undefined so fallback uses renderedText
+    const foldedMap = deriveMobileTurnCopyTextByTerminalId([visibleFeed[1]!], terminalIds);
+    expect(foldedMap.get("m-seg-2")).toBeUndefined();
   });
 });

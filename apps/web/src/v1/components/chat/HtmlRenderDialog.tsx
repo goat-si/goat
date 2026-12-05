@@ -2,7 +2,6 @@ import type { ScopedThreadRef } from "@goat/contracts";
 import {
   GOAT_VIZ_HANDSHAKE_TYPE,
   HTML_RENDER_COLUMN_WIDTH,
-  buildLiveVisualShellHtml,
   goatVizPatchMessage,
   goatVizThemeMessage,
   htmlRenderFrameHeight,
@@ -10,6 +9,7 @@ import {
   type HtmlRenderReference,
   type WidgetDisplayMode,
 } from "@goat/shared/htmlRender";
+import { buildLiveVisualShellHtml } from "../../seam/components/chat/liveVisualShell";
 import { MinusIcon, PlusIcon, XIcon } from "~/components/solar";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";
@@ -23,6 +23,7 @@ export interface HtmlRenderDialogLiveHtml {
   readonly html: string;
   readonly isFinal: boolean;
   readonly mode?: WidgetDisplayMode | undefined;
+  readonly compact?: boolean | undefined;
 }
 
 function LiveDialogDocument(props: {
@@ -31,7 +32,11 @@ function LiveDialogDocument(props: {
   readonly onContentHeight: (height: number) => void;
 }) {
   const theme = useHtmlRenderTheme();
-  const [shellHtml] = useState(() => buildLiveVisualShellHtml(theme));
+  const [shellHtml] = useState(() =>
+    buildLiveVisualShellHtml(theme, {
+      compact: props.liveHtml.compact === true,
+    }),
+  );
   const frameRef = useRef<HTMLIFrameElement>(null);
   const portRef = useRef<MessagePort | null>(null);
   const loadCountRef = useRef(0);

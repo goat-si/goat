@@ -484,3 +484,9 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
 [data-v1] .goat-ghostty-input ~ [role="scrollbar"]:focus-visible {
   opacity: 1;
 }
+
+/* Disable iframe pointer hit-testing during active timeline wheel/touch scroll so wheel events
+   never stall inside embedded live-visual iframes (zero React re-renders). */
+[data-timeline-scrolling="true"] [data-live-visual] iframe {
+  pointer-events: none;
+}

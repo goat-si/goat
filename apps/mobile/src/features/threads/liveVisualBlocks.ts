@@ -12,6 +12,7 @@ export type LiveVisualBlockSegment =
       readonly kind: "live-html";
       readonly html: string;
       readonly mode: LiveVisualMode;
+      readonly compact?: boolean | undefined;
       readonly title?: string | undefined;
       readonly closed: boolean;
       readonly isFinal: boolean;
@@ -31,14 +32,16 @@ const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)$/;
 
 function parseLiveVisualMeta(meta: string): {
   readonly mode: LiveVisualMode;
+  readonly compact: boolean;
   readonly title?: string | undefined;
 } {
   const mode: LiveVisualMode = /(?:^|\s)(?:wide|mode=wide)(?=\s|$)/i.test(meta)
     ? "wide"
     : "inline";
+  const compact = /(?:^|\s)(?:density=)?compact(?=\s|$)/i.test(meta);
   const titleMatch = /(?:^|\s)title=(?:"([^"]+)"|'([^']+)')/i.exec(meta);
   const title = (titleMatch?.[1] ?? titleMatch?.[2])?.trim();
-  return title ? { mode, title } : { mode };
+  return title ? { mode, compact, title } : { mode, compact };
 }
 
 /**
@@ -107,7 +110,7 @@ export function splitLiveVisualBlocks(
     }
 
     const meta = firstSpace === -1 ? "" : info.slice(firstSpace + 1).trim();
-    const { mode, title } = parseLiveVisualMeta(meta);
+    const { mode, compact, title } = parseLiveVisualMeta(meta);
     const bodyStart = nextCursor;
     let bodyEnd = markdown.length;
     let closed = false;
@@ -153,6 +156,7 @@ export function splitLiveVisualBlocks(
         kind: "live-html",
         html: body,
         mode,
+        ...(compact ? { compact: true } : {}),
         ...(title ? { title } : {}),
         closed,
         isFinal: closed || !streaming,

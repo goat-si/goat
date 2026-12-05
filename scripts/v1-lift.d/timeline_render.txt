@@ -1,7 +1,7 @@
 # lane P3-R (goat2_timeline_render): timeline additions on lane F's lift (docs/lanes/PART3.md P3-R)
 apps/web/src/components/settings/ToolCallVisibilityRow.tsx
 # GOAT 2 adaptations: rowsFilter after row derivation; owner 2026-12-03 viewport-bounded turn-memory receipts use timeline viewport measurements (docs/PROVENANCE.md).
-adapted:apps/web/src/components/chat/MessagesTimeline.tsx db4eb8887078c00681b3403b8631d83318de0670912860ac6121953391445f54
+adapted:apps/web/src/components/chat/MessagesTimeline.tsx 8e0715ec9226520761484d22c959ce52c2837cf5cd3c07648cde2211ddfd742e
 # GOAT 2 adaptation (lane F, owner P1 2026-12-01): a failed output read renders through seam OutputLoadError (v1's red line, or a calm muted line for output an older run never kept); one import + one line each, outputPanels.test.ts; checkpoint safety port: the inspector Roll back renders through seam CheckpointRollbackButton (one import + one block)
 adapted:apps/web/src/components/chat/V2ItemInspector.tsx 92035e5abca0a6b2eba4c348eb2c5ecfc8db74f72536f6b1c9223531f55a2c0e
 adapted:apps/web/src/components/chat/CommandOutputPanel.tsx c8e0bef88ba3a44419b2ee488056ea324db8107119c82631fc201ee7e6f31cd2
@@ -11,8 +11,8 @@ apps/web/src/components/chat/ShellCommandBlock.tsx
 apps/web/src/components/chat/HighlightedTokens.tsx
 pkg:@goat/client-runtime/state/item-support
 # P3-R / Part 12 Visualize html-render rows: Clean-Slate opaque-origin sandbox, MessageChannel bridge, viewport LRU & streaming patcher
-adapted:apps/web/src/components/chat/HtmlRenderFrame.tsx 4e071686a74ac4574e8cc153d6f05f9b92a1d8ed7c1632c4aa0e3ef7eacaaec7
-adapted:apps/web/src/components/chat/HtmlRenderDialog.tsx 4dd482d730b44c5e8af77ddf8b02f4859f065165a64e623cf562af7bc56fbfbd
+adapted:apps/web/src/components/chat/HtmlRenderFrame.tsx f6d1026ab3154f5d2180985dfd12ae61ab8723e9a6a5d61dbaa61ff6f0be7270
+adapted:apps/web/src/components/chat/HtmlRenderDialog.tsx dab01ae759df0135f5143b12f8469f7b558f2d8e3d8773487a745ee046f145a7
 adapted:apps/web/src/components/files/BrowserDocumentFrame.tsx 110f8c973617e1570e3a349e5569c3efd96641d2b996fec2a546028b9617b70e
 adapted:packages/shared/src/htmlRender.ts 014b10cef0dae68035c9176d3ef38fbf1313dd88f7af4ec3433f52fcb94ebf58
 apps/web/src/components/files/fileSurfaceChrome.tsx
