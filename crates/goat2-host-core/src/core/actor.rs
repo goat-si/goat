@@ -1166,8 +1166,9 @@ struct Session {
     /// only with `frozen_l1`): what [EngineSession::withdraw_memory] replaces the engine's copy
     /// with once that memory is withdrawn.
     memory_free_instructions: Option<crate::engine::Instructions>,
-    /// P0-01.8: [EngineSession::withdraw_memory] was called for this session (once per session).
-    memory_withdrawal_requested: bool,
+    /// P0-01.8: the [EngineSession::withdraw_memory] call of this session (at most one per
+    /// session), once asked.
+    memory_withdrawal: Option<SessionWithdrawal>,
     /// True once this session's `Provided` L1 memory receipt has been recorded.
     provided_receipt_recorded: bool,
     /// Per-session deduplication set of already-injected `<recalled_memories>` chunk keys.
@@ -5671,7 +5672,7 @@ impl Actor {
                         memory_policy: memory_policy.filter(|_| frozen_l1.is_some()),
                         memory_free_instructions: memory_free_instructions
                             .filter(|_| frozen_l1.is_some()),
-                        memory_withdrawal_requested: false,
+                        memory_withdrawal: None,
                         frozen_l1,
                         provided_receipt_recorded,
                         recalled_chunks,
@@ -9910,9 +9911,15 @@ impl Actor {
         let Some(live) = self.session.as_mut() else {
             return;
         };
-        if std::mem::replace(&mut live.memory_withdrawal_requested, true) {
+        if live.memory_withdrawal.is_some() {
             return;
         }
+        let (ended_tx, ended) = tokio::sync::watch::channel(false);
+        let host_stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        live.memory_withdrawal = Some(SessionWithdrawal {
+            ended,
+            host_stopped: host_stopped.clone(),
+        });
         let (session, replacement, pgen) = (
             live.session.clone(),
             live.memory_free_instructions.clone(),
@@ -9929,18 +9936,68 @@ impl Actor {
                     Ok(Err(error)) => Some(error.to_string()),
                     Err(_) => Some(format!("no answer within {} ms", bound.as_millis())),
                 };
+            // Review R1 P3: a failure that follows the host's own shutdown of the session (sent
+            // only once a stop gave up waiting for this call) is that stop's doing, not the
+            // engine's: not counted.
+            let cut_by_stop =
+                failure.is_some() && host_stopped.load(std::sync::atomic::Ordering::SeqCst);
             host.inner
                 .memory_withdrawals
-                .ended(&thread, pgen, failure.is_none());
-            if let Some(why) = failure {
-                tracing::warn!(
+                .ended(&thread, pgen, failure.is_none() || cut_by_stop);
+            let _ = ended_tx.send(true);
+            match failure {
+                Some(why) if cut_by_stop => tracing::info!(
                     thread = %thread,
                     why,
-                    "could not withdraw memory from the engine session; stopping it"
-                );
-                let _ = tx.send(Msg::MemoryWithdrawalFailed { pgen });
+                    "the memory withdrawal ended with the host's stop of the engine session"
+                ),
+                Some(why) => {
+                    tracing::warn!(
+                        thread = %thread,
+                        why,
+                        "could not withdraw memory from the engine session"
+                    );
+                    // Stops the session if it is still the live one.
+                    let _ = tx.send(Msg::MemoryWithdrawalFailed { pgen });
+                }
+                None => {}
             }
         });
+    }
+
+    /// P0-01.8 (review R1 P2-1): a session whose memory is withdrawn is about to stop. A stop
+    /// (the restart before the next turn, a refused turn, idle, delete, ...) can reach this actor
+    /// before [Msg::WithdrawMemory], and the engine's shutdown cancels a withdrawal still in
+    /// flight (OpenCode 2 aborts its entry write), leaving an external server's copy with the
+    /// memory. So: start the withdrawal if none was asked for this session, and wait for its
+    /// verdict (bounded by [crate::core::memory_withdraw::MemoryWithdrawals::bound], which the
+    /// call itself also obeys) before the caller sends the shutdown. An error or timeout is
+    /// counted failed by the call and the stop goes on.
+    async fn withdraw_before_stop(&mut self) {
+        if !self.session_memory_withdrawn() {
+            return;
+        }
+        self.withdraw_session_memory();
+        let Some(SessionWithdrawal {
+            ended,
+            host_stopped,
+        }) = self
+            .session
+            .as_ref()
+            .and_then(|s| s.memory_withdrawal.clone())
+        else {
+            return;
+        };
+        let mut ended = ended;
+        // The call answers within the bound; the margin only covers a call task that never got
+        // to run. A wait that ends there marks the stop as the cause of any later failure.
+        let wait = self.host.inner.memory_withdrawals.bound() + std::time::Duration::from_secs(1);
+        if tokio::time::timeout(wait, ended.wait_for(|ended| *ended))
+            .await
+            .is_err()
+        {
+            host_stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
     }
 
     fn stale_session_restartable(&mut self) -> bool {
@@ -9959,6 +10016,8 @@ impl Actor {
     }
 
     async fn stop_session(&mut self, why: &str) {
+        // P0-01.8: withdrawn memory leaves the engine's copy before the engine stops.
+        self.withdraw_before_stop().await;
         // Last chance for declines that failed earlier; the session ends after this.
         self.retry_undeclined_signin_keys().await;
         if let Some(s) = &self.session {
@@ -10031,6 +10090,17 @@ impl crate::engine::SendGate for MemorySendGate {
 
 /// P0-01.8: the memory policy (generation, ceiling) some memory was gathered under.
 type MemoryPolicy = (u64, crate::memory::LaunchMemoryCeiling);
+
+/// P0-01.8: a session's [EngineSession::withdraw_memory] call, running on its own task.
+#[derive(Clone)]
+struct SessionWithdrawal {
+    /// Turns true once the call has answered (or failed, or reached its bound) and its result is
+    /// recorded in [crate::core::memory_withdraw::MemoryWithdrawals].
+    ended: tokio::sync::watch::Receiver<bool>,
+    /// Set when a stop sent the engine's shutdown while the call still ran: its failure is then
+    /// the stop's doing and is not counted.
+    host_stopped: Arc<std::sync::atomic::AtomicBool>,
+}
 
 /// P0-01.8: why a session whose frozen memory was withdrawn stops, and why a run that found it
 /// out in its send window ends without sending (its inputs go back to the queue and run on the
