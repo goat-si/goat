@@ -1,10 +1,83 @@
 import * as NodeEvents from "node:events";
 import type { Browser, BrowserContext, CDPSession, Frame, Page } from "playwright-core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createGuardedPlaywrightContext, isSameProcessFrameCdpError } from "../src/contextEgressGuard.ts";
 import { ScreenshotRedactionError, prepareScreenshotRedaction } from "../src/screenshotRedaction.ts";
 
 describe("contextEgressGuard and screenshotRedaction regressions", () => {
+  it("forgets a detached frame's URL before checking subsequent requests", async () => {
+    const browser = new NodeEvents.EventEmitter();
+    const context = new NodeEvents.EventEmitter();
+    const cdp = new NodeEvents.EventEmitter();
+    const calls: string[] = [];
+    const page = Object.assign(new NodeEvents.EventEmitter(), { mainFrame: () => ({}), isClosed: () => false, url: () => "about:blank", close: async () => undefined });
+    const session = Object.assign(cdp, { send: async (method: string) => {
+      calls.push(method);
+      return method === "Page.getFrameTree" ? { frameTree: { frame: { id: "main", url: "https://example.test" }, childFrames: [{ frame: { id: "child", url: "http://127.0.0.1:3000/" } }] } } : {};
+    } });
+    Object.assign(context, { addInitScript: async () => undefined, routeWebSocket: async () => undefined, pages: () => [page], close: async () => undefined, newCDPSession: async () => session });
+    Object.assign(browser, { newContext: async () => context });
+    const guard = await createGuardedPlaywrightContext(browser as unknown as Browser, { viewport: { width: 800, height: 600 }, allowLoopback: true });
+    await guard.attachPageGuard(page as unknown as Page);
+    cdp.emit("Page.frameDetached", { frameId: "child" });
+    cdp.emit("Fetch.requestPaused", { requestId: "after-detach", frameId: "child", request: { url: "http://127.0.0.1:3000/secret" }, resourceType: "Fetch" });
+    expect(calls).toContain("Fetch.failRequest");
+    await guard.close();
+  });
+  it("detaches OOPIF sessions on navigation, frame detach and guard close", async () => {
+    const browser = new NodeEvents.EventEmitter();
+    const context = new NodeEvents.EventEmitter();
+    const events = new NodeEvents.EventEmitter();
+    const main = { url: () => "https://main.test/" };
+    let frameUrl = "https://a.test/";
+    const frame = { url: () => frameUrl };
+    const page = Object.assign(events, { mainFrame: () => main, isClosed: () => false, close: async () => undefined });
+    const sessions: Array<{ emitter: NodeEvents.EventEmitter; detached: boolean }> = [];
+    const makeCdp = (id: string) => {
+      const state = { emitter: new NodeEvents.EventEmitter(), detached: false };
+      if (id !== "main") sessions.push(state);
+      return {
+        on: state.emitter.on.bind(state.emitter),
+        detach: async () => { state.detached = true; },
+        send: async (method: string) => method === "Page.getFrameTree" ? { frameTree: { frame: { id, url: frameUrl } } } : {},
+      };
+    };
+    const mainCdp = makeCdp("main");
+    Object.assign(context, {
+      addInitScript: async () => undefined, routeWebSocket: async () => undefined,
+      pages: () => [page], close: async () => undefined,
+      newCDPSession: async (target: unknown) => target === page ? mainCdp : makeCdp("child"),
+    });
+    Object.assign(browser, { newContext: async () => context });
+    const guard = await createGuardedPlaywrightContext(browser as unknown as Browser, { viewport: { width: 800, height: 600 }, allowLoopback: false });
+    await guard.attachPageGuard(page as unknown as Page);
+    events.emit("framenavigated", frame);
+    await vi.waitFor(() => expect(sessions).toHaveLength(1));
+    frameUrl = "https://b.test/";
+    await vi.waitFor(() => { events.emit("framenavigated", frame); expect(sessions).toHaveLength(2); });
+    expect(sessions[0]?.detached).toBe(true);
+    sessions[1]?.emitter.emit("Page.frameDetached", { frameId: "child" });
+    expect(sessions[1]?.detached).toBe(true);
+    const another = { url: () => "https://c.test/" };
+    events.emit("framenavigated", another);
+    await vi.waitFor(() => expect(sessions).toHaveLength(3));
+    await guard.close();
+    expect(sessions[2]?.detached).toBe(true);
+  });
+  it("removes browser disconnect listeners when contexts close", async () => {
+    const browser = new NodeEvents.EventEmitter();
+    const fake = Object.assign(browser, { newContext: async () => Object.assign(new NodeEvents.EventEmitter(), {
+      addInitScript: async () => undefined, routeWebSocket: async () => undefined,
+      pages: () => [], close: async () => undefined,
+    }) });
+    for (let i = 0; i < 12; i++) {
+      const guard = await createGuardedPlaywrightContext(fake as unknown as Browser, {
+        viewport: { width: 800, height: 600 }, allowLoopback: false,
+      });
+      await guard.close();
+    }
+    expect(browser.listenerCount("disconnected")).toBe(0);
+  });
   it("attachPageGuard awaits Fetch.enable even when context page event fires first, intercepts immediate nav, and propagates setup failure", async () => {
     const contextEmitter = new NodeEvents.EventEmitter();
     const browserEmitter = new NodeEvents.EventEmitter();
@@ -73,6 +146,7 @@ describe("contextEgressGuard and screenshotRedaction regressions", () => {
     };
     const fakeBrowser = {
       on: (ev: string, fn: (...args: unknown[]) => void) => browserEmitter.on(ev, fn),
+      off: (ev: string, fn: (...args: unknown[]) => void) => browserEmitter.off(ev, fn),
       newContext: async () => fakeContext,
     };
 
@@ -128,6 +202,7 @@ describe("contextEgressGuard and screenshotRedaction regressions", () => {
     const oopifCdpEmitter = new NodeEvents.EventEmitter();
     let pageClosed = false;
     let oopifFetchEnabled = false;
+    let oopifDetached = 0;
     const oopifFailedRequests: Array<{ readonly requestId: string; readonly errorReason: string }> = [];
 
     const mainFrame = { url: () => "http://127.0.0.1:3000/" };
@@ -155,6 +230,7 @@ describe("contextEgressGuard and screenshotRedaction regressions", () => {
       },
     };
     const fakeOopifCdp = {
+      detach: async () => { oopifDetached += 1; },
       on: (ev: string, fn: (...args: unknown[]) => void) => oopifCdpEmitter.on(ev, fn),
       send: async (method: string, params?: Record<string, unknown>) => {
         if (method === "Page.getFrameTree") {
@@ -201,6 +277,7 @@ describe("contextEgressGuard and screenshotRedaction regressions", () => {
     };
     const fakeBrowser = {
       on: (ev: string, fn: (...args: unknown[]) => void) => browserEmitter.on(ev, fn),
+      off: (ev: string, fn: (...args: unknown[]) => void) => browserEmitter.off(ev, fn),
       newContext: async () => fakeContext,
     };
 
@@ -243,6 +320,7 @@ describe("contextEgressGuard and screenshotRedaction regressions", () => {
       pageEmitter.emit("framenavigated", reusableFrame);
       await new Promise((r) => setTimeout(r, 20));
       expect(pageClosed).toBe(true);
+      expect(oopifDetached).toBe(1);
     } finally {
       await guarded.close();
     }

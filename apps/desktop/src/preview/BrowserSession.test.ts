@@ -797,3 +797,91 @@ describe("BrowserSessionManager", () => {
     assert.equal(prompts.length, 5);
   });
 });
+
+it("releases only idle ephemeral sessions and serializes reopening", async () => {
+  const created: FakeSession[] = [];
+  let finish = () => {};
+  let started = () => {};
+  const cacheStarted = new Promise<void>((resolve) => { started = resolve; });
+  const manager = createBrowserSessionManager({
+    fromPartition: (partition) => { const s = makeFakeSession(partition, null); created.push(s); return s; },
+    showMessageBox: async () => ({ response: 1 }), showErrorBox: () => undefined,
+  });
+  const input = { environmentId: "test", incognito: true };
+  const first = await manager.getSession(input);
+  first.clearCache = async () => { first.clearCacheCalls++; await new Promise<void>((resolve) => { finish = resolve; started(); }); };
+  const partition = manager.resolvePartition(input).partition;
+  assert.equal(await manager.releaseEphemeralSession("persist:goat2-browser"), false);
+  const releasing = manager.releaseEphemeralSession(partition);
+  assert.equal(manager.getSessionByPartition(partition), undefined);
+  const reopen = manager.getSession(input);
+  await cacheStarted;
+  assert.equal(created.length, 1);
+  finish();
+  assert.equal(await releasing, true);
+  const second = await reopen;
+  assert.notEqual(second, first);
+  assert.equal(first.closeAllConnectionsCalls, 1);
+  assert.equal(first.clearCacheCalls, 1);
+  assert.equal(first.clearedStorages.length, 1);
+  assert.equal(second.clearCacheCalls, 0);
+});
+
+it("protects pending out-of-order admissions and reclaims the final guest", async () => {
+  const { trackEphemeralGuest, releaseEphemeralGuest } = await import("./BrowserSession.ts");
+  const manager = createBrowserSessionManager({ fromPartition: (p) => makeFakeSession(p, null), showMessageBox: async () => ({ response: 1 }), showErrorBox: () => undefined });
+  const input = { environmentId: "pending", incognito: true };
+  const session = await manager.getSession(input);
+  const partition = manager.resolvePartition(input).partition;
+  manager.getSessionByPartition(partition);
+  manager.getSessionByPartition(partition);
+  trackEphemeralGuest(session, 2);
+  assert.equal(await manager.releaseEphemeralSession(partition), false);
+  assert.equal(await releaseEphemeralGuest(session, 2), false);
+  assert.equal(session.clearCacheCalls, 0);
+  trackEphemeralGuest(session, 1);
+  assert.equal(await releaseEphemeralGuest(session, 1), true);
+  assert.equal(session.clearCacheCalls, 1);
+});
+
+it("reclaims after an abandoned admission expires", async () => {
+  const { trackEphemeralGuest, releaseEphemeralGuest } = await import("./BrowserSession.ts");
+  let finished = () => {};
+  const cleared = new Promise<void>((resolve) => { finished = resolve; });
+  const manager = createBrowserSessionManager({
+    fromPartition: (p) => { const session = makeFakeSession(p, null); session.clearStorageData = async () => { finished(); }; return session; },
+    showMessageBox: async () => ({ response: 1 }), showErrorBox: () => undefined, admissionTtlMs: 10,
+  });
+  const input = { environmentId: "abandoned", incognito: true };
+  const session = await manager.getSession(input);
+  const partition = manager.resolvePartition(input).partition;
+  trackEphemeralGuest(session, 1);
+  manager.getSessionByPartition(partition);
+  assert.equal(await manager.releaseEphemeralSession(partition), false);
+  assert.equal(await releaseEphemeralGuest(session, 1), false);
+  await cleared;
+  assert.equal(manager.listPartitions().includes(partition), false);
+});
+
+it("forgets in-memory certificate approvals and clears session hooks on release", async () => {
+  let prompts = 0;
+  let hooksCleared = 0;
+  const session = makeFakeSession("ephemeral", null);
+  const manager = createBrowserSessionManager({
+    fromPartition: () => session, showMessageBox: async () => { prompts++; return { response: 0 }; },
+    showErrorBox: () => undefined, onSessionCreated: () => ({ clearOriginDecisions: () => { hooksCleared++; } }),
+  });
+  const input = { environmentId: "cert-release", incognito: true };
+  const approve = async () => new Promise<boolean>((resolve) => manager.handleCertificateError(
+    { preventDefault: () => {} }, makeFakeWebContents(session), "https://localhost/", "net::ERR_CERT_AUTHORITY_INVALID", sampleCert, resolve, true,
+  ));
+  await manager.getSession(input);
+  assert.equal(await approve(), true);
+  assert.equal(await approve(), true);
+  assert.equal(prompts, 1);
+  assert.equal(await manager.releaseEphemeralSession(manager.resolvePartition(input).partition), true);
+  assert.equal(hooksCleared, 1);
+  await manager.getSession(input);
+  assert.equal(await approve(), true);
+  assert.equal(prompts, 2);
+});
