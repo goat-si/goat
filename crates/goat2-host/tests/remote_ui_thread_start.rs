@@ -1262,11 +1262,13 @@ fn side_chat(key: &str, parent: &goat2_contracts::ThreadId, title: &str) -> Clie
 }
 
 /// ui_thread_control.side_chat_fork/1 (review R1 P1): a person's side chat of a thread on another
-/// machine is started through the owner's durable, peer-scoped start receipt: a retry after a lost
-/// reply, from a restarted origin, or after the OWNER restarted replays the same side chat; changed
-/// arguments conflict; and a local start with the same key on the owner is a different request.
+/// machine is started through the owner's peer-scoped start receipt: a repeat of the same key (a
+/// retry after a lost reply) and a restarted origin's repeat get the same side chat, changed
+/// arguments conflict, the owner's own local start with the same client key is a different request,
+/// and the outcome is in the owner's persisted UI start receipts (the store and code path a launch
+/// from another machine uses, which a reopened owner reads). An owner reopen itself is not run here.
 #[tokio::test]
-async fn a_remote_side_chat_start_replays_across_lost_replies_and_restarts() {
+async fn a_remote_side_chat_start_replays_from_a_persisted_peer_scoped_receipt() {
     let a = make_peer("peer-a", &["peer-b"], FakeScript::default()).await;
     let b = make_peer("peer-b", &["peer-a"], FakeScript::default()).await;
     let parent = b

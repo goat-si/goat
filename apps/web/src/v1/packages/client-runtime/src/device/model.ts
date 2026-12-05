@@ -21,6 +21,8 @@ export function resolveDeviceModelId(platform: DevicePlatform, name: string): De
   if (/^iPhone 18 Pro Max$/i.test(name)) return "iphone-18-pro-max";
   if (/^iPhone 18 Pro$/i.test(name)) return "iphone-18-pro";
   if (/^iPad Pro 13-inch \(M5\)$/i.test(name)) return "ipad-pro-13-m5";
+  if (/^GOAT Dev iPhone(?: Max| Plus)$/i.test(name) || /^iPhone (?:1[4-9]|[2-9]\d)(?: Pro Max| Plus)$/i.test(name)) return "iphone-18-pro-max";
+  if (/^GOAT Dev iPhone$/i.test(name) || /^iPhone Air$/i.test(name) || /^iPhone (?:1[4-9]|[2-9]\d)(?:e| Air| Pro)?$/i.test(name)) return "iphone-18-pro";
   return null;
 }
 

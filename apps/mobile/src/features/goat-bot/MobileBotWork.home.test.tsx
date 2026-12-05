@@ -1005,3 +1005,21 @@ it("labels the static skeleton while the first work read is pending", async () =
   expect(container.querySelectorAll('[aria-label="Loading tasks…"]')).toHaveLength(1);
   expect(home()?.textContent).not.toContain("No recent tasks");
 });
+
+it("lists a GOAT 2 host's bot work, each thread a task row that opens that thread", async () => {
+  // GOAT 2's channel.listBotThreads: a task row per thread the bot started, the thread its coding row.
+  state.rows = [task("t-fix", "Fix the build"), coding("t-fix", "t-fix", "Fix the build")];
+  await open();
+  expect(home()?.textContent).toContain("Fix the build");
+  expect(home()?.textContent).not.toContain("Tasks can't be listed from this server right now.");
+  await press("Fix the build");
+  await press("Open Fix the build");
+  expect(state.openThread).toHaveBeenLastCalledWith({ environmentId: "env", id: "t-fix" });
+  // Such a task is its thread: there is no task screen whose follow-up would lose the work it meant.
+  state.openThread.mockClear();
+  await press("Work");
+  await press("Fix the build");
+  await press("Open task");
+  expect(state.openTask).not.toHaveBeenCalled();
+  expect(state.openThread).toHaveBeenLastCalledWith({ environmentId: "env", id: "t-fix" });
+});

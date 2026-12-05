@@ -246,7 +246,7 @@ function mapSendInputMode(wire: Wire, input: DispatchMessageCommand): InputModeK
   return "followup";
 }
 
-function mapChatAttachments<E>(
+export function mapChatAttachments<E>(
   attachments: ReadonlyArray<ChatAttachment>,
   onUnsupported: (attachmentType: string) => E,
 ): Effect.Effect<Array<ChatAttachmentInput> | undefined, E> {

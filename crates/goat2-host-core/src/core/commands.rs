@@ -2445,11 +2445,21 @@ async fn handle_merge_back_inner(
         return reply;
     }
     // External work runs outside the lock so other commands can proceed.
+    if matches!(frame, Command::GitRunAction { .. })
+        && !crate::forge::git_actions::progress::admission_allowed()
+    {
+        return Err(command_error(
+            Reason::NotAllowed,
+            "peer authorization revoked before command admission",
+        ));
+    }
     let remote_control = is_remote_control(host, &frame);
     let unlocked = remote_control
         || matches!(
             frame,
             Command::FleetUpdateCheck { .. }
+            | Command::IdentityRead { .. }
+            | Command::IdentitySet { .. }
             | Command::SearchAcpRegistry { .. }
             | Command::PrepareAcpRegistryAgent { .. }
             | Command::RescanGlobalSkills { .. }
@@ -2547,6 +2557,8 @@ async fn handle_merge_back_inner(
             | Command::ComputerUsePermissions { .. }
             // ssh_hosts_list reads ~/.ssh again on every call (lane goat2_ssh_fleet_connect review R1 P2).
             | Command::SshHostsList { .. }
+            // identity_read reads Pen and Tailscale again on every call (first run polls it after a save).
+            | Command::IdentityRead { .. }
     );
     // MCP thread.send_attachments: the person's send_input arm, with the calling run checked by the
     // thread's actor when it admits the input (see [send_with_attachments]).
@@ -3897,6 +3909,9 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::LinkThreadPullRequest { .. }
         | Command::UnlinkThreadPullRequest { .. }
         | Command::SubscribePullRequest { .. }
+        | Command::SubscribeVcsStatus { .. }
+        | Command::SubscribeVcsBranch { .. }
+        | Command::VcsRefreshUpstream { .. }
         | Command::SearchThreads { .. }
         | Command::SubscribeTerminal { .. }
         | Command::TerminalInput { .. }
@@ -3944,6 +3959,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SshHostsList { .. }
         | Command::SshConnect { .. }
         | Command::SshForget { .. }
+        | Command::IdentityRead { .. }
+        | Command::IdentitySet { .. }
         | Command::FleetUpdateCheck { .. }
         | Command::FleetUpdateApply { .. }
         | Command::OpencodexSync { .. }
@@ -4448,6 +4465,39 @@ async fn execute_13(host: &Host, frame: Command) -> Executed {
                 .map_err(|m| command_error(Reason::InvalidRequest, m))?;
             Ok(CommandValue {
                 ssh_forget: Some(Box::new(forgotten)),
+                ..CommandValue::default()
+            })
+        }
+        Command::IdentityRead { .. } => {
+            let identity =
+                crate::identity::read(&host.inner.opts.data_dir, host.identity_probes()).await;
+            Ok(CommandValue {
+                identity: Some(Box::new(identity)),
+                ..CommandValue::default()
+            })
+        }
+        Command::IdentitySet {
+            owner_name,
+            machine_name,
+            ..
+        } => {
+            let identity = crate::identity::set(
+                &host.inner.opts.data_dir,
+                host.identity_probes(),
+                owner_name,
+                machine_name,
+            )
+            .await
+            .map_err(|e| match e {
+                crate::identity::IdentityError::Invalid(m) => {
+                    command_error(Reason::InvalidRequest, m)
+                }
+                crate::identity::IdentityError::Unavailable(m) => {
+                    command_error(Reason::NotAvailable, m)
+                }
+            })?;
+            Ok(CommandValue {
+                identity: Some(Box::new(identity)),
                 ..CommandValue::default()
             })
         }
@@ -6164,7 +6214,8 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 if let Some(selection) = applied {
                     #[cfg(test)]
                     pause_test_memory(&format!("bot-profile-pause:{thread_id}")).await;
-                    crate::bot::registry::update_bot(host, &bot.bot_id, |b| {
+                    // The person's pick, even when it equals the host's own (no silent move).
+                    crate::bot::registry::update_bot_selecting(host, &bot.bot_id, true, |b| {
                         b.default_model_selection = selection
                     })
                     .map_err(store_error)?;
@@ -6256,7 +6307,8 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 sanitized_selection,
                 crate::bot::registry::bot_of_thread(host, &thread_id),
             ) {
-                crate::bot::registry::update_bot(host, &bot.bot_id, |b| {
+                // The person's pick, even when it equals the host's own (no silent move).
+                crate::bot::registry::update_bot_selecting(host, &bot.bot_id, true, |b| {
                     b.default_model_selection = selection
                 })
                 .map_err(store_error)?;
@@ -6772,6 +6824,7 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             memory_dream_enabled,
             memory_dream_require_l1_approval,
             memory_semantic_enabled,
+            automatic_git_fetch_interval,
             ..
         } => {
             let mut next_memory_settings = None;
@@ -6914,6 +6967,9 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     if let Some(on) = memory_semantic_enabled {
                         s.memory_semantic_enabled = on;
                     }
+                    if let Some(ms) = automatic_git_fetch_interval {
+                        s.automatic_git_fetch_interval = ms;
+                    }
                     next_memory_settings = Some((
                         s.memory_enabled,
                         s.memory_sync_enabled,
@@ -6935,6 +6991,9 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     l1_approval,
                     sem_on,
                 );
+            }
+            if let Some(ms) = automatic_git_fetch_interval {
+                host.inner.forge.set_automatic_git_fetch_interval(ms);
             }
             Ok(CommandValue::default())
         }
@@ -7086,6 +7145,12 @@ async fn execute_14(host: &Host, frame: Command) -> Executed {
             .await
             {
                 return Err(Refused::passing_error(err));
+            }
+            if !crate::forge::git_actions::progress::admission_allowed() {
+                return Err(Refused::passing_error(command_error(
+                    Reason::NotAllowed,
+                    "peer authorization revoked before command admission",
+                )));
             }
             let input = crate::forge::git_actions::StackedActionInput {
                 cwd: cwd_path.clone(),
@@ -9010,6 +9075,9 @@ impl WsHost for Host {
         true
     }
     fn serves_ssh_connect(&self) -> bool {
+        true
+    }
+    fn serves_machine_identity(&self) -> bool {
         true
     }
     fn memory(&self) -> Option<Arc<crate::memory::MemoryService>> {

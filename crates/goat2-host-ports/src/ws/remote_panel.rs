@@ -45,6 +45,9 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::LinkThreadPullRequest { machine, .. }
         | ClientFrame::UnlinkThreadPullRequest { machine, .. }
         | ClientFrame::SubscribePullRequest { machine, .. }
+        | ClientFrame::SubscribeVcsStatus { machine, .. }
+        | ClientFrame::SubscribeVcsBranch { machine, .. }
+        | ClientFrame::VcsRefreshUpstream { machine, .. }
         | ClientFrame::RescanGlobalSkills { machine, .. }
         | ClientFrame::SubscribePreviewFrames { machine, .. } => {
             *machine = None;

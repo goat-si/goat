@@ -1,0 +1,7 @@
+# P6-A (goat2_p6_appearance): GOAT 1 VS Code theme import for Settings > Appearance, verbatim.
+# Its ./themePalette import reaches the GOAT 2 seam (apps/web/src/v1/seam/themePalette.ts), which carries v1's color
+# math and theme file parser from apps/web/src/themePalette.ts @916b5ccc1b2.
+apps/web/src/vscodeThemeImport.ts
+apps/web/src/vscodeThemeImport.test.ts
+apps/web/src/themeCopy.ts
+apps/web/src/themeIdFromName.ts

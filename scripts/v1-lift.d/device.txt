@@ -1,17 +1,11 @@
 # Device Stage 1 (Local Mac iOS Simulator 3D renderer & panel). v1 @ 916b5ccc1b2.
 # Pure client-runtime device engine (verbatim):
-pkg:@goat/client-runtime/device/stream
-pkg:@goat/client-runtime/device/frame
 pkg:@goat/client-runtime/device/hub-access
 pkg:@goat/client-runtime/device/screenshot
-pkg:@goat/client-runtime/device/model
-pkg:@goat/client-runtime/device/phone-viewer
 pkg:@goat/client-runtime/device/phone-interaction
 pkg:@goat/client-runtime/device/shape-profile
 pkg:@goat/client-runtime/device/duo-control
 packages/client-runtime/src/device/homeButton.ts
-packages/client-runtime/src/device/modelScene.ts
-packages/client-runtime/src/device/phoneScene.ts
 packages/client-runtime/src/device/androidFoldScene.ts
 packages/client-runtime/src/device/renderScheduler.ts
 packages/client-runtime/src/device/deviceMotion.ts
@@ -27,24 +21,32 @@ apps/web/src/components/device/models/sources.json
 apps/web/src/components/ui/discovery-list.tsx
 
 # Web device components & helpers (verbatim):
-apps/web/src/components/device/phoneTrackpad.ts
-apps/web/src/components/device/DevicePhoneViewport.tsx
 apps/web/src/components/device/DeviceLoadingView.tsx
-apps/web/src/components/device/DeviceWorkspace.tsx
-apps/web/src/components/device/DeviceControlsRail.tsx
 apps/web/src/components/device/DeviceToolsPanel.tsx
 apps/web/src/components/device/DeviceOwnership.tsx
 apps/web/src/components/device/DeviceHostUpdates.tsx
-apps/web/src/components/device/deviceFrameLayout.ts
 apps/web/src/components/device/deviceHubApi.ts
 apps/web/src/components/device/deviceHubAtoms.ts
 apps/web/src/components/device/deviceFold.ts
-apps/web/src/components/device/deviceStreamSession.ts
 apps/web/src/components/device/useDeviceControls.ts
 
-# Stage 1 adaptations (header in each file lists exact deltas from v1 @ 916b5ccc1b2):
-adapted:apps/web/src/components/device/mountDeviceViewer.ts f4194f83ac73d5790626cca8c03fe1ddff5ff2c3d2edb3bf1f761e1c3d174ba7  # goat2Desktop.onTrackpadScrollEnd bridge
+# Client-runtime device adaptations (L1 SOTA stream/WebGL/model parity):
+adapted:packages/client-runtime/src/device/stream.ts 465fce744aca69e24f6dc001960a7151dc422d33af3b9a9501215baf60d92eae  # prefer-hardware decode, 1-slot VideoFrame mailbox, transient iOS recovery, fast abort/backpressure, WebRTC level 5.2 & T3 #45606/#45653/#46006/#48247
+adapted:packages/client-runtime/src/device/frame.ts 9147f6cb14eac464f83525083c5e83068cde2504bf32ab6171e1b34fb1609f54  # cached opaque low-latency 2D context
+adapted:packages/client-runtime/src/device/model.ts 2a28c83e8c921286f89d22487694dc199168fed1e90b87cbd3c46876183bcf63  # map GOAT Dev iPhone, iPhone Air, and modern iPhone 14+ simulators
+adapted:packages/client-runtime/src/device/phoneViewer.ts 48d6115923ff1606d6c93015a69c36010425778220b7044eb56745e46a3be7e8  # high-performance WebGL, direct texSubImage2D GPU upload + zero-size-guarded FBO flush, layout fast-path
+adapted:packages/client-runtime/src/device/modelScene.ts 815d2bc12c946c9058fdc8a705e87abcb3badcb3d0bc04fc50ffbbf1653da07a  # bounded GLB ArrayBuffer cache + preloadDeviceModel
+adapted:packages/client-runtime/src/device/phoneScene.ts 0974c3dd7708345736c9e32fc594dfed94146921a7c9ead47f8fc3443c1e31d7  # O(1) zero-alloc display projection with shape-aware corner check
+
+# Web device component adaptations (Stage 1 + L1 3D bezel default, embedded layout & idle reclamation):
+adapted:apps/web/src/components/device/phoneTrackpad.ts a39eca361cd9f50e905390059f3161b7998ee57f7b2dbe660b2745a8904ca575  # avoid per-wheel getBoundingClientRect when clientWidth/Height present
+adapted:apps/web/src/components/device/DevicePhoneViewport.tsx a8fe4a82982edfa2c769eaea645946e3d29927cd6b847f92264df74ed1340ddc  # preloadPhoneViewer, directFrameSink wiring, cached pointerdown DOMRect
+adapted:apps/web/src/components/device/DeviceWorkspace.tsx b7a75b276e80e98adf93a0d6df39d68a50dbd0bcc5da75040878cfa297e745a7  # onOpenSettings wiring + useDocumentVisible idle pause
+adapted:apps/web/src/components/device/DeviceControlsRail.tsx 2bb954aff52a04b5ea51bca506a9bfaf146c60bebffa019437c2352f7d7ebe82  # Device settings item in More device actions menu
+adapted:apps/web/src/components/device/deviceFrameLayout.ts d4c4a5e21b497d23124d2fc55b9d7d80c2743fe78252299992e5977c3420904b  # optional 5th padding parameter preserving 4-arg contract
+adapted:apps/web/src/components/device/deviceStreamSession.ts 30eef58ccc3a5e259f3a7321c313a39fb5d4fdff90277433d1fd4e07148bd257  # setDirectFrameSink GPU bypass + finalizer canvas reclamation
+adapted:apps/web/src/components/device/mountDeviceViewer.ts f33ead54e4c385193fb2a419be98786ec563f31c132371aab54bf10d2a1f641b  # goat2Desktop.onTrackpadScrollEnd bridge + directFrameSink wiring
 adapted:apps/web/src/components/device/deviceModels.ts 7ba26671c94e2b5b52adc13da85e44596b83408c6993f09e41d0cf8e888aa57e  # Stage 1 iPhone 18 Pro / Pro Max .glb only
-adapted:apps/web/src/components/device/DeviceStreamView.tsx c5a592b7f73faded932592108e95a5e3e4d615a020a9eb4474b5917cda9dfb63  # Stage 1 trims Duo & Android fold UI
+adapted:apps/web/src/components/device/DeviceStreamView.tsx 0bbdf4bf5575fbfa27dd6fbf9a06ecaf730d0093b071dff262c3bc155da5f4cb  # 3D default, framed flat bezel, viewer preload, cached pointer rect, useDocumentVisible reclamation
 adapted:apps/web/src/components/device/DeviceSetup.tsx 12a8957e2ebb82d59aef9ac2a3c3e47081eb36c705d1809b94b6d5859dcf9c9f  # Stage 1 Local Mac iOS Simulator setup
-adapted:apps/web/src/components/device/DevicePanel.tsx f39eb3e10ddc414e0105fa2d2c351be54ac60342c4a9d0e78c74c89620de1a10  # Stage 1 Local Mac iOS Simulator + Erase action, docked panel, Device settings link to Settings › Devices
+adapted:apps/web/src/components/device/DevicePanel.tsx af2edd801f1348113d831de26fdd6d3ce9a66ee0df84efa0ebc2404d8aba69bd  # mode="embedded" shell, hide Agent access bar when activeDevice streaming, Device settings menu link

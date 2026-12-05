@@ -320,7 +320,7 @@ export function DevicePanel(props: {
   }
 
   return (
-    <PreviewPanelShell mode={props.mode}>
+    <PreviewPanelShell mode="embedded">
       <div
         className="relative flex min-h-0 flex-1 flex-col"
         data-model-sources={DEVICE_MODEL_SOURCES_URL}
@@ -358,7 +358,7 @@ export function DevicePanel(props: {
               {stopError}
             </DeviceNotice>
           ) : null}
-          {loaded ? (
+          {loaded && !activeDevice ? (
             <div className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5 text-xs">
               <div className="flex min-w-0 items-center gap-2">
                 <span className="font-medium text-foreground">
@@ -419,6 +419,7 @@ export function DevicePanel(props: {
                 diagnostics.find(({ hostId }) => hostId === activeDevice.hostId)?.detail
               }
               visible={props.visible}
+              onOpenSettings={() => void navigate({ to: "/settings/devices" })}
               onFloat={floatActive}
               onClose={() => closeActive(false)}
               onPowerOff={() => closeActive(true)}

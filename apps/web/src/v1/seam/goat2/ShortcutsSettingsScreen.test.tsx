@@ -357,4 +357,29 @@ describe("Settings › Shortcuts (KeybindingsSettingsPanel)", () => {
     await flushUi();
     expect(openJsonButton()?.disabled).toBe(true);
   });
+
+  it("warns while recording a shortcut that another command already uses in the same condition, and not for a free key", async () => {
+    const container = await renderShortcutsScreen();
+    const row = container.querySelector<HTMLElement>("#keybinding-sidebar\\.toggle")!;
+    act(() => {
+      row.querySelector<HTMLButtonElement>('button[aria-label^="Edit shortcut for"]')!.click();
+    });
+    await flushUi();
+    const capture = row.querySelector<HTMLInputElement>("input[data-keybinding-capture]")!;
+    const record = (init: KeyboardEventInit) =>
+      act(() => {
+        capture.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+      });
+    const warning = () => row.querySelector<HTMLElement>('[aria-label^="Conflicts with"]');
+
+    // Ctrl+Shift+L is free: no warning.
+    record({ key: "l", code: "KeyL", ctrlKey: true, shiftKey: true });
+    await flushUi();
+    expect(warning()).toBeNull();
+
+    // Ctrl+K is the command palette's default (mod is Ctrl off macOS): the row says so before saving.
+    record({ key: "k", code: "KeyK", ctrlKey: true });
+    await flushUi();
+    expect(warning()?.getAttribute("aria-label")).toBe("Conflicts with Command Palette: Toggle.");
+  });
 });

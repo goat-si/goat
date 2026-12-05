@@ -247,6 +247,49 @@ func (s *Store) SetOwner(id *ident.Identity, ownerName string, at int64) (*Recor
 	return s.SetOwnerProfile(id, OwnerProfile{OwnerName: ownerName}, at)
 }
 
+// RenameOwner signs an owner record with ownerName that keeps the current record's accountId and avatar. The current
+// record is read and the new one appended in one store-locked step, so a concurrent sync or rename can never have
+// older account or avatar fields re-signed with a newer Lamport counter. The same name again signs nothing (nil, nil).
+func (s *Store) RenameOwner(id *ident.Identity, ownerName string, at int64) (*Record, error) {
+	if !ValidOwnerName(ownerName) {
+		return nil, errors.New("mesh: invalid owner name")
+	}
+	s.mu.Lock()
+	if !s.shares || s.version < EpochShared {
+		s.mu.Unlock()
+		return nil, ErrOwnerRequiresV2
+	}
+	if !s.memberLocked(id) {
+		s.mu.Unlock()
+		return nil, ErrNotMember
+	}
+	profile := OwnerProfile{OwnerName: ownerName}
+	lamport := uint64(1)
+	if o := s.view.Owner; o != nil {
+		if o.OwnerName == ownerName {
+			s.mu.Unlock()
+			return nil, nil
+		}
+		if o.Lamport == math.MaxUint64 {
+			s.mu.Unlock()
+			return nil, errors.New("mesh: owner lamport overflow")
+		}
+		profile.AccountID, profile.Avatar = o.AccountID, o.Avatar
+		lamport = o.Lamport + 1
+	}
+	if err := validateOwnerProfile(profile); err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	return s.appendLocked(id, TypeOwner, at, Fields{
+		OwnerName: profile.OwnerName,
+		AccountID: profile.AccountID,
+		Avatar:    profile.Avatar,
+		Lamport:   lamport,
+		UpdatedAt: at,
+	})
+}
+
 // SetOwnerProfile signs and stores a new owner record carrying optional accountId and avatar
 // metadata for an EpochShared mesh with the next Lamport counter.
 func (s *Store) SetOwnerProfile(id *ident.Identity, owner OwnerProfile, at int64) (*Record, error) {
