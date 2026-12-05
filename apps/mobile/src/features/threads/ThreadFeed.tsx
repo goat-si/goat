@@ -1010,7 +1010,12 @@ function renderFeedEntry(
   }
 
   if (entry.type === "viewed-images") {
-    const thumbnailWidth = Math.floor((props.contentWidth - VIEWED_IMAGE_GAP) / 2);
+    const toolImages = entry.toolImages ?? [];
+    const totalCount = entry.images.length + toolImages.length;
+    const thumbnailWidth =
+      totalCount === 1
+        ? Math.min(props.contentWidth, 260)
+        : Math.floor((props.contentWidth - VIEWED_IMAGE_GAP) / 2);
     return (
       <View className="flex-row flex-wrap pb-2" style={{ gap: VIEWED_IMAGE_GAP }}>
         {entry.images.map(({ path, pending }) => (
@@ -1027,6 +1032,24 @@ function renderFeedEntry(
             ) : (
               props.renderViewedImage({ href: path, alt: null, title: null })
             )}
+          </View>
+        ))}
+        {toolImages.map((img) => (
+          <View
+            key={`tool-image:${img.threadId}:${img.itemId}:${img.index}`}
+            style={{ width: thumbnailWidth }}
+          >
+            <ThreadMarkdownImage
+              environmentId={props.environmentId}
+              resource={{
+                _tag: "tool-output-image",
+                threadId: img.threadId,
+                itemId: img.itemId,
+                index: img.index,
+              }}
+              alt={img.label}
+              onPressPreview={props.onPressPreview}
+            />
           </View>
         ))}
       </View>

@@ -102,6 +102,7 @@ const reactTests = [
   "src/features/decisions/useDecisionInbox.unsent.test.tsx",
   "src/features/goat-bot/MobileBotProfileSheet.test.tsx",
   "src/features/goat-bot/GoatBotComposerAttachments.test.tsx",
+  "src/features/goat-bot/GoatBotUserAttachments.test.tsx",
   "src/features/goat-bot/MobileDeletedBotBanner.test.tsx",
   "src/features/goat-bot/useMobileBotManage.test.tsx",
   "src/features/goat-bot/MobileBotRosterView.test.tsx",

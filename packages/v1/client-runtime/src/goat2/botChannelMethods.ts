@@ -28,6 +28,7 @@ import { encodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
 import {
   getGoat2CardMap,
   goat2CardKey,
+  recordGoat2AttachmentThread,
   selectGoat2ChildCards,
   type Goat2CardMap,
   type Goat2Wire,
@@ -345,6 +346,11 @@ export function ingestGoat2BotMessage(
       },
       { clientRequestId: input.idempotencyKey },
     );
+    if (attachments !== undefined) {
+      for (const att of attachments) {
+        recordGoat2AttachmentThread(wire, att.id, bot.sessionThreadId);
+      }
+    }
     const inputId = value?.inputId;
     if (typeof inputId !== "string" || inputId.trim().length === 0) {
       // The host took the message but named no input: the timeline cannot match it.

@@ -93,7 +93,7 @@ const goat2InlineToolImageAtom = Atom.family((key: string) => {
         GOAT2_INLINE_TOOL_OUTPUT_IMAGE_METHOD
       ];
       if (typeof method !== "function") {
-        return Effect.succeed<Goat2InlineToolOutputImageResult>({ status: "unavailable" });
+        return Effect.succeed<Goat2InlineToolOutputImageResult>({ status: "error" });
       }
       return method({ threadId, itemId, index }).pipe(
         Effect.catch(() => Effect.succeed<Goat2InlineToolOutputImageResult>({ status: "error" })),
@@ -484,7 +484,6 @@ export function useAssetUrlState(
       : null;
   const shouldResolveInlineToolImage =
     environmentId !== null &&
-    penTarget !== null &&
     connectionPhase === "connected" &&
     resource !== null &&
     resource._tag === "tool-output-image" &&
@@ -598,7 +597,7 @@ export function useRefreshAssetUrl(
     deletePenAutoResignState(registry, resourceKey);
     if (result._tag === "Failure" && resource._tag === "tool-output-image") {
       const nextConnection = registry.get(connectionAtom);
-      if (nextConnection._tag === "Some" && isPenConnection(nextConnection.value)) {
+      if (nextConnection._tag === "Some") {
         const transport = registry.get(environmentSession.transportSessionValueAtom(environmentId));
         const method =
           transport._tag === "Some"

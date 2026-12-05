@@ -1,5 +1,5 @@
 import { BearerConnectionTarget, SshConnectionTarget } from "@goat/client-runtime/connection";
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { EnvironmentId, ThreadId, TurnItemId } from "@goat/contracts";
 import * as Option from "effect/Option";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -32,11 +32,21 @@ vi.mock("../../state/session", async () => {
 });
 vi.mock("../../lib/composerImageGallery", () => ({ composerImageGallery: () => [] }));
 vi.mock("../../components/FilePreviewGallery", () => ({
-  FilePreviewGallery: (props: { value: ReadonlyArray<{ uri?: string }>; children: ReactNode }) => (
+  FilePreviewGallery: (props: {
+    value: ReadonlyArray<{
+      uri?: string;
+      name?: string;
+      resource?: { _tag: string };
+      actionsSource?: unknown;
+    }>;
+    children: ReactNode;
+  }) => (
     <ol>
       {props.value.map((item, index) => (
         // oxlint-disable-next-line react/no-array-index-key -- a fixed test list
-        <li key={index}>{item.uri}</li>
+        <li key={index} data-has-actions={item.actionsSource ? "1" : "0"}>
+          {item.uri ?? `${item.resource?._tag}:${item.name ?? ""}`}
+        </li>
       ))}
     </ol>
   ),
@@ -83,4 +93,47 @@ it("pages to a remote environment's localhost image only while this device can r
   expect(gallery()).toEqual(["https://cdn.test/a.png", "http://100.65.180.100:5173/b.png"]);
   act(() => connection.set(ssh));
   expect(gallery()).toEqual(["https://cdn.test/a.png"]);
+});
+
+it("scopes viewed-images rows (both viewed paths and toolImages) into FilePreviewGallery", () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const environmentId = EnvironmentId.make("local");
+  const threadId = ThreadId.make("thread-1");
+  const entry = {
+    type: "viewed-images",
+    id: "work-group:1:viewed-images",
+    createdAt: "2026-12-06T00:00:00.000Z",
+    runId: null,
+    images: [
+      { path: "docs/diagram.png", pending: false },
+      { path: "docs/still-loading.png", pending: true },
+    ],
+    toolImages: [
+      { threadId, itemId: TurnItemId.make("gen-1"), index: 0, label: "Generated cover" },
+    ],
+  } as unknown as ThreadFeedRow;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  connection.value = Option.none();
+  act(() =>
+    root.render(
+      <MessageImageGalleryScope
+        entry={entry}
+        environmentId={environmentId}
+        threadId={threadId}
+        workspaceRoot="/repo"
+      >
+        {null}
+      </MessageImageGalleryScope>,
+    ),
+  );
+  expect([...container.querySelectorAll("li")].map((item) => item.textContent)).toEqual([
+    "media-file:diagram.png",
+    "tool-output-image:Generated cover",
+  ]);
+  expect([...container.querySelectorAll("li")].map((item) => item.getAttribute("data-has-actions"))).toEqual([
+    "1",
+    "1",
+  ]);
 });

@@ -10,6 +10,7 @@ import {
   type AssetAccessError,
   type AssetCreateUrlInput,
   type AssetCreateUrlResult,
+  type AssetImageDimensions,
   type AssetResource,
   type AttachmentCreateUploadUrlInput,
   type AttachmentCreateUploadUrlResult,
@@ -44,6 +45,111 @@ export interface Goat2InlineToolOutputImageInput {
 
 const MAX_CACHED_INLINE_TOOL_IMAGE_ITEMS = 32;
 const BASE64_CHARS_RE = /^[A-Za-z0-9+/=]+$/;
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const HAS_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+const WINDOWS_DRIVE_RE = /^[a-zA-Z]:[\\/]/;
+const MAX_ABSOLUTE_MEDIA_PATH_LENGTH = 512;
+
+function hasUnsafeScheme(value: string): boolean {
+  return HAS_SCHEME_RE.test(value) && !WINDOWS_DRIVE_RE.test(value);
+}
+
+function parseAssetUrlMetadata(raw: unknown): {
+  readonly imageDimensions?: AssetImageDimensions;
+  readonly fileRevision?: string;
+} {
+  if (!raw || typeof raw !== "object") return {};
+  const record = raw as { readonly imageDimensions?: unknown; readonly fileRevision?: unknown };
+  const dimsRaw = record.imageDimensions;
+  const imageDimensions =
+    dimsRaw &&
+    typeof dimsRaw === "object" &&
+    typeof (dimsRaw as { readonly width?: unknown }).width === "number" &&
+    typeof (dimsRaw as { readonly height?: unknown }).height === "number" &&
+    Number.isInteger((dimsRaw as { readonly width: number }).width) &&
+    Number.isInteger((dimsRaw as { readonly height: number }).height) &&
+    (dimsRaw as { readonly width: number }).width >= 1 &&
+    (dimsRaw as { readonly height: number }).height >= 1
+      ? {
+          width: (dimsRaw as { readonly width: number }).width,
+          height: (dimsRaw as { readonly height: number }).height,
+        }
+      : undefined;
+  const fileRevision =
+    typeof record.fileRevision === "string" && record.fileRevision.trim().length > 0
+      ? record.fileRevision.trim().slice(0, 256)
+      : undefined;
+  return {
+    ...(imageDimensions !== undefined ? { imageDimensions } : {}),
+    ...(fileRevision !== undefined ? { fileRevision } : {}),
+  };
+}
+
+/**
+ * Normalizes a decoded workspace file path into a safe relative path within `workspaceRoot`.
+ * Absolute paths inside `workspaceRoot` are relativized so the host routes them as workspace files
+ * instead of thread-owned media blobs. Rejects control chars, URL schemes, UNC paths, `..`, and
+ * absolute paths outside `workspaceRoot`.
+ */
+export function resolveSafeWorkspaceRelativePath(
+  rawPath: string,
+  workspaceRoot: string,
+): string | null {
+  const trimmed = rawPath.trim();
+  if (!trimmed || CONTROL_CHAR_RE.test(trimmed) || hasUnsafeScheme(trimmed)) return null;
+  if (/^[\\/]{2}/.test(trimmed)) return null;
+  const isWindows = WINDOWS_DRIVE_RE.test(trimmed);
+  const normalized = trimmed.replaceAll("\\", "/");
+  if (normalized.split("/").includes("..")) return null;
+
+  let relative = normalized;
+  const isAbsolute = normalized.startsWith("/") || isWindows;
+  if (isAbsolute) {
+    const trimmedRoot = workspaceRoot.trim();
+    if (!trimmedRoot || CONTROL_CHAR_RE.test(trimmedRoot) || /^[\\/]{2}/.test(trimmedRoot)) {
+      return null;
+    }
+    const rootIsWindows = WINDOWS_DRIVE_RE.test(trimmedRoot);
+    if (isWindows !== rootIsWindows) return null;
+    const normRoot = trimmedRoot.replaceAll("\\", "/").replace(/\/+$/, "");
+    if (!normRoot) return null;
+    const rootParts = normRoot.split("/").filter((part) => part.length > 0 && part !== ".");
+    const targetParts = normalized.split("/").filter((part) => part.length > 0 && part !== ".");
+    if (targetParts.length <= rootParts.length) return null;
+    for (let i = 0; i < rootParts.length; i += 1) {
+      const a = rootParts[i]!;
+      const b = targetParts[i]!;
+      if (isWindows ? a.toLowerCase() !== b.toLowerCase() : a !== b) return null;
+    }
+    relative = targetParts.slice(rootParts.length).join("/");
+  }
+
+  const segments: string[] = [];
+  for (const part of relative.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") return null;
+    segments.push(part);
+  }
+  return segments.length > 0 ? segments.join("/") : null;
+}
+
+/** Validates an already-decoded absolute media path (for host-verified thread blobs / scratch media). */
+export function resolveSafeAbsoluteMediaPath(rawPath: string): string | null {
+  const trimmed = rawPath.trim();
+  if (!trimmed || CONTROL_CHAR_RE.test(trimmed) || hasUnsafeScheme(trimmed)) return null;
+  if (trimmed.startsWith("\\") || /^[\\/]{2}/.test(trimmed)) return null;
+  const normalized = trimmed.replaceAll("\\", "/");
+  if (normalized.split("/").includes("..")) return null;
+  const root = normalized.startsWith("/") ? "/" : /^[a-zA-Z]:\//.exec(normalized)?.[0];
+  if (!root) return null;
+  const segments = normalized
+    .slice(root.length)
+    .split("/")
+    .filter((part) => part.length > 0 && part !== ".");
+  if (segments.length === 0) return null;
+  const result = `${root}${segments.join("/")}`;
+  return result.length <= MAX_ABSOLUTE_MEDIA_PATH_LENGTH ? result : null;
+}
 
 const inlineToolImageCacheByWire = new WeakMap<
   Goat2Wire,
@@ -158,6 +264,7 @@ export function createGoat2AssetUrl(
           return Effect.succeed<AssetCreateUrlResult>({
             relativeUrl: asset.relativeUrl,
             expiresAt: asset.expiresAt,
+            ...parseAssetUrlMetadata(asset),
           });
         }),
         Effect.mapError((error) =>
@@ -167,11 +274,20 @@ export function createGoat2AssetUrl(
   }
 
   if (resource._tag === "draft-workspace-file") {
+    const relativePath = resolveSafeWorkspaceRelativePath(resource.path, resource.cwd);
+    if (relativePath === null) {
+      return Effect.fail(
+        new AssetWorkspacePathValidationError({
+          resource,
+          cause: new Error("Workspace file path must be inside the workspace root."),
+        }),
+      );
+    }
     return wire
       .command({
         type: "workspace_asset_url",
         cwd: resource.cwd,
-        relativePath: resource.path,
+        relativePath,
       })
       .pipe(
         Effect.flatMap((value) => {
@@ -180,7 +296,8 @@ export function createGoat2AssetUrl(
           return Effect.succeed<AssetCreateUrlResult>({
             relativeUrl: asset.relativeUrl,
             expiresAt: asset.expiresAt,
-            sourcePath: resource.path,
+            sourcePath: relativePath,
+            ...parseAssetUrlMetadata(asset),
           });
         }),
         Effect.mapError((error) =>
@@ -196,11 +313,25 @@ export function createGoat2AssetUrl(
     if (cwd === undefined) {
       return Effect.fail(new AssetWorkspaceContextNotFoundError({ resource }));
     }
+    const workspaceRelative = resolveSafeWorkspaceRelativePath(resource.path, cwd);
+    const resolvedPath =
+      workspaceRelative ??
+      (resource._tag === "media-file" && !resource.hostOnly
+        ? resolveSafeAbsoluteMediaPath(resource.path)
+        : null);
+    if (resolvedPath === null) {
+      return Effect.fail(
+        new AssetWorkspacePathValidationError({
+          resource,
+          cause: new Error("Workspace file path must be inside the workspace root."),
+        }),
+      );
+    }
     return wire
       .command({
         type: "workspace_asset_url",
         cwd,
-        relativePath: resource.path,
+        relativePath: resolvedPath,
         threadId: resource.threadId,
       })
       .pipe(
@@ -210,7 +341,8 @@ export function createGoat2AssetUrl(
           return Effect.succeed<AssetCreateUrlResult>({
             relativeUrl: asset.relativeUrl,
             expiresAt: asset.expiresAt,
-            sourcePath: resource.path,
+            sourcePath: resolvedPath,
+            ...parseAssetUrlMetadata(asset),
           });
         }),
         Effect.mapError((error) =>
@@ -258,6 +390,7 @@ export function createGoat2AssetUrl(
                 return Effect.succeed<AssetCreateUrlResult>({
                   relativeUrl: asset.relativeUrl,
                   expiresAt: asset.expiresAt,
+                  ...parseAssetUrlMetadata(asset),
                 });
               }),
             );
@@ -283,6 +416,7 @@ export function createGoat2AssetUrl(
           return Effect.succeed<AssetCreateUrlResult>({
             relativeUrl: asset.relativeUrl,
             expiresAt: asset.expiresAt,
+            ...parseAssetUrlMetadata(asset),
           });
         }),
         Effect.mapError((error) =>

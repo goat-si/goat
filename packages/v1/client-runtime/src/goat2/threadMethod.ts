@@ -18,6 +18,11 @@ import {
   type ThreadCursor,
   type TurnItem,
 } from "@goat2/contracts-rs";
+import {
+  htmlRenderFromToolItem,
+  mcpAppFromToolItem,
+  toolOutputImageBlocks,
+} from "@goat/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -720,6 +725,33 @@ export function subscribeGoat2Thread(
             for (const img of item.images) {
               recordGoat2AttachmentThread(wire, img.attachmentId, input.threadId);
             }
+          } else if (item.type === "dynamic_tool") {
+            const output =
+              item.output ?? (item.outputOmitted === true ? item.outputMeta : undefined);
+            const itemWithOutput = output === item.output ? item : { ...item, output };
+            const htmlRender = htmlRenderFromToolItem(itemWithOutput);
+            if (htmlRender !== undefined) {
+              recordGoat2AttachmentThread(wire, htmlRender.attachmentId, input.threadId);
+            }
+            const mcpApp = mcpAppFromToolItem(itemWithOutput);
+            if (mcpApp !== undefined) {
+              recordGoat2AttachmentThread(wire, mcpApp.attachmentId, input.threadId);
+            }
+            for (const block of toolOutputImageBlocks(output)) {
+              if (
+                typeof block === "object" &&
+                block !== null &&
+                !Array.isArray(block) &&
+                typeof (block as Record<string, unknown>)["attachmentId"] === "string"
+              ) {
+                const attachmentId = (
+                  (block as Record<string, unknown>)["attachmentId"] as string
+                ).trim();
+                if (attachmentId.length > 0) {
+                  recordGoat2AttachmentThread(wire, attachmentId, input.threadId);
+                }
+              }
+            }
           }
         };
 
@@ -733,8 +765,11 @@ export function subscribeGoat2Thread(
               recordTurnItemAttachments(line.item);
             }
           }
+          for (const runningItem of Object.values(nextState.running)) {
+            recordTurnItemAttachments(runningItem);
+          }
         };
-        if (state.lines.length > 0) {
+        if (state.lines.length > 0 || Object.keys(state.running).length > 0) {
           syncStateAttachments(state);
         }
         const streamCache = createIncrementalThreadStreamCache(input.threadId);
@@ -877,7 +912,11 @@ export function subscribeGoat2Thread(
             }
           }
           for (const line of nextState.lines) {
-            if (line.type === "request.opened") {
+            if (line.type === "input.accepted" && line.attachments !== undefined) {
+              for (const att of line.attachments) {
+                recordGoat2AttachmentThread(wire, att.id, input.threadId);
+              }
+            } else if (line.type === "request.opened") {
               recordGoat2OpenRequest(wire, input.threadId, line);
             } else if (line.type === "request.resolved") {
               clearGoat2OpenRequest(wire, input.threadId, line.requestId);
@@ -893,6 +932,9 @@ export function subscribeGoat2Thread(
                 });
               }
             }
+          }
+          for (const runningItem of Object.values(nextState.running)) {
+            recordTurnItemAttachments(runningItem);
           }
           const childCardsByScopedId = new Map(
             getGoat2ChildCards(wire, input.threadId).map((card) => [
@@ -1198,6 +1240,7 @@ export function subscribeGoat2Thread(
                   if (resumed) replayChanged = true;
                   return;
                 }
+                recordTurnItemAttachments(frame.item);
                 if (
                   isKnownTurnItem(frame.item) &&
                   (frame.item.type === "subagent" || frame.item.type === "screen_cell")

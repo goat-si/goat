@@ -240,3 +240,11 @@ describe("file search output text", () => {
     );
   });
 });
+
+describe("turnItemHasDetail", () => {
+  it("marks dynamic_tool rows with inline non-omitted tool output images as expandable", () => {
+    const withImage = toolItem([{ type: "image", mimeType: "image/png", attachmentId: "timg_1" }]);
+    expect(turnItemHasDetail(withImage)).toBe(true);
+    expect(turnItemHasDetail(toolItem("plain text only"))).toBe(false);
+  });
+});

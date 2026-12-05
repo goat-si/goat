@@ -64,6 +64,7 @@ export function deriveWorkspaceMutationId(
   latestCheckpointCompletedAt: string | null,
 ) {
   let itemId: string | null = null;
+  let runningBeforeSettled = 0;
   for (let index = visibleTurnItems.length - 1; index >= 0; index -= 1) {
     const item = visibleTurnItems[index]?.item;
     if (!item) continue;
@@ -76,14 +77,17 @@ export function deriveWorkspaceMutationId(
       continue;
     }
     if (item.status === "pending" || item.status === "running" || item.status === "waiting") {
+      if (itemId !== null) runningBeforeSettled += 1;
       continue;
     }
-    itemId = item.id;
-    break;
+    if (itemId === null) {
+      itemId = item.id;
+    }
   }
-  return itemId === null && latestCheckpointCompletedAt === null
-    ? null
-    : JSON.stringify([itemId, latestCheckpointCompletedAt]);
+  if (itemId === null && latestCheckpointCompletedAt === null) return null;
+  return runningBeforeSettled === 0
+    ? JSON.stringify([itemId, latestCheckpointCompletedAt])
+    : JSON.stringify([itemId, latestCheckpointCompletedAt, runningBeforeSettled]);
 }
 
 type TurnItem = OrchestrationV2ThreadProjection["turnItems"][number];

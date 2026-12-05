@@ -147,18 +147,30 @@ describe("resolveMediaSource", () => {
       });
     });
 
-    it("prefers a caller-resolved path over classifying the source", () => {
+    it("prefers a caller-resolved path over classifying the source and preserves hostOnly for relative authored links", () => {
       expect(
-        resolveMediaSource("logo.svg", {
+        resolveMediaSource("screens/logo.svg:12:3?v=2#mark", {
           threadId,
           workspaceRoot: "/repo",
           resolvedFilePath: "/repo/docs/logo.svg",
         }),
       ).toMatchObject({
         access: "environment",
-        resource: { _tag: "media-file", path: "/repo/docs/logo.svg" },
+        resource: { _tag: "media-file", path: "/repo/docs/logo.svg", hostOnly: true },
         reference: { relativePath: "docs/logo.svg" },
       });
+      const absoluteAuthored = resolveMediaSource("/repo/docs/logo.svg", {
+        threadId,
+        workspaceRoot: "/repo",
+        resolvedFilePath: "/repo/docs/logo.svg",
+      });
+      expect(absoluteAuthored).toMatchObject({
+        access: "environment",
+        resource: { _tag: "media-file", path: "/repo/docs/logo.svg" },
+      });
+      if (absoluteAuthored?.access === "environment") {
+        expect(absoluteAuthored.resource.hostOnly).toBeUndefined();
+      }
     });
 
     it("separates a playback fragment from literal filename characters", () => {

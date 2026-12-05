@@ -205,3 +205,19 @@ describe("a leading byte-order mark", () => {
     expect(render(`${BOM}${markdown}`)).toBe(`${BOM}${render(markdown)}`);
   });
 });
+
+describe("HTML video embeds", () => {
+  const render = (markdown: string) =>
+    markdownForNativeRendering(markdown, ENRICHED_INLINE_FILE_LINK_REGEX);
+
+  it("converts HTML <video src> and <video><source src> tags into markdown media without duplicates", () => {
+    expect(render('<video src="demos/clip.mp4" title="Walkthrough" controls></video>')).toContain(
+      "![Walkthrough](<demos/clip.mp4>)",
+    );
+    const multiSource = render(
+      '<video controls aria-label="Recording">\n  <source src="demos/first.mp4" type="video/mp4" />\n  <source src="demos/fallback.webm" type="video/webm" />\n</video>',
+    );
+    expect(multiSource).toContain("![Recording](<demos/first.mp4>)");
+    expect(multiSource).not.toContain("fallback.webm");
+  });
+});

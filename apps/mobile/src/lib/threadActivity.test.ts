@@ -2293,3 +2293,51 @@ it("keeps screen_cell items with captured screenshots prominent and visible outs
   );
   expect(visibleScreenCell).toBeDefined();
 });
+
+it("promotes completed image_gen.imagegen output images below a collapsed run fold without duplicating when expanded", () => {
+  const generatedTool: OrchestrationV2TurnItem = {
+    ...base("gen-img-1", "2026-06-20T00:00:02.000Z", 2),
+    type: "dynamic_tool",
+    toolName: "image_gen.imagegen",
+    status: "completed",
+    title: "Generate cover art",
+    input: { prompt: "goat" },
+    output: [{ type: "image", mimeType: "image/png", attachmentId: "timg_gen_1" }],
+  };
+  const feed = buildThreadFeed([
+    projected(userMessage(), 0),
+    projected(command("2026-06-20T00:00:01.000Z"), 1),
+    projected(generatedTool, 2),
+    projected(assistantMessage("2026-06-20T00:00:04.000Z"), 3),
+  ]);
+  const latestRun = {
+    runId,
+    status: "completed" as const,
+    startedAt: "2026-06-20T00:00:00.000Z",
+    completedAt: "2026-06-20T00:00:04.000Z",
+  };
+
+  const collapsed = deriveThreadFeedPresentation(feed, latestRun, new Set(), new Set(), null);
+  const collapsedViewed = collapsed.filter((entry) => entry.type === "viewed-images");
+  expect(collapsedViewed).toHaveLength(1);
+  expect(collapsedViewed[0]?.toolImages).toEqual([
+    {
+      threadId,
+      itemId: TurnItemId.make("gen-img-1"),
+      index: 0,
+      label: "Generate cover art",
+    },
+  ]);
+
+  const expanded = deriveThreadFeedPresentation(feed, latestRun, new Set([runId]), new Set(), null);
+  const expandedViewed = expanded.filter((entry) => entry.type === "viewed-images");
+  expect(expandedViewed).toHaveLength(1);
+  expect(expandedViewed[0]?.toolImages).toEqual([
+    {
+      threadId,
+      itemId: TurnItemId.make("gen-img-1"),
+      index: 0,
+      label: "Generate cover art",
+    },
+  ]);
+});
