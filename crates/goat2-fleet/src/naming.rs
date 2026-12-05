@@ -403,9 +403,14 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let fake = dir.path().join("tailscale");
+        let pid_file = dir.path().join("holder.pid");
+        // The background holder writes its pid so the test can reap it (AGENTS.md: a test reaps every child it starts).
         std::fs::write(
             &fake,
-            "#!/bin/sh\necho '{\"BackendState\":\"Stopped\"}'\nsleep 30 &\nexit 0\n",
+            format!(
+                "#!/bin/sh\necho '{{\"BackendState\":\"Stopped\"}}'\nsleep 30 &\necho $! > '{}'\nexit 0\n",
+                pid_file.display()
+            ),
         )
         .unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -417,6 +422,23 @@ mod tests {
             started.elapsed()
         );
         assert_ne!(read.state, TailscaleState::Missing);
+        // The script wrote the holder's pid before it exited; stop it (bounded wait for the file, then kill).
+        let wait_until = Instant::now() + Duration::from_secs(10);
+        let pid = loop {
+            if let Some(pid) = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|s| s.trim().parse::<i32>().ok())
+            {
+                break Some(pid);
+            }
+            if Instant::now() > wait_until {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let pid = pid.expect("the fake tailscale recorded its background child");
+        // SAFETY: kill(2) on the test's own grandchild pid; it is reparented to init, so init reaps it.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
         let absent = read_tailscale_from(
             &["/nonexistent/tailscale".into()],
             Duration::from_millis(100),
