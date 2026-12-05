@@ -236,16 +236,22 @@ mod unix {
         io::Error::other("candidate scan incomplete or changed")
     }
     fn identity(s: &libc::stat) -> DirectoryIdentity {
-        DirectoryIdentity {
-            device: s.st_dev as u64,
-            inode: s.st_ino as u64,
-        }
+        #[cfg(target_os = "macos")]
+        let device = s.st_dev as u64;
+        #[cfg(target_os = "linux")]
+        let device = s.st_dev;
+        #[cfg(target_pointer_width = "64")]
+        let inode = s.st_ino;
+        #[cfg(target_pointer_width = "32")]
+        let inode = u64::from(s.st_ino);
+        DirectoryIdentity { device, inode }
     }
     fn metadata(s: &libc::stat) -> Vec<u8> {
         let mut v = Vec::new();
+        let id = identity(s);
         for n in [
-            s.st_dev as u64,
-            s.st_ino as u64,
+            id.device,
+            id.inode,
             s.st_mode as u64,
             s.st_size as u64,
             s.st_mtime as u64,
