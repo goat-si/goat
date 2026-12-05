@@ -1,0 +1,296 @@
+use super::PhysicalIosError;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceClass {
+    Iphone,
+    Ipad,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransportKind {
+    Usb,
+    Wifi,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Orientation {
+    Portrait,
+    LandscapeRight,
+    PortraitUpsideDown,
+    LandscapeLeft,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextInputStrategy {
+    AsciiHid,
+    PasteboardCmdV,
+}
+
+impl Orientation {
+    pub fn rotation_degrees(&self) -> u16 {
+        match self {
+            Self::Portrait => 0,
+            Self::LandscapeRight => 90,
+            Self::PortraitUpsideDown => 180,
+            Self::LandscapeLeft => 270,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhysicalDeviceInfo {
+    pub udid: String,
+    pub name: String,
+    pub product_type: String,
+    pub device_class: DeviceClass,
+    pub ios_version: String,
+    pub transport: TransportKind,
+    pub paired_wifi: bool,
+    pub locked: bool,
+    pub paused: bool,
+    pub allow_control: bool,
+    pub orientation: Orientation,
+    pub scale_factor: f64,
+    pub scale_factor_estimated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wifi_host: Option<String>,
+}
+impl PhysicalDeviceInfo {
+    pub fn classify_product_type(product_type: &str) -> DeviceClass {
+        if product_type.starts_with("iPad") {
+            DeviceClass::Ipad
+        } else {
+            DeviceClass::Iphone
+        }
+    }
+    pub fn default_scale_for(class: DeviceClass) -> f64 {
+        match class {
+            DeviceClass::Ipad => 2.0,
+            DeviceClass::Iphone => 3.0,
+        }
+    }
+    pub fn resolve_scale(reported: Option<f64>, class: DeviceClass) -> (f64, bool) {
+        match reported {
+            Some(s) if s.is_finite() && s > 0.0 => (s, false),
+            _ => (Self::default_scale_for(class), true),
+        }
+    }
+}
+pub const MIN_LIVE_VIDEO_IOS_MAJOR: u32 = 27;
+pub fn parse_ios_major_version(version: &str) -> Option<u32> {
+    let mut parts = version.split('.');
+    let major = parts.next()?;
+    if major.is_empty()
+        || !major.bytes().all(|b| b.is_ascii_digit())
+        || parts.any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    major.parse().ok()
+}
+pub fn ensure_live_video_ios_version(version: &str) -> Result<(), PhysicalIosError> {
+    match parse_ios_major_version(version) {
+        Some(major) if major >= MIN_LIVE_VIDEO_IOS_MAJOR => Ok(()),
+        Some(_) => Err(PhysicalIosError::UnsupportedIosVersion),
+        None => Err(PhysicalIosError::InvalidInput("invalid iOS version".into())),
+    }
+}
+
+pub fn select_text_input_strategy(text: &str) -> TextInputStrategy {
+    if text.is_ascii() {
+        TextInputStrategy::AsciiHid
+    } else {
+        TextInputStrategy::PasteboardCmdV
+    }
+}
+
+/// Reject encoded and path-like device identifiers before using them at any boundary.
+pub fn validate_udid(raw: &str) -> Result<String, PhysicalIosError> {
+    if raw.is_empty() || raw.len() > 64 || !raw.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+    {
+        return Err(PhysicalIosError::InvalidInput("invalid input".into()));
+    }
+    Ok(raw.to_ascii_uppercase())
+}
+
+/// Normalize a reverse-DNS bundle identifier for case-insensitive comparison.
+pub fn validate_bundle_id(raw: &str) -> Result<String, PhysicalIosError> {
+    if raw.is_empty()
+        || raw.split('.').any(|part| {
+            part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    {
+        return Err(PhysicalIosError::InvalidInput("invalid input".into()));
+    }
+    Ok(raw.to_ascii_lowercase())
+}
+
+pub const DEFAULT_BLOCKED_BUNDLE_PREFIXES: &[&str] = &[
+    "com.apple.passbook",
+    "com.apple.wallet",
+    "com.apple.passwords",
+    "com.chase",
+    "com.citi",
+    "com.capitalone",
+    "com.squareup.cash",
+    "com.robinhood",
+    "com.revolut",
+    "com.wise",
+    "com.kakaopay",
+    "com.viva.republica.toss",
+    "com.shinhan",
+    "com.kbstar",
+    "com.wooribank",
+    "com.hanabank",
+    "com.okta",
+    "com.duosecurity",
+    "com.1password",
+    "com.bitwarden",
+    "io.metamask",
+    "com.ledger",
+    "com.bankofamerica",
+    "com.wellsfargo",
+    "com.paypal",
+    "com.venmo",
+    "com.coinbase",
+    "com.binance",
+    "com.google.authenticator",
+    "com.microsoft.azureauthenticator",
+    "com.agilebits.onepassword",
+];
+
+/// Invalid bundle IDs and invalid configured entries fail closed.
+pub fn is_bundle_blocked(bundle_id: &str, extra_blocked: &[String]) -> bool {
+    let Ok(bundle) = validate_bundle_id(bundle_id) else {
+        return true;
+    };
+    DEFAULT_BLOCKED_BUNDLE_PREFIXES
+        .iter()
+        .copied()
+        .chain(extra_blocked.iter().map(String::as_str))
+        .any(|prefix| match validate_bundle_id(prefix) {
+            Ok(prefix) => {
+                bundle == prefix
+                    || bundle
+                        .strip_prefix(&prefix)
+                        .is_some_and(|suffix| suffix.starts_with('.'))
+            }
+            Err(_) => true,
+        })
+}
+
+pub const LAN_WIFI_HOST_DIAGNOSTIC: &str = "iOS kernel requires same-LAN/router or USB for CoreDevice RemotePairing; connect from a LAN-local GOAT 2 host and access remotely via Pen 2 mesh";
+
+/// Validate an explicit LAN IP (`wifi_host`) for CoreDevice RemotePairing.
+///
+/// A LAN host does not need a local Wi-Fi NIC (Ethernet on the same router reaches the iPhone/iPad
+/// Wi-Fi IP cleanly), whereas iOS kernel blocks remote/VPN/Tailscale (`100.64.0.0/10`) tunnels.
+pub fn validate_lan_wifi_host(host: &str) -> Result<String, PhysicalIosError> {
+    if host.is_empty() || host.contains('%') {
+        return Err(PhysicalIosError::RemoteVpnBlocked);
+    }
+    let ip: std::net::IpAddr = host
+        .parse()
+        .map_err(|_| PhysicalIosError::RemoteVpnBlocked)?;
+    let is_lan = match ip {
+        std::net::IpAddr::V4(v4) => {
+            let [a, b, _, _] = v4.octets();
+            let is_cgnat_vpn = a == 100 && (64..=127).contains(&b);
+            !is_cgnat_vpn && (v4.is_private() || v4.is_link_local())
+        }
+        std::net::IpAddr::V6(v6) => {
+            let seg0 = v6.segments()[0];
+            // fe80::/10 link-local or fc00::/7 unique-local (ULA)
+            (seg0 & 0xffc0) == 0xfe80 || (seg0 & 0xfe00) == 0xfc00
+        }
+    };
+    if is_lan {
+        Ok(host.to_owned())
+    } else {
+        Err(PhysicalIosError::RemoteVpnBlocked)
+    }
+}
+
+/// Rotate normalized HID coordinates. rot270 was verified on hardware;
+/// rot90 and rot180 still require hardware matrix verification.
+pub fn transform_hid_point(
+    sx: f64,
+    sy: f64,
+    orientation: Orientation,
+) -> Result<(f64, f64), PhysicalIosError> {
+    if !sx.is_finite()
+        || !sy.is_finite()
+        || !(0.0..=1.0).contains(&sx)
+        || !(0.0..=1.0).contains(&sy)
+    {
+        return Err(PhysicalIosError::InvalidInput("invalid input".into()));
+    }
+    Ok(match orientation {
+        Orientation::Portrait => (sx, sy),
+        Orientation::LandscapeRight => (sy, 1.0 - sx),
+        Orientation::PortraitUpsideDown => (1.0 - sx, 1.0 - sy),
+        Orientation::LandscapeLeft => (1.0 - sy, sx),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_identifiers_and_blocks_only_at_bundle_boundaries() {
+        assert_eq!(validate_udid("a1-b2").unwrap(), "A1-B2");
+        for invalid in ["", "../abc", "%2f", "abc/def", "a\nb", "a b"] {
+            assert!(validate_udid(invalid).is_err(), "{invalid:?}");
+        }
+        assert!(is_bundle_blocked("COM.APPLE.PASSBOOK.card", &[]));
+        assert!(!is_bundle_blocked("com.apple.passbookish", &[]));
+        assert!(is_bundle_blocked("com.apple..passbook", &[]));
+        assert!(is_bundle_blocked("com.example.app", &["bad.".into()]));
+    }
+
+    #[test]
+    fn transforms_and_validates_coordinates() {
+        assert_eq!(
+            transform_hid_point(0.25, 0.5, Orientation::Portrait).unwrap(),
+            (0.25, 0.5)
+        );
+        assert_eq!(
+            transform_hid_point(0.25, 0.5, Orientation::LandscapeRight).unwrap(),
+            (0.5, 0.75)
+        );
+        assert_eq!(
+            transform_hid_point(0.25, 0.5, Orientation::PortraitUpsideDown).unwrap(),
+            (0.75, 0.5)
+        );
+        assert_eq!(
+            transform_hid_point(0.25, 0.5, Orientation::LandscapeLeft).unwrap(),
+            (0.5, 0.25)
+        );
+        for value in [f64::NAN, f64::INFINITY, -0.1, 1.1] {
+            assert!(transform_hid_point(value, 0.5, Orientation::Portrait).is_err());
+        }
+    }
+
+    #[test]
+    fn chooses_unicode_safe_text_strategy() {
+        assert_eq!(
+            select_text_input_strategy("hello"),
+            TextInputStrategy::AsciiHid
+        );
+        for input in ["한글", "漢字", "🙂"] {
+            assert_eq!(
+                select_text_input_strategy(input),
+                TextInputStrategy::PasteboardCmdV
+            );
+        }
+    }
+}

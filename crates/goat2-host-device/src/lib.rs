@@ -6,5 +6,6 @@
 pub(crate) use goat2_host_kit::{http_guard, util};
 
 mod device;
+pub mod physical_ios;
 
 pub use device::*;
