@@ -2880,8 +2880,137 @@ async fn thread_launch_emits_thread_created_timeline_item_without_duplicates_and
         "local task.create should still emit ChildStarted"
     );
 
+    // The remote item names the machine its thread runs on (the peer's verified mesh hello), read
+    // back from the thread's log as a replay after a reload does; the local one names none (P0
+    // remote dispatch visible: a client resolves the child's machine from the item alone).
+    let machines: Vec<(ThreadId, Option<MachineRef>, Option<String>)> = peer_a
+        .host
+        .store()
+        .read_after(&coord_id, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|l| match l.event {
+            LogEvent::ItemCompleted(done) => match done.item.body {
+                TurnItemBody::ThreadCreated {
+                    target_thread_id,
+                    target_machine,
+                    target_peer_node_id,
+                    ..
+                } => Some((target_thread_id, target_machine, target_peer_node_id)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    let peer_b_machine: MachineRef =
+        serde_json::from_value(serde_json::json!({"nodeId": "peer-b", "name": "peer-b"})).unwrap();
+    assert_eq!(
+        machines,
+        vec![
+            (created_targets[0].clone(), None, None),
+            (
+                created_targets[1].clone(),
+                Some(peer_b_machine),
+                Some("peer-b".to_owned())
+            ),
+        ]
+    );
+
     peer_a.host.shutdown().await;
     peer_b.host.shutdown().await;
+}
+
+/// P0 remote dispatch visible: while a thread is open (a live thread subscription, through
+/// `WsHost::open_thread_view`) the machine it launched a child on is a launched-child machine of
+/// the mesh, even when the launch is older than the seven-day card hold; closing the last view
+/// releases it.
+#[tokio::test]
+async fn an_open_thread_keeps_its_launched_child_machines_wanted_until_its_last_view_closes() {
+    use goat2_contracts::MachineInterest;
+    use goat2_host::mcp::remote_dispatch::{DispatchedThread, RemoteDispatchService};
+    use goat2_host::pen_links::{
+        Bindings, IdentityAlerts, PeerTransport, PenLinks, TransportFuture,
+    };
+    use goat2_host::remote_links::RemoteLinks;
+
+    struct Pending;
+    impl PeerTransport for Pending {
+        fn open(&self, _target: goat2_mesh::pen::ServiceTarget) -> TransportFuture {
+            Box::pin(std::future::pending())
+        }
+    }
+    const NODE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const DEVICE: &str = "dev-remote-box";
+
+    let peer = make_peer("peer-a", &["peer-a"], manual_script()).await;
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings
+        .check_and_bind(DEVICE, NODE, "2026-12-05T00:00:00Z")
+        .unwrap();
+    let links = PenLinks::with_transport(
+        Arc::new(Pending),
+        "aaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    *peer.host.inner.pen_links.lock().unwrap() = Some(links.clone());
+
+    // A ledger whose only launch, from "coordinator", is eight days old: past the card hold.
+    let ledger = tempfile::tempdir().unwrap();
+    let old = DispatchedThread {
+        correlation_id: "corr".into(),
+        origin_thread_id: "coordinator".into(),
+        remote_peer_node_id: NODE.into(),
+        remote_peer_name: "Remote Box".into(),
+        remote_thread_id: Some("child".into()),
+        work_kind: RemoteWorkKind::Launch,
+        notify_on_completion: true,
+        report_delivery: ReportDeliveryMode::Wake,
+        created_at: (chrono::Utc::now() - chrono::Duration::days(8)).to_rfc3339(),
+    };
+    std::fs::create_dir_all(ledger.path().join("remote-dispatch")).unwrap();
+    std::fs::write(
+        ledger.path().join("remote-dispatch/state.json"),
+        serde_json::to_vec(&serde_json::json!({"dispatched": {"corr": old}})).unwrap(),
+    )
+    .unwrap();
+    let service = RemoteDispatchService::open(Some(ledger.path()), None);
+    service.reconcile_card_holds(&links);
+    assert_eq!(
+        links.interest_level(DEVICE),
+        MachineInterest::Summary,
+        "an eight-day-old launch holds no card on its own"
+    );
+
+    let coordinator = ThreadId::new("coordinator".to_owned());
+    let first = service.view_thread(&peer.host, &coordinator);
+    let second = service.view_thread(&peer.host, &coordinator);
+    let other = service.view_thread(&peer.host, &ThreadId::new("someone-else".to_owned()));
+    assert_eq!(
+        links.child_machines(),
+        std::collections::HashSet::from([DEVICE.to_owned()])
+    );
+    assert_eq!(links.interest_level(DEVICE), MachineInterest::Visible);
+    // The periodic reconcile keeps it while the thread is open.
+    service.reconcile_card_holds(&links);
+    assert_eq!(links.child_machines().len(), 1);
+    drop(first);
+    assert_eq!(links.child_machines().len(), 1, "one view is still open");
+    drop(second);
+    assert!(links.child_machines().is_empty());
+    assert_eq!(links.interest_level(DEVICE), MachineInterest::Summary);
+    drop(other);
+
+    // The hook a thread subscription takes (ws thread()) opens a view on the host's own service,
+    // whose ledger has no launch from this thread: nothing is wanted.
+    let view = WsHost::open_thread_view(&peer.host, &coordinator);
+    assert!(view.is_some());
+    assert!(links.child_machines().is_empty());
+    drop(view);
+    links.stop();
+    peer.host.shutdown().await;
 }
 
 #[tokio::test]

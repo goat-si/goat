@@ -53,6 +53,12 @@ pub trait WsHost: Send + Sync + 'static {
         &self,
         thread_id: &ThreadId,
     ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>);
+    /// A person opened `thread_id` (a live thread subscription on this host); the view stays open
+    /// until the returned value is dropped. The host keeps card links to the machines the thread
+    /// launched children on while it is open. The default is a host without that bookkeeping.
+    fn open_thread_view(&self, _thread_id: &ThreadId) -> Option<Box<dyn Send + Sync>> {
+        None
+    }
     /// Which of `streams` (stream ids of the thread) are still live now. A stream leaves the
     /// live set before the line that ends it (its item.completed, or the run's run.finished) is
     /// appended, so text sent for a stream found live here always reaches the subscriber before

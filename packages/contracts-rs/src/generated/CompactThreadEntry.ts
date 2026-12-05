@@ -4,4 +4,12 @@ import type { CompactToolStatus } from "./CompactToolStatus.ts";
 /**
  * v1 `CompactToolOutput.threads` entry: a thread id, a rollback flag, or both.
  */
-export type CompactThreadEntry = { threadId?: string, status?: CompactToolStatus, };
+export type CompactThreadEntry = { threadId?: string, status?: CompactToolStatus,
+/**
+ * GOAT 2: the machine name this row's thread was started on ([CompactToolOutput::host]).
+ */
+host?: string,
+/**
+ * GOAT 2: the Pen 2 node id of that machine ([CompactToolOutput::peer_node_id]).
+ */
+peerNodeId?: string, };

@@ -1731,3 +1731,114 @@ async fn delayed_gate_release_before_deadline_does_not_mark_healthy_remote_goat_
     release.notify_one();
     pen.stop();
 }
+
+/// P0 remote dispatch visible: on a 20-machine fleet with the default caps (8 + 8), a machine an
+/// open thread launched children on keeps a card link past the 8-link cap. Idle host holds give
+/// their slots up first, a person's own visible machines are never displaced by children, and the
+/// launched-child links stay bounded by `max_child_links`.
+#[tokio::test]
+async fn launched_child_machines_of_open_threads_stay_linked_past_the_cap_and_idle_holds_go_first()
+{
+    const PEER_COUNT: usize = 20;
+    fn node(i: usize) -> String {
+        let hi = (b'a' + (i / 26) as u8) as char;
+        let lo = (b'a' + (i % 26) as u8) as char;
+        format!("kid{hi}{lo}aaaaaaaaaaaaaaaaaaaaa")
+    }
+    fn dev(i: usize) -> String {
+        format!("fleet-dev-{i:02}")
+    }
+
+    let bindings = Arc::new(Bindings::in_memory());
+    for i in 1..=PEER_COUNT {
+        bindings.check_and_bind(&dev(i), &node(i), T).unwrap();
+    }
+    let config = PenLinksConfig::default();
+    assert_eq!(
+        (config.max_active_links, config.max_child_links),
+        (DEFAULT_MAX_ACTIVE_LINKS, DEFAULT_MAX_CHILD_LINKS)
+    );
+    assert_eq!((config.max_active_links, config.max_child_links), (8, 8));
+    let remote_links = RemoteLinks::new();
+    let pen = PenLinks::with_transport_and_config(
+        Arc::new(NeverConnectTransport),
+        "self".into(),
+        remote_links.clone(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+        config,
+    );
+    pen.sync(
+        &(1..=PEER_COUNT)
+            .map(|i| member(&node(i)))
+            .collect::<Vec<_>>(),
+    );
+    let linked = || -> HashSet<usize> {
+        (1..=PEER_COUNT)
+            .filter(|i| remote_links.has_link(&dev(*i)))
+            .collect()
+    };
+
+    // Week-old dispatch holds on machines 1..=8 fill the 8 slots; nobody looks at them (idle).
+    for i in 1..=8 {
+        pen.hold_machine(&dev(i));
+    }
+    assert_eq!(linked(), (1..=8).collect());
+
+    // The open coordinator launched a child on machine 9: it takes an idle hold's slot.
+    pen.set_child_machines(HashSet::from([dev(9)]));
+    let now = linked();
+    assert!(
+        now.contains(&9),
+        "launched-child machine must be linked: {now:?}"
+    );
+    assert_eq!(now.len(), 8, "still within the base cap: {now:?}");
+    assert_eq!(
+        now.iter().filter(|i| (1..=8).contains(*i)).count(),
+        7,
+        "exactly one idle hold gave its slot up: {now:?}"
+    );
+
+    // A person's UI shows machines 10..=17 (8 of them): they take every base slot, the idle holds
+    // all go, and the child machine stays linked in the extra pool past the 8-link cap.
+    for i in 10..=17 {
+        pen.set_machine_interest(1, None, &dev(i), MachineInterest::Visible)
+            .unwrap();
+    }
+    let now = linked();
+    assert!(
+        (10..=17).all(|i| now.contains(&i)),
+        "the person's visible machines are never displaced: {now:?}"
+    );
+    assert!(
+        now.contains(&9),
+        "child machine stays linked past the cap: {now:?}"
+    );
+    assert!(
+        !(1..=8).any(|i| now.contains(&i)),
+        "idle holds are evicted first: {now:?}"
+    );
+    assert_eq!(now.len(), 9);
+    assert_eq!(pen.interest_level(&dev(9)), MachineInterest::Visible);
+
+    // Children on 11 machines (9, 1..=8, 18, 19): the extra pool stays bounded at 8.
+    let children: HashSet<String> = [9, 1, 2, 3, 4, 5, 6, 7, 8, 18, 19]
+        .into_iter()
+        .map(dev)
+        .collect();
+    pen.set_child_machines(children);
+    let now = linked();
+    assert!((10..=17).all(|i| now.contains(&i)), "{now:?}");
+    assert_eq!(
+        now.len(),
+        config.max_active_links + config.max_child_links,
+        "total links stay bounded: {now:?}"
+    );
+
+    // The thread is closed: its children's machines lose their extra links again.
+    pen.set_child_machines(HashSet::new());
+    assert_eq!(linked(), (10..=17).collect());
+    assert_eq!(pen.interest_level(&dev(18)), MachineInterest::Summary);
+    pen.stop();
+}

@@ -8896,6 +8896,11 @@ impl WsHost for Host {
     ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
         self.watch(thread_id)
     }
+    fn open_thread_view(&self, thread_id: &ThreadId) -> Option<Box<dyn Send + Sync>> {
+        Some(Box::new(
+            self.inner.remote_dispatch.view_thread(self, thread_id),
+        ))
+    }
 
     fn live_streams(
         &self,
