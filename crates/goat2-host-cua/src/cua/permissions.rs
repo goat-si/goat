@@ -1453,7 +1453,7 @@ fn probe_linux_a11y_enabled() -> Option<bool> {
                         return None;
                     }
                     let mut buf = Vec::new();
-                    if let Some(mut stdout) = child.stdout.take() {
+                    if let Some(stdout) = child.stdout.take() {
                         use std::io::Read;
                         let _ = stdout.take(1024).read_to_end(&mut buf);
                     }
