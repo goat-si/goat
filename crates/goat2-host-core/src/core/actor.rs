@@ -2129,7 +2129,15 @@ impl Actor {
     /// fence, with nothing older waiting, when no run is active (or the active one already has a
     /// Stop sent) and a new run would be admitted now. A child's result waits for its coalesce window, so it is queued.
     /// v1 decided the same from its run state (Orchestrator.ts:5680-5694 @916b5ccc1b2).
-    fn admits_start(&self, from: &InputSource, mode: &InputMode, held: bool) -> bool {
+    /// On a bot thread the person's message goes before queued child reports and routines
+    /// ([super::queue_policy::take_batch]), so only an older message of the person keeps it waiting.
+    fn admits_start(
+        &self,
+        from: &InputSource,
+        mode: &InputMode,
+        held: bool,
+        person_on_bot: bool,
+    ) -> bool {
         if !(from.is_human() || matches!(from, InputSource::System))
             || matches!(mode, InputMode::Collect)
             || held
@@ -2146,6 +2154,9 @@ impl Actor {
         let pending = self.pending();
         let first = match mode {
             InputMode::Interrupt => !pending.iter().any(|q| q.mode == InputMode::Interrupt),
+            _ if person_on_bot => !pending
+                .iter()
+                .any(|q| q.mode == InputMode::Interrupt || crate::bot::from_person(q)),
             _ => pending.is_empty(),
         };
         if !first {
@@ -2197,12 +2208,10 @@ impl Actor {
                 .cloned()
                 .collect(),
             None => {
-                let batch = super::queue_policy::take_batch(pending);
-                let driver = self
-                    .host
-                    .inner
-                    .store
-                    .card(&self.id)
+                let card = self.host.inner.store.card(&self.id);
+                let bot = card.as_ref().is_some_and(|c| c.kind == ThreadKind::Bot);
+                let batch = super::queue_policy::take_batch(pending, bot);
+                let driver = card
                     .and_then(|card| {
                         self.host
                             .inner
@@ -3533,7 +3542,15 @@ impl Actor {
             && input.kind != Some(InputKind::MergeBack);
         let input_id = InputId::new(new_id("in"));
         let automatic = automatic || matches!(input.from, InputSource::Child { .. });
-        let starts_run = self.admits_start(&input.from, &mode, self.held && !releases_hold);
+        let person_on_bot = card.kind == ThreadKind::Bot
+            && input.from.is_human()
+            && input.created_by != Some(goat2_contracts::Actor::Agent);
+        let starts_run = self.admits_start(
+            &input.from,
+            &mode,
+            self.held && !releases_hold,
+            person_on_bot,
+        );
         let accepted = InputAccepted {
             created_by: input.created_by,
             sender_thread_id: input.sender_thread_id,
@@ -6745,6 +6762,17 @@ impl Actor {
             }
         }
         // Bound before the engine can call goat_send_to_user for this run (the start window).
+        // A bot's quick message (fast tier) carries the one-reply hint in its engine text.
+        if continuation.is_none() && !native_compact {
+            crate::bot::frame_turn(
+                &self.host,
+                &card,
+                &run_id,
+                &batch,
+                &mut inputs,
+                brief.is_some(),
+            );
+        }
         crate::bot::inputs_bound(&self.host, &run_id, &input_ids);
         let mut binding_hints = crate::screen::ScreenBindingHints::default();
         for q in &batch {

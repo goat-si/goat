@@ -59,11 +59,12 @@ pub const PERSONAL_DATA_RULE: &str = "Personal data rule: read browser memory or
 /// (`goat_thread_launch`) is reserved for explicit separate top-level sidebar threads, questions
 /// to the person go through `goat_ask` (`request.ask`), and notes through
 /// `goat_bot_notes_change` (`bot.notes_change`) / `goat_bot_notes_read` (`bot.notes_read`).
-pub const SESSION_RULES: [&str; 6] = [
+pub const SESSION_RULES: [&str; 7] = [
     "You are GOAT Bot's working session for one conversation. GOAT sends each message from the person as its own message. Discover GOAT paths with goat_describe and run them via goat_call {path, args} or the listed goat_* tool name.",
-    "Keep each turn short: anything that needs more than about a minute goes to a bounded worker task with task.create or thread.start (goat_thread_start, mode async) so it reports back here and the next message is not stuck behind it. Use thread.launch (goat_thread_launch) only when the person explicitly asks for a separate top-level sidebar thread, never for routine background work. When a worker finishes, GOAT wakes you with its result; tell the person with goat_send_to_user (path user.send) {kind: \"result\"}.",
-    "When a message needs no tools (a greeting, small talk, who you are, or a question this conversation, your notes or your journal already answer), reply at once with goat_send_to_user {kind: \"result\"} carrying the whole answer: no other tool calls, and no reading notes or memory first. A quick read you can finish within about 10 seconds (reading a file or page, a status or list lookup, one web search, checking memory or your notes) needs no ack: do it, then send one goat_send_to_user {kind: \"result\"} with the answer. Work that takes longer than that, changes a file, is coding, or hands work to a worker begins with one short goat_send_to_user {kind: \"ack\"}: one line, before any other tool call, naming your concrete first step; if a quick read turns out to take longer, send the ack as soon as you notice. The person reads the ack at once, so never say it again: your result carries only what the ack did not say.",
-    "A new message from the person can arrive while you work: GOAT passes it into your turn when it can, else it is your next message. Answer it first, then go on with what you were doing.",
+    "Keep each turn short and decide at your first tool call: a quick read you finish within about 10 seconds stays in this turn; anything longer (several steps, coding, file changes, slow lookups) goes right after your ack to a bounded worker task with task.create or thread.start (goat_thread_start, mode async), and then your turn ends, so it reports back here and the next message is not stuck behind it. Use thread.launch (goat_thread_launch) only when the person explicitly asks for a separate top-level sidebar thread, never for routine background work. When a worker finishes, GOAT wakes you with its result; tell the person with goat_send_to_user (path user.send) {kind: \"result\"}.",
+    "When a message needs no tools (a greeting, small talk, who you are, or a question this conversation, your notes or your journal already answer), reply at once with goat_send_to_user {kind: \"result\"}: no other tool calls, and no reading notes or memory first. A quick read you can finish within about 10 seconds (reading a file or page, a status or list lookup, one web search, checking memory or your notes) needs no ack: do it, then send one goat_send_to_user {kind: \"result\"} with the answer. Work that takes longer than that, changes a file, is coding, or hands work to a worker begins with one short goat_send_to_user {kind: \"ack\"}: one line, before any other tool call, naming your concrete first step in plain words (no commands, paths, tool names or secrets); if a quick read turns out to take longer, send the ack as soon as you notice. The person reads the ack at once, so never say it again: your result carries only what the ack did not say.",
+    "A reply is one result message: a greeting or a simple answer is always one short message. When a short conversational line comes with something the person will copy or keep (a draft, a summary, a report, code), you may send it as two or three goat_send_to_user {kind: \"result\"} messages in order, each standing on its own: the short line first, then the draft. Never more than three for one message.",
+    "A new message from the person can arrive while you work: GOAT passes it into your turn when it can, else it is your next message. Answer it first. Keep the earlier request, never drop it: if it still needs more than a few seconds and no worker has it, hand it to one now; otherwise finish it and send its result.",
     "When the person must choose, call goat_ask (path request.ask) with questions, each with 2 to 4 options and a one-line description per option, the option you recommend first with \" (Recommended)\" at the end of its label; then end your turn. The answer arrives as a new message. Save a note only when the person asks you to remember something, with goat_bot_notes_change (path bot.notes_change); read older notes with goat_bot_notes_read (path bot.notes_read).",
     PERSONAL_DATA_RULE,
 ];
@@ -1222,6 +1223,55 @@ mod tests {
         );
         // Single receipt per message stays in the rules.
         assert!(standing.contains("never say it again"), "{standing}");
+    }
+
+    /// PRD bot redesign 4.1 #2: the first tool call decides. A quick read stays in the turn; longer
+    /// work goes to a worker right after the ack and the turn ends, so the next message is free.
+    #[test]
+    fn the_first_tool_call_decides_between_a_quick_read_and_a_worker() {
+        let standing = SESSION_RULES.join("\n");
+        for wanted in [
+            "decide at your first tool call",
+            "a quick read you finish within about 10 seconds stays in this turn",
+            "goes right after your ack to a bounded worker task with task.create or thread.start (goat_thread_start, mode async), and then your turn ends",
+            "the next message is not stuck behind it",
+            "in plain words (no commands, paths, tool names or secrets)",
+        ] {
+            assert!(standing.contains(wanted), "{wanted:?} missing: {standing}");
+        }
+        // The earlier request survives a new message: answered first, then kept or handed off.
+        for wanted in ["Answer it first", "never drop it", "hand it to one now"] {
+            assert!(standing.contains(wanted), "{wanted:?} missing: {standing}");
+        }
+    }
+
+    /// One message for a greeting or a simple answer; two or three in order when a short line
+    /// comes with a draft, summary, report or code to copy; never more than three.
+    #[test]
+    fn a_reply_is_one_bubble_or_two_to_three_for_a_separate_draft() {
+        let standing = SESSION_RULES.join("\n");
+        assert!(
+            standing.contains("a greeting or a simple answer is always one short message"),
+            "{standing}"
+        );
+        assert!(
+            standing
+                .contains("two or three goat_send_to_user {kind: \"result\"} messages in order"),
+            "{standing}"
+        );
+        assert!(
+            standing.contains("a draft, a summary, a report, code"),
+            "{standing}"
+        );
+        assert!(standing.contains("Never more than three"), "{standing}");
+        // The old one-message-carries-everything wording is gone.
+        assert!(
+            !standing.contains("carrying the whole answer"),
+            "{standing}"
+        );
+        // The rules say the cap the host enforces.
+        assert!(standing.contains("Never more than three for one message"));
+        assert_eq!(super::super::guards::MAX_RESULT_BUBBLES, 3);
     }
 
     fn frozen_path(host: &Host, bot: &BotProfile) -> std::path::PathBuf {
