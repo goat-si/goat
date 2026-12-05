@@ -226,3 +226,27 @@ describe("card watchers share one wake clock (review P2 on c647dd7)", () => {
     }
   });
 });
+
+describe("card revision metadata", () => {
+  it("reports direct replacements, but not missed publishes, structural changes or in-place drafts", async () => {
+    const { changedCardKeys } = await import("./cardRevisions.ts");
+    const { transport, client, subId } = connected();
+    reset(transport, subId, [card(1, 1), card(2, 2)]);
+    const a = client.getSnapshot().state.cards;
+    transport.emit({ type: "card_changed", subId, card: card(1, 3, "a") });
+    const b = client.getSnapshot().state.cards;
+    expect(changedCardKeys(a, b)).toEqual(["t1"]);
+    transport.emit({ type: "card_changed", subId, card: card(2, 4, "b") });
+    transport.emit({ type: "bot_changed", subId, bot: { botId: "b1" } } as unknown as HostFrame);
+    transport.emit({ type: "card_changed", subId, card: card(1, 5, "c") });
+    const c = client.getSnapshot().state.cards;
+    expect(changedCardKeys(b, c)).toBeNull();
+    transport.emit({ type: "card_removed", subId, threadId: "t1", cardSeq: 6 });
+    transport.emit({ type: "card_changed", subId, card: card(1, 7, "d") });
+    const d = client.getSnapshot().state.cards;
+    expect(changedCardKeys(c, d)).toBeNull();
+    expect(Object.keys(d)).toEqual(["t2", "t1"]);
+    reset(transport, subId, [card(1, 8)]);
+    expect(changedCardKeys(d, client.getSnapshot().state.cards)).toBeNull();
+  });
+});

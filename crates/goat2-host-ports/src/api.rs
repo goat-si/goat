@@ -28,6 +28,10 @@ pub trait RemoteThreadView: Send + Sync {
 /// What the WebSocket module needs from the host.
 #[async_trait]
 pub trait WsHost: Send + Sync + 'static {
+    /// Host-owned root for local storage measurement.
+    fn storage_measure_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
     /// Restore and expire origin-owned remote card subscriptions for this Pen session.
     fn reconcile_remote_card_holds(&self, _links: &Arc<crate::pen_links::PenLinks>) {}
     /// The UI bearer token (`GOAT2_HOST_TOKEN` or generated).
@@ -284,6 +288,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn soft_delete_receipts(&self) -> Option<bool> {
         None
     }
+    /// Whether this host runs the bot model policy: sent as `host_status.botModelPolicy` and
+    /// advertised in the mesh hello ([goat2_contracts::BOT_MODEL_POLICY_CAPABILITY]).
+    fn bot_model_policy(&self) -> bool {
+        false
+    }
     /// The latest storage cleanup report, now and on every change (C5-37); None = this host has
     /// no storage cleanup (the feed answers not_available).
     #[allow(clippy::type_complexity)]
@@ -486,6 +495,11 @@ pub trait WsHost: Send + Sync + 'static {
     /// (`ComposerContextRecord::Thread.machine`) through cross-host peer reads: sent as
     /// `host_status.remoteThreadContext`.
     fn serves_remote_thread_context(&self) -> bool {
+        false
+    }
+    /// The bot work watchdog runs and tells the person about stalled workers (lane
+    /// goat2_p7_host_events S2): sent as `host_status.botStallAlerts`.
+    fn serves_bot_stall_alerts(&self) -> bool {
         false
     }
     /// This host answers `ssh_hosts_list`, `ssh_connect` and `ssh_forget` (Add a machine over SSH): sent as

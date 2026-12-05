@@ -93,6 +93,7 @@ pub fn initial(
         start_hold: None,
         run_stop: None,
         repository_key: None,
+        checkout: None,
         handoff_pending: None,
         id: id.clone(),
         kind: created.kind.clone(),
@@ -502,6 +503,7 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                     source: e.from.clone(),
                     attachments: e.attachments.clone(),
                     context_records: e.context_records.clone(),
+                    model_override: e.model_override.clone(),
                 });
                 if e.starts_run {
                     fold.starting_input_ids.push(e.input_id.clone());
@@ -1047,6 +1049,7 @@ mod tests {
                 source: None,
                 request_hash: None,
                 starts_run: false,
+                model_override: None,
             }),
         );
         apply(&mut card, &mut fold, &line);
@@ -1082,6 +1085,7 @@ mod tests {
                 source: None,
                 request_hash: None,
                 starts_run: false,
+                model_override: None,
             }),
         );
         apply(&mut card, &mut fold, &plain_line);
@@ -1344,6 +1348,7 @@ mod restart_durability_tests {
             created_by: None,
             sender_thread_id: None,
             creation_source: None,
+            model_override: None,
         };
         fold.steered_inputs.push(input("accepted"));
         fold.pending_steers.push(input("pending"));
@@ -1368,6 +1373,7 @@ mod restart_durability_tests {
                 stopped_by: None,
                 reason: None,
                 token_usage: None,
+                model_unavailable: None,
             }),
         );
         assert!(fold.queued_inputs.is_empty());

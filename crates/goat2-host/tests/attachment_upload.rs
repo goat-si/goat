@@ -188,6 +188,7 @@ impl T {
                 mode: InputMode::Followup,
                 attachments: Some(attachments),
                 workspace_strategy: None,
+                model_override: None,
             })
             .await
     }
@@ -1170,6 +1171,7 @@ async fn a_refused_input_leaves_its_draft_free() {
             mode: InputMode::Followup,
             attachments: Some(vec![sent.clone()]),
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap_err();
@@ -1408,6 +1410,7 @@ async fn a_late_refusal_settle_never_undoes_the_retry_that_took_over() {
             mode: InputMode::Followup,
             attachments: Some(vec![retry_sent]),
             workspace_strategy: None,
+            model_override: None,
         })
         .await
     });

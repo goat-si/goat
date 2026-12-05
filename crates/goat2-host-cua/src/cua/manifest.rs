@@ -64,6 +64,7 @@ pub const EXCLUDED_TOOLS: &[(&str, &str)] = &[
         "browser_fill_secret",
         "host-only secret fill; secrets stay in GOAT's secret store",
     ),
+    ("browser_key", "browser tools need per-origin grants"),
     (
         "browser_motion_policy",
         "browser tools need per-origin grants",

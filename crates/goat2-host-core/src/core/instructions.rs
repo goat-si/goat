@@ -2165,6 +2165,7 @@ mod tests {
             created_by: None,
             creation_source: None,
             sender_thread_id: None,
+            model_override: None,
         };
         let sender = MessageSender::from_queued(&queued);
         assert_eq!(

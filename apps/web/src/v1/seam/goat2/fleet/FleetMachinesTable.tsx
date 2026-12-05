@@ -84,10 +84,12 @@ function ConnectionCell({
   machineId,
   status,
   relayBytes,
+  warningThreshold,
 }: {
   readonly machineId: string;
   readonly status: Pick<MachineStatus, "path" | "directRoute"> | null;
   readonly relayBytes: number | undefined;
+  readonly warningThreshold: number | null;
 }) {
   const webT = useWebT();
   const known = status === null ? null : knownMachinePath(status);
@@ -117,6 +119,7 @@ function ConnectionCell({
       {pathLabel !== null && bytes !== null
         ? webT("fleet.table.pathWithBytes", { path: pathLabel, bytes })
         : (pathLabel ?? bytes ?? "—")}
+      {relayBytes !== undefined && warningThreshold !== null && relayBytes >= warningThreshold ? <span data-fleet-device-relay-warning={machineId} aria-label={webT("relay.deviceWarning", { threshold: formatRelayBytes(warningThreshold) })}> · {webT("relay.warningShort")}</span> : null}
     </div>
   );
 }
@@ -293,6 +296,7 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
           machineId={machine.id}
           status={answering ? (view.records.get(machine.id)?.status ?? null) : null}
           relayBytes={relayBytes}
+          warningThreshold={view.relay?.deviceWarningBytes ?? null}
         />
 
         <div role="cell" style={{ alignItems: "center", boxSizing: "border-box", display: "flex", gap: 6, justifyContent: "end" }}>

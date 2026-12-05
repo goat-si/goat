@@ -137,8 +137,23 @@ describe("Fleet machine connection path", () => {
       ),
     } as unknown as FleetSnapshot;
     const container = mount(withBytes);
-    expect(cell(container, "c-node")).toBe("Relay · 2 MB");
+    expect(cell(container, "c-node")).toBe("Relay · 2.1 MB");
     expect(cell(container, "b-node")).toBe("Connected");
+  });
+
+  it.each([99, 100, 101])("warns at the reported fleet and device thresholds: %i", (bytes) => {
+    const data = { ...fleet, relay: { bytesToday: bytes, capBytes: 100, deviceWarningBytes: 100, perMachineBytes: { "d-node": bytes } } };
+    const container = mount(data);
+    expect(container.querySelector('[data-fleet-relay-warning]') !== null).toBe(bytes >= 100);
+    expect(container.querySelector('[data-fleet-device-relay-warning="d-node"]') !== null).toBe(bytes >= 100);
+    expect(cell(container, "b-node")).toBe("Connected");
+  });
+
+  it.each([0, undefined])("does not warn when thresholds are disabled or missing: %s", (threshold) => {
+    const data = { ...fleet, relay: { bytesToday: 100, capBytes: threshold, deviceWarningBytes: threshold, perMachineBytes: { "d-node": 100 } } };
+    const container = mount(data);
+    expect(container.querySelector('[data-fleet-relay-warning]')).toBeNull();
+    expect(container.querySelector('[data-fleet-device-relay-warning]')).toBeNull();
   });
 
   it("names the relay under a relayed machine in the graph, as GOAT 1 names its Pen machines (via …)", () => {
