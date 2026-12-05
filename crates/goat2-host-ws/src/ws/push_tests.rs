@@ -351,7 +351,11 @@ async fn folded_launches_cost_no_frames_for_routine_changes() {
 /// Without push/1 on the host: set_push and set_cards_open are refused, options ignored, host_status says nothing.
 #[tokio::test]
 async fn a_host_without_push_keeps_todays_frames() {
-    let (_dir, host, url) = setup_with_options(WsOptions::default()).await;
+    let (_dir, host, url) = setup_with_options(WsOptions {
+        push: false,
+        ..Default::default()
+    })
+    .await;
     let cards = local_cards(&host, 2).await;
     let mut ws = connect(&url).await;
     write(&mut ws, json!({"type":"set_push","coalesceMs": 300})).await;
@@ -650,4 +654,16 @@ async fn a_snoozed_launcher_releases_its_childrens_withheld_cards() {
     let released: ThreadCard = serde_json::from_value(frames[1].0["card"].clone()).unwrap();
     assert_eq!(released, newest, "the withheld newest version");
     assert_eq!(frames[2].0.get("summary"), None);
+}
+
+/// GOAT2_PUSH: on unless the opt-out says 0, false or off.
+#[test]
+fn push_is_on_unless_opted_out() {
+    assert!(push_from_env(None), "unset: on");
+    for on in ["1", "true", "on", ""] {
+        assert!(push_from_env(Some(on)), "{on:?}");
+    }
+    for off in ["0", "false", "off", " OFF "] {
+        assert!(!push_from_env(Some(off)), "{off:?}");
+    }
 }

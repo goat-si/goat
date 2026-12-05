@@ -1569,10 +1569,13 @@ async fn live_host_status_advertises_secrets_capability() {
 }
 
 /// push/1 (lane goat2_perf_host_push): host_status.push is true only on a host that serves it, and only there does
-/// set_push take effect.
+/// set_push take effect. None: the default options, on unless GOAT2_PUSH opts out.
 #[tokio::test]
 async fn ws_host_status_push_follows_the_switch() {
-    for push in [false, true] {
+    for switch in [Some(false), Some(true), None] {
+        let push = switch.unwrap_or_else(|| {
+            crate::ws::push_from_env(std::env::var("GOAT2_PUSH").ok().as_deref())
+        });
         let dir = tempfile::tempdir().unwrap();
         let store: Arc<dyn ThreadStore> =
             Arc::new(crate::store::LaneAStore::open(dir.path()).unwrap().0);
@@ -1593,10 +1596,10 @@ async fn ws_host_status_push_follows_the_switch() {
         );
         let listener = super::test_listener();
         let addr = listener.local_addr().unwrap();
-        let options = crate::ws::WsOptions {
-            push,
-            ..Default::default()
-        };
+        let mut options = crate::ws::WsOptions::default();
+        if let Some(push) = switch {
+            options.push = push;
+        }
         let router = crate::ws::router_with(host.clone(), options);
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let mut ws = connect(&format!("ws://{addr}/ws")).await;
@@ -2163,6 +2166,16 @@ mod phone {
         assert_eq!(
             first["type"], "phone_hello",
             "first frame must be phone_hello"
+        );
+        // push/1 is advertised under the default options unless GOAT2_PUSH opts out
+        let push = crate::ws::push_from_env(std::env::var("GOAT2_PUSH").ok().as_deref());
+        assert_eq!(
+            first["hello"]["capabilities"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(goat2_contracts::PUSH_CAPABILITY)),
+            push,
+            "{first}"
         );
 
         let initial_cua = read_json(&mut ws).await;

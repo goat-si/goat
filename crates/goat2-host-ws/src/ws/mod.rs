@@ -81,8 +81,9 @@ pub struct WsOptions {
     /// ([FIRST_REMOTE_CAUGHT_UP_WAIT]; tests set their own so a loaded machine cannot race it).
     pub first_remote_wait: Duration,
     /// Serve the push budget (capability [goat2_contracts::PUSH_CAPABILITY]: `set_push`,
-    /// `set_cards_open`, `subscribe_cards.options`). Off unless `GOAT2_PUSH=1` until the phone side
-    /// lands (lane goat2_perf_host_push).
+    /// `set_cards_open`, `subscribe_cards.options`). On by default since the phone consumes it
+    /// (goat2_perf_mobile_fleet); `GOAT2_PUSH=0` turns it off ([push_from_env]). Clients that send none
+    /// of those frames get the same frames either way.
     pub push: bool,
 }
 impl Default for WsOptions {
@@ -93,10 +94,20 @@ impl Default for WsOptions {
             coalesce: Duration::from_millis(25),
             coalesce_bytes: 4096,
             first_remote_wait: FIRST_REMOTE_CAUGHT_UP_WAIT,
-            push: std::env::var("GOAT2_PUSH").is_ok_and(|v| v == "1"),
+            push: push_from_env(std::env::var("GOAT2_PUSH").ok().as_deref()),
         }
     }
 }
+/// `GOAT2_PUSH`: push/1 is served unless the variable says `0`, `false` or `off` (the opt-out).
+pub fn push_from_env(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "off"
+        )
+    })
+}
+
 #[derive(Clone)]
 struct App {
     host: Arc<dyn WsHost>,
