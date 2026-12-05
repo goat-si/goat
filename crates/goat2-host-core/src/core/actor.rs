@@ -1740,6 +1740,9 @@ struct Actor {
 
 impl Drop for Actor {
     fn drop(&mut self) {
+        if let Some(wait) = self.permit_wait.take() {
+            wait.abort();
+        }
         if self.session.take().is_some() {
             self.host.inner.memory.on_session_ended();
         }
@@ -5484,7 +5487,6 @@ impl Actor {
                 });
             });
             self.permit_wait = Some(task.abort_handle());
-            self.host.track(&task);
             return;
         }
         self.on_checked_permit(permit).await;
