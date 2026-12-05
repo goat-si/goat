@@ -229,6 +229,35 @@ fn member(node: &str) -> SnapshotMember {
     }
 }
 
+/// Owner report 2026-12-05: the Update dialog dialed two machines Pen saw offline over SSH and showed
+/// "Connection closed by UNKNOWN port 65535". The fleet updater asks Pen's view first.
+#[tokio::test]
+async fn a_bound_machine_is_online_as_pen_last_saw_it() {
+    let (bindings, alerts) = (
+        Arc::new(Bindings::in_memory()),
+        Arc::new(IdentityAlerts::default()),
+    );
+    let pen = links(bindings.clone(), alerts.clone());
+    pen.sync(&[member(A), member(B)]);
+    d(&bindings, &alerts, A, "device-a");
+    assert_eq!(pen.device_online("device-a"), Some(true));
+    pen.sync(&[
+        SnapshotMember {
+            online: false,
+            ..member(A)
+        },
+        member(B),
+    ]);
+    assert_eq!(pen.device_online("device-a"), Some(false));
+    assert_eq!(
+        pen.device_online("device-unbound"),
+        None,
+        "B holds no device"
+    );
+    pen.sync(&[member(B)]);
+    assert_eq!(pen.device_online("device-a"), None, "A left the mesh");
+}
+
 /// Lane E P2-1: a member that leaves the mesh loses its link and alert at once, but its binding stays (identity
 /// memory, not access): another node claiming its device id is still refused, the former node rebinds on its return.
 #[tokio::test]

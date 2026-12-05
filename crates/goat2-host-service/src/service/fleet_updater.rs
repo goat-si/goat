@@ -2219,6 +2219,8 @@ pub struct LiveFleetBackend {
     command_timeout: Duration,
     /// Short-held cache for resolved upstream latest versions (NEVER locked across `.await`).
     version_cache: Mutex<HashMap<String, (std::time::Instant, Option<String>)>>,
+    /// Whether a Pen member is online on Pen now: one Pen reports offline is not tried over SSH.
+    pen_presence: Option<super::fleet_reach::PenPresenceFn>,
 }
 
 impl LiveFleetBackend {
@@ -2251,6 +2253,7 @@ impl LiveFleetBackend {
             // probe is reported as a timeout and remains retryable in the update dialog.
             command_timeout: Duration::from_secs(45),
             version_cache: Mutex::new(HashMap::new()),
+            pen_presence: None,
         }
     }
 
@@ -2258,6 +2261,13 @@ impl LiveFleetBackend {
     #[must_use]
     pub fn with_ssh_config_path(mut self, path: Option<PathBuf>) -> Self {
         self.ssh_config_path = path;
+        self
+    }
+
+    /// Tells the backend which Pen members Pen sees online (by fleet target id).
+    #[must_use]
+    pub fn with_pen_presence(mut self, presence: super::fleet_reach::PenPresenceFn) -> Self {
+        self.pen_presence = Some(presence);
         self
     }
 

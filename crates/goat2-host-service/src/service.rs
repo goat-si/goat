@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 pub mod auto_update;
 pub mod env;
 pub mod fleet_latest;
+pub mod fleet_reach;
 pub mod fleet_updater;
 pub mod launchd;
 pub mod runtime_install;

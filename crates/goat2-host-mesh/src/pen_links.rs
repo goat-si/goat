@@ -1943,6 +1943,13 @@ impl PenLinks {
         out
     }
 
+    /// Whether Pen sees the bound machine `device_id` online now (its last member snapshot); None
+    /// when no member of the mesh is bound to it.
+    pub fn device_online(&self, device_id: &str) -> Option<bool> {
+        let _ = device_id;
+        None
+    }
+
     /// Return the last cached [PeerHostStatus] for a bound device id, if any.
     pub fn cached_host_status(&self, device_id: &str) -> Option<PeerHostStatus> {
         let pen_node_id = self.bindings.node_of(device_id)?;
