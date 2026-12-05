@@ -25,12 +25,17 @@ export type MachineIdentitySource = Pick<HostClient, "watchMachineIdentityCapabi
 
 const UNSUPPORTED: MachineIdentityState = { status: "unsupported" };
 const LOADING: MachineIdentityState = { status: "loading" };
+/** Pen may still be starting when the app opens: read again until it names this machine (5 s, doubling to 30 s). */
+const RETRY_FIRST_MS = 5_000;
+const RETRY_MAX_MS = 30_000;
 
 interface Store {
   state: MachineIdentityState;
   readonly listeners: Set<() => void>;
   stopCapability: (() => void) | null;
   readSeq: number;
+  retryTimer: ReturnType<typeof setTimeout> | null;
+  retryDelay: number;
   readonly subscribe: (listener: () => void) => () => void;
   readonly refresh: () => Promise<void>;
   readonly save: (input: MachineIdentitySaveInput) => Promise<MachineIdentitySaveResult>;
@@ -45,18 +50,35 @@ function storeFor(source: MachineIdentitySource): Store {
     store.state = next;
     for (const listener of [...store.listeners]) listener();
   };
+  const cancelRetry = () => {
+    if (store.retryTimer !== null) clearTimeout(store.retryTimer);
+    store.retryTimer = null;
+  };
   const refresh = async () => {
+    cancelRetry();
     const seq = ++store.readSeq;
     if (store.state.status !== "ready") set(LOADING);
     const answer = await source.identityRead();
     if (seq !== store.readSeq) return;
     set(answer.ok ? { status: "ready", identity: answer.value } : { status: "error", message: answer.message });
+    if (answer.ok && answer.value.machineName == null && store.listeners.size > 0) {
+      const delay = store.retryDelay;
+      store.retryDelay = Math.min(delay * 2, RETRY_MAX_MS);
+      store.retryTimer = setTimeout(() => {
+        store.retryTimer = null;
+        void refresh();
+      }, delay);
+    } else if (answer.ok) {
+      store.retryDelay = RETRY_FIRST_MS;
+    }
   };
   const store: Store = {
     state: UNSUPPORTED,
     listeners: new Set(),
     stopCapability: null,
     readSeq: 0,
+    retryTimer: null,
+    retryDelay: RETRY_FIRST_MS,
     subscribe: (listener) => {
       store.listeners.add(listener);
       if (store.stopCapability === null) {
@@ -65,6 +87,7 @@ function storeFor(source: MachineIdentitySource): Store {
             void refresh();
           } else if (enabled === false) {
             store.readSeq += 1;
+            cancelRetry();
             set(UNSUPPORTED);
           }
         });
@@ -74,6 +97,10 @@ function storeFor(source: MachineIdentitySource): Store {
         if (store.listeners.size === 0 && store.stopCapability !== null) {
           const stop = store.stopCapability;
           store.stopCapability = null;
+          cancelRetry();
+          store.readSeq += 1;
+          store.retryDelay = RETRY_FIRST_MS;
+          store.state = UNSUPPORTED;
           stop();
         }
       };
