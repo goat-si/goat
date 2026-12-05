@@ -17,6 +17,39 @@ use crate::ssh::host_prepare::{SshHostPrepareRequest, prepare_host};
 /// A join code lives this long (the install runs inside it).
 const INVITE_TTL: Duration = Duration::from_secs(10 * 60);
 const PEN_ANSWER_CAP: u64 = 64 * 1024;
+/// The most characters of Pen's own refusal shown to the person.
+const PEN_REASON_CAP: usize = 300;
+
+/// Pen's refusal as one short line a person can act on (GOAT 1 #3761: the reason, not a guess). Pen's control
+/// errors are its own sentences ("no relay configured; invite tokens require at least one relay", "account deletion
+/// is in progress"); control characters and line breaks become spaces, and a long one is cut short.
+fn pen_refusal(error: &serde_json::Value) -> String {
+    const REFUSED: &str = "this machine's Pen refused to make an invite";
+    let Some(text) = error.as_str() else {
+        return REFUSED.to_owned();
+    };
+    // As GOAT 1 does with Pen's refusals (connect.rs map_pen_error -> scrub_text): no secret a future Pen error might
+    // name reaches the dialog or an agent.
+    let text = goat2_secret_redaction::redact_text(text);
+    let cleaned: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if cleaned.is_empty() {
+        return REFUSED.to_owned();
+    }
+    let reason = if cleaned.chars().count() > PEN_REASON_CAP {
+        let mut cut: String = cleaned.chars().take(PEN_REASON_CAP).collect();
+        cut.push('…');
+        cut
+    } else {
+        cleaned
+    };
+    format!("{REFUSED}: {reason}")
+}
 
 /// This host's connector: the system ssh, the person's home, scratch under the data folder.
 pub fn default_connector(data_dir: &Path) -> Arc<SshConnector> {
@@ -57,8 +90,8 @@ async fn pen_invite(data_dir: &Path) -> Result<String, String> {
     .map_err(|_| "this machine's Pen did not answer".to_owned())??;
     let value: serde_json::Value = serde_json::from_slice(&answer)
         .map_err(|_| "this machine's Pen gave an answer GOAT cannot read".to_owned())?;
-    if value.get("error").is_some() {
-        return Err("this machine's Pen refused to make an invite (is it in a mesh?)".into());
+    if let Some(error) = value.get("error") {
+        return Err(pen_refusal(error));
     }
     value
         .get("token")
@@ -119,5 +152,96 @@ impl FleetJoin for HostFleetJoin<'_> {
                 goat2_fleet::machine_ref(&device, &name).map(|m| (pen_node, m))
             })
             .collect()
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A Pen node folder under data_dir whose control socket answers one request line with the given reply line.
+    async fn fake_pen(data_dir: &Path, reply: &'static str) -> tokio::task::JoinHandle<()> {
+        let node = goat2_host_peer::pen::pen_node(data_dir);
+        std::fs::create_dir_all(&node.dir).unwrap();
+        // The channel file the Go node writes (state.go channelName).
+        let record = match node.channel {
+            goat2_mesh::pen::PenChannel::Release => "release",
+            goat2_mesh::pen::PenChannel::Dev => "dev",
+        };
+        std::fs::write(node.dir.join("channel"), record).unwrap();
+        let listener = tokio::net::UnixListener::bind(node.socket_path()).unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (read, mut write) = tokio::io::split(stream);
+            let mut request = Vec::new();
+            BufReader::new(read)
+                .read_until(b'\n', &mut request)
+                .await
+                .unwrap();
+            write.write_all(reply.as_bytes()).await.unwrap();
+        })
+    }
+
+    /// The fake answered within 10 s; a pen_invite that never reached it fails here instead of hanging at accept.
+    async fn finish(pen: tokio::task::JoinHandle<()>) {
+        tokio::time::timeout(Duration::from_secs(10), pen)
+            .await
+            .expect("pen_invite reached the fake Pen")
+            .unwrap();
+    }
+
+    // #3761 (GOAT 1): Add a machine showed a guess instead of the reason Pen gave, so a person could not tell what
+    // to fix (here: give this machine's Pen a relay).
+    #[tokio::test]
+    async fn a_refused_invite_shows_the_reason_pen_gave() {
+        let dir = tempfile::tempdir().unwrap();
+        let pen = fake_pen(
+            dir.path(),
+            "{\"error\":\"no relay configured; invite tokens require at least one relay\"}\n",
+        )
+        .await;
+        let err = pen_invite(dir.path()).await.unwrap_err();
+        finish(pen).await;
+        assert_eq!(
+            err,
+            "this machine's Pen refused to make an invite: no relay configured; invite tokens require at least one relay"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refusal_without_readable_text_still_says_pen_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let pen = fake_pen(dir.path(), "{\"error\":\"line one\\nline two\\u0007\"}\n").await;
+        let err = pen_invite(dir.path()).await.unwrap_err();
+        finish(pen).await;
+        assert_eq!(
+            err,
+            "this machine's Pen refused to make an invite: line one line two"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let pen = fake_pen(dir.path(), "{\"error\":{\"code\":7}}\n").await;
+        let err = pen_invite(dir.path()).await.unwrap_err();
+        finish(pen).await;
+        assert_eq!(err, "this machine's Pen refused to make an invite");
+    }
+
+    #[tokio::test]
+    async fn a_long_refusal_is_cut_short() {
+        let dir = tempfile::tempdir().unwrap();
+        let reply: &'static str =
+            Box::leak(format!("{{\"error\":\"{}\"}}\n", "x".repeat(5000)).into_boxed_str());
+        let pen = fake_pen(dir.path(), reply).await;
+        let err = pen_invite(dir.path()).await.unwrap_err();
+        finish(pen).await;
+        let reason = err
+            .strip_prefix("this machine's Pen refused to make an invite: ")
+            .unwrap();
+        assert!(
+            reason.chars().count() <= PEN_REASON_CAP + 1,
+            "{}",
+            reason.len()
+        );
+        assert!(reason.ends_with('…'));
     }
 }
