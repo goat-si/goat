@@ -560,8 +560,10 @@ fn junctions_out_of_the_npm_folder_are_refused_on_disk() {
     }
 }
 
-/// Real Windows: a codex package in a folder only a verbatim path can name (`npm. `, beside an
+/// Real Windows: a codex package in a folder only a verbatim path can name (`npm.`, beside an
 /// ordinary `npm` whose binary is not a program): the verbatim final path is resolved and started.
+/// Win32 normalisation drops a segment's single trailing period, so the same path without `\\?\`
+/// names the ordinary folder's binary.
 #[cfg(windows)]
 #[tokio::test]
 async fn a_verbatim_only_folder_is_resolved_and_started_as_checked() {
@@ -572,7 +574,7 @@ async fn a_verbatim_only_folder_is_resolved_and_started_as_checked() {
         &ordinary.join("node_modules").join("@openai"),
         b"not a program",
     );
-    let verbatim_only = PathBuf::from(format!(r"{}\npm. ", root.display()));
+    let verbatim_only = PathBuf::from(format!(r"{}\npm.", root.display()));
     npm_shims_on_disk(&verbatim_only);
     let real = std::fs::read(std::env::current_exe().unwrap()).unwrap();
     let native = codex_package(&verbatim_only.join("node_modules").join("@openai"), &real);
