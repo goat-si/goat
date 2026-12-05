@@ -6,7 +6,8 @@
     "dev:web": "pnpm --filter @goat2/web dev",
     "dev:desktop": "pnpm --filter @goat2/desktop dev",
     "typecheck": "pnpm -r --workspace-concurrency 4 typecheck",
-    "check:ratchets": "node scripts/check-ratchets.ts"
+    "check:ratchets": "node scripts/check-ratchets.ts",
+    "check:i18n": "node scripts/check-web-i18n.ts"
   },
   "devDependencies": {
     "@types/node": "catalog:",

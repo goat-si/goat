@@ -2035,3 +2035,25 @@ describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
     expect(deriveGoat2PendingQueueIds(state)).toEqual(["in-early-q1"]);
   });
 });
+
+describe("a stored tool call keeps its compact metadata (owner bug 2026-12-05)", () => {
+  it("reads the outputMeta of an omitted output as the output, still marked omitted", () => {
+    // How the log holds Antigravity's thread.launch: the output moved to its blob (thread-store blob.rs prepare_item).
+    const stored = {
+      ...baseItem("call-1"),
+      type: "dynamic_tool",
+      toolName: "goat.goat_call",
+      input: { path: "thread.launch" },
+      outputOmitted: true,
+      outputMeta: { threadId: "t-remote" },
+    } as unknown as TurnItem;
+    expect(projectTurnItem(stored)).toMatchObject({
+      type: "dynamic_tool",
+      output: { threadId: "t-remote" },
+      outputOmitted: true,
+    });
+    // A kept output (get_turn_item) wins over the metadata.
+    const kept = { ...stored, output: { threadId: "t-remote", host: "cc-03", peerNodeId: "peer-c3" }, outputOmitted: undefined } as unknown as TurnItem;
+    expect(projectTurnItem(kept)).toMatchObject({ output: { threadId: "t-remote", host: "cc-03", peerNodeId: "peer-c3" } });
+  });
+});

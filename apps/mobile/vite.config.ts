@@ -5,6 +5,7 @@ import "vite-plus/test/config";
 
 const reactTests = [
   "src/features/threads/DraftThreadHeader.test.tsx",
+  "src/features/threads/TurnThreadCards.test.tsx",
   "src/features/threads/ThreadGitControls.draft.test.tsx",
   "src/features/threads/ThreadGitControls.terminalClose.test.tsx",
   "src/features/terminal/TerminalHeader.close.test.tsx",

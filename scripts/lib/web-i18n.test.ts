@@ -1,0 +1,49 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import * as NodePath from "node:path";
+import { fileURLToPath } from "node:url";
+import { checkWebI18n, compareCatalog, referencedKeys, runtimeLocales } from "./web-i18n.ts";
+
+const repoRoot = NodePath.resolve(NodePath.dirname(fileURLToPath(import.meta.url)), "../..");
+
+test("a catalog missing a key, with an empty value, other placeholders or an extra key is reported", () => {
+  const en = { "a.one": "One {count}", "a.two": "Two", "a.three": "Three" };
+  assert.deepEqual(compareCatalog("de", en, { "a.one": "Eins {count}", "a.two": "Zwei", "a.three": "Drei" }), []);
+  assert.deepEqual(compareCatalog("de", en, { "a.one": "Eins {n}", "a.two": " ", "a.four": "Vier" }), [
+    "placeholders de a.one: {count} in en, {n} here",
+    "empty de a.two",
+    "missing de a.three",
+    "extra de a.four (not in en.json)",
+  ]);
+  assert.match(compareCatalog("ja", en, null)[0] ?? "", /^no catalog for ja/);
+});
+
+test("runtime locales and referenced keys are read from source", () => {
+  assert.deepEqual(
+    runtimeLocales('export const SUPPORTED_WEB_LOCALES: readonly WebLocale[] = ["en", "de", "pt-BR"];'),
+    ["en", "de", "pt-BR"],
+  );
+  const source = [
+    'import { useWebT, webT } from "../i18n/index.ts";',
+    'const a = webT("nav.inbox");',
+    'const b = t("settings.nav.searchPlaceholder", { x: 1 });',
+    'const c = { labelKey: "settings.section.general" };',
+    'const d = gt("Cancel");',
+    'const e = t("Open the thread.");',
+    'const f = obj.t("not.this");',
+  ].join("\n");
+  const file = "apps/web/src/settings/Page.tsx";
+  assert.deepEqual(referencedKeys(file, source), ["nav.inbox", "settings.nav.searchPlaceholder", "settings.section.general"]);
+  const seam = 'import { useWebT } from "../../../../i18n";\nconst a = t("nav.inbox");';
+  assert.deepEqual(referencedKeys("apps/web/src/v1/seam/goat2/preview/Card.tsx", seam), ["nav.inbox"]);
+  // v1's own runtime (src/v1/i18n) and the seam's V1I18n are other catalogs.
+  assert.deepEqual(referencedKeys("apps/web/src/v1/seam/goat2/X.tsx", 'import { V1I18n } from "./i18n";\nt("nav.inbox");'), []);
+  assert.deepEqual(referencedKeys(file, 'const a = webT("nav.inbox");'), []);
+});
+
+test("the GOAT 2 web catalogs cover GOAT 1's 9 languages with zero missing keys", () => {
+  const report = checkWebI18n(repoRoot);
+  assert.deepEqual(report.locales, ["en", "de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"]);
+  assert.ok(report.keyCount > 0);
+  assert.deepEqual(report.problems, []);
+});

@@ -571,3 +571,51 @@ fn unavailable() -> SurfaceResult {
         true,
     )
 }
+
+/// P1-03.7 (c) review P2: the gate view, compacted to bounded memory, decides schedule writes
+/// for the live run as the whole log does.
+#[cfg(test)]
+mod view_tests {
+    use super::*;
+    use crate::control::gate::{CodeCellGateScope, request_id_for_code_cell_scope};
+    use crate::gate_log::GateEvents;
+    use crate::gate_log::fixture::{self, Always, Live};
+
+    #[test]
+    fn a_compacted_gate_view_decides_schedule_writes_as_the_whole_log() {
+        let thread = fixture::thread();
+        let cell = CodeCellGateScope {
+            lineage_id: "lineage".into(),
+            step_index: 2,
+            fingerprint: "fp".into(),
+        };
+        for in_cell in [false, true] {
+            for always in Always::ALL {
+                for live in Live::ALL {
+                    let ask = |run: &RunId| {
+                        if in_cell {
+                            request_id_for_code_cell_scope(
+                                &thread,
+                                run,
+                                SCHEDULE_WRITE_SCOPE,
+                                &cell,
+                            )
+                        } else {
+                            request_id_for_schedule_write(&thread, run)
+                        }
+                    };
+                    let (chunks, run) = fixture::gate_history(&ask, always, live, 3);
+                    let (viewed, whole, _) =
+                        fixture::decide_both::<GateEvents, _>(&chunks, |events| {
+                            (
+                                standing_in(events, &thread, &run, None),
+                                standing_in(events, &thread, &run, Some(&cell)),
+                                person_runs(events.iter().copied()).contains(&run),
+                            )
+                        });
+                    assert_eq!(viewed, whole, "cell {in_cell} {always:?} {live:?}");
+                }
+            }
+        }
+    }
+}
