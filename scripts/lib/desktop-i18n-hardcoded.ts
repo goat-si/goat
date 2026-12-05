@@ -29,6 +29,11 @@ export function findDesktopHardcoded(file: string, source: string): DesktopHardc
     else if (ts.isBinaryExpression(node) && (node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken || node.operatorToken.kind === ts.SyntaxKind.BarBarToken || node.operatorToken.kind === ts.SyntaxKind.PlusToken)) { rendered(node.left, property); rendered(node.right, property); }
   };
   const visit = (node: ts.Node): void => {
+    if (file.startsWith("apps/desktop/src/updates/") && ts.isNewExpression(node) && node.expression.getText(sf) === "Error" && node.arguments?.length === 1) {
+      const argument = node.arguments[0];
+      // Refusal to an untrusted IPC caller is a protocol guard, not user-facing copy.
+      if (argument && !(file.endsWith("/DesktopUpdaterIpc.ts") && ts.isStringLiteral(argument) && argument.text === "Untrusted IPC sender.")) rendered(argument, "error");
+    }
     if (ts.isPropertyAssignment(node) && VISIBLE_PROPERTIES.has(node.name.getText(sf))) rendered(node.initializer, node.name.getText(sf));
     ts.forEachChild(node, visit);
   };

@@ -1,3 +1,5 @@
+import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
+import { desktopText } from "../i18n/desktopText.ts";
 import { createHash } from "node:crypto";
 import { lstat, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, resolve, sep } from "node:path";
@@ -66,7 +68,7 @@ export interface ElectronUpdaterAdapterOptions {
   /** Trusted PEM-encoded public keys used for detached artifact signature verification. */
   readonly trustedPublicKeysPem?: readonly string[];
   /** Explicit fail-closed reason when release public key resolution failed or is missing. */
-  readonly trustedPublicKeysError?: string;
+  readonly trustedPublicKeysError?: string | (() => Error);
   /** When true, refuse any artifact that lacks a valid detached cryptographic signature. */
   readonly requireSignature?: boolean;
   /** Optional path to the running application bundle or executable monitored for swap tampering. */
@@ -124,16 +126,16 @@ export function validateFeedUrl(rawUrl: string): URL {
   try {
     parsed = new URL(rawUrl);
   } catch {
-    throw new Error("Update URL is malformed.");
+    throw new UpdateDiagnostic("updateUrlMalformed");
   }
   if (parsed.username !== "" || parsed.password !== "") {
-    throw new Error("Update URL must not contain embedded credentials.");
+    throw new UpdateDiagnostic("updateDiagnostic01");
   }
   if (parsed.protocol === "https:") return parsed;
   if (parsed.protocol === "http:" && LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
     return parsed;
   }
-  throw new Error(`Update URL must use HTTPS (got ${parsed.protocol}).`);
+  throw new UpdateDiagnostic("updateDiagnostic02", { v1: String(parsed.protocol) });
 }
 
 function validateSafeFileName(candidate: string): string {
@@ -149,10 +151,10 @@ function validateSafeFileName(candidate: string): string {
     trimmed.includes("..") ||
     basename(trimmed) !== trimmed
   ) {
-    throw new Error("Update artifact filename is unsafe.");
+    throw new UpdateDiagnostic("updateDiagnostic03");
   }
   if (!/^[a-zA-Z0-9._-]+$/u.test(trimmed)) {
-    throw new Error("Update artifact filename contains disallowed characters.");
+    throw new UpdateDiagnostic("updateDiagnostic04");
   }
   return trimmed;
 }
@@ -160,7 +162,7 @@ function validateSafeFileName(candidate: string): string {
 function resolveArtifactFileName(explicitFileName: unknown, artifactUrl: URL, version: string): string {
   if (explicitFileName !== undefined) {
     if (typeof explicitFileName !== "string") {
-      throw new Error("Update manifest fileName must be a string.");
+      throw new UpdateDiagnostic("updateDiagnostic05");
     }
     return validateSafeFileName(explicitFileName);
   }
@@ -177,7 +179,7 @@ function resolveContainedPath(cacheDir: string, fileName: string): string {
   const full = resolve(root, fileName);
   const prefix = root.endsWith(sep) ? root : `${root}${sep}`;
   if (!full.startsWith(prefix)) {
-    throw new Error("Resolved update path escapes cache directory.");
+    throw new UpdateDiagnostic("updateDiagnostic06");
   }
   return full;
 }
@@ -194,14 +196,14 @@ function resolvePlatformArtifact(
   const platforms = manifest["platforms"];
   if (platforms !== undefined) {
     if (!isRecord(platforms)) {
-      throw new Error("Update manifest platforms field must be an object.");
+      throw new UpdateDiagnostic("updateDiagnostic07");
     }
     const exact = platforms[`${platform}-${arch}`];
     if (isRecord(exact)) return exact;
     const byPlatform = platforms[platform];
     if (isRecord(byPlatform)) return byPlatform;
     if (manifest["url"] === undefined) {
-      throw new Error(`No update artifact available for ${platform}-${arch}.`);
+      throw new UpdateDiagnostic("updateDiagnostic08", { v1: String(platform), v2: String(arch) });
     }
   }
   return manifest;
@@ -214,7 +216,7 @@ function parseOfferFromManifest(
   arch: string,
 ): PendingOffer {
   if (!isRecord(rawManifest)) {
-    throw new Error("Update manifest must be a JSON object.");
+    throw new UpdateDiagnostic("updateDiagnostic09");
   }
   const version = rawManifest["version"];
   if (
@@ -226,34 +228,33 @@ function parseOfferFromManifest(
     version.includes("\0") ||
     parseSemver(version) === null
   ) {
-    throw new Error("Update manifest contains an invalid version.");
+    throw new UpdateDiagnostic("updateDiagnostic10");
   }
 
   const artifact = resolvePlatformArtifact(rawManifest, platform, arch);
   const rawArtifactUrl = artifact["url"];
   if (typeof rawArtifactUrl !== "string" || rawArtifactUrl.trim().length === 0) {
-    throw new Error("Update manifest is missing a valid artifact URL.");
+    throw new UpdateDiagnostic("updateDiagnostic11");
   }
   let resolvedArtifactUrl: URL;
   try {
     resolvedArtifactUrl = validateFeedUrl(new URL(rawArtifactUrl, manifestUrl).toString());
   } catch (error) {
-    throw new Error(
-      error instanceof Error ? error.message : "Update manifest artifact URL is invalid.",
-    );
+    if (error instanceof Error) throw error;
+    throw new UpdateDiagnostic("updateArtifactUrlInvalid");
   }
 
   const rawSha256 = artifact["sha256"];
   let sha256: string | null = null;
   if (rawSha256 !== undefined) {
     if (typeof rawSha256 !== "string" || !SHA256_HEX_RE.test(rawSha256)) {
-      throw new Error("Update manifest must include a valid 64-character hex sha256 checksum.");
+      throw new UpdateDiagnostic("updateDiagnostic12");
     }
     sha256 = rawSha256.toLowerCase();
   }
   const sha512Hex = parseSha512Hex(artifact["sha512"]);
   if (sha256 === null && sha512Hex === null) {
-    throw new Error("Update manifest must include a valid sha256 or sha512 checksum.");
+    throw new UpdateDiagnostic("updateDiagnostic13");
   }
 
   const signature = parseSignatureBytes(artifact["signature"] ?? rawManifest["signature"]);
@@ -262,7 +263,7 @@ function parseOfferFromManifest(
 
   const rawSize = artifact["size"];
   if (typeof rawSize !== "number" || !Number.isSafeInteger(rawSize) || rawSize <= 0) {
-    throw new Error("Update manifest must include a valid positive integer size.");
+    throw new UpdateDiagnostic("updateDiagnostic14");
   }
   const expectedSize = rawSize;
 
@@ -291,7 +292,7 @@ function parseOfferFromManifest(
 
 function buildManifestUrl(feedBaseUrl: string, channel: string): URL {
   if (!SAFE_CHANNEL_RE.test(channel) || channel.includes("..")) {
-    throw new Error("Update channel name is invalid.");
+    throw new UpdateDiagnostic("updateDiagnostic15");
   }
   const base = validateFeedUrl(feedBaseUrl);
   if (base.pathname.endsWith(".json")) {
@@ -344,9 +345,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
       options.verifyDownloadedArtifact === undefined &&
       (options.trustedPublicKeysPem === undefined || options.trustedPublicKeysPem.length === 0)
     ) {
-      throw new Error(
-        "Refusing to configure installUpdate without code-signature verification (verifyDownloadedArtifact or trustedPublicKeysPem).",
-      );
+      throw new UpdateDiagnostic("updateDiagnostic16");
     }
     this.options = options;
     this.platform = options.platform ?? process.platform;
@@ -431,25 +430,25 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         const location = response.headers.get("location");
         await response.body?.cancel().catch(() => undefined);
         if (location === null || location.trim().length === 0) {
-          throw new Error(`Update server returned HTTP ${response.status} without a Location header.`);
+          throw new UpdateDiagnostic("updateDiagnostic17", { v1: String(response.status) });
         }
         if (hop === MAX_REDIRECT_HOPS) {
-          throw new Error("Update server exceeded maximum redirect limit.");
+          throw new UpdateDiagnostic("updateDiagnostic18");
         }
         currentUrl = validateFeedUrl(new URL(location, currentUrl).toString());
         continue;
       }
       return response;
     }
-    throw new Error("Update server exceeded maximum redirect limit.");
+    throw new UpdateDiagnostic("updateDiagnostic18");
   }
 
   async checkForUpdates(): Promise<unknown> {
     if (this.checkInFlight) {
-      throw new Error("An update check is already in progress.");
+      throw new UpdateDiagnostic("updateDiagnostic19");
     }
     if (this.downloadInFlight) {
-      throw new Error("Cannot check for updates while a download is in progress.");
+      throw new UpdateDiagnostic("updateDiagnostic20");
     }
     this.checkInFlight = true;
     try {
@@ -457,7 +456,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
       this.emit("checking-for-update");
       const rawFeed = this.options.feedBaseUrl?.trim() ?? "";
       if (rawFeed.length === 0) {
-        throw new Error("Update feed URL is not configured.");
+        throw new UpdateDiagnostic("updateDiagnostic21");
       }
       const manifestUrl = buildManifestUrl(rawFeed, this.channel);
       const response = await this.fetchValidated(manifestUrl, {
@@ -466,20 +465,20 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
       });
       if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);
-        throw new Error(`Update server responded with HTTP ${response.status}.`);
+        throw new UpdateDiagnostic("updateDiagnostic22", { v1: String(response.status) });
       }
 
       let manifestJson: unknown;
       try {
         manifestJson = await response.json();
       } catch {
-        throw new Error("Update manifest is not valid JSON.");
+        throw new UpdateDiagnostic("updateDiagnostic23");
       }
 
       const offer = parseOfferFromManifest(manifestJson, manifestUrl, this.platform, this.arch);
       const parsedOffer = parseSemver(offer.version);
       if (parsedOffer === null) {
-        throw new Error("Update manifest contains an invalid semver version.");
+        throw new UpdateDiagnostic("updateDiagnostic24");
       }
       if (!this.allowPrerelease && parsedOffer.prerelease.length > 0) {
         this.pendingOffer = null;
@@ -561,14 +560,14 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
 
   async downloadUpdate(): Promise<readonly string[]> {
     if (this.downloadInFlight) {
-      throw new Error("An update download is already in progress.");
+      throw new UpdateDiagnostic("updateDiagnostic25");
     }
     if (this.checkInFlight) {
-      throw new Error("Cannot download an update while an update check is in progress.");
+      throw new UpdateDiagnostic("updateDiagnostic26");
     }
     const offer = this.pendingOffer;
     if (offer === null) {
-      throw new Error("No update offer available to download.");
+      throw new UpdateDiagnostic("updateDiagnostic27");
     }
 
     this.downloadInFlight = true;
@@ -586,7 +585,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
 
       const totalBytes = offer.expectedSize;
       if (totalBytes > this.maxDownloadBytes) {
-        throw new Error("Update artifact exceeds maximum allowed download size.");
+        throw new UpdateDiagnostic("updateDiagnostic28");
       }
 
       let resumable = await this.readResumableState(partPath, metaPath, offer);
@@ -615,7 +614,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
       if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);
         preservePartialForResume = resumable.offset > 0 && response.status >= 500;
-        throw new Error(`Update download failed with HTTP ${response.status}.`);
+        throw new UpdateDiagnostic("updateDiagnostic29", { v1: String(response.status) });
       }
 
       let bytesTransferred = 0;
@@ -624,13 +623,13 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         const range = parseContentRange(response.headers.get("content-range"));
         if (range === null || range.start !== resumable.offset || range.total !== offer.expectedSize) {
           await response.body?.cancel().catch(() => undefined);
-          throw new Error("Update server returned an invalid Content-Range header for resumed download.");
+          throw new UpdateDiagnostic("updateDiagnostic30");
         }
         const expectedRemaining = range.end - range.start + 1;
         const contentLength = parseContentLength(response.headers.get("content-length"));
         if (contentLength !== null && contentLength !== expectedRemaining) {
           await response.body?.cancel().catch(() => undefined);
-          throw new Error("Resumed update artifact content-length mismatch.");
+          throw new UpdateDiagnostic("updateDiagnostic31");
         }
         bytesTransferred = resumable.offset;
         writePos = resumable.offset;
@@ -639,9 +638,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         const contentLength = parseContentLength(response.headers.get("content-length"));
         if (contentLength !== null && contentLength !== offer.expectedSize) {
           await response.body?.cancel().catch(() => undefined);
-          throw new Error(
-            `Update artifact content-length mismatch (expected ${offer.expectedSize}, got ${contentLength}).`,
-          );
+          throw new UpdateDiagnostic("updateDiagnostic32", { v1: String(offer.expectedSize), v2: String(contentLength) });
         }
         fileHandle = await open(partPath, "w", 0o600);
       }
@@ -676,7 +673,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         bytesTransferred += chunk.byteLength;
         if (bytesTransferred > this.maxDownloadBytes) {
           preservePartialForResume = false;
-          throw new Error("Update artifact exceeded maximum allowed download size.");
+          throw new UpdateDiagnostic("updateDiagnostic33");
         }
         if (fileHandle !== null) {
           let offset = 0;
@@ -688,7 +685,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
               writePos,
             );
             if (bytesWritten <= 0) {
-              throw new Error("Short write while saving downloaded update artifact.");
+              throw new UpdateDiagnostic("updateDiagnostic34");
             }
             offset += bytesWritten;
             writePos += bytesWritten;
@@ -732,23 +729,19 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
       fileHandle = null;
 
       if (bytesTransferred !== offer.expectedSize) {
-        throw new Error(
-          `Downloaded update size mismatch (expected ${offer.expectedSize}, got ${bytesTransferred}).`,
-        );
+        throw new UpdateDiagnostic("updateDiagnostic35", { v1: String(offer.expectedSize), v2: String(bytesTransferred) });
       }
 
       // Always verify full-file cryptographic digests from byte 0 (covers both fresh and resumed bytes).
       const hashes = await hashFileOnDisk(partPath);
       if (hashes.bytes !== offer.expectedSize) {
-        throw new Error(
-          `Downloaded update size mismatch (expected ${offer.expectedSize}, got ${hashes.bytes}).`,
-        );
+        throw new UpdateDiagnostic("updateDiagnostic35", { v1: String(offer.expectedSize), v2: String(hashes.bytes) });
       }
       if (offer.sha256 !== null && !digestHexEqual(offer.sha256, hashes.sha256Hex)) {
-        throw new Error("Downloaded update SHA-256 checksum mismatch.");
+        throw new UpdateDiagnostic("updateDiagnostic36");
       }
       if (offer.sha512Hex !== null && !digestHexEqual(offer.sha512Hex, hashes.sha512Hex)) {
-        throw new Error("Downloaded update SHA-512 checksum mismatch.");
+        throw new UpdateDiagnostic("updateDiagnostic37");
       }
 
       let signatureVerified = false;
@@ -759,13 +752,11 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         trustedKeys.length > 0;
       if (mustVerifySignature) {
         if (trustedKeys.length === 0) {
-          throw new Error(
-            this.options.trustedPublicKeysError ??
-              "No trusted public keys are configured to verify the update signature.",
-          );
+          const reason = this.options.trustedPublicKeysError;
+          throw typeof reason === "function" ? reason() : typeof reason === "string" ? new Error(reason) : new UpdateDiagnostic("updateNoTrustedKeys");
         }
         if (offer.signature === null) {
-          throw new Error("Downloaded update is missing a required cryptographic signature.");
+          throw new UpdateDiagnostic("updateDiagnostic38");
         }
         const ok = await verifyDetachedSignatureFile(
           partPath,
@@ -775,7 +766,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
           offer.signatureAlgorithm,
         );
         if (!ok) {
-          throw new Error("Downloaded update cryptographic signature verification failed.");
+          throw new UpdateDiagnostic("updateDiagnostic39");
         }
         signatureVerified = true;
       }
@@ -824,11 +815,11 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
 
   async quitAndInstall(): Promise<void> {
     if (this.installInFlight) {
-      throw new Error("An update installation is already in progress.");
+      throw new UpdateDiagnostic("updateDiagnostic40");
     }
     const downloaded = this.lastDownloaded;
     if (downloaded === null) {
-      throw new Error("No downloaded update is ready to install.");
+      throw new UpdateDiagnostic("updateDiagnostic41");
     }
     let fileExists = false;
     try {
@@ -837,27 +828,23 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
       fileExists = false;
     }
     if (!fileExists) {
-      throw new Error("Downloaded update file is missing.");
+      throw new UpdateDiagnostic("updateDiagnostic42");
     }
 
     this.installInFlight = true;
     try {
       if (await this.detectBundleSwap()) {
         this.lastDownloaded = null;
-        throw new Error("Detected unexpected bundle or update artifact swap before installation.");
+        throw new UpdateDiagnostic("updateDiagnostic43");
       }
       if (this.options.requireSignature === true) {
         const trustedKeys = this.options.trustedPublicKeysPem ?? [];
         if (trustedKeys.length === 0) {
-          throw new Error(
-            this.options.trustedPublicKeysError ??
-              "No trusted public keys are configured to verify the update signature.",
-          );
+          const reason = this.options.trustedPublicKeysError;
+          throw typeof reason === "function" ? reason() : typeof reason === "string" ? new Error(reason) : new UpdateDiagnostic("updateNoTrustedKeys");
         }
         if (!downloaded.signatureVerified || downloaded.signature === null) {
-          throw new Error(
-            "Refusing to install downloaded update without code-signature verification.",
-          );
+          throw new UpdateDiagnostic("updateDiagnostic44");
         }
         const ok = await verifyDetachedSignatureFile(
           downloaded.file,
@@ -868,14 +855,12 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         );
         if (!ok) {
           this.lastDownloaded = null;
-          throw new Error("Downloaded update cryptographic signature verification failed.");
+          throw new UpdateDiagnostic("updateDiagnostic39");
         }
       }
       if (this.options.installUpdate !== undefined) {
         if (this.options.verifyDownloadedArtifact === undefined && !downloaded.signatureVerified) {
-          throw new Error(
-            "Refusing to install downloaded update without code-signature verification.",
-          );
+          throw new UpdateDiagnostic("updateDiagnostic44");
         }
         if (this.options.verifyDownloadedArtifact !== undefined) {
           await this.options.verifyDownloadedArtifact(downloaded.file, downloaded.info);
@@ -893,7 +878,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         }
         await this.options.nativeAutoUpdater.quitAndInstall();
       } else {
-        throw new Error("No verified native update installer is configured.");
+        throw new UpdateDiagnostic("updateDiagnostic45");
       }
     } catch (error) {
       this.emit("error", error);

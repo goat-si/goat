@@ -1,3 +1,4 @@
+import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import { desktopText } from "../i18n/desktopText.ts";
 // Adapted from apps/desktop/src/updates/updateFailures.ts:30-109 @ 916b5ccc1b2.
 export class UpdaterRequestStalledError extends Error {}
@@ -37,7 +38,8 @@ function summarizeCause(cause: unknown, depth: number): string {
     typeof error.code === "string" && /^[A-Z][A-Z0-9_]{0,127}$/.test(error.code)
       ? ` [${error.code}]`
       : "";
-  const message = typeof error.message === "string" ? `: ${redactMessage(error.message)}` : "";
+  const visibleMessage = cause instanceof UpdateDiagnostic ? cause.localizedMessage() : error.message;
+  const message = typeof visibleMessage === "string" ? `: ${redactMessage(visibleMessage)}` : "";
   const nested =
     error.cause === undefined ? "" : `; caused by ${summarizeCause(error.cause, depth + 1)}`;
   return `${errorTag(cause)}${code}${message}${nested}`;

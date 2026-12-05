@@ -159,6 +159,7 @@ export function buildApplicationMenuTemplate(
     {
       // Electron's default Window submenu adds a Ctrl+W close role off macOS.
       role: "windowMenu",
+      label: t("windowMenu"),
       submenu: [
         { role: "minimize" },
         { role: "zoom" },

@@ -11,6 +11,8 @@ test("detects native text in properties, templates, branches and button arrays",
   assert.deepEqual(findDesktopHardcoded("apps/desktop/src/example.ts", text).map((x) => [x.property, x.text]), [["title", "Title"], ["message", "Hello {}"], ["detail", "Busy"], ["buttons", "Cancel"], ["checkboxLabel", "Remember"]]);
   assert.equal(findDesktopHardcoded("apps/desktop/src/shell/externalLauncher.ts", 'const x = { label: "Cursor" };').length, 0);
   assert.equal(findDesktopHardcoded("apps/desktop/src/other.ts", 'const x = { label: "Cursor" };').length, 1);
+  assert.deepEqual(findDesktopHardcoded("apps/desktop/src/updates/example.ts", 'throw new Error("Update failed.");').map((x) => x.text), ["Update failed."]);
+  assert.equal(findDesktopHardcoded("apps/desktop/src/updates/example.ts", 'throw new Error(externalError.message);').length, 0);
   assert.deepEqual(findDesktopHardcoded("apps/desktop/src/other.ts", 'const x = { detail: ["Warning", value].join("\\n") };').map((x) => x.text), ["Warning"]);
 });
 test("desktop user-facing properties come from the catalog", () => {

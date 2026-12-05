@@ -135,3 +135,11 @@ test("relocalizing retained diagnostics preserves dynamic error details", async 
     assert.equal(retained, "更新を確認できませんでした: Error [EACCES]: /tmp/a.b");
   } finally { unsubscribe(); setDesktopUiStrings({ locale: "en", strings: {} }); }
 });
+
+test("desktop menu headings use standard words for each selected locale", () => {
+  const locales = { de: ["Bearbeiten", "Ansicht", "Fenster"], ja: ["編集", "表示", "ウインドウ"], fr: ["Édition", "Présentation", "Fenêtre"], es: ["Edición", "Visualización", "Ventana"], zh: ["编辑", "显示", "窗口"], ko: ["편집", "보기", "윈도우"], ru: ["Правка", "Вид", "Окно"], "pt-BR": ["Editar", "Visualizar", "Janela"] };
+  for (const [locale, expected] of Object.entries(locales)) {
+    const catalog = JSON.parse(readFileSync(new URL(`../../web/src/i18n/translations/${locale}.json`, import.meta.url), "utf8")) as Record<string, string>;
+    assert.deepEqual([catalog["desktop.edit"], catalog["desktop.view"], catalog["desktop.windowMenu"]], expected, locale);
+  }
+});
