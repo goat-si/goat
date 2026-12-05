@@ -31,10 +31,9 @@ fn model() -> ModelSelection {
     }
 }
 
-fn factory() -> PiFactory {
-    PiFactory::new(PiProfile::Pi).with_cache_dir(
-        std::env::temp_dir().join(format!("goat2-pi-send-gate-{}", std::process::id())),
-    )
+/// Pi's cache folder goes inside the test's own record folder, removed with its guard.
+fn factory(dir: &Path) -> PiFactory {
+    PiFactory::new(PiProfile::Pi).with_cache_dir(dir.join("pi-cache"))
 }
 
 fn settings() -> TurnSettings {
@@ -112,13 +111,14 @@ fn prompts(record: &Path) -> Vec<String> {
         .collect()
 }
 
-async fn start_gated(
+async fn start_gated_in(
+    dir: &Path,
     id: &str,
     record: &Path,
     preamble: Option<&str>,
     gate: Option<&Arc<TestGate>>,
 ) -> EngineHandle {
-    factory()
+    factory(dir)
         .start_gated(spec(id, record, preamble), gate.map(TestGate::as_gate))
         .await
         .expect("the fake Pi starts")
@@ -152,8 +152,8 @@ fn refused() -> TurnStartResult {
 
 #[tokio::test]
 async fn a_refused_start_spawns_no_pi_and_is_not_allowed() {
-    let (_dir, record) = record_file("pi-refused-start");
-    let started = factory()
+    let (dir, record) = record_file("pi-refused-start");
+    let started = factory(dir.path())
         .start_gated(
             spec("pi-refused-start", &record, None),
             Some(TestGate::refusing().as_gate()),
@@ -171,10 +171,10 @@ async fn a_refused_start_spawns_no_pi_and_is_not_allowed() {
 
 #[tokio::test]
 async fn an_allowed_start_spawns_under_its_permit_and_drops_it() {
-    let (_dir, record) = record_file("pi-allowed-start");
+    let (dir, record) = record_file("pi-allowed-start");
     let gate = TestGate::open();
-    let h = start_gated("pi-allowed-start", &record, None, Some(&gate)).await;
-    assert!(factory().send_gate_support());
+    let h = start_gated_in(dir.path(), "pi-allowed-start", &record, None, Some(&gate)).await;
+    assert!(factory(dir.path()).send_gate_support());
     assert!(h.session.send_gate_support());
     let argv = received(&record).expect("Pi started")[0]["argv"].to_string();
     assert!(argv.contains("pi send gate fact"), "{argv}");
@@ -185,8 +185,9 @@ async fn an_allowed_start_spawns_under_its_permit_and_drops_it() {
 
 #[tokio::test]
 async fn a_refused_turn_writes_nothing_keeps_the_preamble_and_is_not_retried() {
-    let (_dir, record) = record_file("pi-refused-turn");
-    let mut h = start_gated(
+    let (dir, record) = record_file("pi-refused-turn");
+    let mut h = start_gated_in(
+        dir.path(),
         "pi-refused-turn",
         &record,
         Some("PREAMBLE"),
@@ -216,9 +217,16 @@ async fn a_refused_turn_writes_nothing_keeps_the_preamble_and_is_not_retried() {
 
 #[tokio::test]
 async fn a_turn_without_a_gate_goes_through_the_session_gate() {
-    let (_dir, record) = record_file("pi-session-gate");
+    let (dir, record) = record_file("pi-session-gate");
     let session_gate = TestGate::open();
-    let h = start_gated("pi-session-gate", &record, None, Some(&session_gate)).await;
+    let h = start_gated_in(
+        dir.path(),
+        "pi-session-gate",
+        &record,
+        None,
+        Some(&session_gate),
+    )
+    .await;
     // Memory goes off after the start: Pi sends its system prompt with every model call.
     session_gate.set_refuse(true);
     assert_eq!(
@@ -231,8 +239,8 @@ async fn a_turn_without_a_gate_goes_through_the_session_gate() {
 
 #[tokio::test]
 async fn an_ungated_answer_passes_a_gated_turn_waiting_for_its_permit() {
-    let (_dir, record) = record_file("pi-ungated-passes");
-    let mut h = start_gated("pi-ungated-passes", &record, None, None).await;
+    let (dir, record) = record_file("pi-ungated-passes");
+    let mut h = start_gated_in(dir.path(), "pi-ungated-passes", &record, None, None).await;
     assert!(matches!(
         h.session
             .start_turn(input("background-dialog"), &settings())
@@ -305,8 +313,8 @@ async fn an_ungated_answer_passes_a_gated_turn_waiting_for_its_permit() {
 
 #[tokio::test]
 async fn an_abandoned_gated_turn_is_never_written() {
-    let (_dir, record) = record_file("pi-abandoned");
-    let mut h = start_gated("pi-abandoned", &record, None, None).await;
+    let (dir, record) = record_file("pi-abandoned");
+    let mut h = start_gated_in(dir.path(), "pi-abandoned", &record, None, None).await;
     let session: Arc<dyn EngineSession> = Arc::from(h.session);
     let turn_gate = TestGate::held();
     let turn = tokio::spawn({
@@ -336,8 +344,8 @@ async fn an_abandoned_gated_turn_is_never_written() {
 
 #[tokio::test]
 async fn a_stop_while_a_gated_turn_waits_does_not_hang_and_writes_nothing() {
-    let (_dir, record) = record_file("pi-stop-waiting");
-    let h = start_gated("pi-stop-waiting", &record, None, None).await;
+    let (dir, record) = record_file("pi-stop-waiting");
+    let h = start_gated_in(dir.path(), "pi-stop-waiting", &record, None, None).await;
     let session: Arc<dyn EngineSession> = Arc::from(h.session);
     let turn_gate = TestGate::held();
     let turn = tokio::spawn({
