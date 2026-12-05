@@ -4,6 +4,7 @@
   "browser_dialog",
   "browser_download",
   "browser_fill_secret",
+  "browser_key",
   "browser_motion_policy",
   "browser_navigate",
   "browser_pointer",

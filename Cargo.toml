@@ -70,8 +70,8 @@ base64 = "0.22.1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # Computer use (lane P3-U): the typed request/result records of goat-cu's cua-driver, the
 # driver's own source of truth, pinned to the release commit of the driver binary the host runs
-# (cua::pin, tag cua-driver-rs-v0.73.1-goat.1). MIT; docs/PROVENANCE.md, docs/structure/40_deps.md.
-cua-driver-contract = { git = "https://github.com/goat-si/goat-cu", rev = "cc2ff677cb6521c06c38d71af933cdc7bed7ab32" }
+# (cua::pin, tag cua-driver-rs-v0.73.1-goat.2). MIT; docs/PROVENANCE.md, docs/structure/40_deps.md.
+cua-driver-contract = { git = "https://github.com/goat-si/goat-cu", rev = "c4a51c8e331f1df79652bac5b080244dd1eeaeff" }
 futures-util = "0.3"
 hmac = "0.12"
 # Files tab (lane P3-F, PRD part3/files.md decision 2): gitignore matching and folder watching.
