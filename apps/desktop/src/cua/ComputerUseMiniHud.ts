@@ -500,6 +500,7 @@ export class ComputerUseMiniHud {
   private loaded = false;
   private loadingPromise: Promise<void> | undefined;
   private generation = 0;
+  private hideTimer: ReturnType<typeof setTimeout> | undefined;
   private destroyed = false;
   private customPosition: { x: number; y: number } | null = null;
   private ipcInstalled = false;
@@ -591,6 +592,8 @@ export class ComputerUseMiniHud {
   }
 
   private teardownWindow(): void {
+    if (this.hideTimer !== undefined) clearTimeout(this.hideTimer);
+    this.hideTimer = undefined;
     this.removeListeners();
     const win = this.window;
     this.window = undefined;
@@ -603,9 +606,9 @@ export class ComputerUseMiniHud {
 
   private hideWindow(): void {
     this.generation += 1;
-    // Destroy the floating window on hide (matching GOAT 1 PreviewSessionPopout.ts:174-185) so a
-    // hidden HUD window never blocks window-all-closed on Windows/Linux or app quit on macOS.
-    this.teardownWindow();
+    if (!this.window || this.window.isDestroyed()) return;
+    this.window.hide();
+    if (this.hideTimer === undefined) this.hideTimer = setTimeout(() => this.teardownWindow(), 3_000);
   }
 
   private targetBounds(): MiniHudRect {
@@ -638,6 +641,8 @@ export class ComputerUseMiniHud {
 
   private async ensureVisibleAndSync(): Promise<void> {
     if (this.destroyed || !this.enabled || !this.state.visible) return;
+    if (this.hideTimer !== undefined) clearTimeout(this.hideTimer);
+    this.hideTimer = undefined;
     this.ensureListenersInstalled();
     const generation = ++this.generation;
 
@@ -694,6 +699,8 @@ export class ComputerUseMiniHud {
       // so `will-quit` fires cleanly on every platform.
       created.once("closed", () => {
         if (this.window === created) {
+          if (this.hideTimer !== undefined) clearTimeout(this.hideTimer);
+          this.hideTimer = undefined;
           this.window = undefined;
           this.loaded = false;
           this.loadingPromise = undefined;

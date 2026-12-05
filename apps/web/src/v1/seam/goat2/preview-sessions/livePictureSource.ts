@@ -97,30 +97,31 @@ export interface LivePreviewTarget {
  * hidden, stopped, or unmounted so capture stops on the host, and resets the live event
  * whenever the subscription target or watching state changes.
  */
+const EMPTY_FRAME_STATE: {
+  readonly client: HostClient | null;
+  readonly subKey: string | null;
+  readonly event: PreviewFrameEvent | null;
+} = {
+  client: null,
+  subKey: null,
+  event: null,
+};
+
 export function useLiveDesktopFrame(
   client: HostClient | null,
   target: LivePreviewTarget | null,
   watching: boolean,
+  options: { readonly maxWidth?: number; readonly frameIntervalMs?: number } = {},
 ): PreviewFrameEvent | null {
-  const [state, setState] = useState<{
-    readonly client: HostClient | null;
-    readonly subKey: string | null;
-    readonly event: PreviewFrameEvent | null;
-  }>({
-    client: null,
-    subKey: null,
-    event: null,
-  });
+  const [state, setState] = useState(EMPTY_FRAME_STATE);
   const cardId = target?.cardId;
   const threadId = target?.threadId ?? null;
   const bundleId = target?.bundleId;
   const label = target?.target;
-  const key = target ? `${cardId ?? ""}\0${target.threadId}\0${bundleId ?? ""}\0${label ?? ""}` : null;
+  const maxWidth = options.maxWidth ?? PREVIEW_FRAME_MAX_WIDTH;
+  const frameIntervalMs = options.frameIntervalMs ?? PREVIEW_FRAME_MIN_INTERVAL_MS;
+  const key = target ? `${cardId ?? ""}\0${target.threadId}\0${bundleId ?? ""}\0${label ?? ""}\0${maxWidth}\0${frameIntervalMs}` : null;
   const subKey = watching && client && threadId && typeof client.subscribePreviewFrames === "function" ? key : null;
-
-  if (state.subKey !== subKey || state.client !== client) {
-    setState({ client, subKey, event: null });
-  }
 
   // oxlint-disable-next-line goat/react-effect-budget -- subscribes to external host preview_frame WebSocket stream while visible
   useEffect(() => {
@@ -131,24 +132,25 @@ export function useLiveDesktopFrame(
         threadId,
         ...(bundleId ? { bundleId } : {}),
         ...(label ? { target: label } : {}),
-        maxWidth: PREVIEW_FRAME_MAX_WIDTH,
-        frameIntervalMs: PREVIEW_FRAME_MIN_INTERVAL_MS,
+        maxWidth,
+        frameIntervalMs,
       },
       (event) => {
         if (!active) return;
         setState({ client, subKey, event });
       },
       () => {
-        if (cardId) markPreviewCardDisconnected(cardId);
         if (!active) return;
+        if (cardId) markPreviewCardDisconnected(cardId);
         setState({ client, subKey, event: null });
       },
     );
     return () => {
       active = false;
       unsubscribe();
+      setState((prev) => (prev.client === client && prev.subKey === subKey ? EMPTY_FRAME_STATE : prev));
     };
-  }, [client, subKey, cardId, threadId, bundleId, label]);
+  }, [client, subKey, cardId, threadId, bundleId, label, maxWidth, frameIntervalMs]);
 
   return subKey !== null && state.subKey === subKey && state.client === client ? state.event : null;
 }
