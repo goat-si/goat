@@ -28,6 +28,7 @@ import { clock, duration } from "./lib/format.ts";
 import { botChatRows } from "./bot-home/botChatRows.ts";
 import { BotChatTranscriptLayer, BotReplyChip, useBotChatPolish } from "./bot-home/BotChatPolish.tsx";
 import { BotEmptyState, isBotChatEmpty, seedEmptyDraft } from "./bot-home/BotEmptyState.tsx";
+import { BotLiveStatusFooter, hasActiveBotTool, hasStreamedBotAssistantText } from "./bot-home/BotLiveStatusFooter.tsx";
 import { hasVisibleBotChatActivity } from "./bot-home/botChatText.ts";
 import { addComposerFolders, notifyFileAttachmentsUnavailable, useThreadRightPanel, V1ThreadRightPanel } from "@v1/surfaces";
 import { Face } from "./bot-home/Face.tsx";
@@ -242,6 +243,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const [splitDialog, setSplitDialog] = useState(false);
   const splitOriginMessage = useRef<string | null>(null);
   const [botDiffThreadId, setBotDiffThreadId] = useState<string | null>(null);
+  const [botWorkFocusNonce, setBotWorkFocusNonce] = useState(0);
   const botDiffPanel = useThreadRightPanel(botDiffThreadId);
   const openPalette = useCallback(() => openCommandPalette(), []);
 
@@ -732,6 +734,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         : bot.threadId && botDiffThreadId === bot.threadId && botDiffPanel.open
           ? <V1Boundary style={{ display: "flex", flexDirection: "column", height: "100%" }}><button type="button" onClick={() => setBotDiffThreadId(null)}>Back to overview</button><V1ThreadRightPanel threadId={bot.threadId} cwd={effectiveThreadCwd(bot.card)} container={null} /></V1Boundary>
           : <BotInspector key={bot.botId} bot={bot} scene={scene} hiddenSuggestions={ui.hiddenBotSuggestions ?? []}
+              focusWorkNonce={botWorkFocusNonce}
               onHideSuggestion={(id) => setUi((s) => ({ hiddenBotSuggestions: [...(s.hiddenBotSuggestions ?? []).filter((x) => x !== id), id] }))}
               onOpenTask={(id) => setUi({ panelThreadId: id })}
               onOpenMemory={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: {} })}
@@ -775,7 +778,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     </>
   );
   const mainArea = bot
-    ? <SplitThreadLayout split={Boolean(ui.splitThreadId && botRightPanelContent)} onClose={closeSplitPane} chat={<BotChat key={bot.botId} bot={bot} onOpenTask={(id) => { setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onShowTurnDiff={() => { setBotDiffThreadId(bot.threadId); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })}
+    ? <SplitThreadLayout split={Boolean(ui.splitThreadId && botRightPanelContent)} onClose={closeSplitPane} chat={<BotChat key={bot.botId} bot={bot} onOpenTask={(id) => { setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenWork={() => { setBotDiffThreadId(null); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); setBotWorkFocusNonce((n) => n + 1); requestAnimationFrame(() => { document.querySelector<HTMLElement>('[data-bot-inspector] [data-inspector-section="tasks"]')?.scrollIntoView({ block: "nearest" }); }); }} onShowTurnDiff={() => { setBotDiffThreadId(bot.threadId); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })}
       onOpenBotSettings={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId } })} onOpenProviderSettings={(instanceId) => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_PROVIDERS_PATH, settingsSearch: { instanceId } })} />} panel={botRightPanel} />
     : <P.Main chat={<Disconnected />} panel={null} />;
 
@@ -1034,7 +1037,7 @@ const BOT_NO_STREAMING: Readonly<Record<string, string>> = {};
 const BOT_NO_RUNNING: Readonly<Record<string, TurnItem>> = {};
 const BOT_NOOP_RESTORE = () => {};
 
-export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurnDiff, onOpenBotSettings, onOpenProviderSettings }: { bot: BotRowData; onOpenTask: (id: string) => void; onOpenComputerUseSettings?: () => void; onShowTurnDiff?: () => void; onOpenBotSettings?: () => void; onOpenProviderSettings?: (instanceId: string) => void }) {
+export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings, onShowTurnDiff, onOpenBotSettings, onOpenProviderSettings }: { bot: BotRowData; onOpenTask: (id: string) => void; onOpenWork?: () => void; onOpenComputerUseSettings?: () => void; onShowTurnDiff?: () => void; onOpenBotSettings?: () => void; onOpenProviderSettings?: (instanceId: string) => void }) {
   const client = useClient();
   const providerEntries = useProviderEntries();
   const snap = useHostSelector((s) => ({
@@ -1408,6 +1411,17 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
           starting={startingTurn}
           locale={locale}
           rowsFilter={botChatRows}
+          footer={
+            <BotLiveStatusFooter
+              fenced={fenced}
+              awaitingUser={dock.active !== null || thread.openRequests.length > 0}
+              running={running || startingTurn}
+              hasActiveTool={hasActiveBotTool(fenced ? BOT_NO_RUNNING : view.running)}
+              hasStreamedAssistantText={hasStreamedBotAssistantText(fenced ? BOT_NO_STREAMING : view.streaming, view.streamKinds)}
+              backgroundActiveCount={agents.counts.running}
+              onOpenWork={onOpenWork}
+            />
+          }
         />
       </V1Boundary>
       </BotChatTranscriptLayer>

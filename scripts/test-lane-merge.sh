@@ -24,6 +24,9 @@ export GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid
 export GIT_COMMITTER_NAME=fixture GIT_COMMITTER_EMAIL=fixture@example.invalid
 export GOAT2_MERGE_SKIP_GATES=1
 unset GOAT2_MERGE_DRY GOAT2_MERGE_FULL GOAT2_MERGE_TEST_BASE GOAT2_MERGE_SKIP_TESTS
+# Gate results recorded by --batch runs stay inside this test (the fixtures repeat shas: dates are pinned).
+export GOAT2_MERGE_CACHE_DIR="$WORK/gate-cache"
+export GOAT2_MERGE_SHARD_WEIGHTS="$WORK/shard-weights.json"
 
 NEW_SCRIPT="$ROOT/scripts/lane-merge.sh"
 OLD_SCRIPT=""
@@ -356,6 +359,8 @@ printf '#!/bin/sh\necho "pnpm $*" >> "$CARGO_LOG"\nexit 0\n' > "$FAKE/pnpm"
 chmod +x "$FAKE/cargo" "$FAKE/pnpm"
 export CARGO_LOG="$D/cargo.log"
 CA=$(sha "$D" goat2_ca); CB=$(sha "$D" goat2_cb); CC=$(sha "$D" goat2_cc); RSM=$(sha "$D" goat2_rsm); G0=$(sha "$D" goat2)
+# This section checks the stage order with the plain serial cargo test (the fake cargo has no test binaries).
+export GOAT2_MERGE_SERIAL_TESTS=1
 # Green order: compile, then the cheap stage (contracts tests, typecheck, ratchets), then clippy and the long tests.
 : > "$CARGO_LOG"
 PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_MERGE_DRY=1 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_ca@$CA" "ca" "goat2_rsm@$RSM" "rsm"
@@ -414,6 +419,7 @@ expect "precheck: the summary is for the new goat2 only" 4 "^PRECHECK SUMMARY on
 unset CARGO_LOG
 
 # ---- speculative pre-gate: Desk A publishes its candidate, Desk B gates on it (owner 2026-12-05) -----------------
+unset GOAT2_MERGE_SERIAL_TESTS
 # Real gate path with a fake cargo (no crates) and a fake pnpm whose "install" (the first gate step) runs
 # $FAKE_ON_INSTALL: that is how a test makes Desk A land, withdraw or replace its candidate while Desk B gates.
 FAKE2="$WORK/fakebin2"; mkdir -p "$FAKE2"
@@ -582,6 +588,127 @@ expect "trailers: note description merges" 0 '^MERGED goat2_c'
 NOTE_SHA=$(sha "$D" goat2_c)
 [ "$(git -C "$D/origin.git" log -1 --format=%B goat2)" = "$(printf 'goat2_c: description\n\nNote: keep in body (squash of goat2_c@%s)' "${NOTE_SHA:0:11}")" ] &&
   ok "trailers: plain note retains original message" || fail "trailers: plain note retains original message"
+
+# ---- resumable rounds (owner 2026-12-05: a round never starts over for what does not invalidate what passed) ----
+# The real gate with --shard local:1 against a fake cargo whose test build hands two fake test binaries of crate k
+# (ka, kb; each with a <name>_ok and a <name>_red test) to the shard tool's recording runner. FAKE_RED_DIR/<b> makes
+# <b>_red fail every time, FAKE_FLAKY_DIR/<b> once. Every cargo call and every test binary run is logged.
+D=$WORK/resume; mkdir -p "$D"; fixture "$D"
+(
+  cd "$D/seed"
+  lane() { git checkout -q -b "$1" goat2; shift; "$@"; git push -q origin HEAD; }
+  lane goat2_rflk sh -c "sed -i.bak 's/^3\$/three/' crates/k/src/lib.rs && rm crates/k/src/lib.rs.bak && git commit -qam rflk"
+  git checkout -q -b goat2_tsr goat2; echo r > apps/web/r.ts; git add apps/web/r.ts; git commit -q -m tsr
+)
+git -C "$D/desk" fetch -q origin
+FAKE="$D/fakebin"; mkdir -p "$FAKE"
+cat > "$FAKE/cargo" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1" = metadata ]; then
+  printf '{"workspace_root":"%s","workspace_members":["k-id"],"packages":[{"id":"k-id","name":"k","manifest_path":"%s/crates/k/Cargo.toml","dependencies":[],"targets":[{"kind":["lib"],"name":"k","doctest":false}]}]}\n' "$PWD" "$PWD"
+  exit 0
+fi
+echo "cargo $*" >> "$CARGO_LOG"
+if [ "$1" = test ] && [[ " $* " == *" --message-format=json-render-diagnostics "* ]]; then
+  targs=(); after=""
+  for x in "$@"; do [ -n "$after" ] && targs+=("$x"); [ "$x" = -- ] && after=1; done
+  mkdir -p target/fake
+  for b in ka kb; do
+    exe="$PWD/target/fake/$b"; cp "$FAKE_EXE" "$exe"; chmod +x "$exe"
+    printf '{"reason":"compiler-artifact","manifest_path":"%s/crates/k/Cargo.toml","target":{"kind":["test"],"name":"%s"},"profile":{"test":true},"executable":"%s"}\n' "$PWD" "$b" "$exe"
+    # shellcheck disable=SC2086 # the runner is a command line, as cargo splits it
+    (cd crates/k && $CARGO_TARGET_FAKE_HOST_RUNNER "$exe" "${targs[@]}")
+  done
+fi
+exit 0
+EOF
+printf '#!/bin/sh\necho "host: fake-host"\n' > "$FAKE/rustc"
+printf '#!/bin/sh\necho "pnpm $*" >> "$CARGO_LOG"\nexit 0\n' > "$FAKE/pnpm"
+cat > "$D/fake_exe" <<'EOF'
+#!/usr/bin/env bash
+name=$(basename "$0")
+echo "run $name $*" >> "$CARGO_LOG"
+skips=(); filters=(); exact=""; prev=""
+for x in "$@"; do
+  if [ "$prev" = --skip ]; then skips+=("$x"); prev=""; continue; fi
+  case "$x" in --skip) prev=--skip ;; --exact) exact=1 ;; *) filters+=("$x") ;; esac
+done
+pass=0; fail=0; failed=(); picked=()
+for t in "${name}_ok" "${name}_red"; do
+  for s in "${skips[@]}"; do [[ "$t" == *"$s"* ]] && continue 2; done
+  if [ "${#filters[@]}" -gt 0 ]; then
+    hit=""; for f in "${filters[@]}"; do { [ -n "$exact" ] && [ "$t" = "$f" ]; } || { [ -z "$exact" ] && [[ "$t" == *"$f"* ]]; } && hit=1; done
+    [ -n "$hit" ] || continue
+  fi
+  picked+=("$t")
+done
+echo "running ${#picked[@]} tests"
+for t in "${picked[@]}"; do
+  bad=""
+  if [ "$t" = "${name}_red" ]; then
+    [ -f "$FAKE_RED_DIR/$name" ] && bad=1
+    [ -f "$FAKE_FLAKY_DIR/$name" ] && { rm -f "$FAKE_FLAKY_DIR/$name"; bad=1; }
+  fi
+  if [ -n "$bad" ]; then echo "test $t ... FAILED"; fail=$((fail + 1)); failed+=("$t"); else echo "test $t ... ok"; pass=$((pass + 1)); fi
+done
+echo
+if [ "$fail" -gt 0 ]; then
+  printf 'failures:\n'; printf '    %s\n' "${failed[@]}"
+  echo "test result: FAILED. $pass passed; $fail failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"; exit 101
+fi
+echo "test result: ok. $pass passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+EOF
+chmod +x "$FAKE/cargo" "$FAKE/rustc" "$FAKE/pnpm" "$D/fake_exe"
+mkdir -p "$D/red" "$D/flaky"
+export CARGO_LOG="$D/cargo.log" FAKE_EXE="$D/fake_exe" FAKE_RED_DIR="$D/red" FAKE_FLAKY_DIR="$D/flaky"
+resume_run() {  # resume_run <train...>: the desk's --batch call, dry run, results in $D/cache (RESUME_CACHE)
+  PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_MERGE_DRY=1 GOAT2_MERGE_SHARD_ALLOW_THIS_HOST=1 \
+    GOAT2_SHARD_ALLOW_THIS_HOST=1 GOAT2_MERGE_CACHE_DIR="${RESUME_CACHE:-$D/cache}" run "$D" "$NEW_SCRIPT" "$D/desk" --batch "$@"
+}
+log_has() { grep -Eq -- "$1" "$CARGO_LOG"; }
+RSM=$(sha "$D" goat2_rsm); RFLK=$(sha "$D" goat2_rflk)
+# A real red: kb_red fails every time. Each red binary is rerun alone 3x before the train is called broken.
+: > "$CARGO_LOG"; touch "$D/red/kb"
+resume_run "goat2_rsm@$RSM" "rsm"
+expect "resume: a deterministic red binary fails the train" 1 "RED k:test:kb on local"
+expect "resume: the red binary was rerun alone 3 times first" 1 "isolated reruns of k:test:kb: 0 of 3 green"
+# (1) The desk adds kb_red to the skip list and reruns the train: nothing passed before runs again, and kb (red only
+# in kb_red) counts green without running.
+: > "$CARGO_LOG"
+GOAT2_MERGE_SKIP_TESTS="kb_red" resume_run "goat2_rsm@$RSM" "rsm"
+expect "resume: skip-list rerun lands the train" 0 "^MERGED train of 1 squashes \(goat2_rsm@$RSM\)"
+expect "resume: skip-list rerun keeps every test binary" 0 "resume: all 2 test binaries passed before on the same Rust inputs"
+expect "resume: skip-list rerun skips the compile stage" 0 "^compile: passed before on the same Rust inputs"
+expect "resume: skip-list rerun skips clippy" 0 "^clippy: passed before on the same Rust inputs"
+log_has '^run k[ab]|^cargo (fmt|check|clippy|test)' && { fail "resume: the skip-list rerun ran cargo or a test binary:"; sed 's/^/    /' "$CARGO_LOG"; } ||
+  ok "resume: the skip-list rerun ran no cargo stage and no test binary"
+# (2) goat2 moves by a TS-only squash and the desk reruns the train on the new goat2: only the cheap stage reruns.
+land_on_goat2 goat2_tsr
+: > "$CARGO_LOG"
+GOAT2_MERGE_SKIP_TESTS="kb_red" resume_run "goat2_rsm@$RSM" "rsm"
+expect "resume: after a TS-only goat2 move the train lands" 0 "^MERGED train of 1 squashes \(goat2_rsm@$RSM\)"
+expect "resume: after a TS-only goat2 move the test binaries are kept" 0 "resume: all 2 test binaries passed before on the same Rust inputs"
+log_has '^run k[ab]|^cargo (fmt|check|clippy|test)' && { fail "resume: a TS-only goat2 move reran Rust:"; sed 's/^/    /' "$CARGO_LOG"; } ||
+  ok "resume: a TS-only goat2 move reran no Rust stage and no test binary"
+log_has '^pnpm check:ratchets' && ok "resume: the cheap stage ran again on the new tree" || fail "resume: cheap stage not rerun after the move"
+# (3) + (4) New Rust inputs: every binary runs; two fail once each and pass alone 3 times: flakes, the round stays
+# green, no bisect and no second round.
+rm -f "$D/red/kb"; touch "$D/flaky/ka" "$D/flaky/kb"; : > "$CARGO_LOG"
+resume_run "goat2_rflk@$RFLK" "rflk"   # no --shard: a --batch train runs per test binary on its own
+expect "resume: two binaries failing once each still land the train" 0 "^MERGED train of 1 squashes \(goat2_rflk@$RFLK\)"
+expect "resume: ka is a flake" 0 "FLAKE \(not blamed\): k:test:ka \(ka_red\)"
+expect "resume: kb is a flake" 0 "FLAKE \(not blamed\): k:test:kb \(kb_red\)"
+grep -Eq "^(bisect|round 2|BROKEN BY)" <<<"$OUT" && fail "resume: flakes restarted or bisected the round" || ok "resume: flakes neither restart nor bisect"
+log_has '^run ka $' && log_has '^run kb $' && ok "resume: new Rust inputs run every test binary" || fail "resume: binaries not rerun on new Rust inputs"
+# A record that cannot be written is no record: the next run on the same inputs runs the stage again.
+mkdir -p "$D/rocache"; chmod 500 "$D/rocache"; : > "$CARGO_LOG"
+RESUME_CACHE="$D/rocache/c" resume_run "goat2_rflk@$RFLK" "rflk"
+RESUME_CACHE="$D/rocache/c" resume_run "goat2_rflk@$RFLK" "rflk"
+expect "resume: an unwritable record folder still lands the train" 0 "^MERGED train of 1 squashes"
+grep -q "passed before" <<<"$OUT" && fail "resume: a stage counted as passed without a written record" ||
+  ok "resume: nothing counts as passed when its record could not be written"
+chmod 700 "$D/rocache"
+unset CARGO_LOG FAKE_EXE FAKE_RED_DIR FAKE_FLAKY_DIR
 
 echo
 if [ "$FAILS" -gt 0 ]; then echo "test-lane-merge: $FAILS failure(s)"; exit 1; fi

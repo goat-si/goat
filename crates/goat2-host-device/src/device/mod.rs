@@ -4,6 +4,8 @@
 
 pub mod agent;
 pub mod agent_proxy;
+pub mod android_adb;
+mod android_routes;
 pub mod host;
 pub mod local_host;
 pub mod operations;
@@ -11,6 +13,8 @@ pub mod proxy;
 pub mod toolchain;
 
 mod actions;
+mod actions_android;
+mod android_env;
 mod config;
 mod hub_proxy;
 mod local_host_proc;
@@ -19,6 +23,7 @@ mod mjpeg;
 mod proxy_tests;
 #[cfg(test)]
 mod seam_tests;
+mod serve_emu_idle;
 #[cfg(test)]
 mod test_exec;
 #[cfg(any(test, feature = "test-support"))]
@@ -53,6 +58,12 @@ use self::toolchain::{
 
 const DEFAULT_AGENT_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const DEFAULT_HUB_IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShutdownPolicy {
+    OwnedOnly,
+    ExplicitUserStop,
+}
 
 /// Idle reclamation thresholds for unused GOAT-owned device helper processes.
 ///
@@ -501,6 +512,32 @@ impl DeviceService {
             .collect()
     }
 
+    pub(crate) fn has_active_or_pending_session_for(&self, device_id: &str) -> bool {
+        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        inner
+            .state
+            .sessions
+            .iter()
+            .any(|s| s.device_id == device_id)
+            || self.agent_releaser.has_pending_for(device_id)
+    }
+
+    fn is_booted_by_goat(&self, device: &DeviceSummary) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .state
+            .booted_by
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .any(|rec| {
+                rec.host_id == device.host_id
+                    && (rec.device_id == device.id
+                        || (!device.name.is_empty() && rec.device_name == device.name))
+            })
+    }
+
     fn publish<F>(&self, devices_updated: bool, update: F) -> DeviceServiceState
     where
         F: FnOnce(&DeviceServiceState, &mut HashMap<String, String>) -> DeviceServiceState,
@@ -646,11 +683,7 @@ impl DeviceService {
             ));
         }
         let summary = self.host.summary().await;
-        if !summary
-            .platforms
-            .iter()
-            .any(|p| p.platform == DevicePlatform::Ios && p.available)
-        {
+        if !summary.platforms.iter().any(|p| p.available) {
             return Ok(None);
         }
         match self
@@ -710,13 +743,18 @@ impl DeviceService {
             .platforms
             .iter()
             .any(|p| p.platform == DevicePlatform::Ios && p.available);
-        // Stage 1 fences local discovery strictly to iOS Simulators.
-        let listed = operations::list_devices(
+        let android_avail = summary
+            .platforms
+            .iter()
+            .any(|p| p.platform == DevicePlatform::Android && p.available);
+        let avds_avail = android_avail && toolchain::android_avds_available();
+        let listed = operations::list_devices_with_avds(
             self.host.http(),
             &ready.origin,
             LOCAL_DEVICE_HOST_ID,
             ios_avail,
-            false,
+            android_avail,
+            avds_avail,
         )
         .await?;
         let refreshed_summary = self.host.summary().await;
@@ -968,6 +1006,19 @@ impl DeviceService {
                 operations::boot_device(self.host.http(), &ready.origin, host, &device).await;
             self.set_booting_device(host, &device.id, None);
             let booted_id = boot_res?;
+            if device.platform == DevicePlatform::Android {
+                let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                let records = inner.state.booted_by.get_or_insert_with(Vec::new);
+                records.retain(|r| {
+                    !(r.host_id == host && (r.device_id == device.id || r.device_id == booted_id))
+                });
+                records.push(DeviceBootRecord {
+                    host_id: host.to_owned(),
+                    device_id: booted_id.clone(),
+                    device_name: device.name.clone(),
+                    thread_id: input.thread_id.clone(),
+                });
+            }
             let refreshed = self.refresh(&ready).await?;
             let incomplete = refreshed
                 .host_statuses
@@ -989,6 +1040,17 @@ impl DeviceService {
                 })
                 .cloned()
                 .ok_or_else(|| DeviceError::not_found(host, &booted_id))?;
+            if device.platform == DevicePlatform::Android {
+                let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                let records = inner.state.booted_by.get_or_insert_with(Vec::new);
+                records.retain(|r| !(r.host_id == host && r.device_id == booted_id));
+                records.push(DeviceBootRecord {
+                    host_id: host.to_owned(),
+                    device_id: booted_id,
+                    device_name: device.name.clone(),
+                    thread_id: input.thread_id.clone(),
+                });
+            }
         } else if device.booted {
             operations::attach_device(self.host.http(), &ready.origin, &device).await?;
         }
@@ -1095,15 +1157,66 @@ impl DeviceService {
         host_id: Option<&str>,
         device_id: &str,
     ) -> Result<(), DeviceError> {
+        self.shutdown_device_with_policy(host_id, device_id, ShutdownPolicy::OwnedOnly)
+            .await
+    }
+
+    pub async fn shutdown_device_explicit(
+        &self,
+        host_id: Option<&str>,
+        device_id: &str,
+    ) -> Result<(), DeviceError> {
+        self.shutdown_device_with_policy(host_id, device_id, ShutdownPolicy::ExplicitUserStop)
+            .await
+    }
+
+    async fn shutdown_device_with_policy(
+        &self,
+        host_id: Option<&str>,
+        device_id: &str,
+        policy: ShutdownPolicy,
+    ) -> Result<(), DeviceError> {
         let _hub_lease = self.acquire_hub_lease().await;
-        operations::validate_simulator_uuid(device_id)?;
+        let host = Self::ensure_local_host_id(host_id)?;
+        {
+            let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(device) = inner
+                .state
+                .devices
+                .iter()
+                .find(|d| d.host_id == host && d.id == device_id && d.physical)
+            {
+                return Err(DeviceError::action_unavailable(
+                    "shutdown",
+                    device.platform,
+                    "unsupported",
+                ));
+            }
+        }
+        if !operations::is_android_emulator_serial(device_id) {
+            operations::validate_simulator_uuid(device_id)?;
+        }
         let (ready, device) = self.resolve_device(host_id, device_id).await?;
-        if device.platform != DevicePlatform::Ios || device.physical {
+        if device.physical {
             return Err(DeviceError::action_unavailable(
                 "shutdown",
                 device.platform,
                 "unsupported",
             ));
+        }
+        match device.platform {
+            DevicePlatform::Ios => operations::validate_simulator_uuid(&device.id)?,
+            DevicePlatform::Android => {
+                if !operations::is_android_emulator_serial(&device.id)
+                    || (policy == ShutdownPolicy::OwnedOnly && !self.is_booted_by_goat(&device))
+                {
+                    return Err(DeviceError::action_unavailable(
+                        "shutdown",
+                        device.platform,
+                        "unsupported",
+                    ));
+                }
+            }
         }
         operations::shutdown_device(
             self.host.http(),

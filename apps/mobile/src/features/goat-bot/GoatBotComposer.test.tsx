@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 import { EnvironmentId, ProviderDriverKind, ThreadId } from "@goat/contracts";
 import type { VoiceInputState } from "@goat/client-runtime/voice-input";
-import { act, useState, type ReactNode } from "react";
+import { AsyncResult } from "effect/reactivity";
+import { act, useImperativeHandle, useState, type ReactNode, type RefObject } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import type { DraftComposerAttachment } from "../../lib/composerImages";
+import type { ComposerEditorHandle, ComposerEditorProps } from "../../native/GoatComposerEditor";
+import { COLLAPSED_EDITOR_DEFAULT_INSET } from "../threads/composer-editor-inset";
 
 type Props = {
   children?: ReactNode;
@@ -17,10 +20,37 @@ type Props = {
   style?: unknown;
   testID?: string;
 };
-const inputCallbacks = vi.hoisted(() => ({
-  onContentSizeChange: null as
-    | null
-    | ((event: { nativeEvent: { contentSize: { width: number; height: number } } }) => void),
+// The coding composer's native editor stands in: the props it was last drawn with, and its handle.
+const editor = vi.hoisted(() => ({
+  props: null as ComposerEditorProps | null,
+  handle: { focus: vi.fn(), blur: vi.fn(), setSelection: vi.fn() },
+  // Pasted images the composer refused, whose native copies it deletes.
+  discarded: vi.fn(),
+}));
+// Settings > Keyboard, as the app's preferences atom reads it.
+const preferences = vi.hoisted(() => ({
+  enterBehavior: undefined as "send" | "newline" | undefined,
+}));
+vi.mock("../../state/preferences", () => ({ mobilePreferencesAtom: { label: "preferences" } }));
+vi.mock("@effect/atom-react", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@effect/atom-react")>()),
+  useAtomValue: () => AsyncResult.success({ composerEnterBehavior: preferences.enterBehavior }),
+}));
+vi.mock("../../native/GoatComposerEditor", () => ({
+  ComposerEditor: (props: ComposerEditorProps) => {
+    editor.props = props;
+    useImperativeHandle(props.ref, () => editor.handle);
+    return (
+      <input
+        aria-label={props.placeholder}
+        data-editor="native"
+        data-multiline={String(props.multiline)}
+        value={props.value}
+        readOnly={props.readOnly === true || props.editable === false}
+        onChange={(event) => props.onChangeText(event.currentTarget.value)}
+      />
+    );
+  },
 }));
 vi.mock("react-native", () => ({
   Platform: { OS: "android" },
@@ -41,7 +71,11 @@ vi.mock("react-native", () => ({
     props.accessible === false ? (
       <div data-row="box">{props.children}</div>
     ) : (
-      <button aria-label={props.accessibilityLabel} disabled={props.disabled} onClick={props.onPress}>
+      <button
+        aria-label={props.accessibilityLabel}
+        disabled={props.disabled}
+        onClick={props.onPress}
+      >
         {props.children}
       </button>
     ),
@@ -51,21 +85,16 @@ vi.mock("react-native", () => ({
     editable?: boolean;
     multiline?: boolean;
     onChangeText?: (text: string) => void;
-    onContentSizeChange?: (event: {
-      nativeEvent: { contentSize: { width: number; height: number } };
-    }) => void;
-  }) => {
-    inputCallbacks.onContentSizeChange = props.onContentSizeChange ?? null;
-    return (
-      <input
-        aria-label={props.accessibilityLabel}
-        data-multiline={String(props.multiline)}
-        value={props.value ?? ""}
-        readOnly={props.editable === false}
-        onChange={(event) => props.onChangeText?.(event.currentTarget.value)}
-      />
-    );
-  },
+  }) => (
+    <input
+      aria-label={props.accessibilityLabel}
+      data-raw-text-input
+      data-multiline={String(props.multiline)}
+      value={props.value ?? ""}
+      readOnly={props.editable === false}
+      onChange={(event) => props.onChangeText?.(event.currentTarget.value)}
+    />
+  ),
 }));
 vi.mock("react-native-reanimated", () => {
   const chain = { duration: () => chain };
@@ -100,7 +129,11 @@ vi.mock("react-native-reanimated", () => {
 });
 vi.mock("../../components/ComposerToolbar", () => ({
   ComposerActionButton: (props: Props) => (
-    <button aria-label={props.accessibilityLabel} disabled={props.disabled} onClick={props.onPress} />
+    <button
+      aria-label={props.accessibilityLabel}
+      disabled={props.disabled}
+      onClick={props.onPress}
+    />
   ),
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
@@ -117,6 +150,7 @@ vi.mock("../settings/appearance/useScaledTextRole", () => ({
 vi.mock("../../lib/mobileTheme", () => ({ themeColorWithAlpha: () => "#000" }));
 vi.mock("./GoatBotComposerAttachments", () => ({
   GoatBotAttachmentStrip: () => <div data-testid="attachment-strip" />,
+  discardGoatBotPaste: editor.discarded,
 }));
 vi.mock("./GoatBotModelPill", () => ({
   GoatBotModelPill: (props: { menu: { accessibilityLabel: string }; iconOnly?: boolean }) => (
@@ -199,7 +233,11 @@ afterEach(async () => {
   voice.start.mockReset();
   voice.stop.mockReset();
   voice.cancel.mockReset();
-  inputCallbacks.onContentSizeChange = null;
+  editor.props = null;
+  preferences.enterBehavior = undefined;
+  editor.handle.focus.mockReset();
+  editor.handle.blur.mockReset();
+  editor.handle.setSelection.mockReset();
 });
 
 async function draw(
@@ -207,6 +245,9 @@ async function draw(
     voice?: GoatBotVoiceTarget | null;
     initial?: string;
     attachments?: ReadonlyArray<DraftComposerAttachment>;
+    editable?: boolean;
+    inputRef?: RefObject<ComposerEditorHandle | null>;
+    onPasteImages?: (uris: ReadonlyArray<string>) => void;
   } = {},
 ) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -214,17 +255,18 @@ async function draw(
   const root = createRoot(container);
   const sent = vi.fn();
   let currentAttachments = options.attachments ?? [];
-  let rerender: (next?: { attachments?: ReadonlyArray<DraftComposerAttachment> }) => Promise<void> =
-    async () => {};
+  let rerender: (next?: {
+    attachments?: ReadonlyArray<DraftComposerAttachment>;
+  }) => Promise<void> = async () => {};
   function Chat(props: { attachments: ReadonlyArray<DraftComposerAttachment> }) {
     const [text, setText] = useState(options.initial ?? "");
     return (
       <GoatBotComposer
         title="GOAT Bot"
-        inputRef={{ current: null }}
+        inputRef={options.inputRef ?? { current: null }}
         text={text}
         onChangeText={setText}
-        editable
+        editable={options.editable ?? true}
         canSend={text.trim().length > 0 || props.attachments.length > 0}
         onSend={sent}
         plus={<button aria-label="Add to message" />}
@@ -233,6 +275,7 @@ async function draw(
         attachments={props.attachments}
         environmentId={null}
         onRemoveAttachment={() => {}}
+        onPasteImages={options.onPasteImages}
         paddingStyle={undefined}
       />
     );
@@ -248,7 +291,8 @@ async function draw(
     [...container.querySelectorAll("input, button")]
       .filter(visible)
       .map((node) => node.getAttribute("aria-label"));
-  const box = () => container.querySelector<HTMLInputElement>('input[aria-label="Message GOAT Bot"]');
+  const box = () =>
+    container.querySelector<HTMLInputElement>('input[aria-label="Message GOAT Bot"]');
   const button = (label: string) =>
     [...container.querySelectorAll<HTMLButtonElement>(`button[aria-label="${label}"]`)].find(
       visible,
@@ -283,11 +327,73 @@ it("renders a compact 1-row glass pill when empty or short, and expands to 2 row
   // Wrapping onto 2+ lines expands to 2 rows and reveals the full model label.
   await act(async () => voice.input?.onChangeDraftMessage("Line one\nLine two"));
   await act(async () => {
-    inputCallbacks.onContentSizeChange?.({
-      nativeEvent: { contentSize: { width: 160, height: 44 } },
-    });
+    editor.props?.onContentSizeChange?.({ width: 160, height: 44 });
   });
   expect(chat.modelButton()?.getAttribute("data-icon-only")).toBe("false");
+});
+
+// Real iPhone (build 29941161): a raw multiline TextInput padded by the editor inset on top of
+// UITextView's own inset, fed its padded content size back into the compact editor, so the empty
+// box's placeholder and caret bounced out of the 36pt clipped slot. The coding composer's native
+// editor owns the inset and reports unpadded text height.
+it("draws the box with the coding composer's native editor and its compact props, without padding of its own", async () => {
+  const inputRef: RefObject<ComposerEditorHandle | null> = { current: null };
+  const chat = await draw({ inputRef });
+  expect(chat.container.querySelector("[data-raw-text-input]")).toBeNull();
+  expect(chat.box()?.getAttribute("data-editor")).toBe("native");
+  const empty = editor.props;
+  expect(empty).toMatchObject({
+    value: "",
+    multiline: true,
+    placeholder: "Message GOAT Bot",
+    editable: true,
+    readOnly: false,
+    singleLineCentered: true,
+    scrollEnabled: true,
+    contentInsetVertical: COLLAPSED_EDITOR_DEFAULT_INSET,
+    style: { flex: 1 },
+    textStyle: { fontSize: 16, lineHeight: 22 },
+  });
+  expect(typeof empty?.onContentSizeChange).toBe("function");
+  expect(JSON.stringify([empty?.style, empty?.textStyle])).not.toMatch(/padding/i);
+  // Return sends nothing from an empty box.
+  expect(empty?.onSubmit).toBeUndefined();
+
+  // The screen's handle is the editor's, so a caret it places lands in the box.
+  inputRef.current?.setSelection({ start: 0, end: 0 });
+  expect(editor.handle.setSelection).toHaveBeenCalledWith({ start: 0, end: 0 });
+
+  // Wrapping expands the box; back to one line it collapses and centers the line again.
+  await act(async () => voice.input?.onChangeDraftMessage("Line one\nLine two"));
+  await act(async () => editor.props?.onContentSizeChange?.({ width: 160, height: 44 }));
+  expect(editor.props?.singleLineCentered).toBe(false);
+  await act(async () => voice.input?.onChangeDraftMessage("Line one"));
+  await act(async () => editor.props?.onContentSizeChange?.({ width: 60, height: 22 }));
+  expect(editor.props?.singleLineCentered).toBe(true);
+
+  // A hardware Return sends what is in the box.
+  await act(async () => editor.props?.onSubmit?.(false));
+  expect(chat.sent).toHaveBeenCalledTimes(1);
+
+  // Attachments keep the box expanded.
+  await chat.rerender({ attachments: [sampleAttachment] });
+  expect(editor.props?.singleLineCentered).toBe(false);
+});
+
+it("freezes the box read-only during dictation without taking the keyboard, and follows a closed chat", async () => {
+  const chat = await draw({ initial: "Hello" });
+  expect(editor.props).toMatchObject({ editable: true, readOnly: false });
+  expect(editor.props?.onSubmit).toBeTypeOf("function");
+  voice.state = { phase: "recording", error: null, errorAction: null };
+  await chat.rerender();
+  // editable stays on so iOS keeps focus and the keyboard; readOnly blocks typing.
+  expect(editor.props).toMatchObject({ editable: true, readOnly: true });
+  expect(editor.props?.onSubmit).toBeUndefined();
+  await unmount?.();
+  voice.state = { phase: "idle", error: null, errorAction: null };
+
+  await draw({ initial: "Hello", editable: false });
+  expect(editor.props?.editable).toBe(false);
 });
 
 it("starts dictation for this chat's own owner and destination, and writes the transcript into the box", async () => {
@@ -348,4 +454,54 @@ it("leaves the mic out where the chat has nowhere to send or voice input is not 
     menu.accessibilityLabel,
     "Send message",
   ]);
+});
+it("follows the Return setting and pastes copied GOAT context as text at the caret", async () => {
+  preferences.enterBehavior = "newline";
+  const chat = await draw({ initial: "Look at  please" });
+  expect(editor.props?.enterBehavior).toBe("newline");
+  const paste = {
+    value: "Look at  please",
+    eventCount: 1,
+    text: "@report.pdf",
+    selection: { start: 8, end: 8 },
+    fragment: "goat-context",
+    html: "",
+  };
+  await act(async () => editor.props?.onPasteContext?.(paste));
+  expect(chat.box()?.value).toBe("Look at @report.pdf please");
+  // While dictation holds the box, a paste changes nothing.
+  voice.state = { phase: "recording", error: null, errorAction: null };
+  await chat.rerender();
+  await act(async () =>
+    editor.props?.onPasteContext?.({ ...paste, value: "Look at @report.pdf please" }),
+  );
+  expect(chat.box()?.value).toBe("Look at @report.pdf please");
+});
+
+it("hands images pasted into the box to the chat's files while the box takes input, and deletes refused ones", async () => {
+  editor.discarded.mockClear();
+  const pasted = vi.fn();
+  const chat = await draw({ initial: "Look", onPasteImages: pasted });
+  await act(async () => editor.props?.onPasteImages?.(["file:///paste/one.png"]));
+  expect(pasted).toHaveBeenCalledWith(["file:///paste/one.png"]);
+  expect(editor.discarded).not.toHaveBeenCalled();
+  // While dictation holds the box, a pasted image is not taken.
+  voice.state = { phase: "recording", error: null, errorAction: null };
+  await chat.rerender();
+  await act(async () => editor.props?.onPasteImages?.(["file:///paste/two.png"]));
+  expect(pasted).toHaveBeenCalledTimes(1);
+  expect(editor.discarded).toHaveBeenLastCalledWith(["file:///paste/two.png"]);
+  await unmount?.();
+  voice.state = { phase: "idle", error: null, errorAction: null };
+  // A chat that takes no messages now takes no pasted images either.
+  await draw({ editable: false, onPasteImages: pasted });
+  await act(async () => editor.props?.onPasteImages?.(["file:///paste/three.png"]));
+  expect(pasted).toHaveBeenCalledTimes(1);
+  expect(editor.discarded).toHaveBeenLastCalledWith(["file:///paste/three.png"]);
+  await unmount?.();
+  // A chat whose computer takes no files takes no pasted image; the editor's copy goes.
+  await draw();
+  await act(async () => editor.props?.onPasteImages?.(["file:///paste/four.png"]));
+  expect(editor.discarded).toHaveBeenLastCalledWith(["file:///paste/four.png"]);
+  expect(pasted).toHaveBeenCalledTimes(1);
 });

@@ -744,6 +744,9 @@ export declare const V1AgentsDetailsSection: ComponentType<{
   readonly onOpenThread: (threadId: string) => void;
 }>;
 export declare function openThreadFindForId(threadId: string): void;
+export declare function openThreadFindQueryForId(threadId: string, query: string): void;
+export declare function closeThreadFindForSurface(): void;
+export declare function useThreadFindQueryForId(threadId: string | null): string;
 export declare const V1ThreadTimeline: ComponentType<{
   readonly onShowTurnDiff?: (() => void) | undefined;
   /** The provider list of the machine a remote thread runs on (useMachineProviders): drivers for its child rows. */

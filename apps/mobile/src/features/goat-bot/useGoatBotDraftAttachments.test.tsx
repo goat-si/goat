@@ -13,6 +13,8 @@ import type { DraftComposerAttachment } from "../../lib/composerImages";
 const native = vi.hoisted(() => ({
   pickMedia: vi.fn(),
   pickFiles: vi.fn(),
+  convertPaste: vi.fn(),
+  discardPaste: vi.fn(async (_uris: ReadonlyArray<string>) => {}),
   alert: vi.fn(),
   release: vi.fn(async (_files: ReadonlyArray<unknown>) => {}),
 }));
@@ -59,6 +61,8 @@ vi.mock("../../components/ui/Menu", () => ({
 vi.mock("../../lib/composerImages", () => ({
   pickComposerMedia: native.pickMedia,
   pickComposerFiles: native.pickFiles,
+  convertPastedImagesToAttachments: native.convertPaste,
+  discardPastedImages: native.discardPaste,
 }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: native.alert }));
 vi.mock("../../state/use-composer-drafts", () => ({
@@ -68,7 +72,10 @@ vi.mock("../../components/ComposerAttachmentStrip", () => ({
   ComposerAttachmentStrip: () => null,
 }));
 
-import type { GoatBotAttachmentPickTarget } from "./GoatBotComposerAttachments";
+import {
+  goatBotAttachmentPaste,
+  type GoatBotAttachmentPickTarget,
+} from "./GoatBotComposerAttachments";
 import { GoatBotComposerMenu } from "./GoatBotComposerMenu";
 import { useGoatBotDraftAttachments } from "./useGoatBotDraftAttachments";
 
@@ -86,6 +93,8 @@ function setup() {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   native.pickMedia.mockReset();
   native.pickFiles.mockReset();
+  native.convertPaste.mockReset();
+  native.discardPaste.mockClear();
   native.alert.mockReset();
   native.release.mockClear();
 }
@@ -98,6 +107,30 @@ function heldPick() {
     act(async () => {
       pick.resolve({ attachments, ...(error === undefined ? {} : { error }) });
       await pick.promise;
+    });
+}
+
+/** An image pasted into the box, read into the message as data (no file of its own). */
+const pasted = (id: string) =>
+  ({
+    id,
+    type: "image",
+    name: "pasted-image.png",
+    mimeType: "image/png",
+    sizeBytes: 4,
+    dataUrl: "data:image/png;base64,AAAA",
+    previewUri: "data:image/png;base64,AAAA",
+  }) as unknown as DraftComposerAttachment;
+const PASTED_URIS = ["file:///cache/goat-composer-paste/one.png"];
+
+/** The native paste converter answers when the test says so. */
+function heldPaste() {
+  const read = Promise.withResolvers<{ attachments: DraftComposerAttachment[]; error: string | null }>();
+  native.convertPaste.mockReturnValueOnce(read.promise);
+  return (attachments: DraftComposerAttachment[], error: string | null = null) =>
+    act(async () => {
+      read.resolve({ attachments, error });
+      await read.promise;
     });
 }
 
@@ -138,6 +171,7 @@ function Composer(props: ComposerProps) {
       />
       <output aria-label="Files">{files.attachments.map((file) => file.id).join(",")}</output>
       <output aria-label="Busy">{files.intake}</output>
+      <button aria-label="Paste images" onClick={() => void goatBotAttachmentPaste(target)(PASTED_URIS)} />
       {files.attachments.map((file) => (
         <button
           key={file.id}
@@ -417,4 +451,79 @@ it("unmounting releases the files the draft still holds", async () => {
   await view.unmount();
   expect(native.release).toHaveBeenCalledWith([photo("left")]);
   expect(isComposerAttachmentFileRetained("file:///documents/left.jpg")).toBe(false);
+});
+
+it("pasted images join the message the way a pick's photos do, and hold the box until they are read", async () => {
+  setup();
+  const answer = heldPaste();
+  const view = await render();
+  try {
+    await view.press("Paste images");
+    // The coding thread's converter fits each image under the limit; the box is busy meanwhile.
+    expect(native.convertPaste).toHaveBeenCalledWith({ uris: PASTED_URIS });
+    expect(view.busy()).toBe("1");
+    await answer([pasted("i1"), pasted("i2")]);
+    expect(view.files()).toBe("i1,i2");
+    expect(view.busy()).toBe("0");
+    expect(native.alert).not.toHaveBeenCalled();
+    await view.press("Remove i1");
+    expect(view.files()).toBe("i2");
+  } finally {
+    await view.unmount();
+  }
+});
+
+it("a paste keeps the message's attachment limit and says what it could not add or read", async () => {
+  setup();
+  const pick = heldPick();
+  const view = await render();
+  try {
+    await view.press("Photo Library");
+    await pick(Array.from({ length: 99 }, (_, index) => photo(`h${index}`)));
+    const full = heldPaste();
+    await view.press("Paste images");
+    await full([pasted("fits"), pasted("over")]);
+    expect(view.files().split(",")).toHaveLength(100);
+    expect(view.files()).toContain("fits");
+    expect(native.release).toHaveBeenCalledWith([pasted("over")]);
+    expect(native.alert).toHaveBeenCalledWith(
+      "Could not paste images",
+      "You can attach up to 100 files per message.",
+    );
+    native.alert.mockReset();
+    const unreadable = heldPaste();
+    await view.press("Paste images");
+    await unreadable([], "A pasted image exceeds the 10 MB attachment limit.");
+    expect(native.alert).toHaveBeenCalledWith(
+      "Could not paste images",
+      "A pasted image exceeds the 10 MB attachment limit.",
+    );
+    native.alert.mockReset();
+    native.convertPaste.mockRejectedValueOnce(new Error("The clipboard is empty."));
+    await view.press("Paste images");
+    expect(native.alert).toHaveBeenCalledWith("Could not paste images", "The clipboard is empty.");
+    expect(view.busy()).toBe("0");
+  } finally {
+    await view.unmount();
+  }
+});
+
+it("a paste read after the chat stopped being shown adds nothing; a hidden chat reads no paste and deletes its copies", async () => {
+  setup();
+  const answer = heldPaste();
+  const view = await render();
+  try {
+    await view.press("Paste images");
+    await view.draw({ shown: false, foreground: true });
+    expect(view.busy()).toBe("0");
+    await answer([pasted("late")]);
+    expect(view.files()).toBe("");
+    expect(native.release).toHaveBeenCalledWith([pasted("late")]);
+    await view.press("Paste images");
+    expect(native.convertPaste).toHaveBeenCalledTimes(1);
+    expect(native.discardPaste).toHaveBeenCalledWith(PASTED_URIS);
+    expect(view.busy()).toBe("0");
+  } finally {
+    await view.unmount();
+  }
 });

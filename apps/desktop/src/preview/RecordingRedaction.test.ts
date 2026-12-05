@@ -62,6 +62,32 @@ describe("decideLive", () => {
 });
 
 describe("prepareRecordingRedaction", () => {
+  it("reuses setup's unchanged document snapshot and verifies against a fresh one", async () => {
+    const cdp = makeFakeCdp({ frames: [TOP_FRAME] });
+    const held = await prepare(cdp).redaction;
+    assert.equal(cdp.commands.filter((command) => command.method === "DOM.getDocument").length, 2);
+    await held.cleanup();
+  });
+  it("backs off quiet document scans and scans immediately after a shadow-root event", async () => {
+    const roots: number[] = [];
+    const cdp = makeFakeCdp({ frames: [{ ...TOP_FRAME, shadowRoots: roots, adopt: "bare" }] });
+    const { redaction, clock, flags } = prepare(cdp);
+    const held = await redaction;
+    held.startHold();
+    const scans = () => cdp.commands.filter((command) => command.method === "DOM.getDocument").length;
+    const before = scans();
+    await run(clock, 8_000);
+    assert.ok(scans() - before < 8);
+    const quiet = scans();
+    roots.push(55);
+    cdp.emit("DOM.shadowRootPushed", {});
+    await flush(200);
+    assert.ok(scans() > quiet);
+    assert.deepEqual(flags, [true, false]);
+    await run(clock, 1_000);
+    assert.ok(scans() > quiet + 1);
+    await held.cleanup();
+  });
   const sameProcessChild: FakeFrame = { frameId: "child", parentId: "top", ownerBackendNodeId: 77, fields: [{ value: "x" }] };
   const crossProcess: FakeFrame = { frameId: "oopif", parentId: "top", sessionId: "s1", ownerBackendNodeId: 88 };
   const child: FakeChildSession = { sessionId: "s1", targetId: "oopif", parentFrameId: "top" };

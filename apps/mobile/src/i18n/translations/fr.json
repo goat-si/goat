@@ -123,6 +123,7 @@
   "7e41870980aee44f": "Try a different search term or health filter.",
   "54f2774b81174152": "Pair machine",
   "e54720cac68f2adb": "All projects",
+  "29d8f46d9cf75b32": "Sans projet",
   "1ef65b647231ff0b": "Filter threads by project",
   "32a8bfef83ff2d97": "Reset thread filters",
   "8d190cce4442185e": "Account menu",
@@ -683,5 +684,7 @@
   "cd4f72ac92156a60": "Changer maintenant",
   "874d3705b30da727": "Non connecté",
   "42a02a4b27828027": "Indisponible",
-  "8bd4debf3479adec": "{provider}, {status}"
+  "8bd4debf3479adec": "{provider}, {status}",
+  "bdc0b4461091d084": "Pour associer via Tailscale, activez Tailscale sur ce téléphone et sur la machine, connectés au même tailnet.",
+  "60211092e5e19da2": "Sans compte, ce téléphone ne reçoit des alertes que lorsque GOAT y est ouvert."
 }

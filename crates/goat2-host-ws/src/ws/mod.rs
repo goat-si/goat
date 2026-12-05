@@ -2963,6 +2963,8 @@ async fn host_status(
                         remote_mark_read: true,
                         remote_thread_commands: true,
                         remote_delete_archive: true,
+                        remote_side_chat_fork: true,
+                        remote_more_thread_commands: true,
                         soft_delete_receipts: host.soft_delete_receipts(),
                         remote_settings: true,
                         // P6-K: keybindings_get / keybindings_save / keybindings_updated (Settings > Shortcuts).
@@ -3014,6 +3016,8 @@ async fn host_status(
                         slack_channel: host.serves_slack_channel(),
                         // CQ remote @thread context resolution capability.
                         remote_thread_context: host.serves_remote_thread_context(),
+                        // lane goat2_p7_host_events S2: stall notices and work_stall_wait.
+                        bot_stall_alerts: host.serves_bot_stall_alerts(),
                         // Add a machine over SSH (lane goat2_ssh_fleet_connect): ssh_hosts_list / ssh_connect / ssh_forget.
                         ssh_connect: host.serves_ssh_connect(),
                         // Part 10 first run and account menu: identity_read / identity_set.

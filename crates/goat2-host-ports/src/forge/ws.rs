@@ -274,9 +274,15 @@ async fn inside_known_roots(
 /// A path that does not resolve on disk is not inside any root.
 #[allow(clippy::result_large_err)]
 pub async fn inside_known_workspace(host: &dyn WsHost, path: &Path) -> Result<bool, CommandError> {
+    if !path.is_absolute() {
+        return Ok(false);
+    }
     let probe_path = path.to_path_buf();
-    let Ok(real) = fs_gate::probe(path.to_path_buf(), move || {
-        std::fs::canonicalize(&probe_path)
+    let Ok(Some(real)) = fs_gate::probe(path.to_path_buf(), move || {
+        if !std::fs::metadata(&probe_path)?.is_dir() {
+            return Ok::<_, std::io::Error>(None);
+        }
+        std::fs::canonicalize(&probe_path).map(Some)
     })
     .await
     .map_err(fs_gate_error)?

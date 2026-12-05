@@ -96,7 +96,7 @@ import {
 } from "../../state/checkpointRollback.ts";
 import { ComputerUseApprovalReceipt, ComputerUseEscStopHistoryLine, type CuaLocale } from "../cua/index.ts";
 import type { ComputerUseHistoryEntry } from "./cuaReceipts.ts";
-import { findThreadCard, threadKeyParts } from "../../../../host/threadIdentity.ts";
+import { findThreadCard, threadKey as machineThreadKey, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { SetupRefusalContext } from "../worktree/setupRefusalContext.tsx";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { DefaultHtmlRenderRow, NO_OPTIMISTIC_MESSAGES, NO_SUBSCRIBE, READ_FALSE, READ_NULL_CARD, remotePanelsSubscriber, cachedScreenCellImagesByToolItem, cardActiveRun, latestRunOf, noop, renderComputerUseHistoryEntry, reportedUndecodable } from "./timelineHelpers.tsx";
@@ -365,7 +365,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
 
   // Lines project once per new line, decoding only the items it changed (DecodeCache); a streamed delta decodes only the streaming items.
   const [decodeCache] = useState(createDecodeCache);
-  const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines, childCards, decodeCache), [threadId, lines, childCards, decodeCache]);
+  const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines, childCards, decodeCache, variant === "bot" || card?.kind === "bot"), [threadId, lines, childCards, decodeCache, variant, card?.kind]);
   const screenCellImages = cachedScreenCellImagesByToolItem(lines);
   const toolRowDecorations = cachedToolRowDecorations(lines, running);
   let latestEscStopAttachmentId: string | null = null;
@@ -597,7 +597,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     forkInFlightRef.current = true;
     setForking(true);
     try {
-      await forkOperation({ client, threadId: sourceThreadId, runId, ...(worktree ? { worktree } : {}), open: onOpenThread,
+      await forkOperation({ client, threadId: card?.machine && card.id === sourceThreadId ? machineThreadKey(card.id, card.machine) : sourceThreadId, runId, ...(worktree ? { worktree } : {}), open: onOpenThread,
         onCreated: (forkedId) => {
           setForkMenu(null);
           setEditFromHereMenu(null);

@@ -152,8 +152,25 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
   const sessions = useAgentBrowserSessions((state) => (trackPreviewExpiry ? state.sessions : EMPTY_SESSIONS));
   const [, tick] = useReducer((n: number) => n + 1, 0);
   const activeIds = useSyncExternalStore(subscribe, () => activeRunThreadIds(read().state));
+  const activeRuns = useSyncExternalStore(subscribe, () => Object.values(read().state.cards).filter((card) => card.activeRunId && card.archivedAt === null && !card.fenced && !card.machine).map((card) => JSON.stringify([card.id, card.activeRunId])).sort().join("\0"));
   const stopped = useSyncExternalStore(subscribe, () => read().computerUseState?.emergencyStopped === true);
   const desktopControl = useSyncExternalStore(subscribe, () => hasActiveDesktopControl(read().state, cursors));
+  const now = Date.now();
+  let expiry = Infinity;
+  if (trackPreviewExpiry) for (const card of Object.values(snapshot.state.cards)) {
+    if (!card.activeRunId || card.archivedAt !== null || card.fenced || card.machine) continue;
+    for (const line of snapshot.state.threads[card.id]?.lines ?? []) {
+      if (line.type !== "item.completed" || line.runId !== card.activeRunId || !isKnownTurnItem(line.item)) continue;
+      const item = line.item;
+      if (item.type !== "dynamic_tool" || !item.toolName || !SCREEN_TOOL.test(item.toolName)) continue;
+      if (!item.outputMeta?.screenRun?.targets?.some((target) => (target.kind === "app" || target.kind === "tab") && target.label)) continue;
+      const at = Date.parse(item.completedAt ?? line.at);
+      if (Number.isFinite(at)) {
+        if (at > now && at - now <= RECENT_MS) expiry = Math.min(expiry, at);
+        else if (at <= now && at + RECENT_MS >= now) expiry = Math.min(expiry, at + RECENT_MS + 1);
+      }
+    }
+  }
   useEffect(() => {
     if (!client) return;
     const unwatch = activeIds ? activeIds.split("\0").map((id) => client.watchThread(id)) : [];
@@ -162,13 +179,25 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
   useEffect(() => {
     if (!client) return;
     const off = client.subscribeAgentCursor(({ threadId, snapshot: cursor }) => {
-      setCursors((previous) => [...previous.filter((entry) => entry.threadId !== threadId || entry.targetId !== cursor.identity.targetId), { threadId, targetId: cursor.identity.targetId, phase: cursor.phase, runId: cursor.identity.runId, ...(cursor.label ? { label: cursor.label } : {}), ...(cursor.needsYou ? { needsYou: true } : {}) }]);
+      setCursors((previous) => {
+        const kept = previous.filter((entry) => read().state.cards[entry.threadId]?.activeRunId === entry.runId && (entry.threadId !== threadId || entry.targetId !== cursor.identity.targetId));
+        if (cursor.phase === "hidden" || cursor.phase === "resting" || read().state.cards[threadId]?.activeRunId !== cursor.identity.runId) return kept;
+        return [...kept, { threadId, targetId: cursor.identity.targetId, phase: cursor.phase, runId: cursor.identity.runId, ...(cursor.label ? { label: cursor.label } : {}), ...(cursor.needsYou ? { needsYou: true } : {}) }];
+      });
     });
     const reset = client.subscribeAgentCursorReset((threadId) => setCursors((previous) => threadId === null ? [] : previous.filter((entry) => entry.threadId !== threadId)));
-    const timer = trackPreviewExpiry && activeIds ? window.setInterval(tick, 1000) : null;
-    return () => { off(); reset(); if (timer !== null) window.clearInterval(timer); };
-  }, [client, trackPreviewExpiry, activeIds]);
-  const cards = trackPreviewExpiry ? collectComputerUseSessions(snapshot.state, cursors, Date.now()) : [];
+    return () => { off(); reset(); };
+  }, [client]);
+  // oxlint-disable-next-line goat/react-effect-budget -- prunes ended-run cursors and schedules one exact-expiry timer for completed CUA preview cards
+  useEffect(() => {
+    setCursors((previous) => {
+      const kept = previous.filter((entry) => read().state.cards[entry.threadId]?.activeRunId === entry.runId);
+      return kept.length === previous.length ? previous : kept;
+    });
+    const timer = Number.isFinite(expiry) ? window.setTimeout(tick, Math.max(1, expiry - Date.now())) : null;
+    return () => { if (timer !== null) window.clearTimeout(timer); };
+  }, [client, activeRuns, expiry]);
+  const cards = trackPreviewExpiry ? collectComputerUseSessions(snapshot.state, cursors, now) : [];
   if (trackPreviewExpiry) {
     for (const session of Object.values(sessions)) {
       if (session.environmentId !== GOAT2_ENVIRONMENT_ID || threadKeyParts(session.threadId)) continue;

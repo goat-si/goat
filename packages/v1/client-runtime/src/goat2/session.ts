@@ -150,6 +150,21 @@ const isRefusedSocketFailure = (
   return false;
 };
 
+// GOAT 1 #3472/#3473 (P1-01.5): a Pen node of contract v1.8 tells a phone that asks that GOAT there no longer lists it
+// (its registration's applied list does not name the phone). The native bridge keeps ERR_PEN_REFUSED as the code, so a
+// JS bundle older than the bridge reads it as any 4401, and names ERR_PEN_UNLISTED right after it
+// (apps/mobile/modules/goat-pen/go/refused.go). Only that answer is definite: the phone treats it as GOAT 1's refusal
+// (useKeptPerComputer hides what it kept from the machine until it connects again). A plain 4401 stays the recheck
+// above, and a node older than v1.8 never sends the marker.
+const PEN_UNLISTED_PREFIX = `${PEN_REFUSED_ERROR_CODE}: ERR_PEN_UNLISTED:`;
+
+const isUnlistedSocketFailure = (socket: Goat2PenSocketLike): boolean => {
+  const failure = socket.failure;
+  if (typeof failure !== "object" || failure === null) return false;
+  const message = (failure as { readonly message?: unknown }).message;
+  return typeof message === "string" && message.startsWith(PEN_UNLISTED_PREFIX);
+};
+
 const resolveRetryAfterMillis = (
   socket: Goat2PenSocketLike,
   error: { readonly code?: number; readonly reason?: string; readonly message?: string },
@@ -759,6 +774,13 @@ export const makeGoat2RpcSession = (
         return new ConnectionBlockedError({
           reason: "unsupported",
           detail: error.message,
+        });
+      }
+      if (isUnlistedSocketFailure(penSocket)) {
+        return new ConnectionBlockedError({
+          reason: "permission",
+          hop: "server",
+          detail: `${connection.label} no longer lists this phone (it was removed or replaced there). Pair this phone with ${connection.label} again.`,
         });
       }
       if (isRefusedSocketFailure(penSocket, error)) {

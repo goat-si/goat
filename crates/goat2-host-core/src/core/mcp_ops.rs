@@ -6732,7 +6732,8 @@ impl McpHost for Host {
         }
         let mut first = false;
         if caller.kind == ThreadKind::Bot {
-            // A bot run can carry several messages: one ack and one result per message.
+            // A bot run can carry several messages: one ack per message and one to three result
+            // messages per message (guards::MAX_RESULT_BUBBLES).
             first = crate::bot::guards::may_send(self, &caller.run_id, args.kind.clone());
             if first {
                 self.runtime_update(&caller.thread_id, |rt| {
@@ -6745,6 +6746,13 @@ impl McpHost for Host {
             });
         }
         if !first {
+            if caller.kind == ThreadKind::Bot && args.kind == goat2_contracts::NotifyKind::Result {
+                return err(
+                    ErrorCode::Conflict,
+                    "already_sent",
+                    "this reply already has its result messages (at most 3 per message from the person)",
+                );
+            }
             return err(
                 ErrorCode::Conflict,
                 "already_sent",
@@ -6754,6 +6762,7 @@ impl McpHost for Host {
         match self.append(
             &caller.thread_id,
             vec![LogEvent::UserNotified(UserNotified {
+                stall: None,
                 run_id: Some(caller.run_id.clone()),
                 kind: args.kind.clone(),
                 text: args.text.clone(),
@@ -6827,6 +6836,7 @@ impl McpHost for Host {
             // v1 decodes the title as TrimmedNonEmptyString (baseSchemas.ts:10-19): stored trimmed.
             title: args.title.map(|title| title.trim().to_string()),
             worktree,
+            machine: None,
         };
         command_surface(super::commands::handle(self, command).await)
     }
@@ -12135,6 +12145,7 @@ mod paging_tests {
             seq,
             at: "2026-12-01T12:00:00Z".into(),
             event: LogEvent::UserNotified(UserNotified {
+                stall: None,
                 run_id: None,
                 kind: goat2_contracts::NotifyKind::Ack,
                 text: "x".repeat(payload_len),
@@ -12769,6 +12780,7 @@ mod mcp3b_contract_tests {
             host.append(
                 &parent_id,
                 vec![LogEvent::UserNotified(UserNotified {
+                    stall: None,
                     run_id: Some(caller.run_id.clone()),
                     kind: NotifyKind::Ack,
                     text: format!("note-{n}"),
@@ -12946,6 +12958,7 @@ mod mcp3b_contract_tests {
             host.append(
                 &parent_id,
                 vec![LogEvent::UserNotified(UserNotified {
+                    stall: None,
                     run_id: Some(RunId::new(run_name)),
                     kind: NotifyKind::Ack,
                     text: format!("message-{idx}-{}", "x".repeat(40)),
@@ -13818,6 +13831,7 @@ mod mcp3b_contract_tests {
                 .append(
                     &card.id,
                     vec![LogEvent::UserNotified(UserNotified {
+                        stall: None,
                         run_id: None,
                         kind: NotifyKind::Ack,
                         text: answer.into(),
