@@ -157,7 +157,7 @@ export interface AgentCursorFrameEvent {
 }
 export type BrowserOwnerEvent = FrameOf<HostFrame, "browser_tab_owner" | "browser_tab_owners_caught_up"> | { type: "browser_tab_owners_reset"; threadId: string | null };
 
-type VcsAnswer = FrameOf<HostFrame, "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" | "error">;
+type VcsAnswer = FrameOf<HostFrame, "vcs_commits" | "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" | "error">;
 
 export interface CacheSnapshot extends Pick<HostState, "cards" | "bots"> {
   /** Last lines of recently shown threads, so a cold start draws them at once. */
@@ -1265,6 +1265,7 @@ export class HostClient {
       return;
     }
     if (
+      frame.type === "vcs_commits" ||
       frame.type === "vcs_diff" ||
       frame.type === "vcs_patch" ||
       frame.type === "vcs_diff_file_contents" ||
@@ -2198,6 +2199,18 @@ export class HostClient {
     return {};
   }
 
+  /** Commits authored in a thread or one of its turns. */
+  async vcsCommits(input: Omit<FrameOf<ClientFrame, "vcs_commits">, "type" | "reqId">): Promise<FrameOf<HostFrame, "vcs_commits">["list"]> {
+    const target = this.resolveThreadTarget(input.threadId, input.machine);
+    const frame = await this.vcsRequest({
+      type: "vcs_commits", reqId: newId(), ...input,
+      threadId: target.threadId,
+      ...(target.machine ? { machine: target.machine } : {}),
+    });
+    if (frame.type !== "vcs_commits") throw new Error("The host answered with the wrong frame.");
+    return frame.list;
+  }
+
   /** A thread's Changes tab list for one scope, without patches (lane P3-D, `vcs_diff`). */
   async vcsDiff(input: Omit<FrameOf<ClientFrame, "vcs_diff">, "type" | "reqId">): Promise<DiffList> {
     const target = this.resolveThreadTarget(input.threadId, input.machine);
@@ -2245,7 +2258,7 @@ export class HostClient {
   }
 
   private vcsRequest(
-    frame: FrameOf<ClientFrame, "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents">,
+    frame: FrameOf<ClientFrame, "vcs_commits" | "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents">,
   ): Promise<VcsAnswer> {
     if (this.snapshot.connection !== "open") return Promise.reject(new Error("Not connected to the host."));
     if (frame.machine && !this.remotePanels) {

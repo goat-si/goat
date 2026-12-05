@@ -42,6 +42,22 @@ afterEach(() => {
 });
 
 describe("HostClient live resilience", () => {
+  it("correlates commit lists and propagates host errors", async () => {
+    const h = makeHarness();
+    h.open();
+    const pending = h.client.vcsCommits({ threadId: "t1", runId: "r1" });
+    const req = h.sent.find((f) => f.type === "vcs_commits");
+    expect(req).toMatchObject({ threadId: "t1", runId: "r1" });
+    if (!req || req.type !== "vcs_commits") throw new Error("missing request");
+    const list = { commits: [{ sha: "abc", subject: "change", author: "author", committedAt: "2026-01-01", parents: [] }], truncated: false };
+    h.emit({ type: "vcs_commits", reqId: req.reqId, threadId: "t1", list });
+    await expect(pending).resolves.toEqual(list);
+    const failed = h.client.vcsCommits({ threadId: "t1" });
+    const last = h.sent[h.sent.length - 1]!;
+    if (last.type !== "vcs_commits") throw new Error("missing request");
+    h.emit({ type: "error", reqId: last.reqId, code: "not_available", message: "unsupported" });
+    await expect(failed).rejects.toThrow("unsupported");
+  });
   it("handles pullRequestSubs error frames, propagates to onError, and cleans up subId", () => {
     const h = makeHarness();
     h.open();
@@ -140,15 +156,18 @@ describe("HostClient live resilience", () => {
       newPath: "README.md",
       changeType: "change",
     });
+    const commitsPromise = h.client.vcsCommits({ threadId: "t1" });
 
     const diffRejection = expect(diffPromise).rejects.toThrow(/timed out/i);
     const patchRejection = expect(patchPromise).rejects.toThrow(/timed out/i);
     const fileContentsRejection = expect(fileContentsPromise).rejects.toThrow(/timed out/i);
+    const commitsRejection = expect(commitsPromise).rejects.toThrow(/timed out/i);
 
     await vi.advanceTimersByTimeAsync(30_000);
     await diffRejection;
     await patchRejection;
     await fileContentsRejection;
+    await commitsRejection;
   });
 
   it("resolves vcsDiff before timeout and clears its timer cleanly", async () => {
