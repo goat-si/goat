@@ -22,6 +22,11 @@ use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, Buf
 
 use crate::http_guard::HttpGuard;
 
+#[path = "account_oauth_handoff.rs"]
+mod oauth_handoff;
+
+pub use oauth_handoff::AccountHandoffCompletePayload;
+
 pub const DEFAULT_LOGIN_URL: &str = "https://auth.trygoat.ai";
 const MAX_BODY_BYTES: usize = 64 * 1024;
 const PEN_ANSWER_CAP: u64 = 64 * 1024;
@@ -237,6 +242,8 @@ pub struct AccountLoginStartPayload {
     pub verification_uri: String,
     pub expires_at_ms: i64,
     pub interval_sec: u32,
+    #[serde(rename = "directOAuthUrl", skip_serializing_if = "Option::is_none")]
+    pub direct_oauth_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -252,6 +259,8 @@ struct LoginRequestBody {
     provider: String,
     #[serde(default)]
     login_url: Option<String>,
+    #[serde(default)]
+    local_callback_origin: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -283,6 +292,8 @@ struct AccountHttpState {
     ui_token: String,
     http_guard: HttpGuard,
     redeemed_cache: Arc<Mutex<Option<(String, EarlyAccessPayload)>>>,
+    pending_handoffs: oauth_handoff::PendingHandoffStore,
+    http_client: reqwest::Client,
 }
 
 /// Mount `/api/account/{status,login,login/complete,redeem,logout}` with Bearer `ui_token` auth
@@ -320,6 +331,8 @@ fn router_with_client_and_data_dir(
         ui_token,
         http_guard,
         redeemed_cache: Arc::new(Mutex::new(None)),
+        pending_handoffs: oauth_handoff::PendingHandoffStore::default(),
+        http_client: oauth_handoff::build_auth_http_client(),
     };
     Router::new()
         .route(
@@ -331,8 +344,20 @@ fn router_with_client_and_data_dir(
             post(post_login).options(preflight_post),
         )
         .route(
+            "/api/account/login/start",
+            post(post_login).options(preflight_post),
+        )
+        .route(
             "/api/account/login/complete",
             post(post_login_complete).options(preflight_post),
+        )
+        .route(
+            "/api/account/login/handoff",
+            post(oauth_handoff::post_login_handoff).options(preflight_post),
+        )
+        .route(
+            "/api/account/oauth/callback",
+            get(oauth_handoff::get_oauth_callback),
         )
         .route(
             "/api/account/redeem",
@@ -908,6 +933,25 @@ async fn post_login(
                             },
                             _ => state.env.resolved_default_login_url(),
                         };
+                        let local_callback_origin = match req.local_callback_origin.as_deref() {
+                            Some(raw) if !raw.trim().is_empty() => {
+                                match oauth_handoff::validate_local_callback_origin(raw) {
+                                    Ok(origin) => Some(origin),
+                                    Err(msg) => {
+                                        let mut r = json_response(
+                                            StatusCode::BAD_REQUEST,
+                                            json!({
+                                                "error": "invalid_local_callback_origin",
+                                                "message": msg
+                                            }),
+                                        );
+                                        attach_origin_cors(&state.http_guard, &headers, &mut r);
+                                        return r;
+                                    }
+                                }
+                            }
+                            _ => None,
+                        };
                         let pen_req = json!({
                             "op": "account.login",
                             "provider": provider,
@@ -957,6 +1001,27 @@ async fn post_login(
                                         let resp_provider = clean_str(val.get("provider"), 32)
                                             .map(|p| p.to_ascii_lowercase())
                                             .unwrap_or_else(|| provider.to_owned());
+                                        let handoff_nonce = oauth_handoff::generate_handoff_nonce();
+                                        let direct_oauth_url =
+                                            local_callback_origin.as_deref().and_then(|origin| {
+                                                oauth_handoff::build_direct_oauth_url(
+                                                    &login_url,
+                                                    &resp_provider,
+                                                    &user_code,
+                                                    origin,
+                                                    &handoff_nonce,
+                                                )
+                                            });
+                                        state.pending_handoffs.insert(
+                                            oauth_handoff::PendingHandoff {
+                                                nonce: handoff_nonce,
+                                                device_code: device_code.clone(),
+                                                provider: resp_provider.clone(),
+                                                login_url: login_url.clone(),
+                                                expires_at_ms,
+                                            },
+                                            now_ms,
+                                        );
                                         json_response(
                                             StatusCode::OK,
                                             AccountLoginStartPayload {
@@ -966,6 +1031,7 @@ async fn post_login(
                                                 verification_uri,
                                                 expires_at_ms,
                                                 interval_sec,
+                                                direct_oauth_url,
                                             },
                                         )
                                     }
@@ -1189,6 +1255,7 @@ async fn post_logout(
                 if let Ok(mut cache) = state.redeemed_cache.lock() {
                     *cache = None;
                 }
+                state.pending_handoffs.clear();
                 match state
                     .client
                     .call(json!({ "op": "account.logout" }), PEN_MUTATION_TIMEOUT)

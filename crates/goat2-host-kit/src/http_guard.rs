@@ -400,6 +400,7 @@ impl HttpGuard {
         let is_ws = is_ws_request(path, headers);
         let is_mutating = is_mutating_method(method);
         let is_asset_read = is_asset_read_request(method, path);
+        let is_oauth_callback_nav = is_oauth_callback_navigation(method, path, headers);
 
         // Layer 2: strict Origin validation.
         let trusted_origin_present =
@@ -413,6 +414,7 @@ impl HttpGuard {
             is_ws,
             is_mutating,
             is_asset_read,
+            is_oauth_callback_nav,
         )?;
 
         Ok(())
@@ -446,6 +448,7 @@ pub fn log_route_label(path: &str) -> &'static str {
         "/debug/mesh" => "/debug/mesh",
         "/debug/overflow" => "/debug/overflow",
         "/debug/mesh/remove" => "/debug/mesh/remove",
+        OAUTH_CALLBACK_PATH => OAUTH_CALLBACK_PATH,
         _ if path == "/ws/speech" || path.starts_with("/ws/speech/") => "/ws/speech/<session>",
         _ if path == "/api/assets" || path.starts_with("/api/assets/") => "/api/assets/<redacted>",
         _ if path == "/api/attachments/upload" || path.starts_with("/api/attachments/upload/") => {
@@ -598,6 +601,7 @@ fn check_sec_fetch_site_layer(
     is_ws: bool,
     is_mutating: bool,
     is_asset_read: bool,
+    is_oauth_callback_nav: bool,
 ) -> Result<(), GuardRejection> {
     let header_name = HeaderName::from_static("sec-fetch-site");
     let mut values = headers.get_all(&header_name).iter();
@@ -636,7 +640,7 @@ fn check_sec_fetch_site_layer(
             if trusted_origin_present && !is_mcp {
                 return Ok(());
             }
-            if is_asset_read && !is_ws {
+            if (is_asset_read || is_oauth_callback_nav) && !is_ws {
                 return Ok(());
             }
             Err(GuardRejection::SameSiteRejected)
@@ -645,11 +649,13 @@ fn check_sec_fetch_site_layer(
             // Electron's `goat2://app` / `goat2-dev://app` and Vite `localhost:5733` send
             // `Sec-Fetch-Site: cross-site` toward `127.0.0.1:<port>`. Allow ONLY when either:
             // 1. A browser-enforced `Origin` header passed Layer 2's strict allowlist (never MCP),
-            // 2. It is a read-only `GET`/`HEAD` capability-token embed on `/api/assets/...` (not WS).
+            // 2. It is a read-only `GET`/`HEAD` capability-token embed on `/api/assets/...` (not WS),
+            // 3. It is a top-level document navigation (`navigate` + `document`) to the loopback
+            //    OAuth callback `/api/account/oauth/callback` (protected by single-use CSPRNG state).
             if trusted_origin_present && !is_mcp {
                 return Ok(());
             }
-            if is_asset_read && !is_ws {
+            if (is_asset_read || is_oauth_callback_nav) && !is_ws {
                 return Ok(());
             }
             Err(GuardRejection::CrossSiteRejected)
@@ -711,6 +717,34 @@ fn is_ws_request(path: &str, headers: &HeaderMap) -> bool {
 
 fn is_mutating_method(method: &Method) -> bool {
     !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
+}
+
+pub const OAUTH_CALLBACK_PATH: &str = "/api/account/oauth/callback";
+
+fn single_trimmed_ascii_header<'a>(headers: &'a HeaderMap, name: &'static str) -> Option<&'a str> {
+    let mut values = headers.get_all(HeaderName::from_static(name)).iter();
+    let raw = values.next()?.to_str().ok()?;
+    if values.next().is_some() || !raw.is_ascii() || raw.bytes().any(|b| b.is_ascii_control()) {
+        return None;
+    }
+    Some(raw.trim())
+}
+
+/// Narrow Fetch-Metadata exception for the top-level browser redirect from the cloud OAuth
+/// callback (`https://auth.trygoat.ai/v1/oauth/<provider>/callback`) back to loopback
+/// `GET /api/account/oauth/callback?state=<nonce>&handoff=<handoffCode>`.
+///
+/// Requires exact `GET`, exact path, `Sec-Fetch-Mode: navigate`, and `Sec-Fetch-Dest: document`,
+/// blocking cross-site `fetch`/`XHR`, `<img>`, `<iframe>`, `<script>`, and `POST` probes.
+fn is_oauth_callback_navigation(method: &Method, path: &str, headers: &HeaderMap) -> bool {
+    if *method != Method::GET || path != OAUTH_CALLBACK_PATH {
+        return false;
+    }
+    let mode_ok = single_trimmed_ascii_header(headers, "sec-fetch-mode")
+        .is_some_and(|v| v.eq_ignore_ascii_case("navigate"));
+    let dest_ok = single_trimmed_ascii_header(headers, "sec-fetch-dest")
+        .is_some_and(|v| v.eq_ignore_ascii_case("document"));
+    mode_ok && dest_ok
 }
 
 fn is_asset_read_request(method: &Method, path: &str) -> bool {
@@ -2173,6 +2207,123 @@ mod tests {
                 guard.check_request(&Method::GET, &uri, &sfs_cross),
                 Err(GuardRejection::CrossSiteRejected),
                 "bad physical-ios path must be rejected cross-site: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn oauth_callback_allows_only_cross_site_top_level_document_navigation() {
+        let guard = HttpGuard::for_server(4242);
+        let uri: Uri = "/api/account/oauth/callback?state=nonce123&handoff=hand456"
+            .parse()
+            .unwrap();
+        assert_eq!(log_route_label(uri.path()), "/api/account/oauth/callback");
+
+        // Top-level cross-site and same-site document navigation succeeds.
+        for sfs in ["cross-site", "same-site"] {
+            let nav = req_headers(&[
+                ("host", "127.0.0.1:4242"),
+                ("sec-fetch-site", sfs),
+                ("sec-fetch-mode", "navigate"),
+                ("sec-fetch-dest", "document"),
+            ]);
+            assert_eq!(guard.check_request(&Method::GET, &uri, &nav), Ok(()));
+        }
+
+        // Non-navigate modes (fetch/cors/no-cors), non-document dests (image/iframe/empty),
+        // missing mode/dest, POST, WS upgrade, untrusted Origin, and sibling paths MUST fail.
+        for (method, path, headers, expected) in [
+            (
+                Method::GET,
+                "/api/account/oauth/callback?state=a&handoff=b",
+                req_headers(&[
+                    ("host", "127.0.0.1:4242"),
+                    ("sec-fetch-site", "cross-site"),
+                    ("sec-fetch-mode", "cors"),
+                    ("sec-fetch-dest", "empty"),
+                ]),
+                GuardRejection::CrossSiteRejected,
+            ),
+            (
+                Method::GET,
+                "/api/account/oauth/callback?state=a&handoff=b",
+                req_headers(&[
+                    ("host", "127.0.0.1:4242"),
+                    ("sec-fetch-site", "cross-site"),
+                    ("sec-fetch-mode", "no-cors"),
+                    ("sec-fetch-dest", "image"),
+                ]),
+                GuardRejection::CrossSiteRejected,
+            ),
+            (
+                Method::GET,
+                "/api/account/oauth/callback?state=a&handoff=b",
+                req_headers(&[
+                    ("host", "127.0.0.1:4242"),
+                    ("sec-fetch-site", "cross-site"),
+                    ("sec-fetch-mode", "navigate"),
+                    ("sec-fetch-dest", "iframe"),
+                ]),
+                GuardRejection::CrossSiteRejected,
+            ),
+            (
+                Method::GET,
+                "/api/account/oauth/callback?state=a&handoff=b",
+                req_headers(&[("host", "127.0.0.1:4242"), ("sec-fetch-site", "cross-site")]),
+                GuardRejection::CrossSiteRejected,
+            ),
+            (
+                Method::POST,
+                "/api/account/oauth/callback?state=a&handoff=b",
+                req_headers(&[
+                    ("host", "127.0.0.1:4242"),
+                    ("sec-fetch-site", "cross-site"),
+                    ("sec-fetch-mode", "navigate"),
+                    ("sec-fetch-dest", "document"),
+                ]),
+                GuardRejection::CrossSiteRejected,
+            ),
+            (
+                Method::GET,
+                "/api/account/oauth/callback?state=a&handoff=b",
+                req_headers(&[
+                    ("host", "127.0.0.1:4242"),
+                    ("sec-fetch-site", "cross-site"),
+                    ("sec-fetch-mode", "navigate"),
+                    ("sec-fetch-dest", "document"),
+                    ("upgrade", "websocket"),
+                ]),
+                GuardRejection::CrossSiteRejected,
+            ),
+            (
+                Method::GET,
+                "/api/account/oauth/callback?state=a&handoff=b",
+                req_headers(&[
+                    ("host", "127.0.0.1:4242"),
+                    ("origin", "https://evil.example"),
+                    ("sec-fetch-site", "cross-site"),
+                    ("sec-fetch-mode", "navigate"),
+                    ("sec-fetch-dest", "document"),
+                ]),
+                GuardRejection::OriginNotAllowed,
+            ),
+            (
+                Method::GET,
+                "/api/account/status",
+                req_headers(&[
+                    ("host", "127.0.0.1:4242"),
+                    ("sec-fetch-site", "cross-site"),
+                    ("sec-fetch-mode", "navigate"),
+                    ("sec-fetch-dest", "document"),
+                ]),
+                GuardRejection::CrossSiteRejected,
+            ),
+        ] {
+            let parsed: Uri = path.parse().unwrap();
+            assert_eq!(
+                guard.check_request(&method, &parsed, &headers),
+                Err(expected),
+                "expected {expected:?} for {method} {path}"
             );
         }
     }
