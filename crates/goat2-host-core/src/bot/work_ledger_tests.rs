@@ -681,11 +681,61 @@ async fn persisted_live_events_ring_but_replay_does_not() {
         secret: None,
         handoff: None,
     };
-    host.append(&worker.id, vec![LogEvent::RequestOpened(request)])
+    host.append(&worker.id, vec![LogEvent::RequestOpened(request.clone())])
+        .unwrap();
+    assert_eq!(*recorded.lock().unwrap(), vec![PushKind::BotReply]);
+
+    let mut bot_request = request.clone();
+    bot_request.request_id = RequestId::new("bot-request");
+    host.append(&bot, vec![LogEvent::RequestOpened(bot_request)])
         .unwrap();
     assert_eq!(
         *recorded.lock().unwrap(),
         vec![PushKind::BotReply, PushKind::NeedsYou]
+    );
+
+    let coding = crate::core::commands::create_thread(
+        &host,
+        None,
+        crate::core::commands::NewThread {
+            project_id: None,
+            kind: ThreadKind::User,
+            title: "Coding".into(),
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            bot_work_kind: None,
+            side_chat_of: None,
+            engine: engine(),
+        },
+    )
+    .unwrap();
+    let mut approval = request.clone();
+    approval.request_id = RequestId::new("coding-approval");
+    approval.kind = RequestKind::Approval;
+    host.append(&coding.id, vec![LogEvent::RequestOpened(approval.clone())])
+        .unwrap();
+    assert_eq!(
+        recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|k| **k == PushKind::NeedsYou)
+            .count(),
+        2
+    );
+
+    approval.request_id = RequestId::new("worker-approval");
+    host.append(&worker.id, vec![LogEvent::RequestOpened(approval)])
+        .unwrap();
+    assert_eq!(
+        recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|k| **k == PushKind::NeedsYou)
+            .count(),
+        3
     );
     host.shutdown().await;
 }

@@ -14,7 +14,7 @@
 //! tool names) and `orchestration-v2/DispatchModeLimit.ts` (runtime mode ranks). The route table is
 //! `<dataDir>/decision-routes.json` (v1 `decision_routes` in SQLite).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use goat2_contracts::{
@@ -43,6 +43,7 @@ pub struct Route {
 pub struct Routes {
     loaded: bool,
     routes: HashMap<String, Route>,
+    notified: HashSet<String>,
 }
 
 fn path(host: &Host) -> PathBuf {
@@ -106,7 +107,7 @@ pub fn exceeds(limit: &RuntimeMode, mode: &RuntimeMode) -> bool {
 
 /// Parent thread that started `card`: direct `parent`, or `launched_by` when the launcher
 /// thread belongs to this host (e.g. `thread.launch` or `task.create`).
-pub(super) fn parent_thread_id(
+pub(crate) fn parent_thread_id(
     host: &Host,
     card: &goat2_contracts::ThreadCard,
 ) -> Option<ThreadId> {
@@ -131,6 +132,15 @@ pub(super) fn parent_thread_id(
 /// A worker opened `request`: wake its parent once and route the item to it first. Approvals and
 /// sign-ins go to the person only.
 pub(crate) async fn opened(host: Host, child: ThreadId, request: RequestOpened) {
+    let should_check =
+        !super::decisions::human_required(&request.kind) && request.kind != RequestKind::Resend;
+    opened_inner(host.clone(), child.clone(), request.clone()).await;
+    if should_check {
+        ring_if_person(&host, &super::decisions::item_id(&child, &request));
+    }
+}
+
+async fn opened_inner(host: Host, child: ThreadId, request: RequestOpened) {
     // Only what a parent may answer wakes it (the same rule decision.answer applies).
     if super::decisions::human_required(&request.kind) || request.kind == RequestKind::Resend {
         return;
@@ -223,6 +233,48 @@ pub(crate) async fn opened(host: Host, child: ThreadId, request: RequestOpened) 
     changed(&host);
 }
 
+// Notify once when a still-open parent-answerable worker request reaches the person.
+fn ring_if_person(host: &Host, id: &str) {
+    let Some((child, request_id)) = super::decisions::parse_id(id) else {
+        return;
+    };
+    let Some(fold) = host.store().fold(&child) else {
+        return;
+    };
+    if !fold
+        .open_requests
+        .iter()
+        .any(|r| r.request_id == request_id)
+        || routed_to(host, id, false).0 != DecisionRoute::Person
+    {
+        return;
+    }
+    let fresh = host
+        .inner
+        .bot
+        .routes
+        .lock()
+        .expect("routes")
+        .notified
+        .insert(id.to_owned());
+    if fresh {
+        host.ring_needs_you(&child);
+    }
+}
+
+pub(crate) fn parent_finished(host: &Host, parent: &ThreadId) {
+    let ids = with(host, |routes| {
+        routes
+            .iter()
+            .filter(|(_, route)| &route.parent == parent)
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>()
+    });
+    for id in ids {
+        ring_if_person(host, &id);
+    }
+}
+
 /// The route of an item, if a parent was asked.
 pub fn route(host: &Host, item_id: &str) -> Option<Route> {
     with(host, |routes| routes.get(item_id).cloned())
@@ -309,6 +361,7 @@ pub(crate) fn escalate(
     })?;
     if changed {
         self::changed(host);
+        ring_if_person(host, item_id);
     }
     Ok(escalation)
 }
@@ -518,6 +571,11 @@ mod tests {
             },
         )
         .unwrap();
+        let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
+        assert!(
+            host.set_doorbell(crate::push::doorbell::Doorbell::recording(recorded.clone()))
+                .is_ok()
+        );
         let req_launch = open_request("req-launch", RequestKind::Decision, "Deploy now?");
         host.append(
             &launched_card.id,
@@ -526,6 +584,10 @@ mod tests {
         .unwrap();
         opened(host.clone(), launched_card.id.clone(), req_launch.clone()).await;
 
+        assert!(
+            recorded.lock().unwrap().is_empty(),
+            "parent-routed worker question must not ring"
+        );
         let launch_item_id = super::super::decisions::item_id(&launched_card.id, &req_launch);
         let launch_route = route(&host, &launch_item_id).expect("thread.launch item routed");
         assert_eq!(launch_route.parent, bot_thread);

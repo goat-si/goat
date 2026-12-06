@@ -3390,6 +3390,15 @@ impl Host {
         self.inner.doorbell.set(doorbell)
     }
 
+    pub(crate) fn ring_needs_you(&self, id: &ThreadId) {
+        if let Some(doorbell) = self.inner.doorbell.get() {
+            doorbell.ring(crate::push::doorbell::DoorbellEvent {
+                kind: crate::push::sign::PushKind::NeedsYou,
+                thread_id: id.clone(),
+            });
+        }
+    }
+
     pub fn doorbell_gate(&self) -> crate::push::doorbell::HostOutputGate {
         crate::push::doorbell::HostOutputGate(Arc::downgrade(&self.inner))
     }
@@ -3800,7 +3809,16 @@ impl Host {
                     {
                         Some(PushKind::BotReply)
                     }
-                    LogEvent::RequestOpened(_) => Some(PushKind::NeedsYou),
+                    // Parent-answerable worker requests route after append; human-only kinds
+                    // cannot be delegated and are safe to ring immediately.
+                    LogEvent::RequestOpened(request)
+                        if crate::bot::routing::parent_thread_id(self, &appended.card)
+                            .is_none()
+                            || crate::bot::decisions::human_required(&request.kind)
+                            || request.kind == goat2_contracts::RequestKind::Resend =>
+                    {
+                        Some(PushKind::NeedsYou)
+                    }
                     _ => None,
                 };
                 if let Some(kind) = kind {
@@ -3810,6 +3828,14 @@ impl Host {
                     });
                 }
             }
+        }
+        if ring
+            && appended
+                .lines
+                .iter()
+                .any(|line| matches!(line.event, LogEvent::RunFinished(_)))
+        {
+            crate::bot::routing::parent_finished(self, id);
         }
         // A finished run's html.render pages can no longer be recovered by its rows (pool P3).
         for line in &appended.lines {
