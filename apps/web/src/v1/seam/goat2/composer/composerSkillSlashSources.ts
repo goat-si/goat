@@ -391,7 +391,7 @@ export function buildSkillTriggerItems(
         item: {
           id: `skill:global:${skill.name}`,
           kind: "skill",
-          pickBehavior: "provider-text",
+          pickBehavior: "skill-chip",
           category: "Global skills",
           name: skill.name,
           displayName,
@@ -406,7 +406,7 @@ export function buildSkillTriggerItems(
         item: {
           id: `skill:builtin:${skill.name}`,
           kind: "skill",
-          pickBehavior: "provider-text",
+          pickBehavior: "skill-chip",
           category: "Built-in skills",
           name: skill.name,
           displayName,
@@ -421,7 +421,7 @@ export function buildSkillTriggerItems(
         item: {
           id: `skill:provider:${skill.name}`,
           kind: "skill",
-          pickBehavior: "provider-text",
+          pickBehavior: "skill-chip",
           category: "Provider skills",
           name: skill.name,
           displayName,
