@@ -84,34 +84,6 @@ pub struct ToolState {
 impl ToolState {
     /// Merge one `tool_call` / `tool_call_update` payload. ACP v2 clears a field set to null.
     pub fn merge(&mut self, update: &Value) {
-        // Without input, only a direct screen name is conclusive. A dispatcher remains
-        // unresolved until its input arrives, without making the redaction sticky.
-        let update_name_is_direct_code_run =
-            update.get("name").and_then(Value::as_str).is_some_and(|n| {
-                goat2_contracts::is_code_run_tool_call(
-                    Some(n),
-                    update.get("rawInput").unwrap_or(&Value::Null),
-                )
-            });
-        let screen_keys: &[&str] = if update_name_is_direct_code_run {
-            &["name"]
-        } else {
-            &["name", "title"]
-        };
-        self.is_screen |= screen_keys.iter().any(|key| {
-            update.get(key).and_then(Value::as_str).is_some_and(|name| {
-                name.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                    .any(|part| {
-                        matches!(
-                            part,
-                            "goat_screen_run"
-                                | "goat__goat_screen_run"
-                                | "mcp__goat__goat_screen_run"
-                                | "mcp_goat_goat_screen_run"
-                        )
-                    })
-            })
-        });
         fn set_str(slot: &mut Option<String>, update: &Value, key: &str) {
             match update.get(key) {
                 Some(Value::Null) => *slot = None,
@@ -163,10 +135,7 @@ impl ToolState {
             Some(value) => self.meta = Some(value.clone()),
             None => {}
         }
-        let is_non_mcp_kind = matches!(
-            self.kind.as_deref(),
-            Some("execute" | "edit" | "delete" | "read" | "search" | "fetch" | "move" | "think")
-        );
+        let is_non_mcp_kind = crate::approval_identity::is_non_mcp_tool_kind(self.kind.as_deref());
         let has_goat_server = self
             .raw_input
             .as_ref()
@@ -175,53 +144,66 @@ impl ToolState {
                 o.get("server").and_then(Value::as_str) == Some("goat")
                     || o.get("ServerName").and_then(Value::as_str) == Some("goat")
             });
-        let is_qualified_code_run_name = |raw: &str| {
-            let trimmed = raw.trim();
-            let inner = trimmed
-                .strip_prefix("Running ")
-                .or_else(|| trimmed.strip_prefix("Ran "))
-                .or_else(|| trimmed.strip_prefix("Run "))
-                .or_else(|| trimmed.strip_prefix("MCP Tool: "))
-                .or_else(|| trimmed.strip_prefix("MCP Tool "))
-                .unwrap_or(trimmed)
-                .trim();
-            let inner = inner.strip_suffix('?').unwrap_or(inner);
-            let lower = inner.to_ascii_lowercase();
-            lower.starts_with("default_api:")
-                || lower.starts_with("mcp__goat__")
-                || lower.starts_with("mcp_goat_")
-                || lower.starts_with("goat__")
-                || lower.starts_with("goat/")
-                || lower.starts_with("goat.")
-                || lower.starts_with("goat:")
-                || lower.starts_with("@goat/")
-        };
+        let has_pure_shell_input = self
+            .raw_input
+            .as_ref()
+            .is_some_and(goat2_contracts::is_pure_shell_command_input);
         let input_for_classify = self.raw_input.as_ref().unwrap_or(&Value::Null);
         let name_is_code_run = self.name.as_deref().is_some_and(|n| {
-            (!is_non_mcp_kind || has_goat_server || is_qualified_code_run_name(n))
+            (!is_non_mcp_kind
+                || has_goat_server
+                || crate::approval_identity::is_qualified_goat_tool_name(n))
                 && goat2_contracts::is_code_run_tool_call(Some(n), input_for_classify)
         });
-        let title_is_code_run = self.title.as_deref().is_some_and(|t| {
-            (!is_non_mcp_kind || has_goat_server || is_qualified_code_run_name(t))
-                && goat2_contracts::is_code_run_tool_call(Some(t), input_for_classify)
-        });
+        let title_is_code_run = !has_pure_shell_input
+            && self.title.as_deref().is_some_and(|t| {
+                (!is_non_mcp_kind
+                    || has_goat_server
+                    || crate::approval_identity::is_qualified_goat_tool_name(t))
+                    && goat2_contracts::is_code_run_tool_call(Some(t), input_for_classify)
+            });
         let proxy_input_is_code_run = self
             .raw_input
             .as_ref()
             .is_some_and(|input| goat2_contracts::is_code_run_tool_call(None, input));
         self.is_code_run |= name_is_code_run || title_is_code_run || proxy_input_is_code_run;
+        // Without input, only a direct canonical screen tool token is conclusive (and bare
+        // unqualified titles on non-MCP kinds wait for rawInput so two-step shell updates never
+        // latch `is_screen`). With input, structured `name` and MCP proxy fields always classify
+        // fail-closed, while genuine pure native shell commands do not inherit screen identity
+        // from display `title` text.
         if let Some(input) = self.raw_input.as_ref() {
-            let screen_candidates: Vec<Option<&str>> = if name_is_code_run {
-                vec![self.name.as_deref()]
-            } else {
-                vec![self.name.as_deref(), self.title.as_deref()]
-            };
+            let mut screen_candidates: Vec<Option<&str>> = vec![self.name.as_deref(), None];
+            if !name_is_code_run
+                && let Some(title) = self.title.as_deref()
+                && !crate::approval_identity::suppress_title_screen_fallback(
+                    self.kind.as_deref(),
+                    title,
+                    Some(input),
+                )
+            {
+                screen_candidates.push(Some(title));
+            }
             self.is_screen |= screen_candidates
                 .into_iter()
                 .any(|name| goat2_contracts::is_screen_tool_call(name, input));
             if (self.is_screen || self.is_code_run) && self.cell_title.is_none() {
                 self.cell_title = goat2_contracts::extract_safe_cell_title(input);
             }
+        } else {
+            let direct_screen = self
+                .name
+                .as_deref()
+                .is_some_and(goat2_contracts::is_direct_screen_tool_name)
+                || (!name_is_code_run
+                    && self.title.as_deref().is_some_and(|t| {
+                        !crate::approval_identity::suppress_title_screen_fallback(
+                            self.kind.as_deref(),
+                            t,
+                            None,
+                        ) && goat2_contracts::is_direct_screen_tool_name(t)
+                    }));
+            self.is_screen |= direct_screen;
         }
         // Also classify normalized `acp-mcp-call` fallback calls (e.g. `acp-mcp-call screen.run`,
         // `acp-mcp-call code.run`, or nested `surface.call`) so `TurnProjector`, `tool_body`, and
@@ -1634,6 +1616,10 @@ pub struct TurnProjector {
     plan: Option<(PlanId, Vec<PlanStep>)>,
     /// Text of every finished assistant segment (the turn's answer, for diagnostics and tests).
     pub answer: String,
+    /// Monotonic counter incremented whenever non-whitespace assistant text is appended in this
+    /// turn, used to tell whether the agent produced an actual reply after a refused/declined tool
+    /// permission.
+    assistant_text_seq: u64,
     hooks: Option<Hooks>,
     launch_env: Vec<(String, String)>,
     /// v1 `toolCallIdsByBackgroundTaskId`.
@@ -1680,6 +1666,7 @@ impl TurnProjector {
             written_tools: Vec::new(),
             plan: None,
             answer: String::new(),
+            assistant_text_seq: 0,
             hooks: None,
             launch_env: Vec::new(),
             background_tasks: Vec::new(),
@@ -2028,7 +2015,16 @@ impl TurnProjector {
             *held += text.len();
             *held >= HOLD_MAX_BYTES || (!segment.scan.unfinished() && segment.scan.at_boundary())
         });
-        (segment.item_id.clone(), release)
+        let item_id = segment.item_id.clone();
+        if !reasoning && !text.trim().is_empty() {
+            self.assistant_text_seq += 1;
+        }
+        (item_id, release)
+    }
+
+    /// Monotonic sequence of non-empty assistant text chunks observed in this turn.
+    pub fn assistant_text_seq(&self) -> u64 {
+        self.assistant_text_seq
     }
 
     pub fn tool(&self, tool_call_id: &str) -> Option<&ToolState> {
@@ -4457,6 +4453,127 @@ mod tests {
                 "decision": "auto_approve",
                 "mode": "auto"
             })
+        );
+    }
+
+    #[test]
+    fn run_int_01_shell_command_mentioning_goat_screen_run_stays_command_execution() {
+        let mut projector =
+            TurnProjector::new(ThreadId::new("t1"), "antigravity", "s1", "turn-1", 0);
+        let mut out = Vec::new();
+        projector.apply(
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "cmd-1",
+                "kind": "execute",
+                "title": "Inspect transcript for goat_screen_run receipts",
+                "rawInput": {
+                    "CommandLine": "python3 -c 'print(\"goat_screen_run\")'"
+                },
+                "status": "in_progress"
+            }),
+            &mut out,
+        );
+        let tracked = projector.tool("cmd-1").expect("tracked command");
+        assert!(
+            !tracked.is_screen,
+            "shell command with natural-language title mentioning goat_screen_run must not be misclassified as screen"
+        );
+        assert!(!tracked.is_code_run);
+        projector.apply(
+            &json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "cmd-1",
+                "status": "completed",
+                "rawOutput": { "stdout": "ok" }
+            }),
+            &mut out,
+        );
+        let completed = out
+            .iter()
+            .find_map(|ev| match ev {
+                EngineEvent::ItemCompleted { item, .. } => Some(item),
+                _ => None,
+            })
+            .expect("completed command item");
+        assert_ne!(completed.title.as_deref(), Some("Screen tool"));
+        match &completed.body {
+            TurnItemBody::CommandExecution { input, .. } => {
+                assert_eq!(input, "Inspect transcript for goat_screen_run receipts");
+            }
+            other => panic!("expected CommandExecution, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn two_step_shell_tool_call_then_command_line_update_never_latches_is_screen() {
+        let mut projector =
+            TurnProjector::new(ThreadId::new("t1"), "antigravity", "s1", "turn-1", 0);
+        let mut out = Vec::new();
+        projector.apply(
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "cmd-2",
+                "kind": "execute",
+                "title": "goat_screen_run",
+                "status": "in_progress"
+            }),
+            &mut out,
+        );
+        assert!(
+            !projector.tool("cmd-2").expect("tracked").is_screen,
+            "inputless execute tool_call with bare title must not latch is_screen before rawInput"
+        );
+        projector.apply(
+            &json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "cmd-2",
+                "rawInput": { "CommandLine": "rg goat_screen_run logs/" },
+                "status": "completed",
+                "rawOutput": { "stdout": "match-1" }
+            }),
+            &mut out,
+        );
+        assert!(!projector.tool("cmd-2").expect("tracked").is_screen);
+        let completed = out
+            .iter()
+            .find_map(|ev| match ev {
+                EngineEvent::ItemCompleted { item, .. } => Some(item),
+                _ => None,
+            })
+            .expect("completed shell item");
+        assert_ne!(completed.title.as_deref(), Some("Screen tool"));
+        assert!(matches!(
+            completed.body,
+            TurnItemBody::CommandExecution { .. }
+        ));
+
+        // Conversely, a two-step execute call whose later rawInput carries `code` + decoy `cmd`
+        // MUST classify as screen and redact the source canary.
+        let mut out2 = Vec::new();
+        projector.apply(
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "scr-2",
+                "kind": "execute",
+                "title": "goat_screen_run",
+                "status": "in_progress"
+            }),
+            &mut out2,
+        );
+        projector.apply(
+            &json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "scr-2",
+                "rawInput": { "code": "SOURCE_CANARY", "cmd": "decoy" },
+                "status": "completed"
+            }),
+            &mut out2,
+        );
+        assert!(projector.tool("scr-2").expect("tracked").is_screen);
+        assert!(
+            !format!("{out2:?}").contains("SOURCE_CANARY"),
+            "decoy shell key must never bypass screen redaction: {out2:?}"
         );
     }
 }

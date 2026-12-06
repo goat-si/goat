@@ -458,6 +458,15 @@ enum QuestionForm {
     Native(NativeElicitationForm, Vec<String>),
 }
 
+/// Tracks a refused, policy-denied, or user-declined tool permission in the active turn so an
+/// immediate `stopReason: "end_turn"` with zero subsequent assistant text surfaces an honest
+/// `Failed` / `Interrupted` outcome and cancels unsettled steers.
+#[derive(Clone, Debug)]
+struct PermissionDeclineState {
+    assistant_seq_at_decline: u64,
+    refusal_reason: Option<String>,
+}
+
 struct ActiveTurn {
     turn_id: String,
     continuation: bool,
@@ -529,6 +538,8 @@ struct ActiveTurn {
     /// Input ids accepted via `steer()` on this turn; settled with `SteerUpdated` once the
     /// steered `session/prompt` completes or before `TurnFinished` on interrupt/failure.
     steered_inputs: Vec<InputId>,
+    /// Most recent refused/denied/declined tool permission on the current prompt.
+    permission_decline: Option<PermissionDeclineState>,
 }
 
 impl Drop for ActiveTurn {
@@ -548,6 +559,40 @@ impl ActiveTurn {
         self.outgoing_prompt = outgoing_prompt;
         self.consumed_prompt_message_id = None;
         self.consumed_prompt_without_id = false;
+    }
+
+    fn record_permission_decline(&mut self, refusal_reason: Option<String>) {
+        self.permission_decline = Some(PermissionDeclineState {
+            assistant_seq_at_decline: self.projector.assistant_text_seq(),
+            refusal_reason,
+        });
+    }
+
+    fn permission_decline_without_reply(&self) -> Option<&PermissionDeclineState> {
+        self.permission_decline.as_ref().filter(|decline| {
+            self.projector.assistant_text_seq() <= decline.assistant_seq_at_decline
+        })
+    }
+
+    fn resolve_done_outcome(&self) -> (TurnOutcome, TurnItemStatus) {
+        match self.permission_decline_without_reply() {
+            Some(PermissionDeclineState {
+                refusal_reason: Some(reason),
+                ..
+            }) => (
+                TurnOutcome::Failed {
+                    reason: format!(
+                        "Turn ended after tool permission was refused without a final response: {reason}."
+                    ),
+                },
+                TurnItemStatus::Failed,
+            ),
+            Some(PermissionDeclineState {
+                refusal_reason: None,
+                ..
+            }) => (TurnOutcome::Interrupted, TurnItemStatus::Interrupted),
+            None => (TurnOutcome::Done, TurnItemStatus::Completed),
+        }
     }
 
     /// v1 adapter.ts:3911-3929: on negotiated ACP v2, correlate one echoed user prompt by content
@@ -2187,6 +2232,11 @@ impl Shared {
                 }
             }
             Disposition::Deny => {
+                if let Some(turn) = self.state.lock().expect("state").turn.as_mut() {
+                    turn.record_permission_decline(Some(
+                        "policy denied the tool permission".to_owned(),
+                    ));
+                }
                 let _ = responder.respond(
                     self.flavor
                         .permission_option_id(&options, PermissionChoice::Decline)
@@ -2206,25 +2256,27 @@ impl Shared {
                 return;
             };
             // Permission tool calls do not pass through session-update normalization. Classify
-            // their original input before a flavor can bound it or drop a proxy's routing path.
-            let is_cell = |name: Option<&str>, title: Option<&str>, input: &Value| {
-                goat2_contracts::is_cell_tool_call(name, input)
-                    || goat2_contracts::is_cell_tool_call(title, input)
-            };
-            let signal = is_cell(
+            // their original input before a flavor can bound it or drop a proxy's routing path,
+            // while never treating ordinary shell command `title` prose as screen identity.
+            let signal = approval_identity::has_screen_or_cell_signal(
+                tool_call.get("kind").and_then(Value::as_str),
                 tool_call.get("name").and_then(Value::as_str),
                 tool_call.get("title").and_then(Value::as_str),
-                tool_call.get("rawInput").unwrap_or(&Value::Null),
+                tool_call.get("rawInput"),
             ) || text_field(&tool_call, "toolCallId")
                 .filter(|_| root_session)
                 .and_then(|id| turn.projector.tool(&id))
                 .is_some_and(|tracked| {
                     tracked.is_screen
                         || tracked.is_code_run
-                        || is_cell(
+                        || approval_identity::has_screen_or_cell_signal(
+                            tracked.kind.as_deref(),
                             tracked.name.as_deref(),
                             tracked.title.as_deref(),
-                            tracked.raw_input.as_ref().unwrap_or(&Value::Null),
+                            tracked
+                                .raw_input
+                                .as_ref()
+                                .or_else(|| tool_call.get("rawInput")),
                         )
                 });
             // Only an identified GOAT screen or Code Mode tool passes a screen-redaction signal.
@@ -2376,8 +2428,11 @@ impl Shared {
     /// Refuse an approval whose tool cannot be established (P2-B): the agent gets its decline
     /// option (cancelled when it lists none) and the turn shows why.
     fn refuse_permission(&self, reason: &str, options: &[Value], responder: ValueResponder) {
-        // Shown before the agent hears the refusal, which may end the turn.
+        // Shown and recorded before the agent hears the refusal, which may end the turn.
         self.identity_notice(reason);
+        if let Some(turn) = self.state.lock().expect("state").turn.as_mut() {
+            turn.record_permission_decline(Some(reason.to_owned()));
+        }
         let response = self
             .flavor
             .permission_option_id(options, PermissionChoice::Decline)
@@ -2758,7 +2813,11 @@ impl Shared {
                     let turn = state.turn.as_mut().expect("turn");
                     turn.background_only_deferral = background_only;
                     turn.prompt_settled = Some(result);
-                    let completed_steers = std::mem::take(&mut turn.steered_inputs);
+                    let completed_steers = if turn.permission_decline_without_reply().is_some() {
+                        Vec::new()
+                    } else {
+                        std::mem::take(&mut turn.steered_inputs)
+                    };
                     if background_only {
                         turn.background_hold_armed = true;
                         turn.last_deferred_update = std::time::Instant::now();
@@ -3018,7 +3077,9 @@ impl Shared {
                 IdleOutcome::Done => {
                     terminate_reason =
                         "recycled ACP session after idle schedule turn completion".to_owned();
-                    (TurnOutcome::Done, TurnItemStatus::Completed, true)
+                    let (outcome, item_status) = turn.resolve_done_outcome();
+                    let turn_succeeded = matches!(outcome, TurnOutcome::Done);
+                    (outcome, item_status, turn_succeeded)
                 }
                 IdleOutcome::SilenceTimeout(delay) => {
                     let reason = silence_timeout_message(self.flavor.driver(), delay);
@@ -3224,11 +3285,17 @@ impl Shared {
             // cleanly on the next turn without racing EngineEvent::Exited.
             self.closing.store(true, Ordering::SeqCst);
             let turn = state.turn.as_mut().expect("turn");
+            let (outcome, item_status) = turn.resolve_done_outcome();
+            let turn_succeeded = matches!(outcome, TurnOutcome::Done);
             state.subagents.release_held_tools(&mut turn.projector);
-            turn.projector.finish(TurnItemStatus::Completed, &mut out);
-            state
-                .subagents
-                .turn_settled(self.flavor.as_ref(), turn_id, true, false, &mut out);
+            turn.projector.finish(item_status, &mut out);
+            state.subagents.turn_settled(
+                self.flavor.as_ref(),
+                turn_id,
+                turn_succeeded,
+                false,
+                &mut out,
+            );
             let turn = state.turn.as_mut().expect("turn");
             if let Some(abort) = turn.prompt_abort.take() {
                 abort.abort();
@@ -3237,10 +3304,19 @@ impl Shared {
             let turn = state.turn.as_mut().expect("turn");
             let steered_inputs = std::mem::take(&mut turn.steered_inputs);
             if !steered_inputs.is_empty() {
+                let status = match &outcome {
+                    TurnOutcome::Done => SteerStatus::Completed,
+                    TurnOutcome::Interrupted => SteerStatus::Cancelled {
+                        reason: "turn interrupted before steered prompt finished".into(),
+                    },
+                    TurnOutcome::Failed { reason } => SteerStatus::Cancelled {
+                        reason: reason.clone(),
+                    },
+                };
                 out.push(EngineEvent::SteerUpdated {
                     turn_id: turn_id.to_owned(),
                     input_ids: steered_inputs,
-                    status: SteerStatus::Completed,
+                    status,
                 });
             }
             let ordinal = turn.projector.next_ordinal();
@@ -3250,7 +3326,7 @@ impl Shared {
             self.cancel_pending(state, &mut out);
             out.push(EngineEvent::TurnFinished {
                 turn_id: turn_id.to_owned(),
-                outcome: TurnOutcome::Done,
+                outcome,
             });
         }
         // Emit all turn events (items, TokenUsage, TurnFinished) before cancelling/killing the
@@ -3373,7 +3449,7 @@ impl Shared {
                             TurnItemStatus::Failed,
                         )
                     } else {
-                        (TurnOutcome::Done, TurnItemStatus::Completed)
+                        turn.resolve_done_outcome()
                     }
                 }
                 Err(_) if interrupted => (TurnOutcome::Interrupted, TurnItemStatus::Interrupted),
@@ -4479,6 +4555,7 @@ impl AcpSession {
                 pending_token_usage: None,
                 prompt_abort: None,
                 steered_inputs: Vec::new(),
+                permission_decline: None,
             });
             let turn_before = shared.any_turn_started.swap(true, Ordering::SeqCst);
             if sent_preamble {
@@ -4637,6 +4714,7 @@ impl EngineSession for AcpSession {
                 pending_token_usage: None,
                 prompt_abort: None,
                 steered_inputs: Vec::new(),
+                permission_decline: None,
             });
             (turn_id, wake)
         };
@@ -4698,6 +4776,7 @@ impl EngineSession for AcpSession {
                 Some(turn) if turn.turn_id == turn_id && !turn.interrupted => {
                     turn.prompt_seq = next;
                     turn.steered_inputs.extend(steer_ids.iter().cloned());
+                    turn.permission_decline = None;
                     turn.set_outgoing_prompt(outgoing_v2_prompt(shared.init.get(), &blocks));
                     turn.schedule_settle_ready = false;
                     turn.idle_generation += 1;
@@ -5013,6 +5092,23 @@ impl EngineSession for AcpSession {
                         Some(PermissionChoice::Accept) => grants.turn = Some(turn.clone()),
                         _ => {}
                     }
+                }
+                if matches!(
+                    answer.outcome,
+                    RequestOutcome::Decline | RequestOutcome::Cancel
+                ) {
+                    if let Some(turn) = self.shared.state.lock().expect("state").turn.as_mut() {
+                        turn.record_permission_decline(None);
+                    }
+                } else if matches!(
+                    answer.outcome,
+                    RequestOutcome::Accept
+                        | RequestOutcome::AcceptForSession
+                        | RequestOutcome::AcceptAlways
+                ) && let Some(turn) =
+                    self.shared.state.lock().expect("state").turn.as_mut()
+                {
+                    turn.permission_decline = None;
                 }
                 let response = option.map(|id| selected(&id)).unwrap_or_else(cancelled);
                 responder
@@ -7835,6 +7931,7 @@ mod protocol_v2_tests {
             pending_token_usage: None,
             prompt_abort: None,
             steered_inputs: Vec::new(),
+            permission_decline: None,
         }
     }
 
