@@ -6653,5 +6653,17 @@
   "browser.enginePill.remote": "Удалённый",
   "browser.enginePill.reason": "Причина",
   "browser.enginePill.attempts": "Попытки",
-  "previewSessions.stopEsc": "Стоп · Esc"
+  "previewSessions.stopEsc": "Стоп · Esc",
+  "settings.deviceSettings.physicalDevicesHeading": "Подключённые физические устройства ({count})",
+  "settings.deviceSettings.noPhysicalDevices": "Физические телефоны не обнаружены. Подключите по USB или Wi-Fi.",
+  "settings.deviceSettings.scanningPhysical": "Проверка подключённых физических устройств…",
+  "settings.deviceSettings.physicalScanUnavailable": "Не удалось проверить физические iPhone и iPad сейчас.",
+  "settings.deviceSettings.transportUsb": "USB",
+  "settings.deviceSettings.transportWifi": "Wi-Fi",
+  "settings.deviceSettings.deviceLocked": "Заблокировано",
+  "settings.deviceSettings.devicePaused": "Приостановлено",
+  "settings.deviceSettings.deviceActionNeeded": "Требуется действие",
+  "settings.deviceSettings.deviceControlAllowed": "Управление разрешено",
+  "settings.deviceSettings.deviceReadOnly": "Только чтение",
+  "settings.deviceSettings.manageDevice": "Управлять"
 }

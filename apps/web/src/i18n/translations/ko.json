@@ -6653,5 +6653,17 @@
   "browser.enginePill.remote": "원격",
   "browser.enginePill.reason": "사유",
   "browser.enginePill.attempts": "시도",
-  "previewSessions.stopEsc": "중지 · Esc"
+  "previewSessions.stopEsc": "중지 · Esc",
+  "settings.deviceSettings.physicalDevicesHeading": "연결된 실물 기기 ({count})",
+  "settings.deviceSettings.noPhysicalDevices": "감지된 실물 폰이 없어요. USB로 연결하거나 Wi-Fi로 페어링하세요.",
+  "settings.deviceSettings.scanningPhysical": "연결된 실물 기기를 확인하는 중…",
+  "settings.deviceSettings.physicalScanUnavailable": "지금은 실물 iPhone · iPad 기기를 확인할 수 없어요.",
+  "settings.deviceSettings.transportUsb": "USB",
+  "settings.deviceSettings.transportWifi": "Wi-Fi",
+  "settings.deviceSettings.deviceLocked": "잠김",
+  "settings.deviceSettings.devicePaused": "일시 중지됨",
+  "settings.deviceSettings.deviceActionNeeded": "확인 필요",
+  "settings.deviceSettings.deviceControlAllowed": "제어 허용됨",
+  "settings.deviceSettings.deviceReadOnly": "읽기 전용",
+  "settings.deviceSettings.manageDevice": "관리"
 }

@@ -6653,5 +6653,17 @@
   "browser.enginePill.remote": "Distant",
   "browser.enginePill.reason": "Raison",
   "browser.enginePill.attempts": "Tentatives",
-  "previewSessions.stopEsc": "Arrêter · Esc"
+  "previewSessions.stopEsc": "Arrêter · Esc",
+  "settings.deviceSettings.physicalDevicesHeading": "Appareils physiques connectés ({count})",
+  "settings.deviceSettings.noPhysicalDevices": "Aucun téléphone physique détecté. Branchez-le en USB ou connectez-le en Wi-Fi.",
+  "settings.deviceSettings.scanningPhysical": "Recherche des appareils physiques connectés…",
+  "settings.deviceSettings.physicalScanUnavailable": "Impossible de vérifier les iPhone et iPad physiques pour le moment.",
+  "settings.deviceSettings.transportUsb": "USB",
+  "settings.deviceSettings.transportWifi": "Wi-Fi",
+  "settings.deviceSettings.deviceLocked": "Verrouillé",
+  "settings.deviceSettings.devicePaused": "En pause",
+  "settings.deviceSettings.deviceActionNeeded": "Action requise",
+  "settings.deviceSettings.deviceControlAllowed": "Contrôle autorisé",
+  "settings.deviceSettings.deviceReadOnly": "Lecture seule",
+  "settings.deviceSettings.manageDevice": "Gérer"
 }

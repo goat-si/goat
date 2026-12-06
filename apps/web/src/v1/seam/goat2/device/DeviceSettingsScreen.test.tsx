@@ -241,4 +241,132 @@ describe("DeviceSettingsScreen ($dev-design 3-card layout)", () => {
     expect(container.textContent).toContain("Needs attention");
     expect(container.textContent).not.toContain("Checking…");
   });
+
+  it("auto-discovers physical iOS & Android devices in Devices settings and opens DeviceAuthModal on the matching tab", async () => {
+    let physicalCalls = 0;
+    const served = makeState({
+      agentAccessEnabled: true,
+      devices: [
+        { hostId: "local", id: "SIM-1", platform: "ios", name: "iPhone 18 Pro", version: "iOS 26.0", booted: true, physical: false },
+        { hostId: "local", id: "00008130-IOS", platform: "ios", name: "Jun iPhone", version: "iOS 27.3", booted: true, physical: true },
+        { hostId: "local", id: "192.168.1.42:40123", platform: "android", name: "Pixel 9 Pro", version: "Android 15", booted: true, physical: true },
+      ],
+    });
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/device-hub/ticket")) {
+        return Response.json({ ticket: "t", expiresAtMs: 0, expiresInSecs: 60 });
+      }
+      if (url.endsWith("/api/device/physical-ios/devices")) {
+        physicalCalls += 1;
+        return Response.json({
+          devices: [
+            {
+              udid: "00008130-IOS",
+              name: "Jun iPhone",
+              productType: "iPhone16,2",
+              deviceClass: "iPhone",
+              iosVersion: "27.3",
+              transport: "usb",
+              pairedWifi: false,
+              locked: true,
+              paused: false,
+              allowControl: false,
+            },
+          ],
+        });
+      }
+      return Response.json(served);
+    }) as typeof fetch;
+
+    const container = mountScreen();
+    await vi.waitFor(() => {
+      expect(container.querySelector('[data-physical-device="00008130-IOS"]')).not.toBeNull();
+      expect(container.querySelector('[data-physical-device="192.168.1.42:40123"]')).not.toBeNull();
+    });
+    expect(physicalCalls).toBe(1);
+
+    // Physical iOS row deduplicates with state.devices and displays live model, iOS version, USB badge, and Locked status.
+    const iosRow = container.querySelector<HTMLElement>('[data-physical-device="00008130-IOS"]')!;
+    expect(iosRow.textContent).toContain("Jun iPhone");
+    expect(iosRow.textContent).toContain("iPhone16,2 · iOS 27.3");
+    expect(iosRow.querySelector('[data-physical-device-transport="usb"]')?.textContent).toBe("USB");
+    expect(iosRow.querySelector('[data-physical-device-status="locked"]')?.textContent).toContain("Locked");
+
+    // Physical Android row displays Wi-Fi transport badge (wireless ADB), Android version, and Control allowed status.
+    const androidRow = container.querySelector<HTMLElement>('[data-physical-device="192.168.1.42:40123"]')!;
+    expect(androidRow.textContent).toContain("Pixel 9 Pro");
+    expect(androidRow.textContent).toContain("Android 15");
+    expect(androidRow.querySelector('[data-physical-device-transport="wifi"]')?.textContent).toBe("Wi-Fi");
+    expect(androidRow.querySelector('[data-physical-device-status="control-allowed"]')?.textContent).toContain("Control allowed");
+
+    // Clicking the Android row button opens DeviceAuthModal focused on the Android tab.
+    await act(async () => {
+      androidRow.querySelector<HTMLButtonElement>("button")?.click();
+    });
+    await vi.waitFor(() => {
+      const selectedTab = document.body.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]');
+      expect(selectedTab?.textContent).toBe("Android");
+    });
+
+    // Close modal and click iOS row button -> opens DeviceAuthModal focused on Apple tab.
+    const closeBtn = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find(
+      (btn) => btn.textContent?.trim() === "Close",
+    );
+    await act(async () => {
+      closeBtn?.click();
+    });
+    await act(async () => {
+      iosRow.querySelector<HTMLButtonElement>("button")?.click();
+    });
+    await vi.waitFor(() => {
+      const selectedTab = document.body.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]');
+      expect(selectedTab?.textContent).toBe("iPhone · iPad");
+    });
+  });
+
+  it("handles physical device discovery failure gracefully and never fetches physical devices on remote targets", async () => {
+    const served = makeState({ devices: [] });
+    let physicalFetches = 0;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/device-hub/ticket")) {
+        return Response.json({ ticket: "t", expiresAtMs: 0, expiresInSecs: 60 });
+      }
+      if (url.endsWith("/api/device/physical-ios/devices")) {
+        physicalFetches += 1;
+        return new Response("sidecar busy", { status: 503 });
+      }
+      return Response.json(served);
+    }) as typeof fetch;
+
+    const container = mountScreen();
+    await vi.waitFor(() => {
+      expect(container.querySelector("[data-physical-devices-error]")).not.toBeNull();
+    });
+    expect(physicalFetches).toBe(1);
+    expect(container.textContent).toContain("Couldn’t check physical iPhone & iPad devices right now.");
+
+    // Remote target renders only the remote notice and never triggers physical device discovery.
+    cleanup?.();
+    cleanup = null;
+    physicalFetches = 0;
+    const remoteContainer = document.createElement("div");
+    document.body.append(remoteContainer);
+    const remoteRoot = createRoot(remoteContainer);
+    act(() => {
+      remoteRoot.render(
+        <V1Boundary>
+          <DeviceSettingsScreen target={{ kind: "remote", label: "mac-studio" }} projectTitles={{}} />
+        </V1Boundary>,
+      );
+    });
+    cleanup = () => {
+      act(() => remoteRoot.unmount());
+      remoteContainer.remove();
+    };
+    expect(remoteContainer.querySelector("[data-device-settings-remote]")?.textContent).toContain("mac-studio");
+    expect(remoteContainer.querySelector("[data-physical-devices-list]")).toBeNull();
+    expect(physicalFetches).toBe(0);
+  });
 });

@@ -6653,5 +6653,17 @@
   "browser.enginePill.remote": "リモート",
   "browser.enginePill.reason": "理由",
   "browser.enginePill.attempts": "試行",
-  "previewSessions.stopEsc": "停止 · Esc"
+  "previewSessions.stopEsc": "停止 · Esc",
+  "settings.deviceSettings.physicalDevicesHeading": "接続済みの実機 ({count})",
+  "settings.deviceSettings.noPhysicalDevices": "実機が検出されませんでした。USB で接続するか Wi-Fi でペアリングしてください。",
+  "settings.deviceSettings.scanningPhysical": "接続中の実機を確認しています…",
+  "settings.deviceSettings.physicalScanUnavailable": "現在、実機の iPhone・iPad を確認できません。",
+  "settings.deviceSettings.transportUsb": "USB",
+  "settings.deviceSettings.transportWifi": "Wi-Fi",
+  "settings.deviceSettings.deviceLocked": "ロック中",
+  "settings.deviceSettings.devicePaused": "一時停止中",
+  "settings.deviceSettings.deviceActionNeeded": "操作が必要",
+  "settings.deviceSettings.deviceControlAllowed": "操作を許可",
+  "settings.deviceSettings.deviceReadOnly": "読み取り専用",
+  "settings.deviceSettings.manageDevice": "管理"
 }

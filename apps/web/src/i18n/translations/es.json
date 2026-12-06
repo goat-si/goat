@@ -6653,5 +6653,17 @@
   "browser.enginePill.remote": "Remoto",
   "browser.enginePill.reason": "Motivo",
   "browser.enginePill.attempts": "Intentos",
-  "previewSessions.stopEsc": "Detener · Esc"
+  "previewSessions.stopEsc": "Detener · Esc",
+  "settings.deviceSettings.physicalDevicesHeading": "Dispositivos físicos conectados ({count})",
+  "settings.deviceSettings.noPhysicalDevices": "No se detectaron teléfonos físicos. Conéctalos por USB o por Wi-Fi.",
+  "settings.deviceSettings.scanningPhysical": "Comprobando dispositivos físicos conectados…",
+  "settings.deviceSettings.physicalScanUnavailable": "No se pudieron comprobar los iPhone y iPad físicos ahora mismo.",
+  "settings.deviceSettings.transportUsb": "USB",
+  "settings.deviceSettings.transportWifi": "Wi-Fi",
+  "settings.deviceSettings.deviceLocked": "Bloqueado",
+  "settings.deviceSettings.devicePaused": "En pausa",
+  "settings.deviceSettings.deviceActionNeeded": "Requiere acción",
+  "settings.deviceSettings.deviceControlAllowed": "Control permitido",
+  "settings.deviceSettings.deviceReadOnly": "Solo lectura",
+  "settings.deviceSettings.manageDevice": "Gestionar"
 }

@@ -6653,5 +6653,17 @@
   "browser.enginePill.remote": "远程",
   "browser.enginePill.reason": "原因",
   "browser.enginePill.attempts": "尝试",
-  "previewSessions.stopEsc": "停止 · Esc"
+  "previewSessions.stopEsc": "停止 · Esc",
+  "settings.deviceSettings.physicalDevicesHeading": "已连接的实体设备 ({count})",
+  "settings.deviceSettings.noPhysicalDevices": "未检测到实体手机。请通过 USB 插入或通过 Wi-Fi 连接。",
+  "settings.deviceSettings.scanningPhysical": "正在检查已连接的实体设备…",
+  "settings.deviceSettings.physicalScanUnavailable": "目前无法检查实体 iPhone 和 iPad 设备。",
+  "settings.deviceSettings.transportUsb": "USB",
+  "settings.deviceSettings.transportWifi": "Wi-Fi",
+  "settings.deviceSettings.deviceLocked": "已锁定",
+  "settings.deviceSettings.devicePaused": "已暂停",
+  "settings.deviceSettings.deviceActionNeeded": "需要操作",
+  "settings.deviceSettings.deviceControlAllowed": "已允许控制",
+  "settings.deviceSettings.deviceReadOnly": "只读",
+  "settings.deviceSettings.manageDevice": "管理"
 }
