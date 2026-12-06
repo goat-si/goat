@@ -201,7 +201,7 @@ pub struct DevicePolicy {
 pub struct PhysicalIosService {
     backend: Arc<dyn PhysicalIosBackend>,
     policies: StdMutex<HashMap<String, DevicePolicy>>,
-    wifi_hosts: StdMutex<HashMap<String, String>>,
+    wifi_hosts: StdMutex<BoundedWifiHosts>,
     control_epochs: StdMutex<HashMap<String, u64>>,
     locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
     idle: IdleReclaimer,
@@ -231,7 +231,7 @@ impl PhysicalIosService {
         Self {
             backend,
             policies: StdMutex::new(HashMap::new()),
-            wifi_hosts: StdMutex::new(HashMap::new()),
+            wifi_hosts: StdMutex::new(BoundedWifiHosts::default()),
             control_epochs: StdMutex::new(HashMap::new()),
             locks: StdMutex::new(HashMap::new()),
             idle: IdleReclaimer::new(config),
@@ -363,7 +363,12 @@ impl PhysicalIosService {
             let p = self.device_policy(&d.udid);
             d.paused = p.paused;
             d.allow_control = p.allow_control;
-            if let Some(host) = self.wifi_hosts.lock().unwrap().get(&d.udid).cloned() {
+            if let Some(host) = self
+                .wifi_hosts
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&d.udid)
+            {
                 d.wifi_host = Some(host);
             }
         }
@@ -439,7 +444,10 @@ impl PhysicalIosService {
             && let Some(addr) = result.address.as_deref().or(validated.as_deref())
             && validate_lan_wifi_host(addr).is_ok()
         {
-            self.wifi_hosts.lock().unwrap().insert(id, addr.to_owned());
+            self.wifi_hosts
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(id, addr.to_owned());
         }
         Ok(result)
     }
@@ -865,6 +873,9 @@ impl PhysicalIosService {
         let _activity = self.activity_gate.read().await;
         let id = validate_udid(id)?;
         self.ensure(&id, false)?;
+        let lock = self.lock(&id);
+        let _guard = lock.lock().await;
+        self.ensure(&id, false)?;
         self.has_device_activity.store(true, Ordering::Release);
         self.idle.record_activity_at(&id, Instant::now());
         let devices = self.list_devices_inner().await?;
@@ -877,9 +888,9 @@ impl PhysicalIosService {
         {
             return Err(PhysicalIosError::UnsupportedIosVersion);
         }
-        let viewer = self.idle.acquire_viewer_at(&id, Instant::now());
         let endpoint = self.backend.stream_ws_endpoint(&id).await?;
         self.ensure(&id, false)?;
+        let viewer = self.idle.acquire_viewer_at(&id, Instant::now());
         Ok((endpoint, viewer))
     }
     pub async fn open_input_channel(
@@ -925,6 +936,10 @@ impl PhysicalIosService {
     #[cfg(test)]
     pub(crate) fn idle_acquire_viewer_for_test(&self, id: &str, now: Instant) -> ViewerGuard {
         self.idle.acquire_viewer_at(id, now)
+    }
+    #[cfg(test)]
+    pub(crate) fn active_viewers_for_test(&self, id: &str) -> usize {
+        self.idle.active_viewers(id)
     }
     pub async fn shutdown(&self) -> IdleStepReport {
         self.shutting_down.store(true, Ordering::Release);

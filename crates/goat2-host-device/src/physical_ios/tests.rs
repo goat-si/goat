@@ -59,6 +59,10 @@ struct FakeState {
     stream_ws_url: String,
     fg_entered: Option<Arc<tokio::sync::Notify>>,
     fg_release: Option<Arc<tokio::sync::Notify>>,
+    stream_ws_entered: Option<Arc<tokio::sync::Notify>>,
+    stream_ws_release: Option<Arc<tokio::sync::Notify>>,
+    stream_ws_in_flight: usize,
+    stream_ws_max_concurrent: usize,
 }
 
 impl Default for FakeState {
@@ -133,6 +137,10 @@ impl Default for FakeState {
             stream_ws_url: "ws://127.0.0.1:1/devices/00008140-001A2B3C4D5E6F7A/stream.hevc".into(),
             fg_entered: None,
             fg_release: None,
+            stream_ws_entered: None,
+            stream_ws_release: None,
+            stream_ws_in_flight: 0,
+            stream_ws_max_concurrent: 0,
         }
     }
 }
@@ -436,8 +444,27 @@ impl PhysicalIosBackend for FakePhysicalIosBackend {
     }
 
     async fn stream_ws_endpoint(&self, _udid: &str) -> Result<SidecarWsEndpoint, PhysicalIosError> {
+        let (url, entered, release) = {
+            let mut s = self.state.lock().unwrap();
+            s.stream_ws_in_flight += 1;
+            if s.stream_ws_in_flight > s.stream_ws_max_concurrent {
+                s.stream_ws_max_concurrent = s.stream_ws_in_flight;
+            }
+            (
+                s.stream_ws_url.clone(),
+                s.stream_ws_entered.clone(),
+                s.stream_ws_release.clone(),
+            )
+        };
+        if let Some(n) = entered {
+            n.notify_one();
+        }
+        if let Some(n) = release {
+            n.notified().await;
+        }
+        self.state.lock().unwrap().stream_ws_in_flight -= 1;
         Ok(SidecarWsEndpoint {
-            url: self.state.lock().unwrap().stream_ws_url.clone(),
+            url,
             bearer_token: "sidecar-secret".into(),
             wifi_host: Some("192.168.1.42".into()),
         })
@@ -2401,4 +2428,178 @@ print("OK")
         String::from_utf8_lossy(&output.stderr),
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "OK");
+}
+
+#[tokio::test]
+async fn bridge_script_stream_disconnect_multi_viewer_and_rtcp_unittest() {
+    let Some(python) = find_python310_for_test().await else {
+        return;
+    };
+    let test_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/physical_ios/test_bridge_script_stream.py");
+    let mut cmd = tokio::process::Command::new(python);
+    cmd.args(["-B", test_path.to_str().unwrap(), "-v"])
+        .stdin(std::process::Stdio::null());
+    let output = goat2_engine_api::spawn_guard::tokio_output(&mut cmd)
+        .await
+        .expect("run python stream hardening unittest");
+    assert!(
+        output.status.success(),
+        "test_bridge_script_stream.py failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
+
+#[tokio::test]
+async fn open_stream_viewer_serializes_concurrent_calls_and_aborts_on_concurrent_pause() {
+    let backend = FakePhysicalIosBackend::new();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    {
+        let mut s = backend.state.lock().unwrap();
+        s.stream_ws_entered = Some(entered.clone());
+        s.stream_ws_release = Some(release.clone());
+    }
+    let service = Arc::new(PhysicalIosService::new(backend.clone()));
+
+    // Spawn two concurrent open_stream_viewer calls for the same UDID.
+    let s1 = service.clone();
+    let t1 = tokio::spawn(async move { s1.open_stream_viewer(UDID).await });
+    entered.notified().await;
+
+    let s2 = service.clone();
+    let t2 = tokio::spawn(async move { s2.open_stream_viewer(UDID).await });
+    // Give t2 plenty of scheduling turns to race into stream_ws_endpoint if unserialized.
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(
+        backend.state.lock().unwrap().stream_ws_max_concurrent,
+        1,
+        "concurrent open_stream_viewer calls for the same UDID must be serialized"
+    );
+
+    // Release first, then release second once it enters.
+    release.notify_one();
+    let (_ep1, g1) = t1.await.unwrap().unwrap();
+    entered.notified().await;
+    release.notify_one();
+    let (_ep2, g2) = t2.await.unwrap().unwrap();
+    drop(g1);
+    drop(g2);
+
+    // Now verify concurrent pause aborts an in-flight open_stream_viewer cleanly.
+    let s3 = service.clone();
+    let t3 = tokio::spawn(async move { s3.open_stream_viewer(UDID).await });
+    entered.notified().await;
+
+    let s_pause = service.clone();
+    let pause_task = tokio::spawn(async move { s_pause.pause(UDID).await });
+    while !service.device_policy(UDID).paused {
+        tokio::task::yield_now().await;
+    }
+    release.notify_one();
+
+    let res = t3.await.unwrap();
+    assert!(
+        matches!(res, Err(PhysicalIosError::DevicePaused)),
+        "expected DevicePaused when paused mid-open_stream_viewer"
+    );
+    pause_task.await.unwrap().unwrap();
+    assert_eq!(service.active_viewers_for_test(UDID), 0);
+}
+
+#[test]
+fn sidecar_wifi_hosts_bounded_and_poison_resilient() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = SidecarBackend::new(SidecarConfig {
+        data_dir: dir.path().to_path_buf(),
+        install_mjpeg_fallback: false,
+        python_override: None,
+        script_override: None,
+        extra_env: vec![],
+    })
+    .unwrap();
+
+    // Insert beyond cap (256) and verify map stays strictly bounded while retaining newest entries.
+    for i in 0..300usize {
+        let udid = format!("00008140-{i:016X}");
+        let host = format!("192.168.{}.{}", (i / 250) + 1, (i % 250) + 1);
+        backend.set_wifi_host_for_test(&udid, &host);
+    }
+    assert!(
+        backend.wifi_hosts_len_for_test() <= 256,
+        "wifi_hosts must be bounded to <= 256 entries, got {}",
+        backend.wifi_hosts_len_for_test()
+    );
+    assert_eq!(
+        backend.get_wifi_host_for_test(&format!("00008140-{:016X}", 299)),
+        Some(format!("192.168.{}.{}", (299 / 250) + 1, (299 % 250) + 1))
+    );
+    assert_eq!(
+        backend.get_wifi_host_for_test(&format!("00008140-{:016X}", 0)),
+        None,
+        "oldest entry must be evicted when capacity is exceeded"
+    );
+
+    // Poisoning the mutex must NOT panic subsequent reads or writes.
+    backend.poison_wifi_hosts_for_test();
+    backend.set_wifi_host_for_test(UDID, "192.168.1.77");
+    assert_eq!(
+        backend.get_wifi_host_for_test(UDID),
+        Some("192.168.1.77".to_string())
+    );
+}
+
+#[tokio::test]
+async fn sidecar_install_command_timeout_kills_hung_child() {
+    let Some(python) = find_python310_for_test().await else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let ready_file = dir.path().join("child.ready");
+    let backend = SidecarBackend::new(SidecarConfig {
+        data_dir: dir.path().to_path_buf(),
+        install_mjpeg_fallback: false,
+        python_override: None,
+        script_override: None,
+        extra_env: vec![],
+    })
+    .unwrap();
+
+    let mut cmd = tokio::process::Command::new(python);
+    cmd.args([
+        "-c",
+        "import pathlib, sys, time; pathlib.Path(sys.argv[1]).write_text('ok'); time.sleep(60)",
+        ready_file.to_str().unwrap(),
+    ]);
+    // Ready-file gate ensures the fake child has started before the 150 ms deadline arms.
+    let res = tokio::time::timeout(
+        Duration::from_secs(12),
+        backend.run_install_cmd_for_test(&mut cmd, Duration::from_millis(150), Some(&ready_file)),
+    )
+    .await
+    .expect("sidecar install command must time out cleanly instead of hanging");
+    assert!(
+        ready_file.exists(),
+        "fake child must have started before deadline fired"
+    );
+    assert_eq!(res.unwrap_err(), PhysicalIosError::Timeout);
+    assert_eq!(
+        backend.starting_children_len_for_test(),
+        0,
+        "timed-out installer child must be killed and reaped"
+    );
+
+    // Verify fast-succeeding install commands still complete cleanly under timeout.
+    let mut ok_cmd = tokio::process::Command::new(python);
+    ok_cmd.args(["-c", "import sys; sys.exit(0)"]);
+    let status = backend
+        .run_install_cmd_for_test(&mut ok_cmd, Duration::from_secs(10), None)
+        .await
+        .expect("fast command should succeed");
+    assert!(status.success());
+    assert_eq!(backend.starting_children_len_for_test(), 0);
 }
