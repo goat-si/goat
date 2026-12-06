@@ -1,6 +1,13 @@
 import { Cause, Data, Effect, Queue, Stream } from "effect";
 import type * as Socket from "effect/socket/Socket";
-import { HOST_FRAME_MAX_BYTES, type MachineRef, type UsageLedgerSnapshot } from "@goat2/contracts-rs";
+import {
+  HOST_FRAME_MAX_BYTES,
+  type LiveViewInputAck,
+  type LiveViewInputEvent,
+  type MachineRef,
+  type PreviewFrameSurface,
+  type UsageLedgerSnapshot,
+} from "@goat2/contracts-rs";
 import { decodePhoneHello } from "./frames.ts";
 import { ConnectionTransientError } from "../connection/model.ts";
 import { utf8ByteLength } from "./utf8.ts";
@@ -96,10 +103,12 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
 };
 export const HOST_TYPES: ReadonlySet<string> = new Set(Object.keys(HOST_TYPE_FLAGS));
 export type ComputerUseStateFrame = Extract<HostFrame, { type: "computer_use_state" }>;
+export type LiveViewControlChangedFrame = Extract<HostFrame, { type: "live_view_control_changed" }>;
 type Failure = Goat2WireError | Goat2WireClosedError;
 type Request = { receive: (frame: HostFrame) => void; close: (error: Goat2WireClosedError) => void };
 type Subscriber = { receive: (frame: HostFrame) => void; close: (error: Goat2WireClosedError) => void };
 type ComputerUseStateWatcher = { receive: (frame: ComputerUseStateFrame) => void; close: (error: Goat2WireClosedError) => void };
+type LiveViewControlWatcher = { receive: (frame: LiveViewControlChangedFrame) => void; close: (error: Goat2WireClosedError) => void };
 // Hermes has no global crypto; the mobile session passes expo-crypto's randomUUID as newId.
 const uuid = () => {
   if (typeof globalThis.crypto?.randomUUID === "function") return globalThis.crypto.randomUUID();
@@ -126,6 +135,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   const requests = new Map<string, Request>();
   const subscriptions = new Map<string, Subscriber>();
   const computerUseStateWatchers = new Set<ComputerUseStateWatcher>();
+  const liveViewControlWatchers = new Set<LiveViewControlWatcher>();
   const pendingSubscriptions = new Set<string>();
   const helloWaiters = new Set<(value: PhoneHello | Failure) => void>();
   const closeWaiters = new Set<(value: Goat2WireClosedError) => void>();
@@ -150,6 +160,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   /** Host status remoteAssets: the paired host serves images and files of a remote thread. */
   let remoteAssetsSupported: boolean | null = null;
   let remoteSkillsSupported: boolean | null = null;
+  let remotePreviewSupported: boolean | null = null;
   /** S5c-C1b host_status.botModelPolicy: one-reply model overrides and approved fallbacks; null before a status. */
   let botModelPolicySupported: boolean | null = null;
   /** host_status.slackChannel: the host runs Slack (its phone socket serves it only with the slack_channel capability). */
@@ -198,6 +209,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     remoteSecretAnswersSupported = null;
     remoteAssetsSupported = null;
     remoteSkillsSupported = null;
+    remotePreviewSupported = null;
     botModelPolicySupported = null;
     slackChannelSupported = null;
     for (const cb of helloWaiters) cb(firstError ?? error);
@@ -205,7 +217,8 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     for (const p of requests.values()) p.close(error);
     for (const s of subscriptions.values()) s.close(error);
     for (const w of computerUseStateWatchers) w.close(error);
-    requests.clear(); subscriptions.clear(); pendingSubscriptions.clear(); computerUseStateWatchers.clear(); helloWaiters.clear(); closeWaiters.clear();
+    for (const w of liveViewControlWatchers) w.close(error);
+    requests.clear(); subscriptions.clear(); pendingSubscriptions.clear(); computerUseStateWatchers.clear(); liveViewControlWatchers.clear(); helloWaiters.clear(); closeWaiters.clear();
   };
   const fail = (message: string, kind: "protocol" | "unsupported_version" = "protocol") => {
     firstError = new Goat2WireError({ message, kind });
@@ -260,6 +273,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       remoteSecretAnswersSupported = frame.remoteSecretAnswers === true;
       remoteAssetsSupported = frame.remoteAssets === true;
       remoteSkillsSupported = frame.remoteSkills === true;
+      remotePreviewSupported = frame.remotePreview === true;
       botModelPolicySupported = hostStatusBotModelPolicy(frame);
       slackChannelSupported = frame.slackChannel === true;
     }
@@ -267,6 +281,10 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     if (frame.type === "computer_use_state") {
       latestComputerUseState = frame;
       for (const watcher of computerUseStateWatchers) watcher.receive(frame);
+      return;
+    }
+    if (frame.type === "live_view_control_changed") {
+      for (const watcher of liveViewControlWatchers) watcher.receive(frame);
       return;
     }
     if ("reqId" in frame && typeof frame.reqId === "string") requests.get(frame.reqId)?.receive(frame);
@@ -375,6 +393,62 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
         });
       }),
     );
+  const liveViewInput = (body: {
+    readonly threadId: string;
+    readonly machine?: MachineRef;
+    readonly surface: PreviewFrameSurface;
+    readonly tabId?: string;
+    readonly event: LiveViewInputEvent;
+  }) =>
+    Effect.flatMap(hello, () =>
+      Effect.callback<LiveViewInputAck | null, Failure | Goat2CommandError>((resume) => {
+        const scoped = scopeRemoteThreadCommand(
+          { type: "live_view_input", ...body },
+          self ?? undefined,
+        );
+        if (scoped instanceof Goat2CommandError) {
+          resume(Effect.fail(scoped));
+          return;
+        }
+        const reqId = newId();
+        requests.set(reqId, {
+          receive: (frame) => {
+            if (frame.type !== "command_result" && frame.type !== "error") return;
+            requests.delete(reqId);
+            if (frame.type === "error") {
+              resume(
+                Effect.fail(
+                  new Goat2CommandError({
+                    code: frame.code,
+                    reason: frame.code,
+                    message: frame.message,
+                  }),
+                ),
+              );
+              return;
+            }
+            if (frame.ok) {
+              resume(Effect.succeed(frame.value?.liveViewInput ?? null));
+            } else if (frame.error) {
+              resume(Effect.fail(new Goat2CommandError(frame.error)));
+            } else {
+              resume(
+                Effect.fail(new Goat2WireError({ message: "Live view input failure has no error" })),
+              );
+            }
+          },
+          close: (e) => resume(Effect.fail(e)),
+        });
+        const error = sendNow({ ...scoped, reqId } as ClientFrame);
+        if (error) {
+          requests.delete(reqId);
+          resume(Effect.fail(error));
+        }
+        return Effect.sync(() => {
+          requests.delete(reqId);
+        });
+      }),
+    );
   const subscribe = (body: SubscribeBody) => Stream.callback<HostFrame, Failure | Goat2SubscriptionError>(queue => Effect.gen(function*() {
     yield* hello;
     const scoped = scopeRemoteThreadCommand(body, self ?? undefined);
@@ -438,6 +512,18 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       () => Effect.sync(() => { computerUseStateWatchers.delete(watcher); }),
     );
   }), { bufferSize: Infinity });
+  const liveViewControlChanges = Stream.callback<LiveViewControlChangedFrame, Failure>(queue => Effect.gen(function*() {
+    yield* hello;
+    if (closedError) return yield* Effect.fail(firstError ?? closedError);
+    const watcher: LiveViewControlWatcher = {
+      receive: frame => { Queue.offerUnsafe(queue, frame); },
+      close: e => { Queue.failCauseUnsafe(queue, Cause.fail(e)); },
+    };
+    yield* Effect.acquireRelease(
+      Effect.sync(() => { liveViewControlWatchers.add(watcher); }),
+      () => Effect.sync(() => { liveViewControlWatchers.delete(watcher); }),
+    );
+  }), { bufferSize: Infinity });
   const awaitPullRequestMethod = (method: string) => Effect.callback<boolean, Failure | Goat2HostStatusTimeoutError>(resume => {
     if (closedError) return resume(Effect.fail(closedError));
     if (receivedHostStatus) return resume(Effect.succeed(pullRequestMethods.has(method)));
@@ -454,7 +540,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     statusWaiters.add(finishWait);
     return Effect.sync(() => { clearTimeout(deadline); statusWaiters.delete(finishWait); });
   });
-  const wireObject = { hello, closed, command, read, queryUsage, subscribe, probe, send, onComputerUseState, computerUseStates, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, remoteThreadCommands: () => remoteThreadCommandsSupported, remoteThreadWorkspace: () => remoteThreadWorkspaceSupported, remoteRemoveWorktree: () => remoteRemoveWorktreeSupported, remoteMergeAndReceipts: () => remoteMergeAndReceiptsSupported, remoteSecretAnswers: () => remoteSecretAnswersSupported, remoteAssets: () => remoteAssetsSupported, remoteSkills: () => remoteSkillsSupported, botModelPolicy: () => botModelPolicySupported, slackChannel: () => slackChannelSupported, remoteDeleteArchive: () => remoteDeleteArchiveSupported, remotePanels: () => remotePanelsSupported, softDeleteReceipts: () => softDeleteReceipts, vcsLiveStatus: () => vcsLiveStatusSupported, supportsPullRequestMethod: (method: string) => pullRequestMethods.has(method), awaitPullRequestMethod, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
+  const wireObject = { hello, closed, command, read, queryUsage, liveViewInput, subscribe, probe, send, onComputerUseState, computerUseStates, liveViewControlChanges, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, remoteThreadCommands: () => remoteThreadCommandsSupported, remoteThreadWorkspace: () => remoteThreadWorkspaceSupported, remoteRemoveWorktree: () => remoteRemoveWorktreeSupported, remoteMergeAndReceipts: () => remoteMergeAndReceiptsSupported, remoteSecretAnswers: () => remoteSecretAnswersSupported, remoteAssets: () => remoteAssetsSupported, remoteSkills: () => remoteSkillsSupported, remotePreview: () => remotePreviewSupported, botModelPolicy: () => botModelPolicySupported, slackChannel: () => slackChannelSupported, remoteDeleteArchive: () => remoteDeleteArchiveSupported, remotePanels: () => remotePanelsSupported, softDeleteReceipts: () => softDeleteReceipts, vcsLiveStatus: () => vcsLiveStatusSupported, supportsPullRequestMethod: (method: string) => pullRequestMethods.has(method), awaitPullRequestMethod, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
     finish(new Goat2WireClosedError({ code: 1000, reason: "Scope closed" }));
     socket.removeEventListener("message", onMessage); socket.removeEventListener("close", onClose); socket.removeEventListener("error", onError); socket.close(1000);
   } };
@@ -513,8 +599,8 @@ export function scopeRemoteThreadCommand<T extends { readonly type: string }>(bo
   if (REMOTE_PANEL_TYPES.has(body.type) && (wire as { remotePanels?: () => boolean | null } | undefined)?.remotePanels?.() !== true) {
     return new Goat2CommandError({ code: "failed_precondition", reason: "remote_unsupported", message: `Update GOAT 2 on the paired host to use panels on ${target.machine?.name ?? "the remote machine"}.` });
   }
-  const flags = wire as { readonly remoteThreadCommands?: () => boolean | null; readonly remoteThreadWorkspace?: () => boolean | null; readonly remoteRemoveWorktree?: () => boolean | null; readonly remoteMergeAndReceipts?: () => boolean | null; readonly remoteSecretAnswers?: () => boolean | null; readonly remoteAssets?: () => boolean | null; readonly remoteSkills?: () => boolean | null } | undefined;
-  const op = remoteThreadOp(body.type, { remoteThreadCommands: flags?.remoteThreadCommands?.() ?? null, remoteThreadWorkspace: flags?.remoteThreadWorkspace?.() ?? null, remoteRemoveWorktree: flags?.remoteRemoveWorktree?.() ?? null, remoteMergeAndReceipts: flags?.remoteMergeAndReceipts?.() ?? null, remoteSecretAnswers: flags?.remoteSecretAnswers?.() ?? null, remoteAssets: flags?.remoteAssets?.() ?? null, remoteSkills: flags?.remoteSkills?.() ?? null });
+  const flags = wire as { readonly remoteThreadCommands?: () => boolean | null; readonly remoteThreadWorkspace?: () => boolean | null; readonly remoteRemoveWorktree?: () => boolean | null; readonly remoteMergeAndReceipts?: () => boolean | null; readonly remoteSecretAnswers?: () => boolean | null; readonly remoteAssets?: () => boolean | null; readonly remoteSkills?: () => boolean | null; readonly remotePreview?: () => boolean | null } | undefined;
+  const op = remoteThreadOp(body.type, { remoteThreadCommands: flags?.remoteThreadCommands?.() ?? null, remoteThreadWorkspace: flags?.remoteThreadWorkspace?.() ?? null, remoteRemoveWorktree: flags?.remoteRemoveWorktree?.() ?? null, remoteMergeAndReceipts: flags?.remoteMergeAndReceipts?.() ?? null, remoteSecretAnswers: flags?.remoteSecretAnswers?.() ?? null, remoteAssets: flags?.remoteAssets?.() ?? null, remoteSkills: flags?.remoteSkills?.() ?? null, remotePreview: flags?.remotePreview?.() ?? null });
   if (op?.remote === "owner") {
     const explicit = (body as { readonly machine?: unknown }).machine;
     return { ...body, threadId: target.threadId, ...(explicit ? {} : { machine: target.machine }) } as T;

@@ -120,3 +120,47 @@ it("shows the agent placeholder and cursor, and masks person, unknown and discon
     }
   } finally { await view.unmount(); harness.dispose(); }
 });
+
+it("invokes onOpen(tabId) when tapping an agent-owned tab and never opens masked tabs", async () => {
+  const onOpen = vi.fn();
+  data.state = state(true, "agent");
+  const harness = createNativeMemoryHarness();
+  const view = renderNative(
+    harness,
+    <ThreadBrowserFloat
+      environmentId={EnvironmentId.make("env")}
+      threadId={ThreadId.make("t")}
+      enabled={false}
+      top={0}
+      onOpen={onOpen}
+      connected
+      hasBrowserWork
+    />,
+  );
+  try {
+    await view.render();
+    await view.click("Open live view");
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(onOpen).toHaveBeenCalledWith(runtimeTabId);
+
+    onOpen.mockClear();
+    data.state = state(true, "person");
+    await view.rerender(
+      <ThreadBrowserFloat
+        environmentId={EnvironmentId.make("env")}
+        threadId={ThreadId.make("t")}
+        enabled={false}
+        top={0}
+        onOpen={onOpen}
+        connected
+        hasBrowserWork
+      />,
+    );
+    expect(view.container.textContent).toContain("A person is in control");
+    expect(view.container.querySelector('[aria-label="Open live view"]')).toBeNull();
+    expect(onOpen).not.toHaveBeenCalled();
+  } finally {
+    await view.unmount();
+    harness.dispose();
+  }
+});

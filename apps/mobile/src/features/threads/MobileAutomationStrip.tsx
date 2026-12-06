@@ -2,11 +2,13 @@ import {
   computerUseRun,
   hasComputerUseHistory,
 } from "@goat/client-runtime/work-log/computer-use";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId, ThreadId } from "@goat/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { useMemo, useRef, useState } from "react";
 import { Pressable, View } from "react-native";
+
+import { decodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -22,9 +24,15 @@ import {
 import { useAtomCommand } from "../../state/use-atom-command";
 import { stopHostComputerUseCommand } from "./MobileComputerUseEmergencyStop";
 
+export interface RemoteMachineTarget {
+  readonly nodeId: string;
+  readonly name: string;
+}
+
 export interface ActiveThreadAutomation {
   readonly active: boolean;
   readonly target: string | null;
+  readonly threadId: string | null;
 }
 
 /**
@@ -44,15 +52,23 @@ export function findActiveThreadAutomation(
       const run = computerUseRun(item);
       if (!run && !hasComputerUseHistory(item)) continue;
       if (item.status === "running" || item.status === "waiting") {
-        return { active: true, target: run?.target ?? null };
+        const candidateThreadId =
+          typeof activity?.projectedItem?.sourceThreadId === "string"
+            ? activity.projectedItem.sourceThreadId
+            : typeof item.threadId === "string"
+              ? item.threadId
+              : null;
+        return { active: true, target: run?.target ?? null, threadId: candidateThreadId };
       }
     }
   }
-  return { active: false, target: null };
+  return { active: false, target: null, threadId: null };
 }
 
 export interface MobileAutomationStripProps {
   readonly environmentId: EnvironmentId;
+  readonly threadId?: ThreadId;
+  readonly machine?: RemoteMachineTarget;
   readonly feed: ReadonlyArray<ThreadFeedEntry>;
   readonly topInset?: number;
   /** Optional explicit host capability override (mainly for tests). */
@@ -80,6 +96,15 @@ export function MobileAutomationStrip(props: MobileAutomationStripProps) {
   const gt = useSafeGT();
   const stopCommand = useAtomCommand(stopHostComputerUseCommand, { reportFailure: false });
   const activeAutomation = useMemo(() => findActiveThreadAutomation(props.feed), [props.feed]);
+  const effectiveThreadId = props.threadId ?? activeAutomation.threadId ?? undefined;
+  const decodedRemote =
+    effectiveThreadId !== undefined ? decodeRemoteMachineThreadId(effectiveThreadId) : null;
+  const remoteMachine: RemoteMachineTarget | undefined =
+    props.machine ??
+    (decodedRemote !== null
+      ? { nodeId: decodedRemote.nodeId, name: decodedRemote.nodeId }
+      : undefined);
+  const isRemoteThread = remoteMachine !== undefined;
   const phoneCaps = useGoat2PhoneCapabilities(
     props.environmentId,
     props.supported === undefined,
@@ -87,14 +112,14 @@ export function MobileAutomationStrip(props: MobileAutomationStripProps) {
   const supportsStop =
     props.supported ??
     hasGoat2PhoneCapability(phoneCaps.capabilities, GOAT2_PHONE_CAPABILITY_COMPUTER_USE_STOP);
-  const hostState = useHostComputerUseState(props.environmentId, supportsStop);
+  const hostState = useHostComputerUseState(props.environmentId, supportsStop && !isRemoteThread);
   const [stoppedLocally, setStoppedLocally] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const inFlightRef = useRef(false);
 
   const effectiveStopped =
-    hostState !== null ? hostState.emergencyStopped : stoppedLocally;
+    !isRemoteThread && hostState !== null ? hostState.emergencyStopped : stoppedLocally;
 
   if (!effectiveStopped && (!activeAutomation.active || !supportsStop)) {
     return null;
@@ -106,6 +131,13 @@ export function MobileAutomationStrip(props: MobileAutomationStripProps) {
     setStopping(true);
     setErrorMessage(null);
     const fallbackMessage = gt("Could not stop computer use.");
+    const stopInput =
+      remoteMachine !== undefined
+        ? {
+            machine: remoteMachine,
+            ...(effectiveThreadId !== undefined ? { threadId: effectiveThreadId } : {}),
+          }
+        : {};
     try {
       if (props.onStop) {
         await props.onStop();
@@ -113,7 +145,7 @@ export function MobileAutomationStrip(props: MobileAutomationStripProps) {
       } else {
         const result = await stopCommand({
           environmentId: props.environmentId,
-          input: {},
+          input: stopInput,
         });
         if (AsyncResult.isFailure(result)) {
           setErrorMessage(formatStopFailureMessage(Cause.squash(result.cause), fallbackMessage));
