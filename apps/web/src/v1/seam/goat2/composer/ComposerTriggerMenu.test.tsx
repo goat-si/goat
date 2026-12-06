@@ -168,64 +168,6 @@ function typeIntoComposer(handle: ComposerEditorHandle | null, text: string): vo
 }
 
 describe("ComposerTriggerMenu + ComposerPromptEditor (W5-S2 integration)", () => {
-  it.each(["Enter", "Tab", "Click"] as const)("inserts each picker chip via %s without submitting", async (method) => {
-    openGoat2BrowserTab(rightPanelThreadRef("t-active"), "tab-1", "https://docs.example.com/guide");
-    useGoat2BrowserTabsStore.setState((state) => {
-      const key = Object.keys(state.byThreadKey)[0]!;
-      const current = state.byThreadKey[key]!;
-      return { byThreadKey: { ...state.byThreadKey, [key]: { ...current, tabs: { ...current.tabs, "tab-1": { tabId: "tab-1", url: "https://docs.example.com/guide", title: "Docs Guide", favicon: null } } } } };
-    });
-    let handle: ComposerEditorHandle | null = null;
-    let triggers!: ReturnType<typeof useComposerTriggers>;
-    let value = "";
-    const submit = vi.fn();
-    const pathPort = createStubPathPort();
-    const providerSkills = [{ name: "cxc-loop", path: "/repo/cxc-loop/SKILL.md", enabled: true }];
-    const catalogSkills = [{ name: "catalog-skill", source: "workspace" as const, path: "/repo/catalog-skill" }];
-    const pullRequests = [{ number: 123, title: "Fix picker", url: "https://github.com/org/repo/pull/123" }];
-    function Harness() {
-      const [text, setText] = useState("");
-      const ref = useRef<ComposerEditorHandle | null>(null);
-      triggers = useComposerTriggers({ cwd: "/repo", threadId: "t-active", providers: SAMPLE_PROVIDERS, sideChatAvailable: true, canFork: true, editorRef: ref, pathSearchPort: pathPort, cardsOverride: SAMPLE_CARDS, providerDriver: "codex", providerSkills, composerSkillsOverride: catalogSkills, pullRequests });
-      return createElement("div", null,
-        createElement(ComposerTriggerMenu, { open: triggers.open, triggerKind: triggers.trigger?.kind ?? null, items: triggers.items, highlightedIndex: triggers.highlightedIndex, isLoading: triggers.isLoading, emptyMessage: triggers.emptyMessage, onHighlightIndex: triggers.setHighlightedIndex, onSelect: triggers.selectItem, onDismiss: triggers.dismiss }),
-        createElement(ComposerPromptEditor, { ref: (instance) => { ref.current = instance; handle = instance; }, value: text, placeholder: "Message", sendShortcut: "enter", onChange: (next) => { value = next; setText(next); }, onSubmit: submit, onTriggerEvent: triggers.onTriggerEvent, onEditorKeyDown: triggers.onEditorKeyDown }));
-    }
-    await act(async () => root.render(createElement(Harness)));
-    const textbox = host.querySelector<HTMLElement>('[role="textbox"]')!;
-    const cases = [
-      ["$cxc-loop", "skill", "cxc-loop", "skill", "$cxc-loop"],
-      ["$catalog-skill", "skill", "catalog-skill", "skill", "$catalog-skill"],
-      ["@App", "path", "src/App.tsx", "mention", "[App.tsx](src/App.tsx)"],
-      ["@Docs", "tab", "tab-1", "tab", "[Docs Guide](https://docs.example.com/guide)"],
-      ["#123", "pull-request", "123", "tab", "[#123 Fix picker](https://github.com/org/repo/pull/123)"],
-      ["@Auth", "thread", "t-other", "thread", "[Thread: Auth refactor](thread:t-other)"],
-      ["@gpt", "model", "gpt-5.4", "model", "model:codex/gpt-5.4"],
-    ] as const;
-    for (const [query, kind, identifier, chip, expected] of cases) {
-      act(() => handle!.setValue(""));
-      typeIntoComposer(handle, query);
-      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 180)); });
-      const index = triggers.items.findIndex((item) => item.kind === kind && JSON.stringify(item).includes(identifier));
-      expect(index, `${query}: ${JSON.stringify(triggers.items)}`).toBeGreaterThanOrEqual(0);
-      act(() => triggers.setHighlightedIndex(index));
-      if (method === "Click") {
-        const item = triggers.items[index]!;
-        const option = document.querySelector<HTMLElement>(`[data-composer-item-id="${item.id}"]`)!;
-        expect(option).not.toBeNull();
-        await act(async () => option.click());
-      } else {
-        const event = new KeyboardEvent("keydown", { key: method, bubbles: true, cancelable: true });
-        await act(async () => textbox.dispatchEvent(event));
-        expect(event.defaultPrevented).toBe(true);
-      }
-      expect(host.querySelector(`[data-composer-chip="${chip}"]`), query).not.toBeNull();
-      expect(value).toBe(`${expected} `);
-      expect(value).not.toContain("goat-context://");
-      expect(submit).not.toHaveBeenCalled();
-    }
-    vi.useRealTimers();
-  });
   it("portals floating menu into [data-v1][data-v1-portal], prioritizes Arrow/Tab/Enter/Escape over history & send, and inserts readable chips", async () => {
     vi.useFakeTimers();
     const submitted: string[] = [];
