@@ -81,6 +81,16 @@ struct Shared {
     state: Mutex<State>,
     notify: Arc<Notify>,
 }
+fn retry_after(headers: &reqwest::header::HeaderMap) -> Duration {
+    Duration::from_secs(
+        headers
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(1)
+            .min(5),
+    )
+}
 pub struct Doorbell {
     shared: Option<Arc<Shared>>,
 }
@@ -238,15 +248,9 @@ async fn worker(
                     success = true;
                     None
                 }
-                Ok(response) if response.status().as_u16() == 429 => Some(Duration::from_secs(
-                    response
-                        .headers()
-                        .get(reqwest::header::RETRY_AFTER)
-                        .and_then(|v| v.to_str().ok())
-                        .and_then(|v| v.parse::<u64>().ok())
-                        .unwrap_or(1)
-                        .min(5),
-                )),
+                Ok(response) if response.status().as_u16() == 429 => {
+                    Some(retry_after(response.headers()))
+                }
                 Ok(response) if response.status().is_server_error() => {
                     Some(timeouts.backoff_base * (1 << (attempt - 1)))
                 }
@@ -280,6 +284,14 @@ mod tests {
         net::TcpListener,
         sync::mpsc,
     };
+    #[test]
+    fn retry_after_is_capped_at_five_seconds() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(reqwest::header::RETRY_AFTER, "30".parse().unwrap());
+        assert_eq!(retry_after(&headers), Duration::from_secs(5));
+        headers.insert(reqwest::header::RETRY_AFTER, "2".parse().unwrap());
+        assert_eq!(retry_after(&headers), Duration::from_secs(2));
+    }
     struct Credentials;
     impl CredentialSource for Credentials {
         fn load(&self) -> Result<PushCredentials, CredError> {
