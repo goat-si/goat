@@ -2083,3 +2083,24 @@ async fn physical_ios_close_and_revocation_clean_up_agent_config_and_pending_rel
 
     f.finish().await;
 }
+
+#[tokio::test]
+async fn idle_shutdown_and_emergency_stop_complete_without_spurious_yield() {
+    use futures_util::FutureExt;
+
+    let f = Fixture::new(UI).await;
+    // Both emergency_stop_physical_sessions() and shutdown_all() must complete on the first poll
+    // when idle (no spurious tokio::fs blocking-pool yields that could split computer_use_state
+    // watch broadcasts or delay Host::shutdown's first-poll shutting_down fence).
+    let halted = f
+        .service
+        .emergency_stop_physical_sessions()
+        .now_or_never()
+        .expect("idle emergency_stop_physical_sessions must not yield");
+    assert!(halted.is_empty());
+    f.service
+        .shutdown_all()
+        .now_or_never()
+        .expect("idle shutdown_all must not yield");
+    f.server.abort();
+}

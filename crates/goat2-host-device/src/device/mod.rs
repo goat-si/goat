@@ -1452,7 +1452,7 @@ impl DeviceService {
                 self.agent_proxy.clear_all();
                 self.host.shutdown().await;
                 remove_all_agent_device_configs(&self.data_dir).await;
-                remove_all_physical_ios_agent_configs(&self.data_dir).await;
+                remove_all_physical_ios_agent_configs(&self.data_dir);
             } else {
                 let _ = self.media_stop_tx.send(false);
                 let any_agent_allowed = next_cfg.enable_agent_device_access
@@ -1461,7 +1461,7 @@ impl DeviceService {
                     self.agent_proxy.clear_all();
                     self.host.stop_agent().await;
                     remove_all_agent_device_configs(&self.data_dir).await;
-                    remove_all_physical_ios_agent_configs(&self.data_dir).await;
+                    remove_all_physical_ios_agent_configs(&self.data_dir);
                 } else {
                     let allowed = |pid: Option<&str>| config_allows_project(&next_cfg, pid);
                     self.agent_proxy.reconcile_tokens(allowed);
@@ -2257,7 +2257,7 @@ impl DeviceService {
         }
         self.agent_proxy.clear_all();
         self.host.stop_agent().await;
-        remove_all_physical_ios_agent_configs(&self.data_dir).await;
+        remove_all_physical_ios_agent_configs(&self.data_dir);
         halted_threads
     }
 
@@ -2316,7 +2316,7 @@ impl DeviceService {
         }
         self.agent_proxy.shutdown().await;
         self.host.shutdown().await;
-        remove_all_physical_ios_agent_configs(&self.data_dir).await;
+        remove_all_physical_ios_agent_configs(&self.data_dir);
     }
 }
 
@@ -2334,13 +2334,16 @@ fn physical_ios_agent_config_path(
     physical_ios_agent_configs_dir(data_dir).join(format!("physical-ios-{session}.json"))
 }
 
-async fn remove_all_physical_ios_agent_configs(data_dir: &Path) {
+/// Remove every issued physical iOS agent config file synchronously so shutdown and emergency-stop
+/// paths do not introduce an extra Tokio blocking-pool yield when no configs exist (preserving
+/// first-poll shutdown fence ordering and single-frame emergency-stop state broadcasts).
+fn remove_all_physical_ios_agent_configs(data_dir: &Path) {
     let dir = physical_ios_agent_configs_dir(data_dir);
-    let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
+    let Ok(entries) = std::fs::read_dir(&dir) else {
         return;
     };
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        let _ = tokio::fs::remove_file(entry.path()).await;
+    for entry in entries.flatten() {
+        let _ = std::fs::remove_file(entry.path());
     }
 }
 
