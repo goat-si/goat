@@ -14,6 +14,7 @@
 pub mod capabilities;
 pub mod catalog;
 pub mod helper;
+mod helper_redaction;
 mod jsonl;
 pub mod pi;
 pub mod process;

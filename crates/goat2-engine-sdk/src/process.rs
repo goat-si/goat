@@ -351,6 +351,24 @@ impl ChildProcess {
         self.stdout.take()
     }
 
+    /// Wait for the group leader to exit; its group may still hold members, which
+    /// [Self::shutdown] or Drop end. Marks `group_gone` once the leader is reaped and the group is
+    /// empty so Drop cannot signal a recycled pgid.
+    pub async fn wait(&mut self) -> io::Result<ExitStatus> {
+        let status = match self.reaped {
+            Some(status) => status,
+            None => {
+                let status = self.child.wait().await?;
+                self.reaped = Some(status);
+                status
+            }
+        };
+        if !self.group_alive() {
+            self.group_gone = true;
+        }
+        Ok(status)
+    }
+
     pub fn stderr_tail(&self) -> String {
         self.stderr_tail
             .lock()
@@ -369,6 +387,9 @@ impl ChildProcess {
             && let Ok(Ok(status)) = tokio::time::timeout_at(deadline, self.child.wait()).await
         {
             self.reaped = Some(status);
+            if !self.group_alive() {
+                self.group_gone = true;
+            }
         }
         let term_until = deadline.max(tokio::time::Instant::now() + TERM_MIN);
         self.end_group(term_until).await
@@ -453,6 +474,12 @@ impl ChildProcess {
         while signalled && self.group_alive() && tokio::time::Instant::now() < gone_by {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        // With the leader reaped, an empty group stays empty and its pgid is free for the system
+        // to hand to a new group (another session's agent): never signal it again, Drop included.
+        // While the leader is unreaped (a zombie) its pid cannot be reused, so no mark is needed.
+        if self.reaped.is_some() && !self.group_alive() {
+            self.group_gone = true;
+        }
         // With the group gone its stderr pipe closes; let the reader take the last bytes so the
         // exit reason carries them (bounded: a stray holder of the pipe must not stall a stop).
         if let Some(reader) = self.stderr_reader.take() {
@@ -486,6 +513,7 @@ impl ChildProcess {
 impl Drop for ChildProcess {
     fn drop(&mut self) {
         self.signal_group(Signal::Kill);
+        self.group_gone = true;
     }
 }
 
@@ -906,5 +934,38 @@ mod spawn_safety_tests {
             .unwrap();
         assert_eq!(line.trim_end(), "[][][][][][][]");
         child.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn end_group_marks_group_gone_after_clean_reap_to_prevent_pgid_reuse_sigkill() {
+        let launch = Launch::new("/bin/sh").arg("-c").arg("exit 0");
+        let mut child = ChildProcess::spawn(&launch).unwrap();
+        let summary = child.shutdown().await;
+        assert!(summary.status.is_some_and(|s| s.success()));
+        assert!(!summary.signalled);
+        assert!(
+            child.group_gone,
+            "reaped empty process group must set group_gone so Drop cannot SIGKILL a reused pgid"
+        );
+    }
+
+    #[tokio::test]
+    async fn wait_marks_group_gone_only_when_group_is_empty() {
+        let launch = Launch::new("/bin/sh").arg("-c").arg("exit 0");
+        let mut clean = ChildProcess::spawn(&launch).unwrap();
+        assert!(clean.wait().await.unwrap().success());
+        assert!(clean.group_gone);
+
+        // A leader that exits while a descendant stays alive must keep group_gone == false
+        // until the group is terminated.
+        let launch = Launch::new("/bin/sh")
+            .arg("-c")
+            .arg("sleep 30 >/dev/null 2>&1 & exit 0");
+        let mut lingering = ChildProcess::spawn(&launch).unwrap();
+        assert!(lingering.wait().await.unwrap().success());
+        assert!(!lingering.group_gone);
+        lingering.terminate_group().await;
+        assert!(lingering.group_gone);
+        assert!(!group_exists(lingering.pid()));
     }
 }

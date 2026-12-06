@@ -1,0 +1,557 @@
+//! Rust-side secret redaction for [crate::helper] (Cursor, OpenCode, OpenCode 2, Muse).
+//!
+//! Combines per-session exact-match secrets (`spec.mcp.bearer_token`, `spec.external_mcp_servers`
+//! redactable secrets including bare bearer tokens >= 8 chars, `target.server_password`, and
+//! optional private `target.home`) with the shared `goat2-secret-redaction` ruleset via
+//! [ToolRedaction], plus chunk-boundary-aware holdback for streaming `TextDelta` / `ContentDelta`.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use goat2_contracts::{CommandAction, ContentStreamKind, ItemId, TurnItem, TurnItemBody};
+use goat2_engine_api::{
+    EngineEvent, ResolvedExternalMcpServer, SessionSpec, SteerStatus, ToolRedaction, TurnOutcome,
+};
+
+/// Shared per-session secret redactor for helper RPC replies, errors, logs, and events.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct HelperRedaction {
+    tool_redaction: ToolRedaction,
+}
+
+impl HelperRedaction {
+    /// Collect all session-owned secrets (GOAT MCP bearer token, redactable external MCP secrets +
+    /// bare bearer tokens >= 8 chars, external server password, and optional private instance home).
+    pub(crate) fn from_spec(spec: &SessionSpec) -> Self {
+        let mut extra = Vec::new();
+        for value in spec
+            .external_mcp_servers
+            .iter()
+            .flat_map(ResolvedExternalMcpServer::redactable_secret_values)
+        {
+            extra.push(value.to_owned());
+            let trimmed = value.trim();
+            if trimmed.len() > 7
+                && trimmed[..7].eq_ignore_ascii_case("bearer ")
+                && let Some(token) = trimmed[7..].split_whitespace().next()
+                && token.len() >= 8
+            {
+                extra.push(token.to_owned());
+            }
+        }
+        if let Some(password) = spec
+            .instance
+            .as_ref()
+            .and_then(|target| target.server_password.as_deref())
+            .filter(|pw| !pw.is_empty())
+        {
+            extra.push(password.to_owned());
+        }
+        let bearer = if spec.mcp.bearer_token.trim().is_empty() {
+            ""
+        } else {
+            spec.mcp.bearer_token.as_str()
+        };
+        let home = spec
+            .instance
+            .as_ref()
+            .and_then(|target| target.home.as_deref());
+        let tool_redaction =
+            ToolRedaction::new(bearer, home).with_extra_secrets(extra.iter().map(String::as_str));
+        Self { tool_redaction }
+    }
+
+    /// Redactor for non-session helper RPCs (`probe`, `generate_text`) that carry `server_password`.
+    pub(crate) fn from_server_password(server_password: Option<&str>, home: Option<&Path>) -> Self {
+        let extra = server_password.into_iter().filter(|pw| !pw.is_empty());
+        let tool_redaction = ToolRedaction::new("", home).with_extra_secrets(extra);
+        Self { tool_redaction }
+    }
+
+    pub(crate) fn scrub_text(&self, text: &str) -> String {
+        if text.is_empty() {
+            return String::new();
+        }
+        self.tool_redaction.scrub_text(text)
+    }
+
+    pub(crate) fn scrub_string_in_place(&self, value: &mut String) {
+        if value.is_empty() {
+            return;
+        }
+        let scrubbed = self.scrub_text(value);
+        if scrubbed != *value {
+            *value = scrubbed;
+        }
+    }
+
+    pub(crate) fn scrub_opt_string(&self, value: &mut Option<String>) {
+        if let Some(text) = value.as_mut() {
+            self.scrub_string_in_place(text);
+        }
+    }
+
+    /// Replace only exact session secrets in an optional URL so OAuth authorize URLs keep their
+    /// query parameters while never echoing session bearer tokens or server passwords.
+    pub(crate) fn replace_exact_opt(&self, value: &mut Option<String>) {
+        if let Some(text) = value.as_mut()
+            && !text.is_empty()
+            && !self.tool_redaction.needles().is_empty()
+        {
+            let replaced = self.tool_redaction.replace_all(text);
+            if replaced != *text {
+                *text = replaced;
+            }
+        }
+    }
+
+    pub(crate) fn scrub_turn_item(&self, item: &mut TurnItem) {
+        self.scrub_opt_string(&mut item.title);
+        match &mut item.body {
+            TurnItemBody::UserMessage { text, .. }
+            | TurnItemBody::AssistantMessage { text, .. }
+            | TurnItemBody::Reasoning { text, .. } => self.scrub_string_in_place(text),
+            TurnItemBody::ProposedPlan { markdown, .. } => self.scrub_string_in_place(markdown),
+            TurnItemBody::TodoList {
+                steps, explanation, ..
+            } => {
+                for step in steps {
+                    self.scrub_string_in_place(&mut step.text);
+                }
+                self.scrub_opt_string(explanation);
+            }
+            TurnItemBody::UserInputRequest { questions, .. } => {
+                for question in questions {
+                    self.scrub_string_in_place(&mut question.header);
+                    self.scrub_string_in_place(&mut question.question);
+                    for option in &mut question.options {
+                        self.scrub_string_in_place(&mut option.label);
+                        self.scrub_string_in_place(&mut option.description);
+                    }
+                }
+            }
+            TurnItemBody::ApprovalRequest {
+                prompt,
+                reason,
+                options,
+                ..
+            } => {
+                self.scrub_opt_string(prompt);
+                self.scrub_opt_string(reason);
+                if let Some(options) = options.as_mut() {
+                    for option in options {
+                        self.scrub_string_in_place(&mut option.label);
+                        self.scrub_opt_string(&mut option.warning);
+                    }
+                }
+            }
+            TurnItemBody::FileChange {
+                file_name,
+                diff_str,
+                patch,
+                changes,
+                ..
+            } => {
+                self.scrub_string_in_place(file_name);
+                self.scrub_opt_string(diff_str);
+                self.scrub_opt_string(patch);
+                if let Some(changes) = changes.as_mut() {
+                    for change in changes {
+                        self.scrub_string_in_place(&mut change.path);
+                        self.scrub_opt_string(&mut change.old_path);
+                    }
+                }
+            }
+            TurnItemBody::CommandExecution {
+                input,
+                command_actions,
+                output,
+                ..
+            } => {
+                self.scrub_string_in_place(input);
+                self.scrub_opt_string(output);
+                if let Some(actions) = command_actions.as_mut() {
+                    for action in actions {
+                        match action {
+                            CommandAction::Read { path } => self.scrub_string_in_place(path),
+                            CommandAction::List { path } => self.scrub_opt_string(path),
+                            CommandAction::Search { query, path } => {
+                                self.scrub_opt_string(query);
+                                self.scrub_opt_string(path);
+                            }
+                        }
+                    }
+                }
+            }
+            TurnItemBody::WebSearch {
+                patterns, results, ..
+            } => {
+                if let Some(patterns) = patterns.as_mut() {
+                    for pattern in patterns {
+                        self.scrub_string_in_place(pattern);
+                    }
+                }
+                if let Some(results) = results.as_mut() {
+                    for result in results {
+                        self.scrub_opt_string(&mut result.title);
+                        self.scrub_opt_string(&mut result.url);
+                        self.scrub_opt_string(&mut result.snippet);
+                    }
+                }
+            }
+            TurnItemBody::FileSearch {
+                pattern, results, ..
+            } => {
+                self.scrub_opt_string(pattern);
+                if let Some(results) = results.as_mut() {
+                    for result in results {
+                        self.scrub_string_in_place(&mut result.file_name);
+                        self.scrub_opt_string(&mut result.preview);
+                    }
+                }
+            }
+            TurnItemBody::DynamicTool {
+                input,
+                output,
+                tool_summary,
+                output_meta,
+                ..
+            } => {
+                self.tool_redaction.scrub_output_value(input);
+                if let Some(output) = output.as_mut() {
+                    self.tool_redaction.scrub_output_value(output);
+                }
+                self.tool_redaction.scrub_output_meta(output_meta);
+                self.scrub_opt_string(tool_summary);
+            }
+            TurnItemBody::Compaction { summary, .. } | TurnItemBody::Handoff { summary, .. } => {
+                self.scrub_opt_string(summary);
+            }
+            TurnItemBody::SystemNotice { message, .. } => self.scrub_string_in_place(message),
+            TurnItemBody::Error { failure, .. } => {
+                self.scrub_string_in_place(&mut failure.message);
+                self.scrub_opt_string(&mut failure.log);
+            }
+            TurnItemBody::Subagent {
+                prompt,
+                progress,
+                result,
+                ..
+            } => {
+                self.scrub_string_in_place(prompt);
+                self.scrub_opt_string(progress);
+                self.scrub_opt_string(result);
+            }
+            TurnItemBody::WorkspacePreparation { error, log, .. } => {
+                self.scrub_string_in_place(error);
+                self.scrub_opt_string(log);
+            }
+            TurnItemBody::Unknown(unknown) => {
+                for value in unknown.fields.values_mut() {
+                    self.tool_redaction.scrub_output_value(value);
+                }
+            }
+            TurnItemBody::Checkpoint { .. }
+            | TurnItemBody::ThreadCreated { .. }
+            | TurnItemBody::ScreenCell { .. } => {}
+        }
+    }
+}
+
+struct PendingDelta {
+    turn_id: String,
+    stream_kind: Option<ContentStreamKind>,
+    text: String,
+}
+
+/// Stateful per-stream event redactor with chunk-boundary prefix holdback for streaming deltas.
+pub(crate) struct HelperEventRedactor {
+    redaction: Arc<HelperRedaction>,
+    pending_deltas: HashMap<ItemId, PendingDelta>,
+}
+
+impl HelperEventRedactor {
+    pub(crate) fn new(redaction: Arc<HelperRedaction>) -> Self {
+        Self {
+            redaction,
+            pending_deltas: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn scrub_text(&self, text: &str) -> String {
+        self.redaction.scrub_text(text)
+    }
+
+    pub(crate) fn apply(&mut self, event: EngineEvent) -> Vec<EngineEvent> {
+        let mut out = Vec::with_capacity(2);
+        match event {
+            EngineEvent::TextDelta {
+                turn_id,
+                item_id,
+                text,
+            } => self.push_delta_event(turn_id, item_id, None, text, &mut out),
+            EngineEvent::ContentDelta {
+                turn_id,
+                item_id,
+                stream_kind,
+                text,
+            } => self.push_delta_event(turn_id, item_id, Some(stream_kind), text, &mut out),
+            EngineEvent::ItemStarted { turn_id, mut item } => {
+                self.redaction.scrub_turn_item(&mut item);
+                out.push(EngineEvent::ItemStarted { turn_id, item });
+            }
+            EngineEvent::ItemCompleted {
+                turn_id,
+                mut item,
+                locator,
+            } => {
+                self.flush_pending_delta(&item.id, &mut out);
+                self.redaction.scrub_turn_item(&mut item);
+                out.push(EngineEvent::ItemCompleted {
+                    turn_id,
+                    item,
+                    locator,
+                });
+            }
+            EngineEvent::RequestOpened {
+                turn_id,
+                key,
+                item_id,
+                kind,
+                mut summary,
+                mut item,
+            } => {
+                self.redaction.scrub_string_in_place(&mut summary);
+                if let Some(item) = item.as_deref_mut() {
+                    self.redaction.scrub_turn_item(item);
+                }
+                out.push(EngineEvent::RequestOpened {
+                    turn_id,
+                    key,
+                    item_id,
+                    kind,
+                    summary,
+                    item,
+                });
+            }
+            EngineEvent::SessionRequestOpened {
+                key,
+                item_id,
+                kind,
+                mut summary,
+                mut item,
+            } => {
+                self.redaction.scrub_string_in_place(&mut summary);
+                if let Some(item) = item.as_deref_mut() {
+                    self.redaction.scrub_turn_item(item);
+                }
+                out.push(EngineEvent::SessionRequestOpened {
+                    key,
+                    item_id,
+                    kind,
+                    summary,
+                    item,
+                });
+            }
+            EngineEvent::ContinuationRequested { key, mut text } => {
+                self.redaction.scrub_string_in_place(&mut text);
+                out.push(EngineEvent::ContinuationRequested { key, text });
+            }
+            EngineEvent::AuthRequired {
+                key,
+                turn_id,
+                mut url,
+                mut message,
+            } => {
+                self.redaction.replace_exact_opt(&mut url);
+                self.redaction.scrub_string_in_place(&mut message);
+                out.push(EngineEvent::AuthRequired {
+                    key,
+                    turn_id,
+                    url,
+                    message,
+                });
+            }
+            EngineEvent::SubagentUpdate {
+                turn_id,
+                subagent_id,
+                status,
+                mut title,
+                mut progress,
+            } => {
+                self.redaction.scrub_opt_string(&mut title);
+                self.redaction.scrub_opt_string(&mut progress);
+                out.push(EngineEvent::SubagentUpdate {
+                    turn_id,
+                    subagent_id,
+                    status,
+                    title,
+                    progress,
+                });
+            }
+            EngineEvent::SteerUpdated {
+                turn_id,
+                input_ids,
+                mut status,
+            } => {
+                if let SteerStatus::Cancelled { reason } = &mut status {
+                    self.redaction.scrub_string_in_place(reason);
+                }
+                out.push(EngineEvent::SteerUpdated {
+                    turn_id,
+                    input_ids,
+                    status,
+                });
+            }
+            EngineEvent::TurnFinished {
+                turn_id,
+                mut outcome,
+            } => {
+                self.flush_all_pending_deltas(&mut out);
+                if let TurnOutcome::Failed { reason } = &mut outcome {
+                    self.redaction.scrub_string_in_place(reason);
+                }
+                out.push(EngineEvent::TurnFinished { turn_id, outcome });
+            }
+            EngineEvent::Exited { mut reason } => {
+                self.flush_all_pending_deltas(&mut out);
+                self.redaction.scrub_string_in_place(&mut reason);
+                out.push(EngineEvent::Exited { reason });
+            }
+            other => out.push(other),
+        }
+        out
+    }
+
+    fn flush_pending_delta(&mut self, item_id: &ItemId, out: &mut Vec<EngineEvent>) {
+        if let Some(pending) = self.pending_deltas.remove(item_id) {
+            let text = self.redaction.scrub_text(&pending.text);
+            if !text.is_empty() {
+                emit_delta(
+                    pending.turn_id,
+                    item_id.clone(),
+                    pending.stream_kind,
+                    text,
+                    out,
+                );
+            }
+        }
+    }
+
+    fn flush_all_pending_deltas(&mut self, out: &mut Vec<EngineEvent>) {
+        let keys: Vec<ItemId> = self.pending_deltas.keys().cloned().collect();
+        for key in keys {
+            self.flush_pending_delta(&key, out);
+        }
+    }
+
+    fn push_delta_event(
+        &mut self,
+        turn_id: String,
+        item_id: ItemId,
+        stream_kind: Option<ContentStreamKind>,
+        text: String,
+        out: &mut Vec<EngineEvent>,
+    ) {
+        let needles = self.redaction.tool_redaction.needles();
+        if needles.is_empty() {
+            let scrubbed = self.redaction.scrub_text(&text);
+            if !scrubbed.is_empty() {
+                emit_delta(turn_id, item_id, stream_kind, scrubbed, out);
+            }
+            return;
+        }
+        let entry = self
+            .pending_deltas
+            .entry(item_id.clone())
+            .or_insert_with(|| PendingDelta {
+                turn_id: turn_id.clone(),
+                stream_kind,
+                text: String::new(),
+            });
+        if entry.stream_kind != stream_kind {
+            let prev = std::mem::replace(
+                entry,
+                PendingDelta {
+                    turn_id: turn_id.clone(),
+                    stream_kind,
+                    text: String::new(),
+                },
+            );
+            let flushed = self.redaction.scrub_text(&prev.text);
+            if !flushed.is_empty() {
+                emit_delta(
+                    prev.turn_id,
+                    item_id.clone(),
+                    prev.stream_kind,
+                    flushed,
+                    out,
+                );
+            }
+        }
+        let mut combined = String::with_capacity(entry.text.len() + text.len());
+        combined.push_str(&entry.text);
+        combined.push_str(&text);
+        // Replace exact session needles first, then hold back any suffix matching a proper prefix
+        // of an exact needle before applying generic pattern redaction to the emitted prefix.
+        let replaced = self.redaction.tool_redaction.replace_all(&combined);
+        let hold = secret_prefix_holdback(&replaced, needles);
+        let emit_len = replaced.len() - hold;
+        let emit_text = if emit_len > 0 {
+            goat2_secret_redaction::redact_text(&replaced[..emit_len])
+        } else {
+            String::new()
+        };
+        if let Some(entry) = self.pending_deltas.get_mut(&item_id) {
+            entry.turn_id = turn_id.clone();
+            entry.text = replaced[emit_len..].to_owned();
+            if entry.text.is_empty() {
+                self.pending_deltas.remove(&item_id);
+            }
+        }
+        if !emit_text.is_empty() {
+            emit_delta(turn_id, item_id, stream_kind, emit_text, out);
+        }
+    }
+}
+
+fn emit_delta(
+    turn_id: String,
+    item_id: ItemId,
+    stream_kind: Option<ContentStreamKind>,
+    text: String,
+    out: &mut Vec<EngineEvent>,
+) {
+    out.push(match stream_kind {
+        None => EngineEvent::TextDelta {
+            turn_id,
+            item_id,
+            text,
+        },
+        Some(stream_kind) => EngineEvent::ContentDelta {
+            turn_id,
+            item_id,
+            stream_kind,
+            text,
+        },
+    });
+}
+
+/// Byte length of the longest suffix of `text` that matches a proper prefix of any needle.
+fn secret_prefix_holdback(text: &str, needles: &[(String, &'static str)]) -> usize {
+    let mut hold = 0usize;
+    let text_bytes = text.as_bytes();
+    for (needle, _) in needles {
+        let needle_bytes = needle.as_bytes();
+        let max_len = text_bytes.len().min(needle_bytes.len().saturating_sub(1));
+        for len in (hold + 1..=max_len).rev() {
+            let start = text_bytes.len() - len;
+            if text.is_char_boundary(start) && text_bytes[start..] == needle_bytes[..len] {
+                hold = len;
+                break;
+            }
+        }
+    }
+    hold
+}
