@@ -22,6 +22,7 @@ pub mod proposals;
 pub mod registry;
 pub mod routing;
 pub mod tools;
+pub mod waits_ssrf;
 pub mod watchdog;
 pub mod work_ledger;
 #[cfg(test)]
