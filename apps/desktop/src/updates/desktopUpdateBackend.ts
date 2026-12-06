@@ -21,6 +21,11 @@ import {
   type ElectronUpdaterAdapter,
 } from "./ElectronUpdaterAdapter.ts";
 import {
+  applyVerifiedUpdateInPlace,
+  createNodeInPlaceUpdateDeps,
+  type InPlaceUpdateDeps,
+} from "./applyVerifiedUpdate.ts";
+import {
   createFileUpdateStorage,
   readSavedChannelSync,
   readSavedInstallPolicySync,
@@ -53,7 +58,7 @@ const BASE64_STANDARD_RE = /^[A-Za-z0-9+/]+={0,2}$/u;
 const ALLOWED_INSTALLER_EXTENSIONS_BY_PLATFORM: Readonly<
   Record<string, readonly string[]>
 > = {
-  darwin: [".dmg", ".pkg"],
+  darwin: [".dmg", ".zip", ".pkg"],
   win32: [".exe", ".msi", ".msix"],
   linux: [".appimage", ".deb", ".rpm", ".tar.gz"],
 };
@@ -109,6 +114,13 @@ export interface CreateDesktopUpdaterBackendOptions<
   /** Launches a verified update installer on the host OS; empty string indicates success. */
   readonly openVerifiedArtifact: (downloadedFile: string) => Promise<string>;
   readonly quitApp: () => void;
+  /**
+   * Programs the in-place updater runs (ditto, hdiutil, plutil, codesign, tar) and the detached swap helper.
+   * Defaults to the real argv-only execFile/spawn; tests inject fakes.
+   */
+  readonly inPlaceUpdateDeps?: InPlaceUpdateDeps;
+  /** PID the swap helper waits on before replacing the app; defaults to process.pid. */
+  readonly processId?: number;
   readonly autoDownload?: boolean;
   readonly checkTimeoutMs?: number;
   readonly idleInstallDelayMs?: number;
@@ -476,6 +488,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     ? (trimNonEmpty(env["GOAT2_UPDATE_FEED_URL"]) ?? null)
     : (trimNonEmpty(options.packagedFeedBaseUrl ?? undefined) ?? null);
 
+  const inPlaceUpdateDeps = options.inPlaceUpdateDeps ?? createNodeInPlaceUpdateDeps();
   let quittingForUpdate = false;
   let installingOnQuit = false;
 
@@ -506,15 +519,38 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
         throw releasePublicKeyError(releaseKeyResolution);
       }
       try {
-        const openError = await options.openVerifiedArtifact(downloadedFile);
-        if (typeof openError === "string" && openError.trim().length > 0) {
-          throw new UpdateDiagnostic("updateDiagnostic77", { v1: String(openError.trim()) });
+        // macOS .dmg/.zip and Linux AppImage/tarball replace the running app in place: everything is staged and
+        // checked before quitting, and a detached helper swaps and relaunches after this process exits.
+        const applied = await applyVerifiedUpdateInPlace(
+          {
+            platform,
+            downloadedFile,
+            updatesDir,
+            processId: options.processId ?? process.pid,
+            isPackaged: options.isPackaged,
+            execPath: options.execPath,
+            macAppBundlePath,
+            ...(channelBundleId !== undefined ? { expectedBundleId: channelBundleId } : {}),
+            env,
+          },
+          inPlaceUpdateDeps,
+        );
+        if (applied.kind === "helper-spawned") {
+          options.log?.(
+            `updates: staged verified desktop update ${info.version} (${applied.method}); the helper replaces ${applied.targetPath} after quit and relaunches it (log: ${applied.logPath})`,
+          );
+        } else {
+          // Real installers (Windows .exe/.msi/.msix, macOS .pkg, Linux .deb/.rpm) install themselves.
+          const openError = await options.openVerifiedArtifact(downloadedFile);
+          if (typeof openError === "string" && openError.trim().length > 0) {
+            throw new UpdateDiagnostic("updateDiagnostic77", { v1: String(openError.trim()) });
+          }
+          options.log?.(`updates: launched verified desktop update installer for ${info.version}`);
         }
       } catch (error) {
         quittingForUpdate = false;
         throw error;
       }
-      options.log?.(`updates: launched verified desktop update installer for ${info.version}`);
       if (!installingOnQuit) {
         options.quitApp();
       }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { generateKeyPairSync, sign } from "node:crypto";
 import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,10 +15,11 @@ import {
   resolveDesktopReleasePublicKeys,
   type DesktopUpdaterBackend,
 } from "./desktopUpdateBackend.ts";
-import type { RunningWorkPort } from "./DesktopUpdates.ts";
-import type { UpdaterIpcEvent, UpdaterIpcMain } from "./DesktopUpdaterIpc.ts";
-import type { UpdateFeedManifest } from "./ElectronUpdaterAdapter.ts";
+import type { UpdaterIpcEvent } from "./DesktopUpdaterIpc.ts";
 import type { DesktopUpdateState } from "./updateMachine.ts";
+import { SWAP_HELPER_SCRIPT } from "./applyVerifiedUpdate.ts";
+import { makeFakeInPlaceDeps } from "../test-fixtures/fakeInPlaceUpdateDeps.ts";
+import { FakeIpcMain, makeIdleWork, makeSignedFixture } from "../test-fixtures/updaterBackendTestkit.ts";
 
 const tempDirs: string[] = [];
 
@@ -37,88 +38,6 @@ afterEach(async () => {
   }
 });
 
-class FakeIpcMain implements UpdaterIpcMain {
-  readonly handlers = new Map<string, (event: UpdaterIpcEvent, ...args: unknown[]) => unknown>();
-
-  handle(
-    channel: string,
-    listener: (event: UpdaterIpcEvent, ...args: unknown[]) => unknown,
-  ): void {
-    this.handlers.set(channel, listener);
-  }
-
-  removeHandler(channel: string): void {
-    this.handlers.delete(channel);
-  }
-
-  async invoke(channel: string, event: UpdaterIpcEvent, ...args: unknown[]): Promise<unknown> {
-    const handler = this.handlers.get(channel);
-    if (handler === undefined) throw new Error(`No handler for ${channel}`);
-    return handler(event, ...args);
-  }
-}
-
-function makeIdleWork(): RunningWorkPort & { dispose(): void; disposed: boolean } {
-  const work = {
-    disposed: false,
-    count: () => 0,
-    subscribe: () => () => undefined,
-    refresh: async () => 0,
-    dispose: () => {
-      work.disposed = true;
-    },
-  };
-  return work;
-}
-
-function sha256Hex(payload: Buffer): string {
-  return createHash("sha256").update(payload).digest("hex");
-}
-
-function makeSignedFixture(
-  payload: Buffer,
-  options: {
-    readonly version?: string;
-    readonly fileName?: string;
-    readonly signWith?: ReturnType<typeof generateKeyPairSync>["privateKey"] | null;
-    readonly signatureOverride?: string;
-  } = {},
-): {
-  readonly manifest: UpdateFeedManifest;
-  readonly fetch: typeof globalThis.fetch;
-} {
-  const version = options.version ?? "1.2.0";
-  const fileName = options.fileName ?? `goat2-${version}.dmg`;
-  const signature =
-    options.signatureOverride !== undefined
-      ? options.signatureOverride
-      : options.signWith
-        ? sign(null, payload, options.signWith).toString("base64")
-        : undefined;
-  const manifest: UpdateFeedManifest = {
-    version,
-    url: `https://updates.example.com/files/${fileName}`,
-    sha256: sha256Hex(payload),
-    size: payload.byteLength,
-    fileName,
-    releaseNotes: "- feat: verified update",
-    ...(signature !== undefined ? { signature } : {}),
-  };
-  const fetchImpl: typeof globalThis.fetch = async (input) => {
-    const url = String(input);
-    if (url.endsWith(".json")) {
-      return new Response(JSON.stringify(manifest), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      });
-    }
-    return new Response(new Uint8Array(payload), {
-      status: 200,
-      headers: { "content-length": String(payload.byteLength) },
-    });
-  };
-  return { manifest, fetch: fetchImpl };
-}
 
 describe("decodeEd25519PublicKeysToPem", () => {
   it("accepts Ed25519 SPKI PEM, escaped-newline PEM, multi-key PEM, 64-char hex, base64, and raw binary", () => {
@@ -346,8 +265,11 @@ describe("createDesktopUpdaterBackend", () => {
     const broadcastStatuses: string[] = [];
     const openedFiles: string[] = [];
     let quitCalls = 0;
+    const inPlace = makeFakeInPlaceDeps({ appName: "GOAT 2.app" });
 
     const backend: DesktopUpdaterBackend = createDesktopUpdaterBackend({
+      inPlaceUpdateDeps: inPlace,
+      processId: 4242,
       appVersion: "1.0.0",
       isPackaged: false,
       isDevChannel: false,
@@ -414,7 +336,14 @@ describe("createDesktopUpdaterBackend", () => {
         state: DesktopUpdateState;
       };
       assert.equal(install.completed, true);
-      assert.deepEqual(openedFiles, [join(userDataDir, "updates", "cache", "goat2-1.2.0-arm64.dmg")]);
+      // The .dmg is never handed to Finder: it is mounted privately, the app is staged and a detached helper
+      // swaps /Applications/<app> after this process exits and relaunches it.
+      assert.deepEqual(openedFiles, []);
+      const dmg = join(userDataDir, "updates", "cache", "goat2-1.2.0-arm64.dmg");
+      assert.ok(inPlace.calls.some((c) => c.file === "hdiutil" && c.args[0] === "attach" && c.args.at(-1) === dmg));
+      assert.ok(inPlace.calls.some((c) => c.file === "hdiutil" && c.args[0] === "detach"));
+      assert.equal(inPlace.spawns.length, 1);
+      assert.deepEqual(inPlace.spawns[0]!.args.slice(0, 5), ["-c", SWAP_HELPER_SCRIPT, "goat2-update-helper", "4242", appDir]);
       assert.equal(backend.isQuittingForUpdate(), true);
       assert.equal(quitCalls, 1);
       assert.ok(broadcastStatuses.includes("checking"));
@@ -426,6 +355,63 @@ describe("createDesktopUpdaterBackend", () => {
     }
     assert.equal(work.disposed, true);
     assert.equal(ipcMain.handlers.size, 0);
+  });
+
+  it("keeps launching Windows installers through the OS and quits, without the in-place helper", async () => {
+    const dir = await makeTempDir();
+    const userDataDir = join(dir, "userData");
+    const execPath = join(dir, "GOAT 2.exe");
+    await writeFile(execPath, "win-binary-1.0.0");
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const fixture = makeSignedFixture(Buffer.from("signed-windows-installer"), {
+      version: "1.2.0",
+      fileName: "goat2-1.2.0-x64.exe",
+      signWith: privateKey,
+    });
+    const ipcMain = new FakeIpcMain();
+    const openedFiles: string[] = [];
+    let quitCalls = 0;
+    const inPlace = makeFakeInPlaceDeps();
+    const backend = createDesktopUpdaterBackend({
+      inPlaceUpdateDeps: inPlace,
+      appVersion: "1.0.0",
+      isPackaged: false,
+      isDevChannel: false,
+      userDataDir,
+      execPath,
+      platform: "win32",
+      arch: "x64",
+      env: {
+        GOAT2_UPDATE_FEED_URL: "https://updates.example.com/desktop",
+        GOAT2_RELEASE_PUBLIC_KEY: publicKey.export({ type: "spki", format: "pem" }).toString(),
+      },
+      fetch: fixture.fetch,
+      runningWork: makeIdleWork(),
+      ipcMain,
+      isTrustedInvoke: (event) => event === trustedEvent,
+      getBroadcastTargets: () => [],
+      askInstall: async () => "now",
+      openVerifiedArtifact: async (filePath) => {
+        openedFiles.push(filePath);
+        return "";
+      },
+      quitApp: () => {
+        quitCalls += 1;
+      },
+      autoDownload: false,
+    });
+    backend.configure();
+    try {
+      await ipcMain.invoke(IPC_CHANNELS.UPDATE_CHECK, trustedEvent);
+      await ipcMain.invoke(IPC_CHANNELS.UPDATE_DOWNLOAD, trustedEvent);
+      const install = (await ipcMain.invoke(IPC_CHANNELS.UPDATE_INSTALL, trustedEvent)) as { completed: boolean };
+      assert.equal(install.completed, true);
+      assert.deepEqual(openedFiles, [join(userDataDir, "updates", "cache", "goat2-1.2.0-x64.exe")]);
+      assert.equal(quitCalls, 1);
+      assert.equal(inPlace.calls.length + inPlace.spawns.length, 0);
+    } finally {
+      backend.dispose();
+    }
   });
 
   it("verifies via GOAT2_RELEASE_PUBLIC_KEY_PATH and runs installOnQuit without recursive quitApp", async () => {
@@ -448,8 +434,10 @@ describe("createDesktopUpdaterBackend", () => {
     const ipcMain = new FakeIpcMain();
     const openedFiles: string[] = [];
     let quitCalls = 0;
+    const inPlace = makeFakeInPlaceDeps();
 
     const backend = createDesktopUpdaterBackend({
+      inPlaceUpdateDeps: inPlace,
       appVersion: "1.0.0",
       isPackaged: false,
       isDevChannel: false,
@@ -460,6 +448,7 @@ describe("createDesktopUpdaterBackend", () => {
       env: {
         GOAT2_UPDATE_FEED_URL: "https://updates.example.com/desktop",
         GOAT2_RELEASE_PUBLIC_KEY_PATH: keyFile,
+        APPIMAGE: execPath,
       },
       fetch: fixture.fetch,
       runningWork: makeIdleWork(),
@@ -487,9 +476,9 @@ describe("createDesktopUpdaterBackend", () => {
 
       const installed = await backend.installOnQuit();
       assert.equal(installed, true);
-      assert.deepEqual(openedFiles, [
-        join(userDataDir, "updates", "cache", "goat2-1.3.0-x86_64.AppImage"),
-      ]);
+      assert.deepEqual(openedFiles, []);
+      assert.equal(inPlace.spawns.length, 1);
+      assert.equal(inPlace.spawns[0]!.args[4], execPath);
       assert.equal(quitCalls, 0);
     } finally {
       backend.dispose();
@@ -716,10 +705,11 @@ describe("createDesktopUpdaterBackend", () => {
       }
     }
 
-    // 2. Unsupported artifact extensions (.sh and .zip on darwin — F4) refused even with valid Ed25519 signature
-    for (const [label, fileName, payload] of [
-      ["bad-ext-sh", "goat2-1.2.0.sh", Buffer.from("#!/bin/sh\necho nope\n")],
-      ["bad-ext-zip", "goat2-1.2.0.zip", Buffer.from("PK\x03\x04dummy-zip")],
+    // 2. Unsupported artifact extensions refused even with a valid Ed25519 signature; a darwin .zip is an in-place
+    //    update now, and outside an .app bundle it refuses before opening or quitting anything.
+    for (const [label, fileName, payload, expected] of [
+      ["bad-ext-sh", "goat2-1.2.0.sh", Buffer.from("#!/bin/sh\necho nope\n"), /unsupported desktop update artifact type/i],
+      ["zip-outside-app", "goat2-1.2.0.zip", Buffer.from("PK\x03\x04dummy-zip"), /cannot replace itself/i],
     ] as const) {
       const caseDir = join(dir, label);
       const userDataDir = join(caseDir, "userData");
@@ -774,7 +764,7 @@ describe("createDesktopUpdaterBackend", () => {
         };
         assert.equal(res.completed, false);
         assert.equal(res.state.errorContext, "install");
-        assert.match(res.state.message ?? "", /unsupported desktop update artifact type/i);
+        assert.match(res.state.message ?? "", expected);
         assert.equal(opened, 0);
         assert.equal(quits, 0);
         assert.equal(backend.isQuittingForUpdate(), false);
@@ -791,10 +781,10 @@ describe("createDesktopUpdaterBackend", () => {
       await mkdir(caseDir, { recursive: true });
       await writeFile(execPath, "original-binary");
 
-      const payload = Buffer.from("signed-dmg");
+      const payload = Buffer.from("signed-pkg");
       const fixture = makeSignedFixture(payload, {
         version: "1.2.0",
-        fileName: "goat2-1.2.0.dmg",
+        fileName: "goat2-1.2.0.pkg",
         signWith: privateKey,
       });
 

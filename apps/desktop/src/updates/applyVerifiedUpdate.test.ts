@@ -1,0 +1,493 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, it } from "node:test";
+import {
+  applyVerifiedUpdateInPlace,
+  createNodeInPlaceUpdateDeps,
+  helperEnvironment,
+  SWAP_HELPER_SCRIPT,
+  type InPlaceUpdateRequest,
+} from "./applyVerifiedUpdate.ts";
+import { makeFakeInPlaceDeps, type FakeInPlaceOptions } from "../test-fixtures/fakeInPlaceUpdateDeps.ts";
+
+const cleanups: Array<() => Promise<void> | void> = [];
+afterEach(async () => {
+  while (cleanups.length > 0) await cleanups.pop()?.();
+});
+
+// A folder name with spaces, parens and shell metacharacters: none of it may ever be parsed as shell code.
+const HOSTILE_DIR = "Apps (x) $(touch PWNED) `id` ;'\"";
+const APP_NAME = "GOAT 2 (Nightly).app";
+
+async function tempRoot(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "goat2-apply-update-"));
+  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+async function macFixture(artifact = "GOAT-2-nightly-0.2.0-darwin-arm64.dmg") {
+  const root = await tempRoot();
+  const appsDir = join(root, HOSTILE_DIR);
+  const target = join(appsDir, APP_NAME);
+  await mkdir(join(target, "Contents", "MacOS"), { recursive: true });
+  await writeFile(join(target, "Contents", "Info.plist"), "<plist/>");
+  await writeFile(join(target, "Contents", "MacOS", "GOAT 2"), "old-binary");
+  const updatesDir = join(root, "userData", "updates");
+  await mkdir(join(updatesDir, "cache"), { recursive: true });
+  const downloadedFile = join(updatesDir, "cache", artifact);
+  await writeFile(downloadedFile, "verified-artifact");
+  const request: InPlaceUpdateRequest = {
+    platform: "darwin",
+    downloadedFile,
+    updatesDir,
+    processId: 4242,
+    isPackaged: false,
+    execPath: join(target, "Contents", "MacOS", "GOAT 2"),
+    macAppBundlePath: target,
+    expectedBundleId: "si.goat.goat2.nightly",
+    env: { PATH: "/usr/bin:/bin" },
+  };
+  return { root, appsDir, target, updatesDir, downloadedFile, request };
+}
+
+async function stagingDirs(updatesDir: string): Promise<string[]> {
+  return (await readdir(updatesDir)).filter((name) => name.startsWith("staging-"));
+}
+
+async function exists(path: string): Promise<boolean> {
+  return lstat(path).then(() => true, () => false);
+}
+
+async function waitFor(check: () => Promise<boolean>, what: string, timeoutMs = 10_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await check()) return;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.fail("timed out waiting for " + what);
+}
+
+async function expectRefusal(
+  options: FakeInPlaceOptions,
+  pattern: RegExp,
+  tweak?: (f: Awaited<ReturnType<typeof macFixture>>) => Promise<InPlaceUpdateRequest> | InPlaceUpdateRequest,
+  artifact?: string,
+) {
+  const f = await macFixture(artifact);
+  const deps = makeFakeInPlaceDeps(options);
+  const request = tweak ? await tweak(f) : f.request;
+  await assert.rejects(applyVerifiedUpdateInPlace(request, deps), pattern);
+  assert.equal(deps.spawns.length, 0, "no helper may start");
+  assert.deepEqual(await stagingDirs(f.updatesDir), [], "staging is removed on failure");
+  assert.equal(await readFile(join(f.target, "Contents", "MacOS", "GOAT 2"), "utf8"), "old-binary");
+  return deps;
+}
+
+/** Long-lived dummy process standing in for the Electron main process; proven started before use. */
+async function dummyApp(): Promise<ChildProcess> {
+  const child = spawn("sleep", ["60"], { stdio: "ignore" });
+  await new Promise<void>((resolve, reject) => {
+    child.once("spawn", () => resolve());
+    child.once("error", reject);
+  });
+  cleanups.push(() => {
+    child.kill("SIGKILL");
+  });
+  return child;
+}
+
+async function stubBin(root: string, extra: Record<string, string> = {}): Promise<{ dir: string; openLog: string }> {
+  const dir = join(root, "stub bin");
+  await mkdir(dir, { recursive: true });
+  const openLog = join(root, "open-calls.log");
+  const scripts: Record<string, string> = {
+    open: '#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done >> $GOAT2_TEST_OPEN_LOG\n',
+    ...extra,
+  };
+  for (const [name, body] of Object.entries(scripts)) {
+    await writeFile(join(dir, name), body.replaceAll("$GOAT2_TEST_OPEN_LOG", "'" + openLog.replaceAll("'", "'\\''") + "'"), { mode: 0o755 });
+  }
+  return { dir, openLog };
+}
+
+function runHelper(args: readonly string[], env: NodeJS.ProcessEnv): Promise<number | null> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("/bin/sh", ["-c", SWAP_HELPER_SCRIPT, "goat2-update-helper", ...args], { stdio: "ignore", env });
+    child.once("error", reject);
+    child.once("exit", (code) => resolve(code));
+  });
+}
+
+describe("applyVerifiedUpdateInPlace: macOS", () => {
+  it("stages a .dmg through a private read-only mount, detaches it, and hands positional paths to the helper", async () => {
+    const f = await macFixture();
+    const deps = makeFakeInPlaceDeps();
+    const result = await applyVerifiedUpdateInPlace(f.request, deps);
+    assert.equal(result.kind, "helper-spawned");
+    assert.equal(result.kind === "helper-spawned" && result.method, "mac-dmg");
+
+    const attach = deps.calls.find((c) => c.file === "hdiutil" && c.args[0] === "attach");
+    assert.ok(attach);
+    const mountDir = attach.args[attach.args.indexOf("-mountpoint") + 1] as string;
+    assert.deepEqual(attach.args, ["attach", "-nobrowse", "-readonly", "-noautoopen", "-noverify", "-mountpoint", mountDir, f.downloadedFile]);
+    assert.ok(mountDir.startsWith(join(f.updatesDir, "staging-")));
+    assert.deepEqual(deps.calls.filter((c) => c.file === "hdiutil" && c.args[0] === "detach").map((c) => c.args), [["detach", mountDir]]);
+    assert.equal(deps.calls.some((c) => c.file === "codesign"), false, "unpackaged runs skip codesign");
+
+    assert.equal(deps.spawns.length, 1);
+    const spawned = deps.spawns[0]!;
+    assert.equal(spawned.file, "/bin/sh");
+    assert.equal(spawned.args[0], "-c");
+    assert.equal(spawned.args[1], SWAP_HELPER_SCRIPT, "the script is a constant; no path is interpolated into it");
+    const [, , argv0, pid, target, staged, newTmp, backup, staging, log, kind, relaunch, wait, keep] = spawned.args;
+    assert.equal(argv0, "goat2-update-helper");
+    assert.equal(pid, "4242");
+    assert.equal(target, f.target);
+    assert.ok(staged!.endsWith("/x/" + APP_NAME));
+    assert.equal(await readFile(join(staged!, "Contents", "MacOS", "GOAT 2"), "utf8"), "new-binary");
+    assert.ok(newTmp!.startsWith(join(f.appsDir, "." + APP_NAME + ".goat2-update-new-")));
+    assert.ok(backup!.startsWith(join(f.appsDir, "." + APP_NAME + ".goat2-update-old-")));
+    assert.ok(staged!.startsWith(staging!));
+    assert.equal(log, join(f.updatesDir, "install-helper.log"));
+    assert.equal(kind, "open");
+    assert.equal(relaunch, f.target);
+    assert.equal(wait, "0", "the helper waits as long as the app lives");
+    assert.equal(keep, "delete");
+    for (const arg of spawned.args.slice(3).filter((v) => v.includes("/"))) assert.equal(SWAP_HELPER_SCRIPT.includes(arg), false);
+  });
+
+  it("stages a .zip with ditto -xk", async () => {
+    const f = await macFixture("GOAT-2-nightly-0.2.0-darwin-arm64.zip");
+    const deps = makeFakeInPlaceDeps();
+    const result = await applyVerifiedUpdateInPlace(f.request, deps);
+    assert.equal(result.kind === "helper-spawned" && result.method, "mac-zip");
+    const ditto = deps.calls.find((c) => c.file === "ditto");
+    assert.deepEqual(ditto?.args.slice(0, 2), ["-xk", f.downloadedFile]);
+    assert.equal(deps.calls.some((c) => c.file === "hdiutil"), false);
+    assert.equal(deps.spawns.length, 1);
+  });
+
+  it("checks the code signature and team of packaged builds", async () => {
+    const f = await macFixture();
+    const deps = makeFakeInPlaceDeps({ currentTeam: "TEAM123", stagedTeam: "TEAM123" });
+    await applyVerifiedUpdateInPlace({ ...f.request, isPackaged: true }, deps);
+    const verify = deps.calls.find((c) => c.file === "codesign" && c.args[0] === "--verify");
+    assert.deepEqual(verify?.args.slice(0, 3), ["--verify", "--deep", "--strict"]);
+    assert.equal(deps.spawns.length, 1);
+  });
+
+  it("refuses a bad signature, a different team, or a different bundle id and still detaches the image", async () => {
+    const packaged = (f: Awaited<ReturnType<typeof macFixture>>) => ({ ...f.request, isPackaged: true });
+    for (const [options, pattern] of [
+      [{ codesignFails: true }, /code signature/],
+      [{ currentTeam: "TEAM123", stagedTeam: "EVIL999" }, /different developer/],
+      [{ stagedBundleId: "si.goat.goat2" }, /update is for si\.goat\.goat2, but this app is si\.goat\.goat2\.nightly/],
+    ] as const) {
+      const deps = await expectRefusal(options, pattern, packaged);
+      assert.ok(deps.calls.some((c) => c.file === "hdiutil" && c.args[0] === "detach"));
+    }
+    await expectRefusal({ stagedBundleId: "si.goat.goat2.dev", currentBundleId: "si.goat.goat2.dev" }, /update is for/);
+  });
+
+  it("refuses archives without exactly one plain .app, or with links leaving the app", async () => {
+    await expectRefusal({ extraApps: ["Other.app"] }, /exactly one \.app bundle in the update, found 2/);
+    await expectRefusal({ appIsSymlink: true }, /not a plain folder/);
+    await expectRefusal({ escapingLink: true }, /link that points outside/);
+    await expectRefusal({ escapingLink: true }, /link that points outside/, undefined, "u.zip");
+  });
+
+  it("refuses unsafe targets before staging anything", async () => {
+    await expectRefusal({}, /not running from an \.app bundle/, (f) => ({ ...f.request, macAppBundlePath: null }));
+    await expectRefusal({}, /can't update itself while it runs from where it was downloaded/, (f) => ({
+      ...f.request,
+      macAppBundlePath: "/private/var/folders/x/AppTranslocation/ABC/d/" + APP_NAME,
+    }));
+    await expectRefusal({}, /symlink or not a folder/, async (f) => {
+      const link = join(f.appsDir, "Link.app");
+      await symlink(f.target, link);
+      return { ...f.request, macAppBundlePath: link };
+    });
+    if (process.getuid?.() !== 0) {
+      await expectRefusal({}, /needs an administrator/, async (f) => {
+        await chmod(f.appsDir, 0o555);
+        cleanups.push(() => chmod(f.appsDir, 0o755));
+        return f.request;
+      });
+    }
+  });
+
+  it("refuses to continue while the disk image stays mounted", async () => {
+    const deps = await expectRefusal({ detachFails: true, forceDetachFails: true }, /could not eject the update disk image/);
+    assert.equal(deps.calls.filter((c) => c.file === "hdiutil" && c.args[0] === "detach").length, 2);
+  });
+
+  it("falls back to a forced detach and cleans up when the helper cannot start", async () => {
+    const deps = await expectRefusal({ detachFails: true, spawnFails: true }, /could not start the update helper/);
+    const detaches = deps.calls.filter((c) => c.file === "hdiutil" && c.args[0] === "detach").map((c) => c.args[1]);
+    assert.deepEqual(detaches, [deps.calls.find((c) => c.args[0] === "detach")!.args[1], "-force"]);
+  });
+
+  it("leaves real installers to the OS", async () => {
+    for (const [platform, name] of [["darwin", "a.pkg"], ["win32", "a.exe"], ["win32", "a.msi"], ["linux", "a.deb"], ["linux", "a.rpm"]] as const) {
+      const f = await macFixture(name);
+      const deps = makeFakeInPlaceDeps();
+      assert.deepEqual(await applyVerifiedUpdateInPlace({ ...f.request, platform }, deps), { kind: "not-applicable" });
+      assert.equal(deps.calls.length + deps.spawns.length, 0);
+    }
+  });
+});
+
+describe("applyVerifiedUpdateInPlace: Linux", () => {
+  async function linuxFixture(artifact: string, exeName = "goat2-desktop-nightly") {
+    const root = await tempRoot();
+    const appDir = join(root, HOSTILE_DIR, "GOAT-2-nightly-0.1.0-linux-x64");
+    await mkdir(appDir, { recursive: true });
+    const execPath = join(appDir, exeName);
+    await writeFile(execPath, "old-linux-binary", { mode: 0o755 });
+    const updatesDir = join(root, "userData", "updates");
+    await mkdir(join(updatesDir, "cache"), { recursive: true });
+    const downloadedFile = join(updatesDir, "cache", artifact);
+    await writeFile(downloadedFile, "verified-artifact");
+    const request: InPlaceUpdateRequest = {
+      platform: "linux",
+      downloadedFile,
+      updatesDir,
+      processId: 99,
+      isPackaged: true,
+      execPath,
+      env: { PATH: "/usr/bin:/bin" },
+    };
+    return { root, appDir, execPath, updatesDir, downloadedFile, request };
+  }
+
+  it("stages an AppImage as an executable copy and relaunches it directly", async () => {
+    const f = await linuxFixture("GOAT-2-nightly-0.2.0-x86_64.AppImage");
+    const appImage = join(f.root, HOSTILE_DIR, "GOAT 2.AppImage");
+    await writeFile(appImage, "old-appimage", { mode: 0o755 });
+    const deps = makeFakeInPlaceDeps();
+    const result = await applyVerifiedUpdateInPlace({ ...f.request, env: { APPIMAGE: appImage } }, deps);
+    assert.equal(result.kind === "helper-spawned" && result.method, "linux-appimage");
+    const args = deps.spawns[0]!.args;
+    assert.equal(args[4], appImage);
+    assert.equal((await stat(args[5]!)).mode & 0o777, 0o755);
+    assert.deepEqual([args[10], args[11]], ["exec", appImage]);
+    assert.equal(deps.spawns[0]!.env["APPIMAGE"], undefined, "the relaunched app does not inherit AppImage runtime vars");
+  });
+
+  it("refuses an AppImage update when not running from an AppImage", async () => {
+    const f = await linuxFixture("a.AppImage");
+    const deps = makeFakeInPlaceDeps();
+    await assert.rejects(applyVerifiedUpdateInPlace(f.request, deps), /not running as an AppImage/);
+    assert.equal(deps.spawns.length, 0);
+  });
+
+  it("swaps an unpacked tarball folder and relaunches through its wrapper", async () => {
+    const f = await linuxFixture("GOAT-2-nightly-0.2.0-linux-x64.tar.gz");
+    const deps = makeFakeInPlaceDeps();
+    const result = await applyVerifiedUpdateInPlace(f.request, deps);
+    assert.equal(result.kind === "helper-spawned" && result.method, "linux-tarball");
+    const args = deps.spawns[0]!.args;
+    assert.deepEqual(deps.calls[0]!.args.slice(0, 2), ["-xzf", f.downloadedFile]);
+    assert.equal(args[4], f.appDir);
+    assert.deepEqual([args[10], args[11]], ["exec", join(f.appDir, "goat2-desktop-nightly.sh")]);
+  });
+
+  it("keeps the old folder when it holds anything the new release does not, at any depth", async () => {
+    for (const userFile of ["my-notes.txt", "resources/my-notes.txt"]) {
+      const f = await linuxFixture("u.tar.gz");
+      await mkdir(join(f.appDir, "resources"), { recursive: true });
+      await writeFile(join(f.appDir, userFile), "keep me");
+      const deps = makeFakeInPlaceDeps();
+      await applyVerifiedUpdateInPlace(f.request, deps);
+      const args = deps.spawns[0]!.args;
+      assert.equal(args[13], "keep", userFile);
+      assert.ok(args[7]!.startsWith(f.appDir + ".previous-"), "a kept backup has a visible name");
+    }
+    const clean = await linuxFixture("u.tar.gz");
+    await mkdir(join(clean.appDir, "resources"));
+    const deps = makeFakeInPlaceDeps();
+    await applyVerifiedUpdateInPlace(clean.request, deps);
+    assert.equal(deps.spawns[0]!.args[13], "delete");
+  });
+
+  it("refuses a tarball for another channel or with escaping links", async () => {
+    for (const options of [{ tarExeName: "goat2-desktop" }, { escapingLink: true }]) {
+      const f = await linuxFixture("u.tar.gz");
+      const deps = makeFakeInPlaceDeps(options);
+      await assert.rejects(applyVerifiedUpdateInPlace(f.request, deps), /does not contain goat2-desktop-nightly|outside the app/);
+      assert.equal(deps.spawns.length, 0);
+      assert.deepEqual(await stagingDirs(f.updatesDir), []);
+    }
+    const dev = await linuxFixture("u.tar.gz", "electron");
+    await assert.rejects(applyVerifiedUpdateInPlace(dev.request, makeFakeInPlaceDeps()), /not running from an unpacked release folder/);
+  });
+});
+
+describe("staging cleanup", () => {
+  it("removes old staging folders but never one whose helper is still waiting", async () => {
+    const f = await macFixture();
+    const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    const waiting = join(f.updatesDir, "staging-waiting");
+    const orphan = join(f.updatesDir, "staging-orphan");
+    const helper = await dummyApp();
+    for (const dir of [waiting, orphan]) await mkdir(join(dir, "x"), { recursive: true });
+    await writeFile(join(waiting, "helper.pid"), String(helper.pid));
+    await writeFile(join(orphan, "helper.pid"), "999999");
+    for (const dir of [waiting, orphan]) await utimes(dir, old, old);
+    await applyVerifiedUpdateInPlace(f.request, makeFakeInPlaceDeps());
+    assert.equal(await exists(waiting), true);
+    assert.equal(await exists(orphan), false);
+  });
+});
+
+describe("swap helper script (real /bin/sh)", () => {
+  it("strips host runtime variables from the helper environment", () => {
+    const env = helperEnvironment({ PATH: "/bin", HOME: "/h", GOAT2_HOST_TOKEN: "s", GOAT_X: "1", T3CODE_A: "1", ELECTRON_RUN_AS_NODE: "1", APPIMAGE: "/a" });
+    assert.deepEqual(env, { PATH: "/bin", HOME: "/h" });
+  });
+
+  it("macOS end to end: waits for the app to exit, swaps GOAT 2 (Nightly).app atomically, and relaunches it with open", async () => {
+    const f = await macFixture();
+    const stub = await stubBin(f.root);
+    const app = await dummyApp();
+    const fakes = makeFakeInPlaceDeps();
+    const result = await applyVerifiedUpdateInPlace(
+      { ...f.request, processId: app.pid!, env: { PATH: stub.dir + ":/usr/bin:/bin", GOAT2_HOST_TOKEN: "secret" } },
+      { execFile: fakes.execFile, spawnDetached: createNodeInPlaceUpdateDeps().spawnDetached },
+    );
+    assert.equal(result.kind, "helper-spawned");
+    const log = join(f.updatesDir, "install-helper.log");
+    await waitFor(async () => (await readFile(log, "utf8").catch(() => "")).includes("waiting for pid"), "helper start");
+    // The app is still running: nothing has moved yet.
+    assert.equal(await readFile(join(f.target, "Contents", "MacOS", "GOAT 2"), "utf8"), "old-binary");
+    assert.equal(await exists(stub.openLog), false);
+    app.kill("SIGTERM");
+    await waitFor(() => exists(stub.openLog), "relaunch");
+    assert.deepEqual((await readFile(stub.openLog, "utf8")).split("\n").filter(Boolean), ["-n", f.target]);
+    assert.equal(await readFile(join(f.target, "Contents", "MacOS", "GOAT 2"), "utf8"), "new-binary");
+    assert.deepEqual((await readdir(f.appsDir)).sort(), [APP_NAME]);
+    assert.deepEqual(await stagingDirs(f.updatesDir), []);
+    assert.equal(await exists(join(f.root, "PWNED")), false);
+    assert.equal(await exists(join(process.cwd(), "PWNED")), false);
+    assert.match(await readFile(log, "utf8"), /update installed; relaunching/);
+  });
+
+  it("Linux AppImage end to end: swaps the file and execs the new AppImage", async () => {
+    const root = await tempRoot();
+    const dir = join(root, HOSTILE_DIR);
+    await mkdir(dir, { recursive: true });
+    const appImage = join(dir, "GOAT 2 (Nightly).AppImage");
+    const marker = join(root, "relaunched");
+    await writeFile(appImage, "#!/bin/sh\necho old > '" + marker + "'\n", { mode: 0o755 });
+    const updatesDir = join(root, "updates");
+    await mkdir(join(updatesDir, "cache"), { recursive: true });
+    const downloadedFile = join(updatesDir, "cache", "new.AppImage");
+    await writeFile(downloadedFile, "#!/bin/sh\necho new > '" + marker + "'\n");
+    const app = await dummyApp();
+    await applyVerifiedUpdateInPlace(
+      { platform: "linux", downloadedFile, updatesDir, processId: app.pid!, isPackaged: true, execPath: "/x", env: { PATH: "/usr/bin:/bin", APPIMAGE: appImage } },
+      createNodeInPlaceUpdateDeps(),
+    );
+    await waitFor(async () => (await readFile(join(updatesDir, "install-helper.log"), "utf8").catch(() => "")).includes("waiting for pid"), "helper start");
+    app.kill("SIGTERM");
+    await waitFor(() => exists(marker), "relaunch");
+    assert.equal((await readFile(marker, "utf8")).trim(), "new");
+    assert.equal((await stat(appImage)).mode & 0o777, 0o755);
+    assert.deepEqual(await readdir(dir), ["GOAT 2 (Nightly).AppImage"]);
+  });
+
+  async function helperFixture() {
+    const root = await tempRoot();
+    const parent = join(root, HOSTILE_DIR);
+    const target = join(parent, APP_NAME);
+    const staging = join(root, "updates", "staging-abc");
+    const staged = join(staging, "x", APP_NAME);
+    await mkdir(target, { recursive: true });
+    await mkdir(staged, { recursive: true });
+    await writeFile(join(target, "v"), "old");
+    await writeFile(join(staged, "v"), "new");
+    const log = join(root, "helper.log");
+    const paths = { newTmp: join(parent, "." + APP_NAME + ".goat2-update-new-t"), backup: join(parent, "." + APP_NAME + ".goat2-update-old-t") };
+    return { root, parent, target, staging, staged, log, ...paths };
+  }
+
+  it("rolls back to the previous app and relaunches it when the final rename fails", async () => {
+    const f = await helperFixture();
+    const realMv = execFileSync("/bin/sh", ["-c", "command -v mv"], { encoding: "utf8" }).trim();
+    const stub = await stubBin(f.root, {
+      mv: '#!/bin/sh\ncase "$2" in *goat2-update-new-*) exit 1 ;; esac\nexec ' + realMv + ' "$@"\n',
+    });
+    const exited = spawn("true");
+    await new Promise((r) => exited.once("exit", r));
+    const code = await runHelper(
+      [String(exited.pid), f.target, f.staged, f.newTmp, f.backup, f.staging, f.log, "open", f.target, "5", "delete"],
+      { PATH: stub.dir + ":/usr/bin:/bin" },
+    );
+    assert.equal(code, 1);
+    assert.equal(await readFile(join(f.target, "v"), "utf8"), "old");
+    assert.deepEqual(await readdir(f.parent), [APP_NAME]);
+    assert.equal(await exists(f.staging), false);
+    assert.deepEqual((await readFile(stub.openLog, "utf8")).split("\n").filter(Boolean), ["-n", f.target]);
+    assert.match(await readFile(f.log, "utf8"), /swap failed; restoring the previous app[\s\S]*previous app restored/);
+  });
+
+  it("keeps the previous app when a folder appears at the target path and the update nests inside it", async () => {
+    const f = await helperFixture();
+    const realMv = execFileSync("/bin/sh", ["-c", "command -v mv"], { encoding: "utf8" }).trim();
+    const stub = await stubBin(f.root, {
+      mv: '#!/bin/sh\ncase "$2" in *goat2-update-new-*) mkdir -p "$3" ;; esac\nexec ' + realMv + ' "$@"\n',
+    });
+    const code = await runHelper(
+      ["999999", f.target, f.staged, f.newTmp, f.backup, f.staging, f.log, "open", f.target, "1", "delete"],
+      { PATH: stub.dir + ":/usr/bin:/bin" },
+    );
+    assert.equal(code, 1);
+    assert.equal(await readFile(join(f.backup, "v"), "utf8"), "old", "the backup is not deleted");
+    assert.match(await readFile(f.log, "utf8"), /landed inside an unexpected folder/);
+  });
+
+  it("keeps a backup that may hold user files after a successful swap", async () => {
+    const f = await helperFixture();
+    const stub = await stubBin(f.root);
+    const code = await runHelper(
+      ["999999", f.target, f.staged, f.newTmp, f.backup, f.staging, f.log, "open", f.target, "1", "keep"],
+      { PATH: stub.dir + ":/usr/bin:/bin" },
+    );
+    assert.equal(code, 0);
+    assert.equal(await readFile(join(f.target, "v"), "utf8"), "new");
+    assert.equal(await readFile(join(f.backup, "v"), "utf8"), "old");
+  });
+
+  it("leaves the installed app alone when the app never exits", async () => {
+    const f = await helperFixture();
+    const stub = await stubBin(f.root);
+    const app = await dummyApp();
+    const code = await runHelper(
+      [String(app.pid), f.target, f.staged, f.newTmp, f.backup, f.staging, f.log, "open", f.target, "1", "delete"],
+      { PATH: stub.dir + ":/usr/bin:/bin" },
+    );
+    assert.equal(code, 1);
+    assert.equal(await readFile(join(f.target, "v"), "utf8"), "old");
+    assert.equal(await exists(stub.openLog), false, "no second instance while the first still runs");
+    assert.match(await readFile(f.log, "utf8"), /did not exit within 1 s/);
+  });
+
+  it("refuses to swap through a target that became a symlink", async () => {
+    const f = await helperFixture();
+    const stub = await stubBin(f.root);
+    const elsewhere = join(f.root, "elsewhere.app");
+    await mkdir(elsewhere);
+    await rm(f.target, { recursive: true });
+    await symlink(elsewhere, f.target);
+    const code = await runHelper(
+      ["999999", f.target, f.staged, f.newTmp, f.backup, f.staging, f.log, "open", f.target, "1", "delete"],
+      { PATH: stub.dir + ":/usr/bin:/bin" },
+    );
+    assert.equal(code, 1);
+    assert.equal((await lstat(f.target)).isSymbolicLink(), true);
+    assert.deepEqual(await readdir(elsewhere), []);
+  });
+});

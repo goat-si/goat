@@ -1,0 +1,543 @@
+import { execFile as nodeExecFile, spawn as nodeSpawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { constants } from "node:fs";
+import { access, chmod, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
+
+/**
+ * Applies a verified desktop update in place: stage and check the new app while GOAT still runs, then hand a
+ * detached helper the swap (wait for this process to exit, rename the old app aside, rename the new one in, roll
+ * back on failure) and the relaunch. Nothing quits until staging, identity checks and the helper spawn succeed.
+ *
+ * Inputs reaching this module were already Ed25519-verified and confined to the updater cache by
+ * validateVerifiedArtifactForInstall; the checks here guard the swap itself (wrong app, wrong channel, symlinked or
+ * unwritable targets, archive entries escaping the staging folder).
+ */
+
+export interface ExecFileResult {
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+export interface InPlaceUpdateDeps {
+  /** Runs a program with an argv array (never a shell). Rejects on a non-zero exit. */
+  readonly execFile: (file: string, args: readonly string[]) => Promise<ExecFileResult>;
+  /** Starts the detached swap helper; resolves with its pid once the child process exists. */
+  readonly spawnDetached: (file: string, args: readonly string[], env: NodeJS.ProcessEnv) => Promise<number | undefined>;
+}
+
+export interface InPlaceUpdateRequest {
+  readonly platform: NodeJS.Platform;
+  readonly downloadedFile: string;
+  readonly updatesDir: string;
+  readonly processId: number;
+  readonly isPackaged: boolean;
+  readonly execPath: string;
+  /** Enclosing macOS .app bundle of the running app, when there is one. */
+  readonly macAppBundlePath?: string | null;
+  /** Channel CFBundleIdentifier this build must keep (macOS). */
+  readonly expectedBundleId?: string;
+  readonly env: Readonly<Record<string, string | undefined>>;
+  /**
+   * Seconds the helper waits for this process to exit before giving up and leaving the app untouched. Default 0:
+   * wait as long as this process lives, because only the helper can relaunch once the app has exited (an update
+   * quit first stops the host group and closes browser tabs, see main.ts before-quit/will-quit).
+   */
+  readonly waitSeconds?: number;
+}
+
+export type InPlaceUpdateResult =
+  | { readonly kind: "helper-spawned"; readonly method: InPlaceMethod; readonly targetPath: string; readonly logPath: string }
+  | { readonly kind: "not-applicable" };
+
+export type InPlaceMethod = "mac-dmg" | "mac-zip" | "linux-appimage" | "linux-tarball";
+
+export const SWAP_HELPER_LOG_FILENAME = "install-helper.log";
+const STAGING_PREFIX = "staging-";
+const HELPER_PID_FILENAME = "helper.pid";
+const STALE_STAGING_MS = 60 * 60 * 1000;
+
+/**
+ * POSIX sh helper. It is a constant: every path reaches it as a positional parameter ($1..$10), so names such as
+ * "GOAT 2 (Nightly).app" or paths with shell metacharacters are never parsed as code.
+ *   $1 pid  $2 target  $3 staged  $4 new temp (beside target)  $5 backup (beside target)  $6 staging dir to remove
+ *   $7 log file  $8 relaunch kind (open|exec)  $9 relaunch path  $10 wait seconds (0: as long as the pid lives)
+ *   $11 backup policy: delete, or keep when the old app holds files the new release does not (renamed visibly)
+ */
+export const SWAP_HELPER_SCRIPT = [
+  "set -u",
+  'PID=$1; TARGET=$2; STAGED=$3; NEWTMP=$4; BACKUP=$5; STAGING=$6; LOG=$7; KIND=$8; RELAUNCH=$9; WAIT=${10}; KEEP=${11}',
+  "log() { printf '%s goat2-update-helper: %s\\n' \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" \"$1\" >>\"$LOG\" 2>/dev/null || true; }",
+  'cleanup() { rm -rf -- "$STAGING" 2>/dev/null || true; }',
+  "relaunch() {",
+  '  case "$KIND" in',
+  '    open) open -n "$RELAUNCH" >>"$LOG" 2>&1 || log "relaunch failed" ;;',
+  '    exec) nohup "$RELAUNCH" >/dev/null 2>&1 </dev/null & ;;',
+  '    *) log "unknown relaunch kind" ;;',
+  "  esac",
+  "}",
+  'log "waiting for pid $PID to exit"',
+  "i=0; limit=$((WAIT * 10))",
+  'while kill -0 "$PID" 2>/dev/null; do',
+  "  i=$((i + 1))",
+  '  if [ "$WAIT" -gt 0 ] && [ "$i" -gt "$limit" ]; then log "pid $PID did not exit within $WAIT s; installed app left unchanged"; cleanup; exit 1; fi',
+  "  sleep 0.1",
+  "done",
+  "sleep 1",
+  'if [ -L "$TARGET" ] || [ ! -e "$TARGET" ]; then log "installed app is missing or became a symlink; aborting"; cleanup; exit 1; fi',
+  'if [ -L "$STAGED" ] || [ ! -e "$STAGED" ]; then log "staged update is missing or a symlink; aborting"; cleanup; relaunch; exit 1; fi',
+  'if [ -e "$NEWTMP" ] || [ -L "$NEWTMP" ] || [ -e "$BACKUP" ] || [ -L "$BACKUP" ]; then log "swap path already exists; aborting"; cleanup; relaunch; exit 1; fi',
+  'if ! mv -- "$STAGED" "$NEWTMP"; then log "could not move the staged update beside the installed app"; rm -rf -- "$NEWTMP" 2>/dev/null; cleanup; relaunch; exit 1; fi',
+  'if ! mv -- "$TARGET" "$BACKUP"; then log "could not move the installed app aside"; rm -rf -- "$NEWTMP" 2>/dev/null; cleanup; relaunch; exit 1; fi',
+  'if ! mv -- "$NEWTMP" "$TARGET"; then',
+  '  log "swap failed; restoring the previous app"',
+  '  if mv -- "$BACKUP" "$TARGET"; then log "previous app restored"; else log "restore failed; previous app kept at $BACKUP"; fi',
+  '  rm -rf -- "$NEWTMP" 2>/dev/null; cleanup; relaunch; exit 1',
+  "fi",
+  'if command -v xattr >/dev/null 2>&1; then xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true; fi',
+  // A folder created at the target path between the renames would make mv nest the update inside it.
+  'if [ -e "$TARGET/${NEWTMP##*/}" ] || [ -L "$TARGET/${NEWTMP##*/}" ]; then log "the update landed inside an unexpected folder; previous app kept at $BACKUP"; cleanup; exit 1; fi',
+  'if [ "$KEEP" = keep ]; then log "previous app kept at $BACKUP: it held files that are not part of the new release";',
+  'else rm -rf -- "$BACKUP" 2>/dev/null || log "could not remove the previous app backup"; fi',
+  "cleanup",
+  'log "update installed; relaunching"',
+  "relaunch",
+  "exit 0",
+  "",
+].join("\n");
+
+/** Host runtime variables the relaunched app must not inherit (AGENTS.md self-hosting isolation). */
+const SCRUBBED_ENV_PREFIXES = ["GOAT2_", "GOAT_", "T3CODE_", "T3_ACP_MCP_"];
+const SCRUBBED_ENV_KEYS = new Set(["ELECTRON_RUN_AS_NODE", "APPIMAGE", "APPDIR", "OWD", "ARGV0"]);
+
+export function helperEnvironment(env: Readonly<Record<string, string | undefined>>): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined) continue;
+    if (SCRUBBED_ENV_KEYS.has(key) || SCRUBBED_ENV_PREFIXES.some((prefix) => key.startsWith(prefix))) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
+function fail(detail: string): never {
+  throw new UpdateDiagnostic("updateDiagnostic77", { v1: detail });
+}
+
+function isInside(child: string, root: string): boolean {
+  const prefix = root.endsWith(sep) ? root : root + sep;
+  return child.startsWith(prefix);
+}
+
+async function isWritable(path: string): Promise<boolean> {
+  try {
+    await access(path, constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Every symlink in the staged tree must stay inside it (relative, resolving under the root). */
+export async function assertTreeContained(root: string): Promise<void> {
+  const pending = [root];
+  while (pending.length > 0) {
+    const dir = pending.pop() as string;
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isSymbolicLink()) {
+        const target = await readlink(full);
+        if (isAbsolute(target) || !isInside(resolve(dirname(full), target), root)) {
+          fail("the update contains a link that points outside the app");
+        }
+      } else if (entry.isDirectory()) {
+        pending.push(full);
+      }
+    }
+  }
+}
+
+/** The one top-level entry with the wanted shape; rejects none, several, or a symlink. */
+async function findSingleTopLevel(root: string, accept: (name: string) => boolean, what: string): Promise<string> {
+  const matches = (await readdir(root)).filter(accept);
+  if (matches.length !== 1) fail("expected exactly one " + what + " in the update, found " + matches.length);
+  const found = join(root, matches[0] as string);
+  const info = await lstat(found);
+  if (info.isSymbolicLink() || !info.isDirectory()) fail("the " + what + " in the update is not a plain folder");
+  const real = await realpath(found);
+  if (!isInside(real, await realpath(root))) fail("the " + what + " in the update escapes its folder");
+  return found;
+}
+
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** Relative paths of a tree with their kind; symlinks are not followed. */
+async function listTree(root: string): Promise<Map<string, "dir" | "file" | "link" | "other">> {
+  const out = new Map<string, "dir" | "file" | "link" | "other">();
+  const pending = [""];
+  while (pending.length > 0) {
+    const rel = pending.pop() as string;
+    for (const entry of await readdir(join(root, rel), { withFileTypes: true })) {
+      const childRel = rel === "" ? entry.name : rel + "/" + entry.name;
+      const kind = entry.isSymbolicLink() ? "link" : entry.isDirectory() ? "dir" : entry.isFile() ? "file" : "other";
+      out.set(childRel, kind);
+      if (kind === "dir") pending.push(childRel);
+    }
+  }
+  return out;
+}
+
+/** True when every path of the old tree exists, with the same kind, in the new release. */
+export async function treeCoveredBy(oldRoot: string, newRoot: string): Promise<boolean> {
+  const fresh = await listTree(newRoot);
+  for (const [rel, kind] of await listTree(oldRoot)) {
+    if (fresh.get(rel) !== kind) return false;
+  }
+  return true;
+}
+
+async function removeStaleStaging(updatesDir: string): Promise<void> {
+  let names: string[];
+  try {
+    names = await readdir(updatesDir);
+  } catch {
+    return;
+  }
+  const now = Date.now();
+  for (const name of names) {
+    if (!name.startsWith(STAGING_PREFIX)) continue;
+    const full = join(updatesDir, name);
+    try {
+      // A helper still waiting for its app to quit owns this folder, however old it is.
+      const helperPid = Number.parseInt(await readFile(join(full, HELPER_PID_FILENAME), "utf8").catch(() => ""), 10);
+      if (Number.isInteger(helperPid) && helperPid > 0 && processAlive(helperPid)) continue;
+      const info = await lstat(full);
+      if (info.isDirectory() && !info.isSymbolicLink() && now - info.mtimeMs > STALE_STAGING_MS) {
+        await rm(full, { recursive: true, force: true });
+      }
+    } catch {
+      // A folder another attempt removed meanwhile.
+    }
+  }
+}
+
+async function makeStagingDir(updatesDir: string): Promise<string> {
+  await mkdir(updatesDir, { recursive: true, mode: 0o700 });
+  await removeStaleStaging(updatesDir);
+  const dir = await mkdtemp(join(updatesDir, STAGING_PREFIX));
+  await chmod(dir, 0o700);
+  return dir;
+}
+
+function swapSidePaths(targetPath: string, keepBackup: boolean): { readonly newTmp: string; readonly backup: string } {
+  const tag = randomBytes(6).toString("hex");
+  const parent = dirname(targetPath);
+  const name = basename(targetPath);
+  return {
+    newTmp: join(parent, "." + name + ".goat2-update-new-" + tag),
+    // A kept backup holds the user's files, so it gets a visible name.
+    backup: keepBackup ? join(parent, name + ".previous-" + tag) : join(parent, "." + name + ".goat2-update-old-" + tag),
+  };
+}
+
+async function readBundleId(deps: InPlaceUpdateDeps, appPath: string): Promise<string> {
+  let out: ExecFileResult;
+  try {
+    out = await deps.execFile("plutil", ["-extract", "CFBundleIdentifier", "raw", "-o", "-", join(appPath, "Contents", "Info.plist")]);
+  } catch {
+    return fail("could not read the bundle identifier of " + basename(appPath));
+  }
+  const id = out.stdout.trim();
+  if (id.length === 0) fail("the bundle identifier of " + basename(appPath) + " is empty");
+  return id;
+}
+
+async function readTeamId(deps: InPlaceUpdateDeps, appPath: string): Promise<string | null> {
+  try {
+    const out = await deps.execFile("codesign", ["-d", "--verbose=2", appPath]);
+    const match = /^TeamIdentifier=(.+)$/mu.exec(out.stderr + "\n" + out.stdout);
+    const team = match?.[1]?.trim();
+    return team === undefined || team.length === 0 || team === "not set" ? null : team;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveMacTarget(bundlePath: string | null | undefined): Promise<string> {
+  if (typeof bundlePath !== "string" || !bundlePath.endsWith(".app")) {
+    fail("GOAT is not running from an .app bundle, so it cannot replace itself");
+  }
+  if (bundlePath.includes("/AppTranslocation/")) throw new UpdateDiagnostic("updateInstallTranslocated");
+  let info: Awaited<ReturnType<typeof lstat>>;
+  try {
+    info = await lstat(bundlePath);
+  } catch {
+    return fail("the installed app was not found");
+  }
+  if (info.isSymbolicLink() || !info.isDirectory()) fail("the installed app is a symlink or not a folder");
+  const target = await realpath(bundlePath);
+  if (!target.endsWith(".app")) fail("the installed app resolves outside an .app bundle");
+  if (!(await isWritable(dirname(target))) || !(await isWritable(target))) {
+    throw new UpdateDiagnostic("updateInstallNeedsAdmin");
+  }
+  return target;
+}
+
+async function stageMacApp(
+  request: InPlaceUpdateRequest,
+  deps: InPlaceUpdateDeps,
+  stagingDir: string,
+  method: "mac-dmg" | "mac-zip",
+): Promise<string> {
+  const isAppName = (name: string) => name.endsWith(".app") && !name.startsWith(".");
+  if (method === "mac-zip") {
+    const extractDir = join(stagingDir, "x");
+    await mkdir(extractDir, { mode: 0o700 });
+    try {
+      await deps.execFile("ditto", ["-xk", request.downloadedFile, extractDir]);
+    } catch {
+      fail("could not unpack the update archive");
+    }
+    return findSingleTopLevel(extractDir, isAppName, ".app bundle");
+  }
+  const mountDir = join(stagingDir, "mnt");
+  const copyDir = join(stagingDir, "x");
+  await mkdir(mountDir, { mode: 0o700 });
+  await mkdir(copyDir, { mode: 0o700 });
+  try {
+    await deps.execFile("hdiutil", ["attach", "-nobrowse", "-readonly", "-noautoopen", "-noverify", "-mountpoint", mountDir, request.downloadedFile]);
+  } catch {
+    fail("could not open the update disk image");
+  }
+  try {
+    const mountedApp = await findSingleTopLevel(mountDir, isAppName, ".app bundle");
+    const staged = join(copyDir, basename(mountedApp));
+    try {
+      await deps.execFile("ditto", [mountedApp, staged]);
+    } catch {
+      fail("could not copy the app out of the update disk image");
+    }
+    return staged;
+  } finally {
+    let detached = true;
+    try {
+      await deps.execFile("hdiutil", ["detach", mountDir]);
+    } catch {
+      detached = await deps.execFile("hdiutil", ["detach", "-force", mountDir]).then(() => true, () => false);
+    }
+    // Never stage, quit or clean up over a disk image that is still mounted inside the staging folder.
+    if (!detached) fail("could not eject the update disk image");
+  }
+}
+
+async function verifyMacApp(
+  request: InPlaceUpdateRequest,
+  deps: InPlaceUpdateDeps,
+  targetPath: string,
+  stagedApp: string,
+): Promise<void> {
+  await assertTreeContained(stagedApp);
+  const stagedId = await readBundleId(deps, stagedApp);
+  const currentId = await readBundleId(deps, targetPath);
+  if (stagedId !== currentId || (request.expectedBundleId !== undefined && stagedId !== request.expectedBundleId)) {
+    fail("the update is for " + stagedId + ", but this app is " + currentId);
+  }
+  if (!request.isPackaged) return;
+  try {
+    await deps.execFile("codesign", ["--verify", "--deep", "--strict", stagedApp]);
+  } catch {
+    fail("the code signature of the update is not valid");
+  }
+  const currentTeam = await readTeamId(deps, targetPath);
+  if (currentTeam !== null && (await readTeamId(deps, stagedApp)) !== currentTeam) {
+    fail("the update is signed by a different developer than this app");
+  }
+}
+
+async function resolveLinuxTarballTarget(execPath: string): Promise<{ readonly targetDir: string; readonly exeName: string }> {
+  let info: Awaited<ReturnType<typeof lstat>>;
+  try {
+    info = await lstat(execPath);
+  } catch {
+    return fail("the running executable was not found");
+  }
+  if (info.isSymbolicLink() || !info.isFile()) fail("the running executable is a symlink or not a file");
+  const real = await realpath(execPath);
+  const exeName = basename(real);
+  if (exeName !== "goat2-desktop" && exeName !== "goat2-desktop-nightly") {
+    fail("GOAT is not running from an unpacked release folder, so it cannot replace itself");
+  }
+  const targetDir = dirname(real);
+  const dirInfo = await lstat(targetDir);
+  if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) fail("the app folder is a symlink");
+  if (!(await isWritable(dirname(targetDir))) || !(await isWritable(targetDir))) {
+    throw new UpdateDiagnostic("updateInstallNeedsAdmin");
+  }
+  return { targetDir, exeName };
+}
+
+async function resolveAppImageTarget(appImage: string | undefined): Promise<string> {
+  if (typeof appImage !== "string" || !isAbsolute(appImage)) {
+    fail("GOAT is not running as an AppImage, so it cannot replace itself");
+  }
+  let info: Awaited<ReturnType<typeof lstat>>;
+  try {
+    info = await lstat(appImage);
+  } catch {
+    return fail("the running AppImage was not found");
+  }
+  if (info.isSymbolicLink() || !info.isFile()) fail("the running AppImage is a symlink or not a file");
+  if (!(await isWritable(dirname(appImage))) || !(await isWritable(appImage))) {
+    throw new UpdateDiagnostic("updateInstallNeedsAdmin");
+  }
+  return appImage;
+}
+
+function selectMethod(request: InPlaceUpdateRequest): InPlaceMethod | null {
+  const name = basename(request.downloadedFile).toLowerCase();
+  if (request.platform === "darwin") {
+    if (name.endsWith(".dmg")) return "mac-dmg";
+    if (name.endsWith(".zip")) return "mac-zip";
+    return null;
+  }
+  if (request.platform === "linux") {
+    if (name.endsWith(".appimage")) return "linux-appimage";
+    if (name.endsWith(".tar.gz")) return "linux-tarball";
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Stages, checks and hands off an in-place update. Returns "not-applicable" for artifacts that are real
+ * installers (Windows .exe/.msi/.msix, macOS .pkg, Linux .deb/.rpm); throws, without starting anything, when an
+ * in-place update applies but cannot be done safely.
+ */
+export async function applyVerifiedUpdateInPlace(
+  request: InPlaceUpdateRequest,
+  deps: InPlaceUpdateDeps,
+): Promise<InPlaceUpdateResult> {
+  const method = selectMethod(request);
+  if (method === null) return { kind: "not-applicable" };
+
+  let targetPath: string;
+  let relaunchKind: "open" | "exec";
+  let relaunchPath: string;
+  let linuxTarball: { readonly targetDir: string; readonly exeName: string } | null = null;
+  if (method === "mac-dmg" || method === "mac-zip") {
+    targetPath = await resolveMacTarget(request.macAppBundlePath);
+    relaunchKind = "open";
+    relaunchPath = targetPath;
+  } else if (method === "linux-appimage") {
+    targetPath = await resolveAppImageTarget(request.env["APPIMAGE"]);
+    relaunchKind = "exec";
+    relaunchPath = targetPath;
+  } else {
+    linuxTarball = await resolveLinuxTarballTarget(request.execPath);
+    targetPath = linuxTarball.targetDir;
+    relaunchKind = "exec";
+    relaunchPath = join(targetPath, linuxTarball.exeName);
+  }
+
+  const stagingDir = await makeStagingDir(request.updatesDir);
+  let keepBackup = false;
+  try {
+    let staged: string;
+    if (method === "mac-dmg" || method === "mac-zip") {
+      staged = await stageMacApp(request, deps, stagingDir, method);
+      await verifyMacApp(request, deps, targetPath, staged);
+    } else if (method === "linux-appimage") {
+      staged = join(stagingDir, basename(targetPath));
+      await copyFile(request.downloadedFile, staged);
+      await chmod(staged, 0o755);
+    } else {
+      const extractDir = join(stagingDir, "x");
+      await mkdir(extractDir, { mode: 0o700 });
+      try {
+        await deps.execFile("tar", ["-xzf", request.downloadedFile, "-C", extractDir]);
+      } catch {
+        fail("could not unpack the update archive");
+      }
+      staged = await findSingleTopLevel(extractDir, (name) => !name.startsWith("."), "app folder");
+      await assertTreeContained(staged);
+      const exeName = (linuxTarball as { readonly exeName: string }).exeName;
+      const exeInfo = await lstat(join(staged, exeName)).catch(() => null);
+      if (exeInfo === null || exeInfo.isSymbolicLink() || !exeInfo.isFile() || (exeInfo.mode & 0o100) === 0) {
+        fail("the update does not contain " + exeName + " (wrong channel or platform)");
+      }
+      // The old folder is deleted only when the new release has every path it holds (same kind): anything else,
+      // such as a release unpacked into ~/Downloads or a file the user put inside it, may be the user's, so the
+      // old folder is kept beside the new one under a visible name.
+      keepBackup = !(await treeCoveredBy(targetPath, staged));
+      const wrapper = join(staged, exeName + ".sh");
+      const wrapperInfo = await lstat(wrapper).catch(() => null);
+      if (wrapperInfo !== null && wrapperInfo.isFile() && !wrapperInfo.isSymbolicLink() && (wrapperInfo.mode & 0o100) !== 0) {
+        relaunchPath = join(targetPath, exeName + ".sh");
+      }
+    }
+
+    const { newTmp, backup } = swapSidePaths(targetPath, keepBackup);
+    const logPath = join(request.updatesDir, SWAP_HELPER_LOG_FILENAME);
+    const waitSeconds = Math.max(0, Math.floor(request.waitSeconds ?? 0));
+    const args = [
+      "-c",
+      SWAP_HELPER_SCRIPT,
+      "goat2-update-helper",
+      String(request.processId),
+      targetPath,
+      staged,
+      newTmp,
+      backup,
+      stagingDir,
+      logPath,
+      relaunchKind,
+      relaunchPath,
+      String(waitSeconds),
+      keepBackup ? "keep" : "delete",
+    ];
+    let helperPid: number | undefined;
+    try {
+      helperPid = await deps.spawnDetached("/bin/sh", args, helperEnvironment(request.env));
+    } catch (error) {
+      fail("could not start the update helper: " + (error instanceof Error ? error.message : String(error)));
+    }
+    if (helperPid !== undefined) {
+      // Marks the staging folder as owned while the helper waits; the helper removes the folder when done.
+      await writeFile(join(stagingDir, HELPER_PID_FILENAME), String(helperPid), { flag: "wx" }).catch(() => undefined);
+    }
+    return { kind: "helper-spawned", method, targetPath, logPath };
+  } catch (error) {
+    await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
+/** Production dependencies: argv-only execFile and a detached, unreferenced helper. */
+export function createNodeInPlaceUpdateDeps(): InPlaceUpdateDeps {
+  return {
+    execFile: (file, args) =>
+      new Promise((resolvePromise, reject) => {
+        nodeExecFile(file, [...args], { maxBuffer: 16 * 1024 * 1024, timeout: 15 * 60 * 1000, windowsHide: true }, (error, stdout, stderr) => {
+          if (error) reject(error);
+          else resolvePromise({ stdout: String(stdout), stderr: String(stderr) });
+        });
+      }),
+    spawnDetached: (file, args, env) =>
+      new Promise((resolvePromise, reject) => {
+        const child = nodeSpawn(file, [...args], { detached: true, stdio: "ignore", env });
+        child.once("error", reject);
+        child.once("spawn", () => {
+          child.unref();
+          resolvePromise(child.pid);
+        });
+      }),
+  };
+}
