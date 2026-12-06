@@ -53,6 +53,11 @@ struct FakeState {
     devices: Vec<PhysicalDeviceInfo>,
     foreground: ForegroundState,
     calls: Vec<BackendCall>,
+    keep_awake_calls: Vec<(String, bool)>,
+    keep_awake_ok: bool,
+    input_orientations: Vec<Orientation>,
+    stream_formats: Vec<&'static str>,
+    revoke_error: Option<PhysicalIosError>,
     stop_media_delay: Duration,
     stop_media_error: Option<PhysicalIosError>,
     list_devices_error: Option<PhysicalIosError>,
@@ -80,7 +85,7 @@ impl Default for FakeState {
                     ios_version: "27.2.1".into(),
                     transport: TransportKind::Usb,
                     paired_wifi: true,
-                    locked: false,
+                    locked: Some(false),
                     paused: false,
                     allow_control: false,
                     orientation: Orientation::Portrait,
@@ -97,7 +102,7 @@ impl Default for FakeState {
                     ios_version: "27.2.1".into(),
                     transport: TransportKind::Wifi,
                     paired_wifi: true,
-                    locked: false,
+                    locked: Some(false),
                     paused: false,
                     allow_control: false,
                     orientation: Orientation::LandscapeLeft,
@@ -114,6 +119,11 @@ impl Default for FakeState {
                 top_banner_detected: false,
             },
             calls: Vec::new(),
+            keep_awake_calls: Vec::new(),
+            keep_awake_ok: true,
+            input_orientations: Vec::new(),
+            stream_formats: Vec::new(),
+            revoke_error: None,
             stop_media_delay: Duration::ZERO,
             stop_media_error: None,
             list_devices_error: None,
@@ -339,7 +349,13 @@ impl PhysicalIosBackend for FakePhysicalIosBackend {
         udid: &str,
         command: PhysicalInputCommand,
         _control_epoch: u64,
+        orientation: Orientation,
     ) -> Result<(), PhysicalIosError> {
+        self.state
+            .lock()
+            .unwrap()
+            .input_orientations
+            .push(orientation);
         let kind = match command {
             PhysicalInputCommand::Tap { .. } => "tap",
             PhysicalInputCommand::TapRef { .. } => "tap_ref",
@@ -410,7 +426,10 @@ impl PhysicalIosBackend for FakePhysicalIosBackend {
         if let Some(n) = release {
             n.notified().await;
         }
-        Ok(())
+        match self.state.lock().unwrap().revoke_error.clone() {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
 
     async fn ax_elements(&self, _udid: &str) -> Result<Value, PhysicalIosError> {
@@ -468,6 +487,21 @@ impl PhysicalIosBackend for FakePhysicalIosBackend {
             bearer_token: "sidecar-secret".into(),
             wifi_host: Some("192.168.1.42".into()),
         })
+    }
+
+    async fn stream_ws_endpoint_for_format(
+        &self,
+        udid: &str,
+        format: &'static str,
+    ) -> Result<SidecarWsEndpoint, PhysicalIosError> {
+        self.state.lock().unwrap().stream_formats.push(format);
+        self.stream_ws_endpoint(udid).await
+    }
+
+    async fn set_keep_awake(&self, udid: &str, enabled: bool) -> Result<bool, PhysicalIosError> {
+        let mut s = self.state.lock().unwrap();
+        s.keep_awake_calls.push((udid.into(), enabled));
+        Ok(enabled && s.keep_awake_ok)
     }
 
     async fn input_ws_endpoint(&self, udid: &str) -> Result<SidecarWsEndpoint, PhysicalIosError> {
@@ -1310,6 +1344,7 @@ async fn physical_ios_agent_token_route_and_inflight_revocation() {
                 observe_after: false,
                 settle_before_observe: false,
                 observe_options: None,
+                orientation: None,
             },
             0,
         )
@@ -2103,4 +2138,182 @@ async fn idle_shutdown_and_emergency_stop_complete_without_spurious_yield() {
         .now_or_never()
         .expect("idle shutdown_all must not yield");
     f.server.abort();
+}
+
+fn physical_summary(service: &DeviceService) -> super::DeviceSummary {
+    service
+        .inner
+        .lock()
+        .unwrap()
+        .state
+        .devices
+        .iter()
+        .find(|d| d.physical && d.id.eq_ignore_ascii_case(UDID))
+        .cloned()
+        .expect("physical iPhone listed")
+}
+
+/// GAP-2: pause, resume and control-mode publish the authoritative policy to /api/device/state
+/// and SSE right away (no extra list), including after a partial failure.
+#[tokio::test]
+async fn physical_ios_policy_changes_publish_to_state_and_events_immediately() {
+    let f = Fixture::new(UI).await;
+    enable_device_support(&f.service, true).await;
+    let listed = f
+        .client
+        .get(format!("{}/api/device/physical-ios/devices", f.base))
+        .bearer_auth(UI)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(listed.status(), StatusCode::OK);
+    let before = physical_summary(&f.service);
+    assert_eq!(
+        (before.paused, before.allow_control),
+        (Some(false), Some(false))
+    );
+    let mut events = f.service.subscribe();
+    let list_calls = || {
+        f.backend
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, BackendCall::ListDevices))
+            .count()
+    };
+    let lists = list_calls();
+
+    let mut expect_event = |paused: bool, allow: bool| {
+        let mut seen = false;
+        while let Ok(state) = events.try_recv() {
+            if state.devices.iter().any(|d| {
+                d.physical
+                    && d.id.eq_ignore_ascii_case(UDID)
+                    && d.paused == Some(paused)
+                    && d.allow_control == Some(allow)
+            }) {
+                seen = true;
+            }
+        }
+        assert!(seen, "SSE carries paused={paused} allowControl={allow}");
+    };
+
+    assert_eq!(
+        f.post(
+            &f.physical("control-mode"),
+            UI,
+            json!({"allowControl": true})
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let s = physical_summary(&f.service);
+    assert_eq!((s.paused, s.allow_control), (Some(false), Some(true)));
+    expect_event(false, true);
+
+    assert_eq!(
+        f.post(&f.physical("pause"), UI, json!({})).await.status(),
+        StatusCode::OK
+    );
+    let state: Value = f
+        .client
+        .get(format!("{}/api/device/state", f.base))
+        .bearer_auth(UI)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let phone = state["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| {
+            d["id"]
+                .as_str()
+                .is_some_and(|id| id.eq_ignore_ascii_case(UDID))
+        })
+        .unwrap()
+        .clone();
+    assert_eq!(phone["paused"], true);
+    expect_event(true, true);
+
+    assert_eq!(
+        f.post(&f.physical("resume"), UI, json!({})).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(physical_summary(&f.service).paused, Some(false));
+    expect_event(false, true);
+
+    // Partial failure: the policy flips to read-only before the sidecar revocation fails.
+    f.backend.state.lock().unwrap().revoke_error =
+        Some(PhysicalIosError::UpstreamError("revoke failed".into()));
+    let response = f
+        .post(
+            &f.physical("control-mode"),
+            UI,
+            json!({"allowControl": false}),
+        )
+        .await;
+    assert!(!response.status().is_success());
+    assert_eq!(physical_summary(&f.service).allow_control, Some(false));
+    expect_event(false, false);
+    assert_eq!(list_calls(), lists, "published without re-listing devices");
+    f.finish().await;
+}
+
+/// GAP-1: `?format=` on the host stream route reaches the sidecar endpoint; invalid is a 400.
+#[tokio::test]
+async fn physical_ios_stream_format_query_reaches_sidecar_and_bad_format_is_rejected() {
+    let f = Fixture::new(UI).await;
+    enable_device_support(&f.service, true).await;
+    let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_addr = upstream.local_addr().unwrap();
+    let upstream_task = tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = upstream.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                if let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await {
+                    while ws.next().await.is_some() {}
+                }
+            });
+        }
+    });
+    f.backend.state.lock().unwrap().stream_ws_url = format!("ws://{upstream_addr}/stream");
+    let connect = |query: &'static str| {
+        let url = format!("{}{query}", f.physical("stream.hevc")).replacen("http://", "ws://", 1);
+        async move {
+            let mut request = url.into_client_request().unwrap();
+            request
+                .headers_mut()
+                .insert("Authorization", format!("Bearer {UI}").parse().unwrap());
+            request
+                .headers_mut()
+                .insert("Origin", "goat2://app".parse().unwrap());
+            tokio_tungstenite::connect_async(request).await
+        }
+    };
+    let (ws_annexb, _) = connect("?format=annexb").await.unwrap();
+    let (ws_default, _) = connect("").await.unwrap();
+    let rejected = connect("?format=bogus").await.unwrap_err();
+    assert!(rejected.to_string().contains("400"), "{rejected}");
+    assert_eq!(
+        f.backend.state.lock().unwrap().stream_formats,
+        vec!["annexb", "hvcc"]
+    );
+    assert!(
+        f.backend
+            .state
+            .lock()
+            .unwrap()
+            .keep_awake_calls
+            .contains(&(UDID.to_owned(), true)),
+        "a viewer engages keep-awake"
+    );
+    drop((ws_annexb, ws_default));
+    upstream_task.abort();
+    f.finish().await;
 }

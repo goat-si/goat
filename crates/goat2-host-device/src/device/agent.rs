@@ -485,6 +485,29 @@ pub fn agent_device_target_args(
     args
 }
 
+/// One-line next step for a physical iOS Phone Use error code, appended to agent-facing
+/// errors so an agent recovers (or stops and asks) instead of retrying blindly.
+pub fn physical_ios_recovery_hint(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "sensor_conflict_9022" => {
+            "Another live view holds the iPhone's media sensor (CoreDevice 9022): call stop-all-streams for this device, then retry once."
+        }
+        "device_locked" => {
+            "The iPhone is locked: ask the person to unlock it, call wait-auth, then observe again before acting."
+        }
+        "stale_screen" => {
+            "The screen changed since your observation: call observe again and act on the new observation id."
+        }
+        "control_disabled" => {
+            "Control is off for this iPhone (read-only): stop device actions and ask the person to allow control in the Device panel."
+        }
+        "device_paused" => {
+            "The person paused this device: stop device actions and wait until they resume it from the Device panel."
+        }
+        _ => return None,
+    })
+}
+
 /// Format agent quick-start instructions matching v1 `mcp/toolkits/device/handlers.ts:34-66`.
 pub fn agent_device_quick_start(
     device: &DeviceSummary,
@@ -502,7 +525,7 @@ pub fn agent_device_quick_start(
             "iOS Simulator: First use builds an XCTest runner and can take a couple of minutes; later commands are fast."
         }
         (DevicePlatform::Ios, true) => {
-            "Physical iOS/iPadOS: Driven over GOAT's CoreDevice Phone Use bridge (no XCTest runner needed). Prefer observe with axIncludeFrames for visual highlight bounding-box recovery and ax_press for unlabeled or capture-protected accessibility controls."
+            "Physical iOS/iPadOS: Driven over GOAT's CoreDevice Phone Use bridge (no XCTest runner needed). Prefer observe with axIncludeFrames for visual highlight bounding-box recovery and ax_press for unlabeled or capture-protected accessibility controls. Errors carry a hint: sensor_conflict_9022 -> stop-all-streams then retry once; device_locked -> ask the person to unlock, then wait-auth; stale_screen -> observe again; control_disabled or device_paused -> stop and ask the person (only they can re-enable)."
         }
         (DevicePlatform::Android, physical) => {
             if physical {

@@ -1132,10 +1132,11 @@ impl PhysicalIosBackend for SidecarBackend {
         udid: &str,
         command: PhysicalInputCommand,
         control_epoch: u64,
+        orientation: Orientation,
     ) -> SidecarResult<()> {
         let command = serde_json::to_value(normalize_physical_input_command(command))
             .map_err(|_| PhysicalIosError::InvalidInput("Invalid input".into()))?;
-        let body = json!({"command": command, "controlEpoch": control_epoch, "blockSensitiveApps": self.block_sensitive_apps.load(Ordering::Acquire)});
+        let body = json!({"command": command, "controlEpoch": control_epoch, "blockSensitiveApps": self.block_sensitive_apps.load(Ordering::Acquire), "orientation": orientation.hid_rotation()});
         self.post_device(udid, "input", Some(body)).await
     }
     async fn launch_app(
@@ -1243,7 +1244,39 @@ impl PhysicalIosBackend for SidecarBackend {
     async fn stream_ws_endpoint(&self, udid: &str) -> SidecarResult<SidecarWsEndpoint> {
         self.ws(udid, "stream.hevc").await
     }
+    async fn stream_ws_endpoint_for_format(
+        &self,
+        udid: &str,
+        format: &'static str,
+    ) -> SidecarResult<SidecarWsEndpoint> {
+        self.stream_ws_endpoint_with_format(udid, Some(format))
+            .await
+    }
     async fn input_ws_endpoint(&self, udid: &str) -> SidecarResult<SidecarWsEndpoint> {
         self.ws(udid, "input").await
+    }
+    async fn set_keep_awake(&self, udid: &str, enabled: bool) -> SidecarResult<bool> {
+        #[derive(serde::Deserialize)]
+        struct KeepAwakeWire {
+            active: bool,
+        }
+        let path = Self::device_path(udid, "keep-awake")?;
+        if !enabled {
+            // Releasing must never cold-start a stopped sidecar: a stopped sidecar already
+            // dropped its RSD connections, and with them every power assertion it held.
+            let running = {
+                let mut gate = self.gate();
+                gate.running
+                    .as_mut()
+                    .is_some_and(|r| Self::is_live(r).unwrap_or(false))
+            };
+            if !running {
+                return Ok(false);
+            }
+        }
+        let wire: KeepAwakeWire = self
+            .json(Method::POST, &path, Some(json!({"enabled": enabled})))
+            .await?;
+        Ok(wire.active)
     }
 }

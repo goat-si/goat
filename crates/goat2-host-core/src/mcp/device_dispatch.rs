@@ -311,6 +311,8 @@ fn host_failure_detail(state: &DeviceServiceState, host_id: &str) -> Option<Stri
 }
 
 /// Priority: explicit `deviceId` -> open thread session -> booted simulator -> first iOS simulator.
+/// Without an explicit id, simulators and emulators win over physical devices, so an agent never
+/// silently takes over a plugged-in phone while a virtual device exists.
 fn pick_device(
     state: &DeviceServiceState,
     thread_id: &str,
@@ -371,6 +373,13 @@ fn pick_device(
             false,
         )));
     }
+    let virtual_cands: Vec<&DeviceSummary> =
+        cands.iter().copied().filter(|d| !d.physical).collect();
+    let cands = if virtual_cands.is_empty() {
+        cands
+    } else {
+        virtual_cands
+    };
     if platform.is_none()
         && let Some(d) = cands
             .iter()
@@ -491,6 +500,17 @@ async fn handle_open<B: DeviceBackend + ?Sized>(
         input.platform,
         host_id.as_deref(),
     )?;
+    if target.paused == Some(true) {
+        return Err(Box::new(SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "device_paused",
+            format!(
+                "Device {} is paused by the person (emergency stop or Pause in the Device panel). Stop device actions and wait until they resume it; only a person can resume a device.",
+                target.id
+            ),
+            false,
+        )));
+    }
     let session = backend
         .open(DeviceOpenInput {
             thread_id: caller.thread_id.as_str().to_owned(),

@@ -52,6 +52,9 @@ struct FakeState {
     devices: Vec<PhysicalDeviceInfo>,
     foreground: ForegroundState,
     calls: Vec<BackendCall>,
+    keep_awake_calls: Vec<(String, bool)>,
+    keep_awake_ok: bool,
+    input_orientations: Vec<Orientation>,
     stop_media_delay: Duration,
     stop_media_error: Option<PhysicalIosError>,
     next_obs_counter: u32,
@@ -77,7 +80,7 @@ impl Default for FakeState {
                     ios_version: "27.2.1".into(),
                     transport: TransportKind::Usb,
                     paired_wifi: true,
-                    locked: false,
+                    locked: Some(false),
                     paused: false,
                     allow_control: false,
                     orientation: Orientation::Portrait,
@@ -94,7 +97,7 @@ impl Default for FakeState {
                     ios_version: "27.2.1".into(),
                     transport: TransportKind::Wifi,
                     paired_wifi: true,
-                    locked: false,
+                    locked: Some(false),
                     paused: false,
                     allow_control: false,
                     orientation: Orientation::LandscapeLeft,
@@ -111,6 +114,9 @@ impl Default for FakeState {
                 top_banner_detected: false,
             },
             calls: Vec::new(),
+            keep_awake_calls: Vec::new(),
+            keep_awake_ok: true,
+            input_orientations: Vec::new(),
             stop_media_delay: Duration::ZERO,
             stop_media_error: None,
             next_obs_counter: 0,
@@ -339,7 +345,13 @@ impl PhysicalIosBackend for FakePhysicalIosBackend {
         udid: &str,
         command: PhysicalInputCommand,
         _control_epoch: u64,
+        orientation: Orientation,
     ) -> Result<(), PhysicalIosError> {
+        self.state
+            .lock()
+            .unwrap()
+            .input_orientations
+            .push(orientation);
         let kind = match command {
             PhysicalInputCommand::Tap { .. } => "tap",
             PhysicalInputCommand::TapRef { .. } => "tap_ref",
@@ -441,6 +453,12 @@ impl PhysicalIosBackend for FakePhysicalIosBackend {
             .calls
             .push(BackendCall::StopSidecar);
         Ok(())
+    }
+
+    async fn set_keep_awake(&self, udid: &str, enabled: bool) -> Result<bool, PhysicalIosError> {
+        let mut s = self.state.lock().unwrap();
+        s.keep_awake_calls.push((udid.into(), enabled));
+        Ok(enabled && s.keep_awake_ok)
     }
 
     async fn stream_ws_endpoint(&self, _udid: &str) -> Result<SidecarWsEndpoint, PhysicalIosError> {
@@ -739,6 +757,7 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
                     observe_after: false,
                     settle_before_observe: false,
                     observe_options: None,
+                    orientation: None,
                 },
             )
             .await
@@ -842,6 +861,7 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
                     observe_after: false,
                     settle_before_observe: false,
                     observe_options: None,
+                    orientation: None,
                 },
             )
             .await
@@ -872,6 +892,7 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
                 observe_after: true,
                 settle_before_observe: true,
                 observe_options: None,
+                orientation: None,
             },
         )
         .await
@@ -979,6 +1000,7 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
                 observe_after: false,
                 settle_before_observe: false,
                 observe_options: None,
+                orientation: None,
             },
         )
         .await
@@ -1009,6 +1031,7 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
                     observe_after: false,
                     settle_before_observe: false,
                     observe_options: None,
+                    orientation: None,
                 },
                 now + Duration::from_secs(1),
             )
@@ -1468,7 +1491,12 @@ async fn live_sidecar_spawn_health_blocked_launch_and_clean_shutdown() {
     // Revoke epoch 5 on the running sidecar -> older epoch 2 input is rejected immediately!
     backend.revoke_control(UDID, 5).await.unwrap();
     let revoked_err = backend
-        .send_input(UDID, PhysicalInputCommand::Tap { x: 0.5, y: 0.5 }, 2)
+        .send_input(
+            UDID,
+            PhysicalInputCommand::Tap { x: 0.5, y: 0.5 },
+            2,
+            Orientation::Portrait,
+        )
         .await
         .unwrap_err();
     assert_eq!(revoked_err, PhysicalIosError::DevicePaused);
@@ -2465,11 +2493,11 @@ async fn open_stream_viewer_serializes_concurrent_calls_and_aborts_on_concurrent
 
     // Spawn two concurrent open_stream_viewer calls for the same UDID.
     let s1 = service.clone();
-    let t1 = tokio::spawn(async move { s1.open_stream_viewer(UDID).await });
+    let t1 = tokio::spawn(async move { s1.open_stream_viewer(UDID, None).await });
     entered.notified().await;
 
     let s2 = service.clone();
-    let t2 = tokio::spawn(async move { s2.open_stream_viewer(UDID).await });
+    let t2 = tokio::spawn(async move { s2.open_stream_viewer(UDID, None).await });
     // Give t2 plenty of scheduling turns to race into stream_ws_endpoint if unserialized.
     for _ in 0..20 {
         tokio::task::yield_now().await;
@@ -2492,7 +2520,7 @@ async fn open_stream_viewer_serializes_concurrent_calls_and_aborts_on_concurrent
 
     // Now verify concurrent pause aborts an in-flight open_stream_viewer cleanly.
     let s3 = service.clone();
-    let t3 = tokio::spawn(async move { s3.open_stream_viewer(UDID).await });
+    let t3 = tokio::spawn(async move { s3.open_stream_viewer(UDID, None).await });
     entered.notified().await;
 
     let s_pause = service.clone();
@@ -2743,4 +2771,269 @@ async fn sidecar_stream_ws_endpoint_with_format_preserves_default_and_supports_a
     assert!(matches!(bad, Err(PhysicalIosError::InvalidInput(_))));
 
     backend.stop_sidecar().await.unwrap();
+}
+
+fn keep_awake_calls(backend: &FakePhysicalIosBackend) -> Vec<(String, bool)> {
+    backend.state.lock().unwrap().keep_awake_calls.clone()
+}
+
+fn idle_cfg() -> IdleReclaimConfig {
+    IdleReclaimConfig {
+        idle_sleep_after: Duration::from_secs(45),
+        stop_media_timeout: Duration::from_secs(2),
+        tunnel_close_after: Duration::from_secs(300),
+    }
+}
+
+/// GAP-3: a viewed phone stays awake even read-only; pause, idle sleep and shutdown release it.
+#[tokio::test]
+async fn keep_awake_holds_while_viewed_read_only_and_releases_on_pause_idle_and_shutdown() {
+    let backend = FakePhysicalIosBackend::new();
+    let service = PhysicalIosService::with_config(backend.clone(), idle_cfg(), vec![]);
+    assert!(
+        !service.device_policy(UDID).allow_control,
+        "read-only by default"
+    );
+
+    let (_ep, viewer) = service.open_stream_viewer(UDID, None).await.unwrap();
+    assert!(service.keep_awake_active(UDID));
+    assert_eq!(keep_awake_calls(&backend), vec![(UDID.to_owned(), true)]);
+    let (_ep2, viewer2) = service
+        .open_stream_viewer(UDID, Some("hvcc"))
+        .await
+        .unwrap();
+    assert_eq!(keep_awake_calls(&backend).len(), 1, "already holding");
+
+    service.pause(UDID).await.unwrap();
+    assert!(!service.keep_awake_active(UDID));
+    assert_eq!(
+        keep_awake_calls(&backend).last().unwrap(),
+        &(UDID.to_owned(), false)
+    );
+    assert!(matches!(
+        service.open_stream_viewer(UDID, None).await,
+        Err(PhysicalIosError::DevicePaused)
+    ));
+    assert_eq!(
+        keep_awake_calls(&backend).len(),
+        2,
+        "paused: never restarted"
+    );
+    drop((viewer, viewer2));
+
+    service.resume(UDID).await.unwrap();
+    let (_ep3, viewer3) = service.open_stream_viewer(UDID, None).await.unwrap();
+    assert!(service.keep_awake_active(UDID));
+    drop(viewer3);
+    let report = service
+        .reclaim_idle_at(Instant::now() + Duration::from_secs(46))
+        .await;
+    assert_eq!(report.slept.len(), 1);
+    assert!(!service.keep_awake_active(UDID));
+    assert_eq!(
+        keep_awake_calls(&backend).last().unwrap(),
+        &(UDID.to_owned(), false)
+    );
+
+    let (_ep4, _viewer4) = service.open_stream_viewer(UDID, None).await.unwrap();
+    assert!(service.keep_awake_active(UDID));
+    service.shutdown().await;
+    assert!(!service.keep_awake_active(UDID));
+    assert_eq!(
+        keep_awake_calls(&backend).last().unwrap(),
+        &(UDID.to_owned(), false)
+    );
+}
+
+/// A sidecar that cannot hold keep-awake is reported truthfully and not re-probed per action.
+#[tokio::test]
+async fn keep_awake_failure_is_reported_and_backed_off() {
+    let backend = FakePhysicalIosBackend::new();
+    backend.state.lock().unwrap().keep_awake_ok = false;
+    let service = PhysicalIosService::with_config(backend.clone(), idle_cfg(), vec![]);
+    let (_ep, _viewer) = service.open_stream_viewer(UDID, None).await.unwrap();
+    assert!(!service.keep_awake_active(UDID));
+    let (_ep2, _viewer2) = service.open_stream_viewer(UDID, None).await.unwrap();
+    assert_eq!(keep_awake_calls(&backend), vec![(UDID.to_owned(), true)]);
+}
+
+/// Wave-2 P1: with the stream view gone (window minimized, thread switched) an open thread
+/// session keeps keep-awake and the tunnel; once the session closes, idle reclaim releases.
+#[tokio::test]
+async fn open_session_protects_keep_awake_and_tunnel_without_viewers() {
+    let backend = FakePhysicalIosBackend::new();
+    let service = PhysicalIosService::with_config(backend.clone(), idle_cfg(), vec![]);
+    let (_ep, viewer) = service.open_stream_viewer(UDID, None).await.unwrap();
+    drop(viewer);
+    let protected = std::collections::HashSet::from([UDID.to_owned()]);
+    let t0 = Instant::now();
+    let r = service
+        .reclaim_idle_at_protecting(t0 + Duration::from_secs(60), &protected)
+        .await;
+    assert!(r.slept.is_empty() && r.closed_tunnels.is_empty() && !r.stopped_sidecar);
+    let r = service
+        .reclaim_idle_at_protecting(t0 + Duration::from_secs(400), &protected)
+        .await;
+    assert!(r.slept.is_empty() && r.closed_tunnels.is_empty() && !r.stopped_sidecar);
+    assert!(service.keep_awake_active(UDID));
+    assert!(
+        keep_awake_calls(&backend)
+            .iter()
+            .all(|(_, enabled)| *enabled),
+        "never released while the session is open (only revalidating starts)"
+    );
+    assert!(
+        !backend
+            .calls()
+            .contains(&BackendCall::CloseTunnel(UDID.into()))
+    );
+
+    let r = service.reclaim_idle_at(t0 + Duration::from_secs(60)).await;
+    assert_eq!(r.slept.len(), 1);
+    assert!(!service.keep_awake_active(UDID));
+    assert_eq!(
+        keep_awake_calls(&backend).last().unwrap(),
+        &(UDID.to_owned(), false)
+    );
+}
+
+/// GAP-9: input carries the orientation the coordinates refer to: explicit request first,
+/// else the last observation's orientation, else portrait.
+#[tokio::test]
+async fn actions_forward_explicit_or_observed_orientation_to_backend() {
+    let backend = FakePhysicalIosBackend::new();
+    let service = PhysicalIosService::new(backend.clone());
+    service.set_control_mode(UDID, true).await.unwrap();
+    let orientations = || backend.state.lock().unwrap().input_orientations.clone();
+
+    service
+        .send_input(UDID, "agent", PhysicalInputCommand::Tap { x: 0.5, y: 0.5 })
+        .await
+        .unwrap();
+    assert_eq!(orientations().last(), Some(&Orientation::Portrait));
+
+    service
+        .execute_action(
+            UDID,
+            "agent",
+            PhysicalActionRequest {
+                command: PhysicalInputCommand::Tap { x: 0.4, y: 0.6 },
+                expected_observation_id: None,
+                control_lease_id: None,
+                call_guard: true,
+                banner_guard: false,
+                observe_after: false,
+                settle_before_observe: false,
+                observe_options: None,
+                orientation: Some(Orientation::LandscapeRight),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(orientations().last(), Some(&Orientation::LandscapeRight));
+
+    service
+        .observe(UDID, ObserveOptions::default())
+        .await
+        .unwrap();
+    service
+        .observations
+        .lock()
+        .unwrap()
+        .get_mut(UDID)
+        .unwrap()
+        .geometry
+        .orientation = Orientation::LandscapeLeft;
+    service
+        .send_input(UDID, "agent", PhysicalInputCommand::Tap { x: 0.5, y: 0.5 })
+        .await
+        .unwrap();
+    assert_eq!(orientations().last(), Some(&Orientation::LandscapeLeft));
+    assert_eq!(Orientation::LandscapeLeft.hid_rotation(), "rot270");
+    assert_eq!(Orientation::LandscapeRight.hid_rotation(), "rot90");
+}
+
+/// GAP-1: invalid formats are refused before any device work; a backend that only speaks hvcc
+/// refuses annexb instead of silently serving hvcc.
+#[tokio::test]
+async fn open_stream_viewer_validates_format_before_device_work() {
+    let backend = FakePhysicalIosBackend::new();
+    let service = PhysicalIosService::new(backend.clone());
+    assert!(matches!(
+        service.open_stream_viewer(UDID, Some("h264")).await,
+        Err(PhysicalIosError::InvalidInput(_))
+    ));
+    assert!(backend.calls().is_empty());
+    assert!(keep_awake_calls(&backend).is_empty());
+    assert!(matches!(
+        service.open_stream_viewer(UDID, Some("annexb")).await,
+        Err(PhysicalIosError::InvalidInput(_))
+    ));
+    assert!(service.open_stream_viewer(UDID, Some("HVCC")).await.is_ok());
+}
+
+/// Review P2: a sidecar that dropped its RSD (and keep-awake) is noticed: a confirmation older
+/// than 15 s is re-checked on the next activity instead of trusted forever.
+#[tokio::test]
+async fn stale_keep_awake_confirmation_is_revalidated_on_activity() {
+    let backend = FakePhysicalIosBackend::new();
+    let service = PhysicalIosService::with_config(backend.clone(), idle_cfg(), vec![]);
+    let (_ep, _viewer) = service.open_stream_viewer(UDID, None).await.unwrap();
+    let t0 = Instant::now();
+    assert!(
+        service
+            .idle
+            .engage_keep_awake_at(UDID, backend.as_ref(), t0)
+            .await
+    );
+    let calls = keep_awake_calls(&backend).len();
+    assert!(
+        service
+            .idle
+            .engage_keep_awake_at(UDID, backend.as_ref(), t0 + Duration::from_secs(5))
+            .await
+    );
+    assert_eq!(
+        keep_awake_calls(&backend).len(),
+        calls,
+        "fresh confirmation is trusted"
+    );
+    backend.state.lock().unwrap().keep_awake_ok = false;
+    assert!(
+        !service
+            .idle
+            .engage_keep_awake_at(UDID, backend.as_ref(), t0 + Duration::from_secs(16))
+            .await
+    );
+    assert_eq!(keep_awake_calls(&backend).len(), calls + 1);
+    assert!(!service.keep_awake_active(UDID));
+}
+
+/// Review round 2 P2: an idle open viewer (no actions) still revalidates keep-awake from the
+/// periodic reclaim pass.
+#[tokio::test]
+async fn reclaim_pass_revalidates_keep_awake_for_an_idle_open_viewer() {
+    let backend = FakePhysicalIosBackend::new();
+    let service = PhysicalIosService::with_config(backend.clone(), idle_cfg(), vec![]);
+    let (_ep, _viewer) = service.open_stream_viewer(UDID, None).await.unwrap();
+    assert!(service.keep_awake_active(UDID));
+    let calls = keep_awake_calls(&backend).len();
+    let report = service
+        .reclaim_idle_at(Instant::now() + Duration::from_secs(5))
+        .await;
+    assert!(report.slept.is_empty());
+    assert_eq!(
+        keep_awake_calls(&backend).len(),
+        calls,
+        "fresh: no extra start"
+    );
+    backend.state.lock().unwrap().keep_awake_ok = false;
+    service
+        .reclaim_idle_at(Instant::now() + Duration::from_secs(20))
+        .await;
+    assert_eq!(keep_awake_calls(&backend).len(), calls + 1);
+    assert!(
+        !service.keep_awake_active(UDID),
+        "the dropped keep-awake is noticed"
+    );
 }

@@ -503,3 +503,191 @@ async fn emergency_stop_physical_sessions_revokes_tokens_pauses_and_returns_thre
     assert!(guard.physical_ios_agent_tokens.is_empty());
     assert_eq!(guard.state.devices[0].paused, Some(true));
 }
+
+fn physical_android(serial: &str) -> DeviceSummary {
+    DeviceSummary {
+        host_id: LOCAL_DEVICE_HOST_ID.into(),
+        id: serial.into(),
+        platform: DevicePlatform::Android,
+        name: "Pixel".into(),
+        version: "Android 16.0".into(),
+        booted: true,
+        physical: true,
+        transport: Some("usb".into()),
+        paused: None,
+        allow_control: None,
+        locked: None,
+        wait_auth: None,
+    }
+}
+
+/// Emergency stop pauses physical Android; the pause survives discovery refreshes (which
+/// rebuild summaries without it) until the person resumes the device.
+#[tokio::test]
+async fn emergency_android_pause_survives_refresh_until_operator_resume() {
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::new(tmp.path().to_path_buf(), "tok".to_owned());
+    svc.inner
+        .lock()
+        .unwrap()
+        .state
+        .devices
+        .push(physical_android("R5CT1"));
+    svc.emergency_stop_physical_sessions().await;
+    let refresh = |svc: &DeviceService| {
+        svc.publish(true, |cur, _| {
+            let mut next = cur.clone();
+            next.devices = vec![physical_android("R5CT1")];
+            next
+        })
+    };
+    let paused = |state: &DeviceServiceState| state.devices[0].paused;
+    assert_eq!(paused(&refresh(&svc)), Some(true));
+
+    let mut events = svc.subscribe();
+    let resumed = svc.resume_physical_android(None, "R5CT1").await.unwrap();
+    assert_eq!(paused(&resumed), None);
+    assert_eq!(paused(&events.try_recv().unwrap()), None);
+    assert_eq!(
+        paused(&refresh(&svc)),
+        None,
+        "resume is not undone by the next refresh"
+    );
+
+    let err = svc
+        .resume_physical_android(None, "NOPE1")
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "device_not_found");
+}
+
+#[test]
+fn session_protection_covers_only_open_physical_ios_sessions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let svc = rt.block_on(async { DeviceService::new(tmp.path().to_path_buf(), "tok".to_owned()) });
+    let mut guard = svc.inner.lock().unwrap();
+    let phone = DeviceSummary {
+        host_id: LOCAL_DEVICE_HOST_ID.into(),
+        id: "00008140-001a2b3c4d5e6f7a".into(),
+        platform: DevicePlatform::Ios,
+        name: "iPhone".into(),
+        version: "27.1".into(),
+        booted: true,
+        physical: true,
+        transport: Some("usb".into()),
+        paused: Some(false),
+        allow_control: Some(false),
+        locked: None,
+        wait_auth: None,
+    };
+    guard.physical_ios_devices.push(phone);
+    let session = |device_id: &str, platform| DeviceSession {
+        thread_id: "thr".into(),
+        host_id: LOCAL_DEVICE_HOST_ID.into(),
+        device_id: device_id.into(),
+        platform,
+        opened_at: "2026-12-07T00:00:00Z".into(),
+    };
+    assert!(session_protected_physical_ios(&guard).is_empty());
+    guard
+        .state
+        .sessions
+        .push(session("SIM-1", DevicePlatform::Ios));
+    guard
+        .state
+        .sessions
+        .push(session("R5CT1", DevicePlatform::Android));
+    guard
+        .state
+        .sessions
+        .push(session("00008140-001a2b3c4d5e6f7a", DevicePlatform::Ios));
+    assert_eq!(
+        session_protected_physical_ios(&guard),
+        std::collections::HashSet::from(["00008140-001A2B3C4D5E6F7A".to_owned()])
+    );
+}
+
+/// Wave-2 P2: the presence watcher does nothing while disabled or unwatched, records a
+/// baseline when a client starts listening, and refreshes only when attached phones change.
+#[tokio::test]
+async fn presence_watch_probes_only_when_watched_and_refreshes_on_change() {
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(
+        tmp.path().to_path_buf(),
+        "tok".to_owned(),
+        test_support::FakeDeviceHost::new(vec![]),
+    );
+    let probes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let current = Arc::new(StdMutex::new(DevicePresence::default()));
+    svc.set_presence_probe_for_test({
+        let probes = probes.clone();
+        let current = current.clone();
+        Arc::new(move || {
+            probes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let now = current.lock().unwrap().clone();
+            Box::pin(async move { now })
+        })
+    });
+    let mut last = None;
+    let probe_count = || probes.load(std::sync::atomic::Ordering::SeqCst);
+
+    let _early = svc.subscribe();
+    assert!(!svc.presence_tick(&mut last).await, "device support off");
+    drop(_early);
+    test_support::enable_device_support(&svc, false).await;
+    assert!(!svc.presence_tick(&mut last).await, "no subscribers");
+    assert_eq!(probe_count(), 0);
+
+    let _sse = svc.subscribe();
+    assert!(
+        !svc.presence_tick(&mut last).await,
+        "first tick is a baseline"
+    );
+    assert!(!svc.presence_tick(&mut last).await, "unchanged");
+    assert_eq!(probe_count(), 2);
+    let revision = svc.state().await.revision;
+    current
+        .lock()
+        .unwrap()
+        .ios
+        .insert("00008140-001A2B3C4D5E6F7A".into());
+    assert!(svc.presence_tick(&mut last).await, "plugged in -> refresh");
+    assert!(svc.state().await.revision > revision);
+    current
+        .lock()
+        .unwrap()
+        .adb
+        .insert("R5CT1:Unauthorized".into());
+    assert!(
+        svc.presence_tick(&mut last).await,
+        "adb state change -> refresh"
+    );
+    drop(_sse);
+    assert!(!svc.presence_tick(&mut last).await);
+    assert_eq!(probe_count(), 4, "no probe once the last client left");
+}
+
+#[test]
+fn presence_parsers_read_usbmuxd_serials_and_adb_states() {
+    let xml = "<plist><dict><key>DeviceList</key><array><dict><key>Properties</key><dict><key>SerialNumber</key><string>00008140-001A2B3C4D5E6F7A</string></dict></dict><dict><key>Properties</key><dict><key>SerialNumber</key>\n <string>00008110-AAAA</string></dict></dict></array></dict></plist>";
+    assert_eq!(
+        parse_usbmuxd_serials(xml).into_iter().collect::<Vec<_>>(),
+        vec![
+            "00008110-AAAA".to_owned(),
+            "00008140-001A2B3C4D5E6F7A".to_owned()
+        ]
+    );
+    assert_eq!(
+        parse_adb_presence("R5CT1\tdevice\nemulator-5554\toffline\n")
+            .into_iter()
+            .collect::<Vec<_>>(),
+        vec![
+            "R5CT1:Device".to_owned(),
+            "emulator-5554:Offline".to_owned()
+        ]
+    );
+}

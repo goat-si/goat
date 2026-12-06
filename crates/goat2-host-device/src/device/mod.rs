@@ -5,6 +5,7 @@
 pub mod agent;
 pub mod agent_proxy;
 pub mod android_adb;
+mod android_keep_awake;
 mod android_routes;
 pub mod host;
 pub mod local_host;
@@ -32,6 +33,7 @@ mod test_exec;
 pub mod test_support;
 mod types;
 
+pub use agent::physical_ios_recovery_hint;
 pub use types::*;
 
 pub const PHYSICAL_IOS_DEVICE_HOST_ID: &str = "physical-ios";
@@ -218,6 +220,9 @@ struct DeviceServiceInner {
     physical_ios_devices: Vec<DeviceSummary>,
     physical_ios_agent_tokens: HashMap<String, Option<String>>,
     physical_ios_wait_auth: HashMap<String, DeviceWaitAuth>,
+    /// Physical Android devices halted by emergency stop, keyed by `(host_id, serial)`. Kept
+    /// across discovery refreshes until the person resumes the device.
+    android_paused: std::collections::HashSet<(String, String)>,
     shutting_down: bool,
 }
 
@@ -251,17 +256,34 @@ pub struct DeviceService {
     idle_config: DeviceIdleConfig,
     idle: Arc<IdleTracker>,
     idle_sweeper: StdMutex<Option<AbortHandle>>,
+    android_keep_awake: Arc<android_keep_awake::AndroidKeepAwake>,
+    presence_watch: StdMutex<Option<AbortHandle>>,
+    presence_probe: StdMutex<PresenceProbe>,
 }
+
+/// Which phones are attached right now, from usbmuxd (iOS, USB and paired Wi-Fi) and the adb
+/// server (Android serial + state). Compared tick to tick by the presence watcher.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DevicePresence {
+    pub(crate) ios: std::collections::BTreeSet<String>,
+    pub(crate) adb: std::collections::BTreeSet<String>,
+}
+
+pub(crate) type PresenceProbe = Arc<
+    dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = DevicePresence> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// How often the presence watcher looks for attached/detached phones while a client listens.
+pub(crate) const PRESENCE_WATCH_INTERVAL: Duration = Duration::from_secs(6);
 
 impl Drop for DeviceService {
     fn drop(&mut self) {
-        if let Some(handle) = self
-            .idle_sweeper
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .take()
-        {
-            handle.abort();
+        for slot in [&self.idle_sweeper, &self.presence_watch] {
+            if let Some(handle) = slot.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                handle.abort();
+            }
         }
     }
 }
@@ -382,6 +404,7 @@ impl DeviceService {
             physical_ios_devices: Vec::new(),
             physical_ios_agent_tokens: HashMap::new(),
             physical_ios_wait_auth: HashMap::new(),
+            android_paused: std::collections::HashSet::new(),
             shutting_down: false,
         }));
         let auth_inner = inner.clone();
@@ -389,6 +412,7 @@ impl DeviceService {
             let cfg = &auth_inner.lock().unwrap_or_else(|p| p.into_inner()).config;
             cfg.enable_device_support && config_allows_project(cfg, project_id)
         });
+        let android_keep_awake_store = data_dir.join("device").join("android-keep-awake.json");
         let service = Arc::new(Self {
             physical_ios_factory,
             physical_ios_injected,
@@ -408,9 +432,105 @@ impl DeviceService {
             idle_config,
             idle: IdleTracker::new(),
             idle_sweeper: StdMutex::new(None),
+            android_keep_awake: Arc::new(android_keep_awake::AndroidKeepAwake::with_store(
+                {
+                    #[cfg(test)]
+                    let adb: Arc<dyn android_keep_awake::AdbShell> =
+                        Arc::new(android_keep_awake::DisabledAdbShell);
+                    #[cfg(not(test))]
+                    let adb: Arc<dyn android_keep_awake::AdbShell> =
+                        Arc::new(android_keep_awake::RealAdbShell);
+                    adb
+                },
+                Some(android_keep_awake_store),
+            )),
+            presence_watch: StdMutex::new(None),
+            presence_probe: StdMutex::new({
+                // Unit tests never touch real usbmuxd/adb unless a test injects a probe.
+                #[cfg(test)]
+                let probe: PresenceProbe =
+                    Arc::new(|| Box::pin(async { DevicePresence::default() }));
+                #[cfg(not(test))]
+                let probe: PresenceProbe = Arc::new(|| Box::pin(probe_device_presence()));
+                probe
+            }),
         });
         service.start_idle_sweeper();
+        service.start_presence_watch();
         service
+    }
+
+    pub(crate) fn android_keep_awake(&self) -> &Arc<android_keep_awake::AndroidKeepAwake> {
+        &self.android_keep_awake
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_presence_probe_for_test(&self, probe: PresenceProbe) {
+        *self
+            .presence_probe
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = probe;
+    }
+
+    /// Bounded "plug in and see it" discovery: every `PRESENCE_WATCH_INTERVAL`, while device
+    /// support is on and at least one client is subscribed to device events, compare the
+    /// attached-phone fingerprint and refresh the device list only when it changed. No work at
+    /// all when disabled or unwatched; aborted on drop and stopped by shutdown.
+    fn start_presence_watch(self: &Arc<Self>) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let weak = Arc::downgrade(self);
+        let abort = handle
+            .spawn(async move {
+                let mut last = None;
+                loop {
+                    tokio::time::sleep(PRESENCE_WATCH_INTERVAL).await;
+                    let Some(svc) = weak.upgrade() else {
+                        break;
+                    };
+                    if svc
+                        .inner
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .shutting_down
+                    {
+                        break;
+                    }
+                    // Finish Android restores a failure or a previous host left pending, even
+                    // with nobody watching (the device may have just come back).
+                    if svc.android_keep_awake.has_pending() {
+                        svc.android_keep_awake.retry_pending().await;
+                    }
+                    svc.presence_tick(&mut last).await;
+                }
+            })
+            .abort_handle();
+        *self
+            .presence_watch
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(abort);
+    }
+
+    /// One presence check. Returns whether it refreshed the device list. The first check after
+    /// a client starts listening only records a baseline (that client already listed devices).
+    pub(crate) async fn presence_tick(&self, last: &mut Option<DevicePresence>) -> bool {
+        if self.events_tx.receiver_count() == 0 || !self.is_enabled_and_active() {
+            *last = None;
+            return false;
+        }
+        let probe = self
+            .presence_probe
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let now = probe().await;
+        let changed = last.as_ref().is_some_and(|prev| prev != &now);
+        *last = Some(now);
+        if changed && let Err(err) = self.list(false, None).await {
+            tracing::warn!(error = %err.message, "device presence refresh failed");
+        }
+        changed
     }
 
     fn start_idle_sweeper(self: &Arc<Self>) {
@@ -478,14 +598,16 @@ impl DeviceService {
     /// Serializes stop claims with lease admission so an active operation can never lose its
     /// hub or daemon mid-flight, and never shuts down any running simulator/emulator.
     pub async fn reclaim_idle_if_due(&self) {
-        let phys = self
-            .inner
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .physical_ios
-            .clone();
+        let (phys, protected) = {
+            let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            (
+                guard.physical_ios.clone(),
+                session_protected_physical_ios(&guard),
+            )
+        };
         if let Some(phys) = phys {
-            phys.reclaim_idle_at(Instant::now()).await;
+            phys.reclaim_idle_at_protecting(Instant::now(), &protected)
+                .await;
         }
         let agent_due = self.idle.is_agent_due(self.idle_config.agent_idle_timeout);
         let hub_due = self.idle.is_hub_due(self.idle_config.hub_idle_timeout);
@@ -632,6 +754,7 @@ impl DeviceService {
         let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let prev = guard.state.clone();
         let mut next = update(&prev, &mut guard.discovery_details);
+        overlay_android_pause(&mut next, &guard.android_paused);
         next.revision = prev.revision + 1;
         let next = with_boot_records(&prev, next, devices_updated);
         self.agent_releaser.track(&prev.sessions, &next.sessions);
@@ -765,6 +888,10 @@ impl DeviceService {
         err: crate::physical_ios::PhysicalIosError,
     ) -> DeviceError {
         use crate::physical_ios::PhysicalIosError;
+        let message = match physical_ios_recovery_hint(err.code()) {
+            Some(hint) => format!("{} {hint}", err.public_message()),
+            None => err.public_message().to_owned(),
+        };
         match err {
             PhysicalIosError::NotFound => DeviceError::not_found(host, device_id),
             PhysicalIosError::DevicePaused
@@ -772,16 +899,14 @@ impl DeviceService {
             | PhysicalIosError::BlockedBundle
             | PhysicalIosError::Forbidden
             | PhysicalIosError::OperatorOnly
-            | PhysicalIosError::Unauthorized => {
-                DeviceError::permission_denied(err.code(), err.public_message())
-            }
+            | PhysicalIosError::Unauthorized => DeviceError::permission_denied(err.code(), message),
             PhysicalIosError::SidecarUnavailable(_) => {
                 DeviceError::host_unavailable(host, err.public_message())
             }
             PhysicalIosError::Timeout => {
-                DeviceError::operation_failed(op, err.code(), err.public_message(), true)
+                DeviceError::operation_failed(op, err.code(), message, true)
             }
-            _ => DeviceError::operation_failed(op, err.code(), err.public_message(), false),
+            _ => DeviceError::operation_failed(op, err.code(), message, false),
         }
     }
 
@@ -929,7 +1054,7 @@ impl DeviceService {
                 ),
                 paused: Some(d.paused),
                 allow_control: Some(d.allow_control),
-                locked: Some(d.locked),
+                locked: d.locked,
                 wait_auth: guard
                     .physical_ios_wait_auth
                     .get(&d.udid.to_ascii_uppercase())
@@ -1057,6 +1182,86 @@ impl DeviceService {
             guard.state.revision += 1;
             let _ = self.events_tx.send(guard.state.clone());
         }
+    }
+
+    /// Publish a physical iOS device's authoritative pause/control policy to
+    /// `/api/device/state` and SSE right after an operator flips it (GAP-2), including after a
+    /// partial failure where the policy already changed.
+    pub(crate) fn sync_physical_ios_policy(
+        &self,
+        phys: &Arc<crate::physical_ios::PhysicalIosService>,
+        id: &str,
+    ) {
+        let policy = phys.device_policy(id);
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.shutting_down
+            || !guard
+                .physical_ios
+                .as_ref()
+                .is_some_and(|cur| Arc::ptr_eq(cur, phys))
+        {
+            return;
+        }
+        let mut changed = false;
+        let mut apply = |d: &mut DeviceSummary| {
+            if d.paused != Some(policy.paused) || d.allow_control != Some(policy.allow_control) {
+                d.paused = Some(policy.paused);
+                d.allow_control = Some(policy.allow_control);
+                changed = true;
+            }
+        };
+        guard
+            .physical_ios_devices
+            .iter_mut()
+            .filter(|d| d.id.eq_ignore_ascii_case(id))
+            .for_each(&mut apply);
+        guard
+            .state
+            .devices
+            .iter_mut()
+            .filter(|d| {
+                d.host_id == LOCAL_DEVICE_HOST_ID
+                    && d.platform == DevicePlatform::Ios
+                    && d.physical
+                    && d.id.eq_ignore_ascii_case(id)
+            })
+            .for_each(&mut apply);
+        if !changed {
+            return;
+        }
+        guard.state.revision += 1;
+        let _ = self.events_tx.send(guard.state.clone());
+    }
+
+    /// Operator-only resume of a physical Android device halted by emergency stop.
+    pub async fn resume_physical_android(
+        &self,
+        host_id: Option<&str>,
+        serial: &str,
+    ) -> Result<DeviceServiceState, DeviceError> {
+        let host = host_id.unwrap_or(LOCAL_DEVICE_HOST_ID).to_owned();
+        let key = (host.clone(), serial.to_owned());
+        {
+            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let known = guard.state.devices.iter().any(|d| {
+                d.host_id == host
+                    && d.id == serial
+                    && d.platform == DevicePlatform::Android
+                    && d.physical
+            });
+            if !guard.android_paused.remove(&key) && !known {
+                return Err(DeviceError::not_found(&host, serial));
+            }
+        }
+        Ok(self.publish(false, |cur, _| {
+            let mut next = cur.clone();
+            for d in &mut next.devices {
+                if d.host_id == host && d.id == serial && d.platform == DevicePlatform::Android {
+                    d.paused = None;
+                }
+            }
+            next
+        }))
     }
 
     async fn should_poll_physical_ios_on_list(&self) -> bool {
@@ -2238,6 +2443,14 @@ impl DeviceService {
                     d.wait_auth = None;
                 }
             }
+            let halted_android: Vec<(String, String)> = guard
+                .state
+                .devices
+                .iter()
+                .filter(|d| d.physical && d.platform == DevicePlatform::Android)
+                .map(|d| (d.host_id.clone(), d.id.clone()))
+                .collect();
+            guard.android_paused.extend(halted_android);
             let phys = if had_tokens || !udids.is_empty() || guard.physical_ios.is_some() {
                 guard.physical_ios.clone()
             } else {
@@ -2293,13 +2506,10 @@ impl DeviceService {
         if let Some(phys) = &early_phys {
             phys.revoke_sessions();
         }
-        if let Some(handle) = self
-            .idle_sweeper
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .take()
-        {
-            handle.abort();
+        for slot in [&self.idle_sweeper, &self.presence_watch] {
+            if let Some(handle) = slot.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                handle.abort();
+            }
         }
         let _lifecycle = self.lifecycle_lock.lock().await;
         let late_phys = self
@@ -2314,6 +2524,12 @@ impl DeviceService {
         if let Some(phys) = late_phys {
             phys.shutdown().await;
         }
+        // Put every Android phone's screen settings back before the host goes away.
+        let _ = tokio::time::timeout(
+            Duration::from_secs(15),
+            self.android_keep_awake.restore_all(),
+        )
+        .await;
         self.agent_proxy.shutdown().await;
         self.host.shutdown().await;
         remove_all_physical_ios_agent_configs(&self.data_dir);
@@ -2380,6 +2596,44 @@ where
     }
 }
 
+/// Canonical UDIDs of physical iOS devices with an open thread session. Mirrors Android's
+/// `has_active_or_pending_session_for` guard: a session, not just a mounted stream view,
+/// keeps the device's tunnel and keep-awake alive.
+fn session_protected_physical_ios(inner: &DeviceServiceInner) -> std::collections::HashSet<String> {
+    inner
+        .state
+        .sessions
+        .iter()
+        .filter(|s| s.platform == DevicePlatform::Ios)
+        .filter(|s| {
+            inner
+                .physical_ios_devices
+                .iter()
+                .any(|d| d.host_id == s.host_id && d.id.eq_ignore_ascii_case(&s.device_id))
+        })
+        .map(|s| s.device_id.to_ascii_uppercase())
+        .collect()
+}
+
+/// Keep emergency-stop pauses of physical Android devices visible across discovery refreshes,
+/// which rebuild device summaries from adb/hub output without a pause flag.
+fn overlay_android_pause(
+    next: &mut DeviceServiceState,
+    paused: &std::collections::HashSet<(String, String)>,
+) {
+    if paused.is_empty() {
+        return;
+    }
+    for d in &mut next.devices {
+        if d.platform == DevicePlatform::Android
+            && d.physical
+            && paused.contains(&(d.host_id.clone(), d.id.clone()))
+        {
+            d.paused = Some(true);
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "mod_tests.rs"]
 mod tests;
@@ -2393,6 +2647,13 @@ pub(crate) fn parse_usbmuxd_list_has_devices(xml: &str) -> bool {
 }
 
 async fn has_attached_usb_ios_devices() -> bool {
+    usbmuxd_list_xml()
+        .await
+        .is_some_and(|xml| parse_usbmuxd_list_has_devices(&xml))
+}
+
+/// Raw usbmuxd `ListDevices` plist (300 ms bound), or None when usbmuxd is not reachable.
+async fn usbmuxd_list_xml() -> Option<String> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     tokio::time::timeout(Duration::from_millis(300), async {
         #[cfg(unix)]
@@ -2417,12 +2678,69 @@ async fn has_attached_usb_ios_devices() -> bool {
         }
         let mut body = vec![0; len - 16];
         stream.read_exact(&mut body).await.ok()?;
-        Some(parse_usbmuxd_list_has_devices(
-            std::str::from_utf8(&body).ok()?,
-        ))
+        String::from_utf8(body).ok()
     })
     .await
     .ok()
     .flatten()
-    .unwrap_or(false)
+}
+
+/// `SerialNumber` values in a usbmuxd `ListDevices` plist.
+pub(crate) fn parse_usbmuxd_serials(xml: &str) -> std::collections::BTreeSet<String> {
+    xml.split("<key>SerialNumber</key>")
+        .skip(1)
+        .filter_map(|tail| {
+            let value = tail.trim_start().strip_prefix("<string>")?;
+            Some(value.split_once("</string>")?.0.trim().to_owned())
+        })
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// `serial:state` for every device the running adb server knows, asked over its socket
+/// (`host:devices`). Never spawns `adb`, so the watcher cannot start an adb server.
+async fn adb_server_devices() -> std::collections::BTreeSet<String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listed = tokio::time::timeout(Duration::from_millis(500), async {
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", 5037))
+            .await
+            .ok()?;
+        stream.write_all(b"000chost:devices").await.ok()?;
+        let mut status = [0u8; 4];
+        stream.read_exact(&mut status).await.ok()?;
+        if &status != b"OKAY" {
+            return None;
+        }
+        let mut len_hex = [0u8; 4];
+        stream.read_exact(&mut len_hex).await.ok()?;
+        let len = usize::from_str_radix(std::str::from_utf8(&len_hex).ok()?, 16).ok()?;
+        let mut body = vec![0; len.min(64 * 1024)];
+        stream.read_exact(&mut body).await.ok()?;
+        String::from_utf8(body).ok()
+    })
+    .await
+    .ok()
+    .flatten();
+    listed.map_or_else(Default::default, |text| parse_adb_presence(&text))
+}
+
+pub(crate) fn parse_adb_presence(text: &str) -> std::collections::BTreeSet<String> {
+    android_adb::parse_adb_devices_l(text)
+        .into_iter()
+        .map(|e| format!("{}:{:?}", e.serial, e.state))
+        .collect()
+}
+
+#[cfg_attr(test, allow(dead_code))]
+async fn probe_device_presence() -> DevicePresence {
+    let (ios, adb) = tokio::join!(
+        async {
+            usbmuxd_list_xml()
+                .await
+                .map(|xml| parse_usbmuxd_serials(&xml))
+                .unwrap_or_default()
+        },
+        adb_server_devices()
+    );
+    DevicePresence { ios, adb }
 }

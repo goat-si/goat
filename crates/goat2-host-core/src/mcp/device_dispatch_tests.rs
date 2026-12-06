@@ -444,3 +444,96 @@ async fn device_open_on_physical_ios_includes_bridge_metadata() {
         other => panic!("expected Ok with physicalIos metadata, got {other:?}"),
     }
 }
+
+fn physical(mut d: DeviceSummary, transport: &str) -> DeviceSummary {
+    d.physical = true;
+    d.booted = true;
+    d.transport = Some(transport.to_owned());
+    d
+}
+
+/// GAP-7: with no deviceId, a plugged-in phone listed first (and booted) must not win over a
+/// simulator or emulator; it is picked only when no virtual device exists.
+#[test]
+fn pick_device_prefers_virtual_devices_over_plugged_in_phones() {
+    let state = sample_state(
+        vec![
+            physical(
+                sample_device("iphone-usb", "local", DevicePlatform::Ios, true),
+                "usb",
+            ),
+            physical(
+                sample_device("pixel-usb", "local", DevicePlatform::Android, true),
+                "usb",
+            ),
+            sample_device("ios-sim", "local", DevicePlatform::Ios, false),
+            sample_device("and-emu", "local", DevicePlatform::Android, false),
+        ],
+        vec![],
+    );
+    assert_eq!(
+        pick_device(&state, "thr-x", None, None, None).unwrap().id,
+        "ios-sim"
+    );
+    assert_eq!(
+        pick_device(&state, "thr-x", None, Some(DevicePlatform::Android), None)
+            .unwrap()
+            .id,
+        "and-emu"
+    );
+    // Explicit ids and the thread's open session still reach the phone.
+    assert_eq!(
+        pick_device(&state, "thr-x", Some("iphone-usb"), None, None)
+            .unwrap()
+            .id,
+        "iphone-usb"
+    );
+    let with_session = sample_state(
+        state.devices.clone(),
+        vec![sample_session("thr-x", "local", "iphone-usb")],
+    );
+    assert_eq!(
+        pick_device(&with_session, "thr-x", None, None, None)
+            .unwrap()
+            .id,
+        "iphone-usb"
+    );
+    // Only phones attached: fall back to them.
+    let phones_only = sample_state(
+        vec![physical(
+            sample_device("iphone-usb", "local", DevicePlatform::Ios, true),
+            "usb",
+        )],
+        vec![],
+    );
+    assert_eq!(
+        pick_device(&phones_only, "thr-x", None, None, None)
+            .unwrap()
+            .id,
+        "iphone-usb"
+    );
+}
+
+/// An agent cannot open a device the person paused (emergency stop marks physical phones paused).
+#[tokio::test]
+async fn device_open_refuses_paused_device_before_opening() {
+    let caller = test_caller("thr-paused");
+    let mut phone = physical(
+        sample_device("pixel-usb", "local", DevicePlatform::Android, true),
+        "usb",
+    );
+    phone.paused = Some(true);
+    let backend = MockBackend::new(true, vec![phone], vec![]);
+    let err = handle_with_backend(
+        &backend,
+        &caller,
+        "device.open",
+        json!({"deviceId": "pixel-usb"}),
+    )
+    .await
+    .error()
+    .expect("paused device refused")
+    .clone();
+    assert_eq!(err.reason, "device_paused");
+    assert_eq!(backend.open_calls.load(Ordering::SeqCst), 0);
+}

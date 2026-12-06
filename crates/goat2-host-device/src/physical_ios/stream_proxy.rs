@@ -170,14 +170,23 @@ fn authenticate(
 }
 
 fn error_response(guard: &HttpGuard, headers: &HeaderMap, err: PhysicalIosError) -> Response {
-    let mut response = (
-        err.http_status(),
-        Json(json!({"ok": false, "code": err.code(), "message": err.public_message()})),
-    )
-        .into_response();
+    let mut body = json!({"ok": false, "code": err.code(), "message": err.public_message()});
+    if let Some(hint) = crate::device::physical_ios_recovery_hint(err.code()) {
+        body["hint"] = Value::String(hint.to_owned());
+    }
+    let mut response = (err.http_status(), Json(body)).into_response();
     attach_no_store(response.headers_mut());
     attach_origin_cors(guard, headers, &mut response);
     response
+}
+/// The `format` query parameter of `GET .../stream.hevc` (first occurrence), percent-free:
+/// valid values are plain ASCII words, anything else fails normalization with 400.
+fn stream_format_query(query: Option<&str>) -> Option<&str> {
+    query?
+        .split('&')
+        .filter_map(|pair| pair.split_once('=').or(Some((pair, ""))))
+        .find(|(key, _)| *key == "format")
+        .map(|(_, value)| value)
 }
 fn json_result<T: serde::Serialize>(
     result: Result<T, PhysicalIosError>,
@@ -423,7 +432,12 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
             }
         }
         let stream = if action == "stream.hevc" {
-            match service.open_stream_viewer(&id).await {
+            let format =
+                match super::normalize_stream_format(stream_format_query(parts.uri.query())) {
+                    Ok(format) => format,
+                    Err(e) => return error_response(&state.http_guard, &headers, e),
+                };
+            match service.open_stream_viewer(&id, Some(format)).await {
                 Ok(v) => Some(v),
                 Err(e) => return error_response(&state.http_guard, &headers, e),
             }
@@ -630,6 +644,13 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
             .map(|_| json!({"ok":true})),
         _ => Err(PhysicalIosError::NotFound),
     };
+    // Pause, resume and control-mode flip the policy before they can fail part-way (revocation,
+    // HID release), so publish the authoritative policy to /api/device/state and SSE either way.
+    if matches!(action, "pause" | "resume" | "control-mode")
+        && let ProxyMode::DeviceService(device_service) = &state.mode
+    {
+        device_service.sync_physical_ios_policy(&service, &id);
+    }
     json_result(result, &state.http_guard, &headers)
 }
 
@@ -714,7 +735,7 @@ async fn input_socket(
                 let text = match msg { Some(Ok(Message::Text(t))) => t, Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break, _ => continue };
                 let policy = service.device_policy(&id);
                 if policy.paused || !policy.allow_control { break; }
-                let req = serde_json::from_str::<PhysicalActionRequest>(&text).or_else(|_| serde_json::from_str::<PhysicalInputCommand>(&text).map(|command| PhysicalActionRequest { command, expected_observation_id: None, control_lease_id: None, call_guard: true, banner_guard: true, observe_after: false, settle_before_observe: true, observe_options: None }));
+                let req = serde_json::from_str::<PhysicalActionRequest>(&text).or_else(|_| serde_json::from_str::<PhysicalInputCommand>(&text).map(|command| PhysicalActionRequest { command, expected_observation_id: None, control_lease_id: None, call_guard: true, banner_guard: true, observe_after: false, settle_before_observe: true, observe_options: None, orientation: None }));
                 let result = match req { Ok(req) => tokio::select! { _ = revocations.changed() => break, _ = media_revoked(media_revocations) => break, r = service.execute_action_with_agent_epoch(&id, &owner, req, agent_epoch) => r }, Err(_) => Err(invalid()) };
                 let response = match result { Ok(value) => json!({"ok":true,"result":value}), Err(e) => json!({"ok":false,"code":e.code(),"message":e.public_message()}) };
                 tokio::select! { _ = revocations.changed() => break, _ = media_revoked(media_revocations) => break, result = socket.send(Message::Text(response.to_string().into())) => if result.is_err() { break; } }

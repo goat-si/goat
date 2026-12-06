@@ -14,7 +14,7 @@ async fn run_emulator(args: &[&str], timeout: Duration) -> Result<std::process::
     run_direct_command("emulator", args, None, timeout).await
 }
 const SHORT: Duration = Duration::from_secs(10);
-fn valid_serial(serial: &str) -> bool {
+pub(crate) fn valid_serial(serial: &str) -> bool {
     validate_udid(serial).is_ok()
         || (serial.starts_with('[') && validate_adb_address(serial).is_ok())
 }
@@ -329,7 +329,7 @@ pub async fn list_adb_device_entries() -> Option<Vec<AdbDeviceEntry>> {
 pub async fn list_adb_devices(host_id: &str) -> Option<(Vec<DeviceSummary>, Vec<String>)> {
     let entries = list_adb_device_entries().await?;
     let mut devices = Vec::new();
-    let mut notes = Vec::new();
+    let mut notes = adb_state_notes(&entries);
     for e in entries.iter().filter(|e| e.state == AdbDeviceState::Device) {
         let p = props(&e.serial).await;
         let emulator = e.transport == AdbTransportKind::Emulator
@@ -397,6 +397,28 @@ pub async fn list_adb_devices(host_id: &str) -> Option<(Vec<DeviceSummary>, Vec<
         }
     }
     Some((devices, notes))
+}
+/// Diagnostics for adb entries GOAT cannot use yet, so an unauthorized or offline phone shows
+/// why it is missing instead of silently disappearing from the device list.
+pub fn adb_state_notes(entries: &[AdbDeviceEntry]) -> Vec<String> {
+    entries
+        .iter()
+        .filter_map(|e| match &e.state {
+            AdbDeviceState::Device => None,
+            AdbDeviceState::Unauthorized => Some(format!(
+                "Android device {} is unauthorized: unlock it and accept the \"Allow USB debugging\" prompt (or re-pair Wireless debugging).",
+                e.serial
+            )),
+            AdbDeviceState::Offline => Some(format!(
+                "Android device {} is offline: reconnect the cable or Wi-Fi debugging, then refresh.",
+                e.serial
+            )),
+            AdbDeviceState::Other(state) => Some(format!(
+                "Android device {} is not ready (adb state: {state}).",
+                e.serial
+            )),
+        })
+        .collect()
 }
 pub async fn list_avds() -> Result<Vec<String>, (Option<i32>, String)> {
     let out = run_emulator(&["-list-avds"], SHORT)
@@ -634,6 +656,15 @@ mod tests {
     }
     #[test]
     fn discovery_and_forwards() {
+        let notes = adb_state_notes(&parse_adb_devices_l(
+            "List of devices attached\nR5CT1 unauthorized usb:1\n10.0.0.2:5555 offline\nok device\nweird recovery\n",
+        ));
+        assert_eq!(notes.len(), 3, "{notes:?}");
+        assert!(
+            notes[0].contains("R5CT1 is unauthorized") && notes[0].contains("Allow USB debugging")
+        );
+        assert!(notes[1].contains("10.0.0.2:5555 is offline"));
+        assert!(notes[2].contains("adb state: recovery"));
         let mut entries = parse_adb_devices_l(
             "List of devices attached\n* daemon started\nusb device product:p model:m device:d transport_id:2\n1.2.3.4:88 device\nemulator-5554 offline\nother unauthorized\n",
         );

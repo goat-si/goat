@@ -2,6 +2,7 @@
 import asyncio
 from collections import deque
 import contextlib
+import errno
 import inspect
 import math
 import re
@@ -978,6 +979,64 @@ def _parse_lockstate(lock_state):
     return True
 
 
+def parse_lockstate_optional(lock_state):
+    """Authoritative-or-unknown lock state for discovery.
+
+    Returns True/False only when CoreDevice/Lockdown explicitly says so and None otherwise.
+    Discovery never infers a lock from `PasswordProtected` (that only means a passcode exists);
+    action paths keep using the fail-closed `_parse_lockstate`.
+    """
+    if lock_state is None:
+        return None
+    if isinstance(lock_state, bool):
+        return lock_state
+    if isinstance(lock_state, str):
+        value = lock_state.strip().lower()
+        if value == "unlocked":
+            return False
+        if value == "locked":
+            return True
+        return None
+    if isinstance(lock_state, dict):
+        for key in ("deviceLocked", "locked", "isLocked", "DeviceIsLocked", "screenLocked"):
+            if key in lock_state:
+                val = lock_state[key]
+                if isinstance(val, bool):
+                    return val
+                if isinstance(val, int) and val in (0, 1):
+                    return bool(val)
+        for key in ("lockState", "LockState", "state"):
+            if key in lock_state and isinstance(lock_state[key], str):
+                return parse_lockstate_optional(lock_state[key])
+    return None
+
+
+_TRANSPORT_ERRNOS = frozenset((
+    errno.EPIPE, errno.ECONNRESET, errno.ENOTCONN, errno.ECONNABORTED,
+    errno.ECONNREFUSED, errno.EHOSTUNREACH, errno.ENETUNREACH, errno.ETIMEDOUT,
+))
+_TRANSPORT_ERROR_NAMES = (
+    "ConnectionTerminated", "ConnectionAbort", "ConnectionClosed", "StreamClosed",
+    "TunnelClosed", "NoDeviceConnected", "DeviceNotFound", "DeviceDisconnected", "BrokenPipe",
+)
+
+
+def looks_like_transport_failure(exc):
+    """True when `exc` (or anything it was raised from) means the RSD tunnel is gone."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, (ConnectionError, asyncio.IncompleteReadError, EOFError)):
+            return True
+        if isinstance(exc, OSError) and exc.errno in _TRANSPORT_ERRNOS:
+            return True
+        name = type(exc).__name__
+        if any(token in name for token in _TRANSPORT_ERROR_NAMES):
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
 def classify_foreground_snapshot(lock_state, ax_elements):
     """Fail-closed foreground, lock, and incoming-call classifier.
 
@@ -1047,6 +1106,18 @@ class CoreDeviceTransportAdapter:
     local Wi-Fi NIC so Ethernet-connected LAN hosts work seamlessly).
     """
 
+    # Two-part keep-awake (agent-iphone backend.renew_keep_awake / send_idle_reset_heartbeat):
+    # RSD power assertions keep the CPU/tunnel up; an IndigoHID Consumer-Control "Unassigned"
+    # pulse resets SpringBoard's GlobalBacklightIdleTimer without opening DisplayService
+    # (Camera/Face ID stay usable) or attaching a virtual keyboard (software keyboard stays).
+    KEEP_AWAKE_ASSERTION_TYPES = ("AMDPowerAssertionTypeWirelessSync", "PreventUserIdleSystemSleep")
+    KEEP_AWAKE_ASSERTION_TIMEOUT_SECS = 300.0
+    KEEP_AWAKE_RENEW_SECS = 120.0
+    KEEP_AWAKE_HEARTBEAT_SECS = 12.0
+    KEEP_AWAKE_PULSE_SECS = 0.015
+    INDIGO_KEEP_AWAKE_USAGE_PAGE = 0x0C
+    INDIGO_KEEP_AWAKE_USAGE_CODE = 0x00
+
     def __init__(self):
         self._tunnels = {}
         self._rsds = {}
@@ -1061,6 +1132,8 @@ class CoreDeviceTransportAdapter:
         self._hid_svcs = {}
         self._kbd_svcs = {}
         self._wifi_hosts = {}
+        self._keep_awake = {}
+        self._background_tasks = set()
         self._block_sensitive_apps = (
             os.environ.get("GOAT_PHYSICAL_IOS_BLOCK_SENSITIVE_APPS", "").strip().lower()
             in ("1", "true", "yes")
@@ -1103,6 +1176,8 @@ class CoreDeviceTransportAdapter:
         return "9022" in str(exc)
 
     async def _ensure_rsd(self, udid, wifi_host=None):
+        """Cached RSD per UDID. A cached RSD is only trusted until a call over it fails with a
+        transport error: `invalidate_rsd` then drops it so the next call reconnects."""
         self._require_pmd3()
         effective_host = wifi_host if wifi_host is not None else self._wifi_hosts.get(udid)
         if effective_host is not None:
@@ -1276,6 +1351,7 @@ class CoreDeviceTransportAdapter:
             product_type = str(vals.get("ProductType") or "iPhone")
             device_class = "ipad" if product_type.startswith("iPad") else "iphone"
             scale = 2.0 if device_class == "ipad" else 3.0
+            locked = await self._cached_lockstate(udid)
             devices.append({
                 "udid": udid,
                 "name": str(vals.get("DeviceName") or udid),
@@ -1284,7 +1360,7 @@ class CoreDeviceTransportAdapter:
                 "iosVersion": str(vals.get("ProductVersion") or "0.0"),
                 "transport": "wifi" if getattr(mux, "is_network", False) else "usb",
                 "pairedWifi": bool(vals.get("EnableWifiDebugging") or vals.get("EnableWifiConnections", False)),
-                "locked": bool(vals.get("PasswordProtected", False)),
+                "locked": locked,
                 "paused": False,
                 "allowControl": False,
                 "orientation": "portrait",
@@ -1292,6 +1368,215 @@ class CoreDeviceTransportAdapter:
                 "scaleFactorEstimated": True,
             })
         return devices
+
+    async def _cached_lockstate(self, udid):
+        """Authoritative lock state over an RSD that is already open, else None (unknown).
+        Discovery never opens a tunnel just to read the lock."""
+        rsd = self._rsds.get(udid)
+        if rsd is None:
+            return None
+        try:
+            from pymobiledevice3.remote.core_device.device_info import DeviceInfoService
+
+            async def _query():
+                async with _use_service(DeviceInfoService(rsd)) as info_svc:
+                    return await _maybe_await(info_svc.get_lockstate())
+
+            return parse_lockstate_optional(await asyncio.wait_for(_query(), timeout=2.0))
+        except Exception:
+            return None
+
+    async def invalidate_rsd(self, udid):
+        """Drop a cached RSD (and everything opened over it) after a transport failure."""
+        if udid in self._rsds or udid in self._tunnels or udid in self._keep_awake:
+            await self.close_tunnel(udid)
+
+    def _spawn_background(self, coro):
+        task = asyncio.ensure_future(coro)
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+        return task
+
+    async def _renew_power_assertions(self, udid, rsd):
+        """Take both power assertions on a fresh exit stack and swap it in only when at least
+        one is held, so a renewal never leaves a gap and a failed one keeps the old stack."""
+        try:
+            from pymobiledevice3.services.power_assertion import PowerAssertionService
+        except ImportError:
+            return False
+        new_stack = contextlib.AsyncExitStack()
+        held = 0
+        for assertion_type in self.KEEP_AWAKE_ASSERTION_TYPES:
+            try:
+                svc = await new_stack.enter_async_context(PowerAssertionService(rsd))
+                await new_stack.enter_async_context(
+                    svc.create_power_assertion(
+                        assertion_type,
+                        "goat.keep-awake",
+                        self.KEEP_AWAKE_ASSERTION_TIMEOUT_SECS,
+                        "Keep the iPhone awake while GOAT shows or drives it",
+                    )
+                )
+                held += 1
+            except Exception as exc:
+                if looks_like_transport_failure(exc):
+                    with contextlib.suppress(BaseException):
+                        await new_stack.aclose()
+                    raise
+        state = self._keep_awake.get(udid)
+        if held == 0 or state is None:
+            with contextlib.suppress(BaseException):
+                await new_stack.aclose()
+            return False
+        old_stack = state.get("stack")
+        state["stack"] = new_stack
+        if old_stack is not None:
+            with contextlib.suppress(BaseException):
+                await old_stack.aclose()
+        return True
+
+    async def _close_keep_awake_hid(self, state):
+        hid = state.pop("hid", None)
+        if hid is None:
+            return
+        with contextlib.suppress(BaseException):
+            if hasattr(hid, "__aexit__"):
+                await asyncio.wait_for(hid.__aexit__(None, None, None), timeout=3)
+            else:
+                await asyncio.wait_for(_close_if_present(hid), timeout=3)
+
+    async def _send_idle_reset_heartbeat(self, udid, rsd):
+        """One IndigoHID Consumer-Control Unassigned press (0x0C/0x00, down, 15 ms, up) on a
+        keep-awake-owned HID session, so releasing input HID never ends the heartbeat."""
+        state = self._keep_awake.get(udid)
+        if state is None:
+            return False
+        try:
+            from pymobiledevice3.remote.core_device import hid_service as hs
+        except ImportError:
+            return False
+        indigo_cls = getattr(hs, "IndigoHIDService", None)
+        if indigo_cls is None:
+            return False
+        down = getattr(hs, "HID_BUTTON_STATE_DOWN", 1)
+        up = getattr(hs, "HID_BUTTON_STATE_UP", 0)
+        try:
+            hid = state.get("hid")
+            if hid is None:
+                hid = indigo_cls(rsd)
+                if hasattr(hid, "__aenter__"):
+                    await hid.__aenter__()
+                elif hasattr(hid, "connect"):
+                    await _maybe_await(hid.connect())
+                state["hid"] = hid
+            await hid.send_button(self.INDIGO_KEEP_AWAKE_USAGE_PAGE, self.INDIGO_KEEP_AWAKE_USAGE_CODE, down)
+            await asyncio.sleep(self.KEEP_AWAKE_PULSE_SECS)
+            await hid.send_button(self.INDIGO_KEEP_AWAKE_USAGE_PAGE, self.INDIGO_KEEP_AWAKE_USAGE_CODE, up)
+            return True
+        except Exception as exc:
+            await self._close_keep_awake_hid(state)
+            if looks_like_transport_failure(exc):
+                raise
+            return False
+
+    def keep_awake_status(self, udid):
+        state = self._keep_awake.get(udid)
+        task = state.get("task") if state else None
+        active = bool(state) and task is not None and not task.done()
+        return {
+            "ok": True,
+            "active": active,
+            "powerAssertion": bool(active and state.get("power")),
+            "heartbeat": bool(active and state.get("heartbeat")),
+        }
+
+    async def start_keep_awake(self, udid):
+        """Start (or confirm) keep-awake: first renewal and heartbeat run now, then a loop
+        renews the assertions every KEEP_AWAKE_RENEW_SECS and pulses every
+        KEEP_AWAKE_HEARTBEAT_SECS until stop_keep_awake, close_tunnel or a transport drop."""
+        if self.keep_awake_status(udid)["active"]:
+            return self.keep_awake_status(udid)
+        await self.stop_keep_awake(udid)
+        rsd = await self._ensure_rsd(udid)
+        now = asyncio.get_running_loop().time()
+        state = {
+            "stop": asyncio.Event(), "stack": None, "hid": None, "task": None,
+            "renewed_at": now, "heartbeat_at": now, "renewals": 0, "heartbeats": 0,
+            "power": False, "heartbeat": False,
+        }
+        self._keep_awake[udid] = state
+        try:
+            state["power"] = await self._renew_power_assertions(udid, rsd)
+            state["heartbeat"] = await self._send_idle_reset_heartbeat(udid, rsd)
+        except Exception as exc:
+            await self.stop_keep_awake(udid)
+            if looks_like_transport_failure(exc):
+                await self.invalidate_rsd(udid)
+            raise BridgeError(502, "upstream_error", "Failed to start keep-awake") from exc
+        if not (state["power"] or state["heartbeat"]):
+            await self.stop_keep_awake(udid)
+            return self.keep_awake_status(udid)
+        state["renewals"] = int(state["power"])
+        state["heartbeats"] = int(state["heartbeat"])
+        state["task"] = asyncio.create_task(self._keep_awake_loop(udid, state))
+        return self.keep_awake_status(udid)
+
+    async def _keep_awake_loop(self, udid, state):
+        loop = asyncio.get_running_loop()
+        stop = state["stop"]
+        try:
+            while not stop.is_set():
+                next_due = min(
+                    state["renewed_at"] + self.KEEP_AWAKE_RENEW_SECS,
+                    state["heartbeat_at"] + self.KEEP_AWAKE_HEARTBEAT_SECS,
+                )
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(stop.wait(), timeout=max(0.0, next_due - loop.time()))
+                if stop.is_set():
+                    return
+                rsd = self._rsds.get(udid)
+                if rsd is None:
+                    return
+                now = loop.time()
+                if now - state["renewed_at"] >= self.KEEP_AWAKE_RENEW_SECS:
+                    state["renewed_at"] = now
+                    if await self._renew_power_assertions(udid, rsd):
+                        state["renewals"] += 1
+                if now - state["heartbeat_at"] >= self.KEEP_AWAKE_HEARTBEAT_SECS:
+                    state["heartbeat_at"] = now
+                    if await self._send_idle_reset_heartbeat(udid, rsd):
+                        state["heartbeats"] += 1
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            # The tunnel under the cached RSD is gone: release what we hold, forget the entry,
+            # and invalidate the RSD from outside this task (close_tunnel awaits this task).
+            if self._keep_awake.get(udid) is state:
+                self._keep_awake.pop(udid, None)
+            await self._release_keep_awake(state)
+            if looks_like_transport_failure(exc):
+                self._spawn_background(self.invalidate_rsd(udid))
+
+    async def _release_keep_awake(self, state):
+        await self._close_keep_awake_hid(state)
+        stack = state.pop("stack", None)
+        if stack is not None:
+            with contextlib.suppress(BaseException):
+                await asyncio.wait_for(stack.aclose(), timeout=3)
+
+    async def stop_keep_awake(self, udid):
+        """Stop the loop and release the power assertions and heartbeat HID session."""
+        state = self._keep_awake.pop(udid, None)
+        if state is None:
+            return self.keep_awake_status(udid)
+        state["stop"].set()
+        task = state.get("task")
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        await self._release_keep_awake(state)
+        return self.keep_awake_status(udid)
 
     async def foreground_state(self, udid):
         """Authoritative fail-closed foreground, lock, and incoming-call inspection.
@@ -2272,6 +2557,7 @@ class CoreDeviceTransportAdapter:
             done_event.set()
 
     async def close_tunnel(self, udid):
+        await self.stop_keep_awake(udid)
         prev = self._active_streams.get(udid)
         if prev is not None:
             prev["stop_event"].set()
@@ -2328,6 +2614,7 @@ class DeviceBridgeManager:
         self._last_png = {}
         self._last_obs_id = {}
         self._revoked_epochs = {}
+        self._background = set()
         self.block_sensitive_apps = (
             os.environ.get("GOAT_PHYSICAL_IOS_BLOCK_SENSITIVE_APPS", "").strip().lower()
             in ("1", "true", "yes")
@@ -2601,6 +2888,39 @@ class DeviceBridgeManager:
                 await asyncio.wait_for(tunnel.aclose(), timeout=5)
             await _maybe_await(self.transport_adapter.close_tunnel(udid))
 
+    async def set_keep_awake(self, udid, enabled):
+        udid = validate_udid(udid)
+        adapter = self.transport_adapter
+        if not hasattr(adapter, "start_keep_awake"):
+            return {"ok": True, "active": False, "powerAssertion": False, "heartbeat": False}
+        async with self.lock_for(udid):
+            if enabled:
+                return await adapter.start_keep_awake(udid)
+            return await adapter.stop_keep_awake(udid)
+
+    async def note_device_failure(self, udid, exc, background=False):
+        """Invalidate the cached RSD when a device call failed because its tunnel dropped.
+
+        `background=True` schedules it instead (callers inside a stream must not wait on the
+        teardown of the stream they are running in)."""
+        if udid is None or not looks_like_transport_failure(exc):
+            return
+        invalidate = getattr(self.transport_adapter, "invalidate_rsd", None)
+        if invalidate is None:
+            return
+
+        async def _run():
+            with contextlib.suppress(Exception):
+                async with self.lock_for(udid):
+                    await asyncio.wait_for(invalidate(udid), timeout=10)
+
+        if background:
+            task = asyncio.ensure_future(_run())
+            self._background.add(task)
+            task.add_done_callback(self._background.discard)
+            return
+        await _run()
+
     async def shutdown(self):
         failures = []
         udids = set(self.tunnels) | set(self.locks)
@@ -2723,7 +3043,17 @@ class BridgeServer:
                 stream_fmt = normalize_stream_format(raw_fmt)
                 gen = adapter.iter_stream_frames(udid, stream_fmt)
                 try:
-                    async for frame in gen:
+                    while True:
+                        try:
+                            frame = await gen.__anext__()
+                        except StopAsyncIteration:
+                            break
+                        except Exception as exc:
+                            # Only the device side can invalidate the RSD: a failed write to
+                            # this viewer's socket must not cut off other viewers or keep-awake.
+                            if not client_closed.is_set():
+                                await self.manager.note_device_failure(udid, exc, background=True)
+                            raise
                         await _safe_ws_write(0x02, frame)
                 finally:
                     with contextlib.suppress(Exception):
@@ -2831,6 +3161,7 @@ class BridgeServer:
         if sock is not None:
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         shutdown = False
+        device_udid = None
         try:
             raw = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 10)
             if len(raw) > self.MAX_HEADER:
@@ -2901,6 +3232,7 @@ class BridgeServer:
                     await self._response(writer, 404, {"code": "not_found"})
                     return
                 udid = validate_udid(unquote(match.group(1)))
+                device_udid = udid
                 if "x-goat-wifi-host" in headers:
                     self.manager.set_wifi_host(udid, headers["x-goat-wifi-host"])
                 action = match.group(2)
@@ -2980,6 +3312,11 @@ class BridgeServer:
                 elif method == "POST" and action == "close-tunnel":
                     await self.manager.close_tunnel(udid)
                     await self._response(writer, 200, {"ok": True})
+                elif method == "POST" and action == "keep-awake":
+                    enabled = payload.get("enabled")
+                    if not isinstance(enabled, bool):
+                        raise ValueError("enabled must be a boolean")
+                    await self._response(writer, 200, await self.manager.set_keep_awake(udid, enabled))
                 else:
                     await self._response(writer, 404, {"code": "not_found"})
         except BridgeError as exc:
@@ -2987,6 +3324,7 @@ class BridgeServer:
                 await self._response(writer, exc.status, {"code": exc.code, "message": exc.message})
             except (ConnectionError, OSError):
                 pass
+            await self.manager.note_device_failure(device_udid, exc)
         except (ValueError, UnicodeError, json.JSONDecodeError, asyncio.IncompleteReadError,
                 asyncio.LimitOverrunError, asyncio.TimeoutError):
             try:
@@ -3000,6 +3338,7 @@ class BridgeServer:
                 await self._response(writer, 502, {"code": "upstream_error", "message": "Internal bridge error"})
             except (ConnectionError, OSError):
                 pass
+            await self.manager.note_device_failure(device_udid, sys.exc_info()[1])
         finally:
             writer.close()
             try:

@@ -66,6 +66,13 @@ struct AdbPairRequest {
 struct AdbAddressRequest {
     address: String,
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AndroidResumeRequest {
+    serial: String,
+    #[serde(default)]
+    host_id: Option<String>,
+}
 
 fn error(
     state: &ProxyState,
@@ -206,6 +213,13 @@ pub(crate) async fn post_adb_disconnect(
         Ok(address) => address,
         Err(err) => return device_error_response(&state.http_guard, &headers, err),
     };
+    // Disconnecting drops the transport, so put the phone's screen settings back while adb can
+    // still reach it.
+    state
+        .service
+        .android_keep_awake()
+        .restore_now(&address)
+        .await;
     match android_adb::adb_disconnect(&address).await {
         Ok(()) => {
             let _ = state.service.list(false, None).await;
@@ -215,6 +229,57 @@ pub(crate) async fn post_adb_disconnect(
                 json!({"ok": true, "address": address}),
             )
         }
+        Err(err) => device_error_response(&state.http_guard, &headers, err),
+    }
+}
+
+/// `POST /api/device/android/resume`: operator-only (UI bearer) resume of a physical Android
+/// device halted by emergency stop. Not rate-limited with the pairing routes.
+pub(crate) async fn post_android_resume(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !is_bearer_authorized(&state.service, &headers) {
+        return unauthorized_response(&state.http_guard, &headers);
+    }
+    if headers.contains_key(ORIGIN) && state.http_guard.allowed_origin_header(&headers).is_none() {
+        return error(
+            &state,
+            &headers,
+            StatusCode::FORBIDDEN,
+            "forbidden_origin",
+            "Forbidden origin",
+        );
+    }
+    let req: AndroidResumeRequest = match parse(
+        &state,
+        &headers,
+        &body,
+        "Invalid Android resume request payload.",
+    ) {
+        Ok(req) => req,
+        Err(response) => return *response,
+    };
+    if !android_adb::valid_serial(&req.serial) {
+        return error(
+            &state,
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "Invalid Android serial.",
+        );
+    }
+    match state
+        .service
+        .resume_physical_android(req.host_id.as_deref(), &req.serial)
+        .await
+    {
+        Ok(_) => json_ok(
+            &state.http_guard,
+            &headers,
+            json!({"ok": true, "serial": req.serial}),
+        ),
         Err(err) => device_error_response(&state.http_guard, &headers, err),
     }
 }
@@ -362,6 +427,78 @@ mod tests {
             assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
             assert!(!response.text().await.unwrap().contains("987654"));
         }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn android_resume_route_is_operator_only_and_clears_emergency_pause() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = DeviceService::new(tmp.path().to_path_buf(), "test-token".into());
+        svc.inner
+            .lock()
+            .unwrap()
+            .state
+            .devices
+            .push(crate::device::DeviceSummary {
+                host_id: "local".into(),
+                id: "R5CT1".into(),
+                platform: crate::device::DevicePlatform::Android,
+                name: "Pixel".into(),
+                version: "Android 16.0".into(),
+                booted: true,
+                physical: true,
+                transport: Some("usb".into()),
+                paused: None,
+                allow_control: None,
+                locked: None,
+                wait_auth: None,
+            });
+        svc.emergency_stop_physical_sessions().await;
+        let state = proxy_state(
+            &svc,
+            &MediaTicketStore::default(),
+            &WebRtcPeerRegistry::new(),
+        );
+        let (addr, server) = spawn_router(router_with_state(state)).await;
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}/api/device/android/resume");
+        let body = r#"{"serial":"R5CT1"}"#;
+        for token in [None, Some("wrong")] {
+            let mut request = client.post(&url).body(body);
+            if let Some(token) = token {
+                request = request.bearer_auth(token);
+            }
+            assert_eq!(
+                request.send().await.unwrap().status(),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        let bad = client
+            .post(&url)
+            .bearer_auth("test-token")
+            .body(r#"{"serial":"a b;rm"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+        let unknown = client
+            .post(&url)
+            .bearer_auth("test-token")
+            .body(r#"{"serial":"NOPE1"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+        assert_eq!(svc.state().await.devices[0].paused, Some(true));
+        let ok = client
+            .post(&url)
+            .bearer_auth("test-token")
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        assert_eq!(svc.state().await.devices[0].paused, None);
         server.abort();
     }
 }

@@ -175,6 +175,7 @@ pub trait PhysicalIosBackend: Send + Sync {
         udid: &str,
         command: PhysicalInputCommand,
         control_epoch: u64,
+        orientation: Orientation,
     ) -> Result<(), PhysicalIosError>;
     async fn launch_app(
         &self,
@@ -191,7 +192,26 @@ pub trait PhysicalIosBackend: Send + Sync {
     fn seal_shutdown(&self) {}
     async fn stop_sidecar(&self) -> Result<(), PhysicalIosError>;
     async fn stream_ws_endpoint(&self, udid: &str) -> Result<SidecarWsEndpoint, PhysicalIosError>;
+    /// Sidecar `/stream.hevc` endpoint for a normalized wire format (`hvcc`, `annexb`, `mjpeg`).
+    /// Backends that only speak the default format refuse the others instead of silently
+    /// serving hvcc to a client that asked for something else.
+    async fn stream_ws_endpoint_for_format(
+        &self,
+        udid: &str,
+        format: &'static str,
+    ) -> Result<SidecarWsEndpoint, PhysicalIosError> {
+        if format == "hvcc" {
+            self.stream_ws_endpoint(udid).await
+        } else {
+            Err(PhysicalIosError::InvalidInput(
+                "Unsupported stream format".into(),
+            ))
+        }
+    }
     async fn input_ws_endpoint(&self, udid: &str) -> Result<SidecarWsEndpoint, PhysicalIosError>;
+    /// Start (`enabled`) or stop the two-part keep-awake (RSD power assertions + IndigoHID
+    /// idle-timer heartbeat) for one device. Returns whether keep-awake is now holding.
+    async fn set_keep_awake(&self, udid: &str, enabled: bool) -> Result<bool, PhysicalIosError>;
 }
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DevicePolicy {
@@ -591,6 +611,9 @@ impl PhysicalIosService {
         self.idle.record_activity_at(&id, now);
         let lock = self.lock(&id);
         let _guard = lock.lock().await;
+        self.idle
+            .engage_keep_awake(&id, self.backend.as_ref())
+            .await;
         self.ensure_agent_not_revoked(owner, start_agent_epoch)?;
         if self.control_epoch(&id) != start_epoch {
             return Err(if self.device_policy(&id).paused {
@@ -607,7 +630,8 @@ impl PhysicalIosService {
             now,
         )?;
         let block_sensitive = self.block_sensitive_apps();
-        let mut command = {
+        let requested_orientation = request.orientation;
+        let (mut command, orientation) = {
             let observations = self.observations.lock().unwrap();
             let obs = observations.get(&id);
             if let Some(expected) = request.expected_observation_id.as_ref()
@@ -615,7 +639,15 @@ impl PhysicalIosService {
             {
                 return Err(PhysicalIosError::StaleScreen);
             }
-            resolve_action_command(request.command, obs, block_sensitive, &self.extra_blocked)?
+            // Normalized coordinates are relative to the screen as last observed, so the HID
+            // rotation follows the caller's explicit orientation, else the last observation.
+            let orientation = requested_orientation
+                .or_else(|| obs.map(|o| o.geometry.orientation))
+                .unwrap_or(Orientation::Portrait);
+            (
+                resolve_action_command(request.command, obs, block_sensitive, &self.extra_blocked)?,
+                orientation,
+            )
         };
         let fg = self.backend.foreground_state(&id).await?;
         self.ensure_agent_not_revoked(owner, start_agent_epoch)?;
@@ -666,6 +698,7 @@ impl PhysicalIosService {
                         duration_ms: 250,
                     },
                     start_epoch,
+                    Orientation::Portrait,
                 )
                 .await?;
             banner_dismissed = true;
@@ -703,7 +736,11 @@ impl PhysicalIosService {
                     .launch_app(&id, &canonical, start_epoch)
                     .await?
             }
-            other => self.backend.send_input(&id, other, start_epoch).await?,
+            other => {
+                self.backend
+                    .send_input(&id, other, start_epoch, orientation)
+                    .await?
+            }
         };
         self.idle.record_activity_at(&id, now);
         let observation = if request.observe_after {
@@ -751,6 +788,7 @@ impl PhysicalIosService {
                 observe_after: false,
                 settle_before_observe: false,
                 observe_options: None,
+                orientation: None,
             },
         )
         .await
@@ -869,7 +907,9 @@ impl PhysicalIosService {
     pub async fn open_stream_viewer(
         &self,
         id: &str,
+        format: Option<&str>,
     ) -> Result<(SidecarWsEndpoint, ViewerGuard), PhysicalIosError> {
+        let format = normalize_stream_format(format)?;
         let _activity = self.activity_gate.read().await;
         let id = validate_udid(id)?;
         self.ensure(&id, false)?;
@@ -888,9 +928,16 @@ impl PhysicalIosService {
         {
             return Err(PhysicalIosError::UnsupportedIosVersion);
         }
-        let endpoint = self.backend.stream_ws_endpoint(&id).await?;
+        let endpoint = self
+            .backend
+            .stream_ws_endpoint_for_format(&id, format)
+            .await?;
         self.ensure(&id, false)?;
         let viewer = self.idle.acquire_viewer_at(&id, Instant::now());
+        // A viewed phone stays awake even in read-only mode; released on pause, idle or close.
+        self.idle
+            .engage_keep_awake(&id, self.backend.as_ref())
+            .await;
         Ok((endpoint, viewer))
     }
     pub async fn open_input_channel(
@@ -904,14 +951,41 @@ impl PhysicalIosService {
         self.idle.record_activity_at(&id, Instant::now());
         let endpoint = self.backend.input_ws_endpoint(&id).await?;
         self.ensure(&id, true)?;
+        self.idle
+            .engage_keep_awake(&id, self.backend.as_ref())
+            .await;
         Ok(endpoint)
     }
+    /// Whether the two-part keep-awake is currently holding for `id` (last sidecar answer).
+    pub fn keep_awake_active(&self, id: &str) -> bool {
+        validate_udid(id).is_ok_and(|id| self.idle.keep_awake_active(&id))
+    }
     pub async fn reclaim_idle_at(&self, now: Instant) -> IdleStepReport {
+        self.reclaim_idle_at_protecting(now, &std::collections::HashSet::new())
+            .await
+    }
+    /// Idle reclaim that keeps devices with an open thread session (canonical UDIDs in
+    /// `protected`) awake and tunneled even with no stream viewer; pause still releases them.
+    pub async fn reclaim_idle_at_protecting(
+        &self,
+        now: Instant,
+        protected: &std::collections::HashSet<String>,
+    ) -> IdleStepReport {
         let _activity = self.activity_gate.write().await;
         if self.shutting_down.load(Ordering::Acquire) {
             return IdleStepReport::default();
         }
-        let mut report = self.idle.step_at(self.backend.as_ref(), now).await;
+        let mut report = self
+            .idle
+            .step_at_protecting(self.backend.as_ref(), now, protected)
+            .await;
+        if !report.stopped_sidecar {
+            for id in self.idle.keep_awake_targets(protected) {
+                self.idle
+                    .engage_keep_awake_at(&id, self.backend.as_ref(), now)
+                    .await;
+            }
+        }
         if report.stopped_sidecar {
             self.has_device_activity.store(false, Ordering::Release);
             *self.last_list_activity.lock().unwrap() = None;

@@ -1,6 +1,6 @@
 use super::PhysicalIosBackend;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -48,6 +48,9 @@ struct Device {
     slept_at: Option<Instant>,
     hid_active: bool,
     keep_awake_active: bool,
+    keep_awake_requested: bool,
+    keep_awake_retry_after: Option<Instant>,
+    keep_awake_confirmed_at: Option<Instant>,
     stop_media_confirmed: bool,
     session_generation: u64,
     paused: bool,
@@ -61,6 +64,9 @@ impl Device {
             slept_at: None,
             hid_active: false,
             keep_awake_active: false,
+            keep_awake_requested: false,
+            keep_awake_retry_after: None,
+            keep_awake_confirmed_at: None,
             stop_media_confirmed: false,
             session_generation: 0,
             paused: false,
@@ -68,6 +74,12 @@ impl Device {
     }
 }
 type Devices = Arc<Mutex<HashMap<String, Device>>>;
+/// After a failed keep-awake start, wait this long before asking the sidecar again so a
+/// device without power-assertion support is not re-probed on every action.
+const KEEP_AWAKE_RETRY_BACKOFF: Duration = Duration::from_secs(30);
+/// A keep-awake confirmation older than this is re-checked on the next activity (the sidecar's
+/// start is idempotent), so a sidecar that lost its RSD and keep-awake is noticed and restarted.
+const KEEP_AWAKE_REVALIDATE_AFTER: Duration = Duration::from_secs(15);
 pub struct ViewerGuard {
     devices: Devices,
     udid: String,
@@ -134,6 +146,74 @@ impl IdleReclaimer {
             .get(udid)
             .map_or(0, |d| d.active_viewers)
     }
+    /// Whether the sidecar last confirmed keep-awake holding for `udid`.
+    pub fn keep_awake_active(&self, udid: &str) -> bool {
+        self.devices
+            .lock()
+            .unwrap()
+            .get(udid)
+            .is_some_and(|d| d.keep_awake_active)
+    }
+    /// Start the two-part keep-awake for an active, unpaused device. Serialized with sleep and
+    /// shutdown on `operation`, so a concurrent pause or idle sleep always releases it last.
+    pub async fn engage_keep_awake(&self, udid: &str, backend: &dyn PhysicalIosBackend) -> bool {
+        self.engage_keep_awake_at(udid, backend, Instant::now())
+            .await
+    }
+    pub async fn engage_keep_awake_at(
+        &self,
+        udid: &str,
+        backend: &dyn PhysicalIosBackend,
+        now: Instant,
+    ) -> bool {
+        let _guard = self.operation.lock().await;
+        {
+            let mut all = self.devices.lock().unwrap();
+            let d = all.entry(udid.into()).or_insert_with(|| Device::new(now));
+            if d.paused || d.state != DeviceIdleState::ActiveStreaming {
+                return false;
+            }
+            if d.keep_awake_active
+                && d.keep_awake_confirmed_at.is_some_and(|at| {
+                    now.saturating_duration_since(at) < KEEP_AWAKE_REVALIDATE_AFTER
+                })
+            {
+                return true;
+            }
+            if d.keep_awake_retry_after.is_some_and(|at| now < at) {
+                return false;
+            }
+            d.keep_awake_requested = true;
+        }
+        let result = backend.set_keep_awake(udid, true).await;
+        if let Err(err) = &result {
+            tracing::warn!(error = %err, "physical iOS keep-awake start failed");
+        }
+        let active = matches!(result, Ok(true));
+        let mut all = self.devices.lock().unwrap();
+        if let Some(d) = all.get_mut(udid) {
+            d.keep_awake_active = active;
+            d.keep_awake_confirmed_at = active.then_some(now);
+            d.keep_awake_retry_after = (!active).then(|| now + KEEP_AWAKE_RETRY_BACKOFF);
+        }
+        active
+    }
+    /// Devices whose keep-awake should be holding right now: active, unpaused, and viewed or
+    /// held by an open session. The reclaim pass re-checks these so an idle open viewer also
+    /// notices a sidecar that lost its RSD.
+    pub fn keep_awake_targets(&self, protected: &HashSet<String>) -> Vec<String> {
+        self.devices
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(id, d)| {
+                d.state == DeviceIdleState::ActiveStreaming
+                    && !d.paused
+                    && (d.active_viewers > 0 || protected.contains(id.as_str()))
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
     pub fn set_paused(&self, udid: &str, paused: bool) {
         let mut all = self.devices.lock().unwrap();
         let d = all
@@ -148,13 +228,20 @@ impl IdleReclaimer {
         backend: &dyn PhysicalIosBackend,
         now: Instant,
     ) -> StopMediaOutcome {
-        let generation = {
+        let (generation, release_keep_awake) = {
             let mut all = self.devices.lock().unwrap();
             let d = all.entry(udid.into()).or_insert_with(|| Device::new(now));
             d.hid_active = false;
+            let release_keep_awake = d.keep_awake_active || d.keep_awake_requested;
             d.keep_awake_active = false;
-            d.session_generation
+            d.keep_awake_requested = false;
+            d.keep_awake_retry_after = None;
+            d.keep_awake_confirmed_at = None;
+            (d.session_generation, release_keep_awake)
         };
+        if release_keep_awake && let Err(err) = backend.set_keep_awake(udid, false).await {
+            tracing::warn!(error = %err, "physical iOS keep-awake release failed");
+        }
         let release = backend.release_hid(udid).await;
         let stopped = tokio::time::timeout(
             self.config.stop_media_timeout,
@@ -186,6 +273,17 @@ impl IdleReclaimer {
         self.sleep_inner(udid, backend, now).await
     }
     pub async fn step_at(&self, backend: &dyn PhysicalIosBackend, now: Instant) -> IdleStepReport {
+        self.step_at_protecting(backend, now, &HashSet::new()).await
+    }
+    /// One idle pass. Devices in `protected` (open thread sessions) count as viewed: they are
+    /// neither put to sleep nor have their tunnel closed unless paused, so minimizing the
+    /// window or switching threads (stream viewer gone) keeps keep-awake and the tunnel alive.
+    pub async fn step_at_protecting(
+        &self,
+        backend: &dyn PhysicalIosBackend,
+        now: Instant,
+        protected: &HashSet<String>,
+    ) -> IdleStepReport {
         let _guard = self.operation.lock().await;
         let mut report = IdleStepReport::default();
         let before = {
@@ -200,12 +298,13 @@ impl IdleReclaimer {
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|(_, d)| {
+                .filter(|(id, d)| {
                     d.state == DeviceIdleState::ActiveStreaming
                         && d.active_viewers == 0
                         && (d.paused
-                            || now.saturating_duration_since(d.last_activity)
-                                >= self.config.idle_sleep_after)
+                            || (!protected.contains(id.as_str())
+                                && now.saturating_duration_since(d.last_activity)
+                                    >= self.config.idle_sleep_after))
                 })
                 .map(|(id, _)| id.clone())
                 .collect()
@@ -219,9 +318,10 @@ impl IdleReclaimer {
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|(_, d)| {
+                .filter(|(id, d)| {
                     d.state == DeviceIdleState::IdleSleeping
                         && d.active_viewers == 0
+                        && (d.paused || !protected.contains(id.as_str()))
                         && now.saturating_duration_since(d.last_activity)
                             >= self.config.tunnel_close_after
                 })

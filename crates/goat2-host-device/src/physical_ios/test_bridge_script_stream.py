@@ -686,6 +686,293 @@ class BridgeScriptStreamHardeningTests(unittest.IsolatedAsyncioTestCase):
             await w_bad.wait_closed()
         finally:
             await shutdown_server_bounded(srv)
+    def _install_keep_awake_fakes(self, *, heartbeat_error=None):
+        """Fake PowerAssertionService + IndigoHIDService recording every assertion and press."""
+        rec = types.SimpleNamespace(assertions=[], released=[], presses=[], hid_closed=0,
+                                    heartbeat_error=heartbeat_error)
+
+        class FakeAssertion:
+            def __init__(self, kind, timeout):
+                self.kind = kind
+                self.timeout = timeout
+
+            async def __aenter__(self):
+                rec.assertions.append((self.kind, self.timeout))
+                return self
+
+            async def __aexit__(self, *args):
+                rec.released.append(self.kind)
+
+        class FakePowerAssertionService:
+            def __init__(self, rsd):
+                self.rsd = rsd
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return None
+
+            def create_power_assertion(self, kind, name, timeout, details):
+                assert name == "goat.keep-awake"
+                return FakeAssertion(kind, timeout)
+
+        class FakeIndigo:
+            def __init__(self, rsd):
+                self.rsd = rsd
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                rec.hid_closed += 1
+
+            async def send_button(self, page, code, state):
+                if rec.heartbeat_error is not None:
+                    raise rec.heartbeat_error
+                rec.presses.append((page, code, state))
+
+        def mk_mod(name):
+            m = types.ModuleType(name)
+            m.__spec__ = importlib.util.spec_from_loader(name, loader=None)
+            sys.modules[name] = m
+            return m
+
+        mk_mod("pymobiledevice3.services")
+        mk_mod("pymobiledevice3.services.power_assertion").PowerAssertionService = FakePowerAssertionService
+        hid = mk_mod("pymobiledevice3.remote.core_device.hid_service")
+        hid.IndigoHIDService = FakeIndigo
+        hid.HID_BUTTON_STATE_DOWN = 1
+        hid.HID_BUTTON_STATE_UP = 0
+        return rec
+
+    async def _wait_for(self, predicate, timeout=3.0):
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while not predicate():
+            if loop.time() > deadline:
+                self.fail("condition not reached in time")
+            await asyncio.sleep(0.005)
+
+    async def test_stream_hevc_forwards_sensor_conflict_9022_as_structured_json_error(self):
+        adapter = self._make_adapter()
+
+        async def always_busy(self_svc, *args, **kwargs):
+            raise RuntimeError("CoreDevice error 9022: media sensor in use")
+
+        sys.modules["pymobiledevice3.remote.core_device.display_service"].DisplayService.start_video_stream = always_busy
+        mgr = self.mod.DeviceBridgeManager(transport_adapter=adapter)
+        srv = self.mod.BridgeServer(TOKEN, NONCE, manager=mgr)
+        with contextlib.redirect_stdout(io.StringIO()):
+            port = await srv.start()
+        try:
+            for query in ("", "format=annexb"):
+                reader, writer = await open_stream_ws(port, query=query)
+                opcode, payload = await asyncio.wait_for(read_server_ws_frame(reader), timeout=2.0)
+                self.assertEqual(opcode, 0x01)
+                err = self.mod.json.loads(payload.decode("utf-8"))
+                self.assertEqual(err, {
+                    "ok": False,
+                    "code": "sensor_conflict_9022",
+                    "message": "Device camera/media sensor is busy (error 9022); call stop-all-streams",
+                })
+                writer.close()
+                await writer.wait_closed()
+            # 9022 is a sensor conflict, not a dead tunnel: the cached RSD survives.
+            self.assertIn(UDID, adapter._rsds)
+        finally:
+            await shutdown_server_bounded(srv)
+
+    async def test_keep_awake_start_holds_both_assertions_and_sends_attention_pulse(self):
+        adapter = self._make_adapter()
+        rec = self._install_keep_awake_fakes()
+        status = await adapter.start_keep_awake(UDID)
+        try:
+            self.assertEqual(status, {"ok": True, "active": True, "powerAssertion": True, "heartbeat": True})
+            self.assertEqual(rec.assertions, [
+                ("AMDPowerAssertionTypeWirelessSync", 300.0),
+                ("PreventUserIdleSystemSleep", 300.0),
+            ])
+            self.assertEqual(rec.presses, [(0x0C, 0x00, 1), (0x0C, 0x00, 0)])
+            # The heartbeat never touches DisplayService or the input HID session.
+            self.assertEqual(self.harness.created_svcs, [])
+            self.assertNotIn(UDID, adapter._hid_svcs)
+            again = await adapter.start_keep_awake(UDID)
+            self.assertTrue(again["active"])
+            self.assertEqual(len(rec.assertions), 2, "already holding: no second set")
+        finally:
+            await adapter.stop_keep_awake(UDID)
+
+    async def test_keep_awake_renews_and_pulses_periodically_then_releases_on_stop(self):
+        adapter = self._make_adapter()
+        rec = self._install_keep_awake_fakes()
+        adapter.KEEP_AWAKE_RENEW_SECS = 0.06
+        adapter.KEEP_AWAKE_HEARTBEAT_SECS = 0.02
+        adapter.KEEP_AWAKE_PULSE_SECS = 0.0
+        await adapter.start_keep_awake(UDID)
+        state = adapter._keep_awake[UDID]
+        await self._wait_for(lambda: state["renewals"] >= 3 and state["heartbeats"] >= 6)
+        # Each renewal takes a fresh pair before releasing the previous pair (never a gap).
+        self.assertGreaterEqual(len(rec.assertions), 6)
+        self.assertEqual(len(rec.released), len(rec.assertions) - 2)
+        status = await adapter.stop_keep_awake(UDID)
+        self.assertFalse(status["active"])
+        self.assertEqual(len(rec.released), len(rec.assertions))
+        self.assertEqual(rec.hid_closed, 1)
+        self.assertTrue(state["task"].done())
+        presses = len(rec.presses)
+        await asyncio.sleep(0.08)
+        self.assertEqual(len(rec.presses), presses, "no heartbeat after stop")
+
+    async def test_close_tunnel_and_manager_shutdown_stop_keep_awake(self):
+        adapter = self._make_adapter()
+        rec = self._install_keep_awake_fakes()
+        mgr = self.mod.DeviceBridgeManager(transport_adapter=adapter)
+        status = await mgr.set_keep_awake(UDID, True)
+        self.assertTrue(status["active"])
+        await mgr.shutdown()
+        self.assertNotIn(UDID, adapter._keep_awake)
+        self.assertEqual(sorted(rec.released), sorted(k for k, _ in rec.assertions))
+        self.assertNotIn(UDID, adapter._rsds)
+
+    async def test_keep_awake_transport_drop_invalidates_cached_rsd(self):
+        adapter = self._make_adapter()
+        rec = self._install_keep_awake_fakes()
+        adapter.KEEP_AWAKE_HEARTBEAT_SECS = 0.02
+        adapter.KEEP_AWAKE_PULSE_SECS = 0.0
+        await adapter.start_keep_awake(UDID)
+        rec.heartbeat_error = ConnectionResetError(54, "Connection reset by peer")
+        await self._wait_for(lambda: UDID not in adapter._rsds and UDID not in adapter._keep_awake)
+        self.assertEqual(sorted(rec.released), sorted(k for k, _ in rec.assertions))
+
+    async def test_keep_awake_route_and_transport_failures_invalidate_rsd_but_other_errors_do_not(self):
+        adapter = self._make_adapter()
+        self._install_keep_awake_fakes()
+        cap = types.ModuleType("pymobiledevice3.remote.core_device.screen_capture_service")
+        cap.__spec__ = importlib.util.spec_from_loader(cap.__name__, loader=None)
+        failure = {"exc": RuntimeError("decoder hiccup")}
+
+        class FakeCapture:
+            def __init__(self, rsd):
+                pass
+
+            async def capture_screenshot(self, requested_format="png"):
+                raise failure["exc"]
+
+        cap.ScreenCaptureService = FakeCapture
+        sys.modules[cap.__name__] = cap
+        mgr = self.mod.DeviceBridgeManager(transport_adapter=adapter)
+        srv = self.mod.BridgeServer(TOKEN, NONCE, manager=mgr)
+        with contextlib.redirect_stdout(io.StringIO()):
+            port = await srv.start()
+
+        async def call(method, path, body=b""):
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            writer.write(
+                f"{method} {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {TOKEN}\r\n"
+                f"Content-Length: {len(body)}\r\n\r\n".encode() + body
+            )
+            await writer.drain()
+            raw = await asyncio.wait_for(reader.read(), timeout=3.0)
+            writer.close()
+            head, _, payload = raw.partition(b"\r\n\r\n")
+            return int(head.split(b" ")[1]), payload
+
+        try:
+            status, payload = await call("POST", f"/devices/{UDID}/keep-awake", b'{"enabled": true}')
+            self.assertEqual(status, 200)
+            self.assertTrue(self.mod.json.loads(payload)["active"])
+            status, _ = await call("POST", f"/devices/{UDID}/keep-awake", b'{"enabled": "yes"}')
+            self.assertEqual(status, 400)
+            status, payload = await call("POST", f"/devices/{UDID}/keep-awake", b'{"enabled": false}')
+            self.assertEqual(status, 200)
+            self.assertFalse(self.mod.json.loads(payload)["active"])
+
+            status, _ = await call("GET", f"/devices/{UDID}/screenshot")
+            self.assertEqual(status, 502)
+            self.assertIn(UDID, adapter._rsds, "a non-transport failure keeps the cached RSD")
+
+            failure["exc"] = BrokenPipeError(32, "Broken pipe")
+            status, _ = await call("GET", f"/devices/{UDID}/screenshot")
+            self.assertEqual(status, 502)
+            await self._wait_for(lambda: UDID not in adapter._rsds)
+        finally:
+            await shutdown_server_bounded(srv)
+
+    async def test_list_devices_reports_lock_only_from_authoritative_lockstate(self):
+        adapter = self._make_adapter()
+
+        class Mux:
+            serial = UDID
+            is_network = False
+
+        class FakeLockdown:
+            all_values = {"PasswordProtected": True, "ProductType": "iPhone17,3",
+                          "DeviceName": "Phone", "ProductVersion": "27.1"}
+
+            async def close(self):
+                pass
+
+        def mk_mod(name):
+            m = types.ModuleType(name)
+            m.__spec__ = importlib.util.spec_from_loader(name, loader=None)
+            sys.modules[name] = m
+            return m
+
+        async def usbmux_list_devices():
+            return [Mux()]
+
+        mk_mod("pymobiledevice3.usbmux").list_devices = usbmux_list_devices
+        mk_mod("pymobiledevice3.lockdown").create_using_usbmux = lambda serial, autopair=None: FakeLockdown()
+        lock = {"value": {"deviceLocked": False}}
+
+        class FakeInfo:
+            def __init__(self, rsd):
+                pass
+
+            async def get_lockstate(self):
+                return lock["value"]
+
+        mk_mod("pymobiledevice3.remote.core_device.device_info").DeviceInfoService = FakeInfo
+
+        # Passcode set + open tunnel reporting unlocked -> unlocked (never PasswordProtected).
+        self.assertIs((await adapter.list_devices())[0]["locked"], False)
+        lock["value"] = "Locked"
+        self.assertIs((await adapter.list_devices())[0]["locked"], True)
+        lock["value"] = {"unexpected": 1}
+        self.assertIsNone((await adapter.list_devices())[0]["locked"])
+        # No open tunnel: unknown, and discovery does not open one to find out.
+        adapter._rsds.pop(UDID)
+        self.assertIsNone((await adapter.list_devices())[0]["locked"])
+        self.assertNotIn(UDID, adapter._rsds)
+
+    async def test_viewer_socket_write_failure_does_not_invalidate_device_rsd(self):
+        adapter = self._make_adapter()
+        real_write = self.mod._ws_write_frame
+
+        async def failing_media_write(writer, opcode, payload=b""):
+            if opcode == 0x02:
+                raise BrokenPipeError(32, "viewer went away")
+            return await real_write(writer, opcode, payload)
+
+        self.mod._ws_write_frame = failing_media_write
+        mgr = self.mod.DeviceBridgeManager(transport_adapter=adapter)
+        srv = self.mod.BridgeServer(TOKEN, NONCE, manager=mgr)
+        with contextlib.redirect_stdout(io.StringIO()):
+            port = await srv.start()
+        try:
+            reader, writer = await open_stream_ws(port, query="")
+            await asyncio.wait_for(self.harness.created_svcs[0].stopped_event.wait(), timeout=2.0)
+            writer.close()
+            with contextlib.suppress(Exception):
+                await writer.wait_closed()
+            for _ in range(20):
+                await asyncio.sleep(0)
+            self.assertIn(UDID, adapter._rsds, "a viewer-side write failure is not a device failure")
+        finally:
+            self.mod._ws_write_frame = real_write
+            await shutdown_server_bounded(srv)
+
 
 
 if __name__ == "__main__":

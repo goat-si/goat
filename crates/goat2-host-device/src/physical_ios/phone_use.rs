@@ -196,6 +196,10 @@ pub struct PhysicalActionRequest {
     #[serde(default = "yes")]
     pub settle_before_observe: bool,
     pub observe_options: Option<ObserveOptions>,
+    /// Screen orientation the normalized coordinates refer to; defaults to the orientation of
+    /// the last observation (portrait when there is none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orientation: Option<Orientation>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

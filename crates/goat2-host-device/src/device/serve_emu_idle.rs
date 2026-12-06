@@ -47,6 +47,8 @@ struct SerialEntry {
     generation: u64,
     baseline: Option<Snapshot>,
     serial_lock: Arc<AsyncMutex<()>>,
+    /// This entry holds one Android keep-awake reference (released by the idle cleanup).
+    keep_awake: bool,
 }
 
 struct TrackerInner {
@@ -100,7 +102,7 @@ impl ServeEmuViewerTracker {
                     .clone()
             };
             let _op = lock.lock().await;
-            let needs_baseline = {
+            let (needs_baseline, needs_keep_awake) = {
                 let mut state = self.0.state.lock().unwrap_or_else(|p| p.into_inner());
                 let entry = state
                     .entries
@@ -111,13 +113,18 @@ impl ServeEmuViewerTracker {
                     });
                 entry.active += 1;
                 entry.generation = entry.generation.wrapping_add(1);
-                entry.baseline.is_none()
+                let needs_keep_awake = !entry.keep_awake;
+                entry.keep_awake = true;
+                (entry.baseline.is_none(), needs_keep_awake)
             };
             let guard = ServeEmuViewerGuard {
                 tracker: self.clone(),
                 serial: serial.clone(),
                 service: service.clone(),
             };
+            if needs_keep_awake {
+                service.android_keep_awake().acquire(s).await;
+            }
             if needs_baseline {
                 let baseline = (self.0.hooks.snapshot)(s).await;
                 let mut state = self.0.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -195,7 +202,7 @@ impl Drop for ServeEmuViewerGuard {
                         tokio::time::sleep(tracker.0.grace).await;
                         let _gate = tracker.0.cleanup_gate.read().await;
                         let _op = lock.lock().await;
-                        let (baseline, wait_for_session) = {
+                        let (baseline, wait_for_session, release_keep_awake) = {
                             let mut state =
                                 tracker.0.state.lock().unwrap_or_else(|p| p.into_inner());
                             if state.unknown_viewers != 0 {
@@ -208,9 +215,10 @@ impl Drop for ServeEmuViewerGuard {
                                 return;
                             }
                             if service.has_active_or_pending_session_for(&serial) {
-                                (None, true)
+                                (None, true, false)
                             } else {
-                                (entry.baseline.take(), false)
+                                let release = std::mem::take(&mut entry.keep_awake);
+                                (entry.baseline.take(), false, release)
                             }
                         };
                         if wait_for_session {
@@ -221,6 +229,9 @@ impl Drop for ServeEmuViewerGuard {
                         }
                         if let Some(baseline) = baseline {
                             (tracker.0.hooks.cleanup)(&serial, &baseline).await;
+                        }
+                        if release_keep_awake {
+                            service.android_keep_awake().release(&serial).await;
                         }
                         let mut state = tracker.0.state.lock().unwrap_or_else(|p| p.into_inner());
                         if state.entries.get(&serial).is_some_and(|entry| {
@@ -268,6 +279,51 @@ mod tests {
             "test".into(),
         );
         (tracker, calls, service)
+    }
+
+    /// GAP-4: the first viewer of a serial applies Android keep-awake and the idle cleanup after
+    /// the last viewer (once no session holds the device) restores the exact original value.
+    #[tokio::test]
+    async fn first_viewer_applies_android_keep_awake_and_idle_cleanup_restores_it() {
+        let (tracker, calls, _unwritable) = fixture();
+        // The fixture service has no writable data dir; keep-awake needs one for its restore records.
+        let data = tempfile::tempdir().unwrap();
+        let service = DeviceService::new(data.path().to_path_buf(), "test".into());
+        let adb = crate::device::android_keep_awake::test_fake::FakeAdb::with(&[(
+            "emulator-5554",
+            "stay_on_while_plugged_in",
+            "0",
+        )]);
+        service.android_keep_awake().set_adb_for_test(adb.clone());
+        let stay_on = || adb.value("emulator-5554", "stay_on_while_plugged_in");
+
+        let first = tracker
+            .acquire(Some("emulator-5554"), service.clone())
+            .await;
+        assert_eq!(stay_on().as_deref(), Some("7"));
+        let second = tracker
+            .acquire(Some("emulator-5554"), service.clone())
+            .await;
+        drop(first);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(stay_on().as_deref(), Some("7"), "one viewer still open");
+        drop(second);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(stay_on().as_deref(), Some("0"), "restored after idle grace");
+        assert_eq!(
+            service.android_keep_awake().holders("emulator-5554").await,
+            0
+        );
+
+        // A viewer after cleanup applies again.
+        let third = tracker
+            .acquire(Some("emulator-5554"), service.clone())
+            .await;
+        assert_eq!(stay_on().as_deref(), Some("7"));
+        drop(third);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(stay_on().as_deref(), Some("0"));
     }
 
     #[tokio::test]

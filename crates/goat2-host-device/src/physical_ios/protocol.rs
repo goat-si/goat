@@ -40,6 +40,16 @@ impl Orientation {
             Self::LandscapeLeft => 270,
         }
     }
+    /// Rotation token the sidecar's `transform_hid_point` expects (same matrix as the Rust
+    /// `transform_hid_point` below).
+    pub fn hid_rotation(&self) -> &'static str {
+        match self {
+            Self::Portrait => "rot0",
+            Self::LandscapeRight => "rot90",
+            Self::PortraitUpsideDown => "rot180",
+            Self::LandscapeLeft => "rot270",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -52,7 +62,10 @@ pub struct PhysicalDeviceInfo {
     pub ios_version: String,
     pub transport: TransportKind,
     pub paired_wifi: bool,
-    pub locked: bool,
+    /// Authoritative CoreDevice lock state when the sidecar could read it; `None` when unknown
+    /// (never inferred from `PasswordProtected`, which only says a passcode exists).
+    #[serde(default)]
+    pub locked: Option<bool>,
     pub paused: bool,
     pub allow_control: bool,
     pub orientation: Orientation,

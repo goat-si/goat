@@ -461,6 +461,12 @@ pub(crate) fn router_with_state(state: ProxyState) -> Router {
                 .layer(axum::extract::DefaultBodyLimit::max(4096)),
         )
         .route(
+            "/api/device/android/resume",
+            post(super::android_routes::post_android_resume)
+                .options(preflight_post)
+                .layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
+        .route(
             "/api/device/configure",
             post(post_configure).options(preflight_post),
         )
