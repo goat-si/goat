@@ -464,13 +464,15 @@ impl HostLogWriter {
                 state.handle.as_ref().map_or(0, |(_, len)| *len),
             )
         };
-        let current_file_bytes = fs::metadata(&self.inner.path)
+        let current_file_bytes = fs::symlink_metadata(&self.inner.path)
+            .ok()
+            .filter(|m| m.is_file())
             .map(|m| m.len())
             .unwrap_or(tracked_len);
         let max_archives = self.inner.max_files.saturating_sub(1);
         let mut rotated_file_bytes = 0u64;
         for index in 1..=max_archives {
-            if let Ok(meta) = fs::metadata(rotated_log_path(&self.inner.path, index))
+            if let Ok(meta) = fs::symlink_metadata(rotated_log_path(&self.inner.path, index))
                 && meta.is_file()
             {
                 rotated_file_bytes = rotated_file_bytes.saturating_add(meta.len());
@@ -604,13 +606,124 @@ fn canonical_data_dir(data_dir: &Path) -> PathBuf {
     fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf())
 }
 
-fn open_host_log_file(path: &Path) -> io::Result<(File, u64)> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+#[cfg(unix)]
+fn ensure_host_log_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "host log directory must not be a symlink",
+                ));
+            }
+            if !meta.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "host log directory path is not a directory",
+                ));
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)?;
+        }
+        Err(err) => return Err(err),
     }
-    let file = OpenOptions::new().create(true).append(true).open(path)?;
-    let len = file.metadata()?.len();
-    Ok((file, len))
+
+    // Open `logs/` with O_NOFOLLOW | O_DIRECTORY and tighten via fchmod so pre-existing 0755
+    // directories are locked down without ever following a symlink.
+    let dir_handle = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .open(dir)?;
+    let dir_mode = dir_handle.metadata()?.permissions().mode() & 0o777;
+    if dir_mode != 0o700 {
+        dir_handle.set_permissions(fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn ensure_host_log_dir(dir: &Path) -> io::Result<()> {
+    fs::create_dir_all(dir)
+}
+
+fn open_host_log_file(path: &Path) -> io::Result<(File, u64)> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        ensure_host_log_dir(parent)?;
+    }
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "host log path must be a regular file",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o777 != 0o600 {
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    Ok((file, meta.len()))
+}
+
+#[cfg(unix)]
+fn tighten_regular_archive_perms(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    if meta.permissions().mode() & 0o777 == 0o600 {
+        return Ok(());
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "rotated log archive slot must be a regular file",
+        ));
+    }
+    file.set_permissions(fs::Permissions::from_mode(0o600))
+}
+
+#[cfg(not(unix))]
+fn tighten_regular_archive_perms(_path: &Path, _meta: &fs::Metadata) -> io::Result<()> {
+    Ok(())
+}
+
+fn ensure_not_symlink_or_dir(path: &Path, label: &str) -> io::Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{label} is a symlink"),
+        )),
+        Ok(meta) if meta.is_dir() => Err(io::Error::new(
+            io::ErrorKind::IsADirectory,
+            format!("{label} is a directory"),
+        )),
+        Ok(meta) => Ok(Some(meta)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Ensure `path` (currently `current_len` bytes) has room for `add` bytes under a `max_bytes`
@@ -638,15 +751,23 @@ fn rotate_host_logs(
     };
 
     let max_archives = max_files.saturating_sub(1);
+    let needs_rotation = current_len.saturating_add(add) > max_bytes;
 
     // Clean any oversized archive files before deciding whether to rotate.
     for index in 1..=max_archives {
         let archive = rotated_log_path(path, index);
         if let Ok(meta) = fs::symlink_metadata(&archive) {
-            if meta.is_dir() {
+            if meta.file_type().is_symlink() {
+                if needs_rotation {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "rotated log archive slot is a symlink",
+                    ));
+                }
+            } else if meta.is_dir() {
                 // Fail closed when an archive slot is blocked by a directory instead of
                 // silently renaming or removing unexpected directories.
-                if current_len.saturating_add(add) > max_bytes {
+                if needs_rotation {
                     return Err(io::Error::new(
                         io::ErrorKind::IsADirectory,
                         "rotated log archive slot is a directory",
@@ -658,9 +779,11 @@ fn rotate_host_logs(
         }
     }
 
-    if current_len.saturating_add(add) <= max_bytes {
+    if !needs_rotation {
         return Ok(false);
     }
+
+    ensure_not_symlink_or_dir(path, "host log path")?;
 
     if max_archives == 0 {
         gone(fs::remove_file(path))?;
@@ -669,28 +792,23 @@ fn rotate_host_logs(
 
     // Remove the oldest archive slot (`<path>.<max_archives>`).
     let oldest = rotated_log_path(path, max_archives);
-    gone(fs::remove_file(&oldest))?;
+    if ensure_not_symlink_or_dir(&oldest, "rotated log archive slot")?.is_some() {
+        gone(fs::remove_file(&oldest))?;
+    }
 
     // Shift `<path>.<i-1>` -> `<path>.<i>` from oldest down to `.1` -> `.2`.
     for index in (2..=max_archives).rev() {
         let src = rotated_log_path(path, index - 1);
         let dst = rotated_log_path(path, index);
-        match fs::symlink_metadata(&src) {
-            Ok(meta) if meta.is_dir() => {
-                return Err(io::Error::new(
-                    io::ErrorKind::IsADirectory,
-                    "rotated log archive slot is a directory",
-                ));
-            }
-            Ok(_) => {
-                gone(fs::rename(&src, &dst))?;
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
+        if let Some(src_meta) = ensure_not_symlink_or_dir(&src, "rotated log archive slot")? {
+            tighten_regular_archive_perms(&src, &src_meta)?;
+            let _ = ensure_not_symlink_or_dir(&dst, "rotated log archive slot")?;
+            gone(fs::rename(&src, &dst))?;
         }
     }
 
     let first_archive = rotated_log_path(path, 1);
+    let _ = ensure_not_symlink_or_dir(&first_archive, "rotated log archive slot")?;
     if current_len > max_bytes {
         gone(fs::remove_file(path))?;
     } else {
@@ -698,4 +816,171 @@ fn rotate_host_logs(
     }
 
     Ok(true)
+}
+
+#[cfg(all(test, unix))]
+mod unit_tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn host_log_enforces_unix_0700_dir_and_0600_file_perms_across_rotation() {
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = root.path().join("shared-data-dir");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let writer = HostLogWriter::open_with_rotation(&data_dir, 400, 4, 16).unwrap();
+        for i in 0..12 {
+            writer.record(
+                HostLogLevel::Info,
+                "perms",
+                format!("perm-check-entry-{i:02}-padding-text-to-rotate"),
+                None,
+            );
+        }
+
+        let logs_dir = data_dir.join("logs");
+        let dir_mode = fs::symlink_metadata(&logs_dir)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            dir_mode & 0o077,
+            0,
+            "logs/ must deny group/other access (0700), got {dir_mode:o}"
+        );
+        assert_eq!(
+            dir_mode, 0o700,
+            "logs/ mode should be 0700, got {dir_mode:o}"
+        );
+
+        let active_mode = fs::symlink_metadata(writer.path())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            active_mode & 0o077,
+            0,
+            "host.jsonl must deny group/other access (0600), got {active_mode:o}"
+        );
+        assert_eq!(
+            active_mode, 0o600,
+            "host.jsonl mode should be 0600, got {active_mode:o}"
+        );
+
+        let rotated = rotated_log_path(writer.path(), 1);
+        assert!(rotated.exists(), "expected host.jsonl.1 to exist");
+        let rotated_mode = fs::symlink_metadata(&rotated).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            rotated_mode & 0o077,
+            0,
+            "host.jsonl.1 must deny group/other access (0600), got {rotated_mode:o}"
+        );
+        assert_eq!(
+            rotated_mode, 0o600,
+            "host.jsonl.1 mode should be 0600, got {rotated_mode:o}"
+        );
+
+        // Pre-existing permissive 0755 logs/ and 0644 host.jsonl must also be tightened on reopen.
+        let legacy_dir = root.path().join("legacy-data-dir");
+        let legacy_logs = legacy_dir.join("logs");
+        let legacy_file = legacy_logs.join("host.jsonl");
+        fs::create_dir_all(&legacy_logs).unwrap();
+        fs::write(&legacy_file, "{\"legacy\":true}\n").unwrap();
+        fs::set_permissions(&legacy_logs, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&legacy_file, fs::Permissions::from_mode(0o644)).unwrap();
+
+        let _reopened = HostLogWriter::open(&legacy_dir).unwrap();
+        let tightened_dir = fs::symlink_metadata(&legacy_logs)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        let tightened_file = fs::symlink_metadata(&legacy_file)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            tightened_dir, 0o700,
+            "existing logs/ must be tightened to 0700"
+        );
+        assert_eq!(
+            tightened_file, 0o600,
+            "existing host.jsonl must be tightened to 0600"
+        );
+    }
+
+    #[test]
+    fn host_log_rejects_symlink_at_active_and_rotated_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let outside_target = root.path().join("outside.txt");
+        fs::write(&outside_target, "untouched").unwrap();
+
+        // 1. Symlink at host.jsonl must be refused on open.
+        let data_dir = root.path().join("symlink-active");
+        fs::create_dir_all(data_dir.join("logs")).unwrap();
+        symlink(&outside_target, data_dir.join("logs/host.jsonl")).unwrap();
+
+        let err = HostLogWriter::open(&data_dir)
+            .err()
+            .expect("opening symlinked host.jsonl must fail");
+        assert!(
+            matches!(
+                err.kind(),
+                io::ErrorKind::InvalidInput | io::ErrorKind::PermissionDenied
+            ) || err.raw_os_error() == Some(libc::ELOOP),
+            "unexpected error for symlinked host.jsonl: {err:?}"
+        );
+        assert_eq!(fs::read_to_string(&outside_target).unwrap(), "untouched");
+
+        // 2. Symlink at host.jsonl.1 must fail closed during rotation.
+        let rot_dir = root.path().join("symlink-rotated");
+        let writer = HostLogWriter::open_with_rotation(&rot_dir, 300, 3, 16).unwrap();
+        symlink(&outside_target, rotated_log_path(writer.path(), 1)).unwrap();
+
+        for i in 0..8 {
+            writer.record(
+                HostLogLevel::Info,
+                "rot-sym",
+                format!("entry-{i:02}-enough-padding-to-force-rotation"),
+                None,
+            );
+        }
+        let stats = writer.stats();
+        assert!(
+            stats.dropped_on_error > 0,
+            "rotation with symlinked archive slot must fail closed: {stats:?}"
+        );
+        assert_eq!(fs::read_to_string(&outside_target).unwrap(), "untouched");
+        assert!(
+            !rotated_log_path(writer.path(), 2).exists(),
+            "symlinked .1 must not be shifted into .2"
+        );
+
+        // 3. Symlinked logs/ directory itself must be refused on open.
+        let outside_dir = root.path().join("outside-dir");
+        fs::create_dir_all(&outside_dir).unwrap();
+        fs::set_permissions(&outside_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        let sym_dir_data = root.path().join("symlink-dir-data");
+        fs::create_dir_all(&sym_dir_data).unwrap();
+        symlink(&outside_dir, sym_dir_data.join("logs")).unwrap();
+
+        assert!(
+            HostLogWriter::open(&sym_dir_data).is_err(),
+            "symlinked logs/ directory must be rejected"
+        );
+        let outside_mode = fs::symlink_metadata(&outside_dir)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            outside_mode, 0o755,
+            "outside directory permissions must not be modified through symlink"
+        );
+    }
 }
