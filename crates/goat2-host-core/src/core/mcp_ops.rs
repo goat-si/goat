@@ -880,9 +880,14 @@ impl Host {
         let mut watch = crate::api::RunWatch::new(run.cloned().or_else(active));
         let busy = || self.runtime_of(target).is_some_and(|rt| rt.busy);
         let mut check_log = watch.run.is_some();
+        let (_guard, promotion) = self.register_inflight_wait(
+            &caller.thread_id,
+            &caller.run_id,
+            super::wait_promotion::InflightWaitKind::RunEnd,
+        );
         // Give up the run slot before any wait: the watched thread may need it to start.
         let parked = self.park_caller(caller);
-        let ended = tokio::time::timeout(timeout, async {
+        let wait = tokio::time::timeout(timeout, async {
             loop {
                 let idle = !busy() && live.is_empty();
                 if std::mem::take(&mut check_log) || idle {
@@ -902,13 +907,39 @@ impl Host {
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
                 }
             }
-        })
-        .await;
+        });
+        tokio::pin!(wait);
+        let mut promoted = None;
+        let ended = tokio::select! {
+            biased;
+            result = &mut wait => Some(result),
+            signal = promotion => match signal {
+                Ok(signal) => {
+                    promoted = Some(signal);
+                    None
+                },
+                Err(_) => Some(wait.await),
+            },
+        };
         if let Some(parked) = parked {
             parked.resume().await;
         }
+        if let Some(signal) = promoted {
+            return SurfaceResult::ok(json!({
+                "released": "promoted_to_background",
+                "backgroundReason": "queued_follow_up",
+                "triggerInputId": signal.trigger_input_id,
+                "threadId": target,
+                "childStillRunning": busy(),
+                "next": "A new message from the person arrived, so this wait moved to the background while the child keeps running. Answer the person's new message now; the child's result will wake this thread when it finishes.",
+            }));
+        }
         let card = (self.inner.store.card(target)).map(|c| card_json(&self.with_fence(c)));
-        SurfaceResult::ok(crate::api::run_watch_reply(target, ended.ok(), card))
+        SurfaceResult::ok(crate::api::run_watch_reply(
+            target,
+            ended.expect("promotion returned above").ok(),
+            card,
+        ))
     }
 
     /// Lines of `thread` after `after` (a reply wait's reads; runs in spawn_blocking).
@@ -6727,7 +6758,9 @@ impl McpHost for Host {
                 let SurfaceResult::Ok { ref mut value, .. } = base_result else {
                     return base_result;
                 };
-                if value.get("waitTimedOut") == Some(&json!(true)) {
+                if value.get("waitTimedOut") == Some(&json!(true))
+                    || value.get("released") == Some(&json!("promoted_to_background"))
+                {
                     value["delegatedWorkSettled"] = json!(false);
                     return base_result;
                 }
@@ -13398,6 +13431,60 @@ mod mcp3b_contract_tests {
 
     fn make_host() -> (tempfile::TempDir, Host, ThreadId, Caller) {
         make_host_with_faults(goat2_thread_store::Faults::default())
+    }
+
+    #[tokio::test]
+    async fn wait_run_end_promotes_a_non_child_wait() {
+        let (dir, host, parent, caller) = make_host();
+        let target = make_top_level(&host, &dir, "watched", None);
+        host.runtime_update(&target, |rt| rt.busy = true);
+        let mut wait = Box::pin(host.wait_run_end(&caller, &target, None, Some(10_000)));
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        assert_eq!(
+            host.promote_inflight_waits(
+                &parent,
+                &caller.run_id,
+                goat2_contracts::InputId::new("followup")
+            ),
+            1
+        );
+        let SurfaceResult::Ok { value, .. } = wait.await else {
+            panic!("wait failed")
+        };
+        assert_eq!(value["released"], "promoted_to_background");
+        assert_eq!(value["threadId"], target.as_str());
+    }
+
+    #[tokio::test]
+    async fn delegated_work_settlement_returns_when_child_wait_is_promoted() {
+        let (dir, host, parent, caller) = make_host();
+        let child = make_child(&host, &dir, &parent, "child", None);
+        host.runtime_update(&child, |rt| rt.busy = true);
+        let args = ThreadWaitArgs {
+            thread_id: child,
+            timeout_ms: Some(10_000),
+            host: None,
+            run_id: None,
+            until_delegated_work_settled: Some(true),
+            after_seq: None,
+            input_id: None,
+            return_reply: None,
+        };
+        let mut wait = Box::pin(host.thread_wait(&caller, args));
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        assert_eq!(
+            host.promote_inflight_waits(
+                &parent,
+                &caller.run_id,
+                goat2_contracts::InputId::new("followup")
+            ),
+            1
+        );
+        let SurfaceResult::Ok { value, .. } = wait.await else {
+            panic!("wait failed")
+        };
+        assert_eq!(value["released"], "promoted_to_background");
+        assert_eq!(value["delegatedWorkSettled"], false);
     }
 
     #[tokio::test]
