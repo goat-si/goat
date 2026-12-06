@@ -105,6 +105,9 @@ export interface InboxFeed {
 }
 const INBOX_MAX_RESYNC_ATTEMPTS = 5;
 const INBOX_RESYNC_BACKOFF_MS: ReadonlyArray<number> = [25, 50, 100, 200, 250];
+export const MAX_INBOX_PARTS = 256;
+export const MAX_INBOX_ITEMS = 50_000;
+export const INBOX_PARTIAL_STALL_MS = 10_000;
 /** Latest `open_machine` dial outcome for a remote machine on the current connection. */
 export type MachineOpenState =
   | { readonly status: "idle" }
@@ -467,6 +470,7 @@ export class HostClient {
   private inboxSubId: string | null = null;
   private lastInbox: InboxFeed | null = null;
   private inboxPartial: { readonly snapshotId: string; nextIndex: number; readonly items: DecisionItem[] } | null = null;
+  private inboxPartialStallTimer: ReturnType<typeof setTimeout> | null = null;
   private inboxResyncAttempts = 0;
   private inboxResyncTimer: ReturnType<typeof setTimeout> | null = null;
   /** Ref-counted CLI usage ledger subscription (subscribe_usage / query_usage). */
@@ -1048,7 +1052,7 @@ export class HostClient {
       this.cleanupSubId = null;
       this.setCleanupFeed(NO_STORAGE_CLEANUP);
       this.inboxSubId = null;
-      this.inboxPartial = null;
+      this.clearInboxPartial();
       this.inboxResyncAttempts = 0;
       this.clearInboxResyncTimer();
       this.usageSubId = null;
@@ -1457,7 +1461,7 @@ export class HostClient {
         this.scheduleInboxResync(frame.message || frame.code);
       } else {
         this.inboxSubId = null;
-        this.inboxPartial = null;
+        this.clearInboxPartial();
         this.clearInboxResyncTimer();
         this.publishInbox({ loaded: false, items: [], unavailable: frame.message || frame.code });
       }
@@ -1465,9 +1469,17 @@ export class HostClient {
     }
     if (frame.type === "inbox") {
       if (frame.subId !== this.inboxSubId) return; // a stale subscription's snapshot
+      if (!Array.isArray(frame.items)) {
+        this.scheduleInboxResync("Received malformed inbox frame: items must be an array.");
+        return;
+      }
       if (frame.part === undefined) {
         if (this.inboxPartial !== null) {
           this.scheduleInboxResync("Received whole inbox frame during an incomplete split snapshot.");
+          return;
+        }
+        if (frame.items.length > MAX_INBOX_ITEMS) {
+          this.scheduleInboxResync(`Inbox snapshot exceeded item cap (${MAX_INBOX_ITEMS}).`);
           return;
         }
         this.inboxResyncAttempts = 0;
@@ -1481,16 +1493,31 @@ export class HostClient {
       }
       const { part } = frame;
       if (
-        (!part.last && frame.unreadable !== undefined) ||
+        !part ||
+        typeof part !== "object" ||
+        Array.isArray(part) ||
         typeof part.snapshotId !== "string" ||
-        part.snapshotId.length === 0
+        part.snapshotId.length === 0 ||
+        typeof part.index !== "number" ||
+        !Number.isSafeInteger(part.index) ||
+        part.index < 0 ||
+        typeof part.last !== "boolean" ||
+        (!part.last && frame.unreadable !== undefined)
       ) {
         this.scheduleInboxResync("Received invalid split inbox part metadata.");
+        return;
+      }
+      if (part.index >= MAX_INBOX_PARTS) {
+        this.scheduleInboxResync(`Split inbox snapshot exceeded part cap (${MAX_INBOX_PARTS}).`);
         return;
       }
       if (this.inboxPartial === null) {
         if (part.index !== 0) {
           this.scheduleInboxResync(`Expected first inbox part index 0, received ${part.index}.`);
+          return;
+        }
+        if (frame.items.length > MAX_INBOX_ITEMS) {
+          this.scheduleInboxResync(`Split inbox snapshot exceeded item cap (${MAX_INBOX_ITEMS}).`);
           return;
         }
         if (part.last) {
@@ -1503,18 +1530,28 @@ export class HostClient {
           });
           return;
         }
-        this.inboxPartial = { snapshotId: part.snapshotId, nextIndex: 1, items: [...frame.items] };
+        const items: DecisionItem[] = [];
+        for (const item of frame.items) items.push(item);
+        this.inboxPartial = { snapshotId: part.snapshotId, nextIndex: 1, items };
+        this.armInboxPartialStallTimer(part.snapshotId, frame.subId);
         return;
       }
       if (part.snapshotId !== this.inboxPartial.snapshotId || part.index !== this.inboxPartial.nextIndex) {
         this.scheduleInboxResync(`Out-of-order inbox part ${part.snapshotId}#${part.index}.`);
         return;
       }
-      this.inboxPartial.items.push(...frame.items);
+      if (this.inboxPartial.items.length + frame.items.length > MAX_INBOX_ITEMS) {
+        this.scheduleInboxResync(`Split inbox snapshot exceeded item cap (${MAX_INBOX_ITEMS}).`);
+        return;
+      }
+      for (const item of frame.items) this.inboxPartial.items.push(item);
       this.inboxPartial.nextIndex += 1;
-      if (!part.last) return;
+      if (!part.last) {
+        this.armInboxPartialStallTimer(part.snapshotId, frame.subId);
+        return;
+      }
       const completedItems = this.inboxPartial.items;
-      this.inboxPartial = null;
+      this.clearInboxPartial();
       this.inboxResyncAttempts = 0;
       this.publishInbox({
         loaded: true,
@@ -3181,7 +3218,7 @@ export class HostClient {
       this.inboxWatchers.delete(cb);
       if (this.inboxWatchers.size > 0) return;
       this.clearInboxResyncTimer();
-      this.inboxPartial = null;
+      this.clearInboxPartial();
       this.inboxResyncAttempts = 0;
       this.lastInbox = null;
       if (this.inboxSubId && this.snapshot.connection === "open") {
@@ -3189,6 +3226,29 @@ export class HostClient {
       }
       this.inboxSubId = null;
     };
+  }
+  private clearInboxPartialStallTimer() {
+    if (this.inboxPartialStallTimer !== null) {
+      clearTimeout(this.inboxPartialStallTimer);
+      this.inboxPartialStallTimer = null;
+    }
+  }
+  private clearInboxPartial() {
+    this.clearInboxPartialStallTimer();
+    this.inboxPartial = null;
+  }
+  private armInboxPartialStallTimer(snapshotId: string, subId: string) {
+    this.clearInboxPartialStallTimer();
+    this.inboxPartialStallTimer = setTimeout(() => {
+      this.inboxPartialStallTimer = null;
+      if (
+        this.inboxPartial !== null &&
+        this.inboxPartial.snapshotId === snapshotId &&
+        this.inboxSubId === subId
+      ) {
+        this.scheduleInboxResync(`Timed out waiting for next inbox snapshot part for ${snapshotId}.`);
+      }
+    }, INBOX_PARTIAL_STALL_MS);
   }
   private clearInboxResyncTimer() {
     if (this.inboxResyncTimer !== null) {
@@ -3198,13 +3258,13 @@ export class HostClient {
   }
   private subscribeInbox() {
     this.clearInboxResyncTimer();
-    this.inboxPartial = null;
+    this.clearInboxPartial();
     this.inboxSubId = `inbox-${++this.subCounter}`;
     this.send({ type: "subscribe_inbox", subId: this.inboxSubId, acceptParts: true });
   }
   private scheduleInboxResync(reason: string) {
     this.clearInboxResyncTimer();
-    this.inboxPartial = null;
+    this.clearInboxPartial();
     const staleSubId = this.inboxSubId;
     this.inboxSubId = null;
     if (staleSubId && this.snapshot.connection === "open") {
@@ -4783,7 +4843,7 @@ export class HostClient {
   close() {
     this.intentionallyClosed = true;
     this.clearInboxResyncTimer();
-    this.inboxPartial = null;
+    this.clearInboxPartial();
     this.inboxSubId = null;
     this.clearAllAgentCursorsInternal();
     this.clearBrowserOwners(null);
