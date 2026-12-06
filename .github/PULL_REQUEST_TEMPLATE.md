@@ -1,7 +1,7 @@
 ## Summary
 
 - Explain the user-visible or maintainer-facing change and why it is needed.
-- **WIP / Draft PRs:** open work-in-progress PRs (including contributor fork PRs) as **Draft** to skip expensive Rust/TS compiles while iterating; mark **Ready for review** to run fast scoped checks (`Repo Hygiene`, `Fast TypeScript checks`, changed-crate `Fast Rust check`). Both owner and contributor PRs run fast-only on PR and batch-squash into `goat2` (maintainers can add `ci:run`, `ci:rust-test`, `ci:rust-full`, `ci:web`, `ci:mobile`, `ci:pen`, or `ci:full` for selective slices).
+- **WIP / Draft PRs:** open work-in-progress PRs (including contributor fork PRs) as **Draft** to skip expensive Rust/TS compiles while iterating; mark **Ready for review** to run fast scoped checks (`Repo Hygiene`, `Fast TypeScript checks`, changed-crate `Fast Rust check`). Both owner and contributor PRs run fast-only on PR and batch-squash into `goat2` (maintainers can add `ci:run`, `ci:rust-test`, `ci:rust-full`, `ci:web`, `ci:mobile`, `ci:pen`, `ci:login`, `ci:mesh`, or `ci:full` for selective slices).
 - If this PR carries, rebases, supersedes, or reimplements another author's PR, reference it (e.g. `Carries #<number>` / `Supersedes #<number>`) and include an account-linked `Co-authored-by: <Name> <<id>+<login>@users.noreply.github.com>` trailer in both your branch commit and this description so contributor credit survives squash merge.
 
 ## Verification
