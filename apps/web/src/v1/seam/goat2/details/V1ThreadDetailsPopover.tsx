@@ -18,13 +18,15 @@ import ProjectScriptsControl from "../../../components/ProjectScriptsControl";
 import type { ProjectScriptActionResult } from "../../../components/projectScriptEditor";
 import { ChatCanvas } from "../../../components/chat/ChatCanvas";
 import { ThreadDetailsCard } from "../../../components/chat/ThreadDetailsCard";
-import { ThreadDetailsLimits } from "../../../components/chat/ThreadDetailsLimits";
+import { remainingPercent } from "@goat/shared/usageLimits";
+import { resolveThreadDetailsLimits } from "../../../components/chat/ThreadDetailsUsage.logic";
+import { useNowMinute } from "../../../hooks/useNowMinute";
 import { ThreadDetailsSection } from "../../../components/chat/ThreadDetailsSection";
 import { THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS } from "../../../components/chat/threadDetailsPanelStyles";
 import { OpenInPicker } from "../../../components/chat/OpenInPicker";
 import { FolderIcon, GitBranchIcon, SquareMenuIcon } from "../../../components/solar";
 import { ComputerUseHistorySection } from "../../../components/chat/ComputerUseHistorySection";
-import { ThreadDetailsMachineLoad } from "../../components/chat/ThreadDetailsMachineLoad";
+import { shortQuotaWindowLabel, ThreadDetailsTelemetryStrip, type QuotaWindowMetric } from "../../components/chat/ThreadDetailsTelemetry";
 import { ThreadAutomationsPanel } from "../../../components/chat/ThreadAutomationsPanel";
 import { PopoverCreateHandle, PopoverTrigger } from "../../../components/ui/popover";
 import { Toggle } from "../../../components/ui/toggle";
@@ -135,24 +137,57 @@ export function projectOfFolder(cwd: string, projects: ReadonlyArray<Environment
   return best;
 }
 
-function StartedThreadLimits({ card }: { readonly card: ThreadCard }) {
+function StartedThreadTelemetryActive({ card, showMachineLoad }: { readonly card: ThreadCard; readonly showMachineLoad: boolean }) {
   const entries = useProviderEntries();
   const feed = useProviderFeed();
-  if (feed?.status !== "live" || entries === null) return null;
-  const providers = entries.flatMap((entry: ServerProviderEntry) => {
-    const provider = tryToServerProvider(entry);
-    if (provider === null) return [];
-    const usageLimits = entry.usage?.status === "stale" || entry.usage?.status === "unavailable"
-      ? null
-      : providerUsageToV1Limits(entry);
-    return [usageLimits === null ? provider : { ...provider, usageLimits }];
-  });
-  return <ThreadDetailsLimits
-    providerInstanceId={ProviderInstanceId.make(card.engine.providerInstanceId)}
-    model={card.engine.modelSelection.model}
-    providers={providers}
-    sources={EMPTY_USAGE_SOURCES}
+  const now = Date.parse(`${useNowMinute()}:00Z`);
+  let quotaWindows: readonly QuotaWindowMetric[] = [];
+  if (feed?.status === "live" && entries !== null) {
+    const providers = entries.flatMap((entry: ServerProviderEntry) => {
+      const provider = tryToServerProvider(entry);
+      if (provider === null) return [];
+      const usageLimits = entry.usage?.status === "stale" || entry.usage?.status === "unavailable"
+        ? null
+        : providerUsageToV1Limits(entry);
+      return [usageLimits === null ? provider : { ...provider, usageLimits }];
+    });
+    const resolved = resolveThreadDetailsLimits(
+      ProviderInstanceId.make(card.engine.providerInstanceId),
+      card.engine.modelSelection.model,
+      providers,
+      EMPTY_USAGE_SOURCES,
+      now,
+    );
+    if (resolved) {
+      quotaWindows =
+        resolved.kind === "pool"
+          ? resolved.windows.map((window) => ({
+              id: window.id,
+              label: window.label,
+              shortLabel: shortQuotaWindowLabel(window.label),
+              remaining: window.remainingPercent,
+              resetsAt: window.resets[0]?.member.window.resetsAt ?? null,
+            }))
+          : resolved.limits.windows.map((window) => ({
+              id: window.id,
+              label: window.label,
+              shortLabel: shortQuotaWindowLabel(window.label),
+              remaining: remainingPercent(window),
+              resetsAt: window.resetsAt ?? null,
+            }));
+    }
+  }
+  return <ThreadDetailsTelemetryStrip
+    quotaWindows={quotaWindows}
+    machineNodeId={card.machine?.nodeId ?? null}
+    showMachineLoad={showMachineLoad}
+    now={now}
   />;
+}
+
+function StartedThreadTelemetry({ card, density }: { readonly card: ThreadCard; readonly density: "full" | "compact" | "essential" }) {
+  if (density === "essential") return null;
+  return <StartedThreadTelemetryActive card={card} showMachineLoad={density === "full"} />;
 }
 
 function Details({ card, threadId, agents, density, stamp }: {
@@ -240,8 +275,7 @@ function Details({ card, threadId, agents, density, stamp }: {
         onOpenChanges={() => openChangesFromThreadPanel(threadId)}
         onOpenPullRequest={(summary) => openThreadPullRequest(threadId, summary)} /></>}</div>
     </ThreadDetailsSection>}
-    {density !== "essential" ? <StartedThreadLimits card={card} /> : null}
-    {density === "full" ? <ThreadDetailsMachineLoad nodeId={card.machine?.nodeId ?? null} /> : null}
+    <StartedThreadTelemetry card={card} density={density} />
     {/* Computer-use grants and history live on the machine that runs the thread; this host has none for a remote one. */}
     {card.machine ? null : <><ComputerUseAppsSection threadId={threadId} />
     <ComputerUseHistorySection environmentId={GOAT2_ENVIRONMENT_ID} threadId={id} hideWithoutPermission /></>}

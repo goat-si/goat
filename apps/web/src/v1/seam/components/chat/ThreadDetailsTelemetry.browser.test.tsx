@@ -1,0 +1,130 @@
+// Real Chromium 280px screen test for Option D ThreadDetailsTelemetryStrip wrapped in V1Boundary ([data-v1] CSS):
+// verifies exact 1-line compact height inside THREAD_DETAILS_CARD_WIDTH (280px), zero horizontal overflow
+// in both healthy and strained states, full-width 256px popover viewports, and interactive hover popovers.
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, expect, it, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
+import type { FleetSnapshot } from "@goat2/contracts-rs";
+
+const feed = vi.hoisted(() => ({ snapshot: null as unknown }));
+vi.mock("../../goat2/hostLoad", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../goat2/hostLoad")>()),
+  useFleetLoad: (enabled = true) => ({ snapshot: enabled ? feed.snapshot : null, connected: enabled }),
+}));
+
+import { TooltipProvider } from "../../../components/ui/tooltip";
+import { V1Boundary } from "../../V1Boundary";
+import { ThreadDetailsTelemetryStrip, type QuotaWindowMetric } from "./ThreadDetailsTelemetry";
+
+const cleanup: Array<() => void> = [];
+afterEach(async () => {
+  for (const fn of cleanup.splice(0)) await act(async () => fn());
+  document.body.innerHTML = "";
+});
+
+function buildSnapshot(strained: boolean) {
+  const since = "2026-12-06T00:00:00Z";
+  return {
+    machines: [
+      {
+        status: { machine: { nodeId: "here", name: "Studio" }, state: "online", path: null, protocolVersion: 1 },
+        sample: {
+          cpuPercent: strained ? 94 : 13,
+          memoryUsedBytes: (strained ? 59.5 : 39.2) * 1024 ** 3,
+          memoryTotalBytes: 64 * 1024 ** 3,
+          loadPerCore: strained ? 12.1 : 0.2,
+          disk: {
+            level: strained ? "critical" : "ok",
+            since,
+            availableBytes: (strained ? 36 : 290) * 1024 ** 3,
+            totalBytes: 1000 * 1024 ** 3,
+          },
+          maxThreads: null,
+          heavySlots: 0,
+          pressure: {
+            level: strained ? "critical" : "ok",
+            since,
+            reasons: strained ? [{ signal: "memory", level: "critical", message: "memory high" }] : [],
+            loadPerCore: strained ? 12.1 : 0.2,
+            eventLoopDelayMs: null,
+          },
+          admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
+        },
+      },
+    ],
+  } as unknown as FleetSnapshot;
+}
+
+it("fits 1-line inside real [data-v1] 280px card in both healthy and strained states and fills 256px hover popovers", async () => {
+  await page.viewport(640, 480);
+  const now = Date.parse("2026-12-06T12:00:00Z");
+  feed.snapshot = buildSnapshot(false);
+  const windows: QuotaWindowMetric[] = [
+    { id: "wk", label: "Gemini Models · Weekly", shortLabel: "7d", remaining: 86, resetsAt: "2026-12-09T16:00:00Z" },
+    { id: "5h", label: "Gemini Models · 5-hour", shortLabel: "5h", remaining: 43, resetsAt: "2026-12-06T14:18:00Z" },
+  ];
+
+  const card = document.createElement("div");
+  card.style.cssText = "width:280px;margin:24px auto;border:1px solid #ddd;border-radius:12px;";
+  document.body.append(card);
+  const root = createRoot(card);
+  const render = (showMachineLoad: boolean, quota: readonly QuotaWindowMetric[]) =>
+    act(async () =>
+      root.render(
+        <V1Boundary>
+          <TooltipProvider delay={0}>
+            <ThreadDetailsTelemetryStrip quotaWindows={quota} machineNodeId={null} showMachineLoad={showMachineLoad} now={now} />
+          </TooltipProvider>
+        </V1Boundary>,
+      ),
+    );
+  cleanup.push(() => {
+    root.unmount();
+    card.remove();
+  });
+
+  await render(true, windows);
+  const strip = () => card.querySelector<HTMLElement>("[data-thread-details-telemetry]")!;
+  expect(strip()).not.toBeNull();
+  expect(strip().getBoundingClientRect().height).toBeLessThan(48);
+  expect(strip().scrollWidth).toBeLessThanOrEqual(strip().clientWidth);
+
+  // Hover Quota capsule -> 256px breakdown popover fills width and shows localized reset duration.
+  const quotaTrigger = card.querySelector<HTMLElement>("[data-telemetry-quota]")!;
+  await userEvent.hover(quotaTrigger);
+  await expect.poll(() => document.querySelector("[data-telemetry-quota-popover]")?.textContent ?? "").toContain("Gemini Models · Weekly");
+  const quotaPopover = document.querySelector<HTMLElement>("[data-telemetry-quota-popover]")!;
+  expect(quotaPopover.textContent).toContain("43% left");
+  expect(quotaPopover.textContent).toContain("2h 18m");
+  expect(quotaPopover.getBoundingClientRect().width).toBeGreaterThan(220);
+
+  // Hover Host 3-ring capsule -> 256px breakdown popover fills width and lists CPU, Memory, Disk.
+  const hostTrigger = card.querySelector<HTMLElement>("[data-machine-load='local']")!;
+  await userEvent.hover(hostTrigger);
+  await expect.poll(() => document.querySelector("[data-machine-load-popover]")?.textContent ?? "").toContain("13%");
+  const hostPopover = document.querySelector<HTMLElement>("[data-machine-load-popover]")!;
+  expect(hostPopover.textContent).toContain("64");
+  expect(hostPopover.textContent).toContain("290");
+  expect(hostPopover.getBoundingClientRect().width).toBeGreaterThan(220);
+
+  // Under critical load (Quota + strained Host badge), strip stays 1-line and never overflows 280px.
+  feed.snapshot = buildSnapshot(true);
+  await render(true, [
+    { id: "5h", label: "Gemini Models · 5-hour", shortLabel: "5h", remaining: 6, resetsAt: "2026-12-06T12:19:00Z" },
+  ]);
+  expect(strip().getBoundingClientRect().height).toBeLessThan(48);
+  expect(strip().scrollWidth).toBeLessThanOrEqual(strip().clientWidth);
+  expect(card.querySelector("[data-machine-load='local']")?.textContent).toContain("96%");
+
+  // Single-capsule modes (Quota-only, Host-only) stay compact inside 280px.
+  await render(false, windows);
+  expect(card.querySelector("[data-telemetry-quota]")).not.toBeNull();
+  expect(card.querySelector("[data-machine-load]")).toBeNull();
+  expect(strip().getBoundingClientRect().height).toBeLessThan(48);
+
+  await render(true, []);
+  expect(card.querySelector("[data-telemetry-quota]")).toBeNull();
+  expect(card.querySelector("[data-machine-load='local']")).not.toBeNull();
+  expect(strip().getBoundingClientRect().height).toBeLessThan(48);
+});
