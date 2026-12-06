@@ -1,5 +1,11 @@
 # Provenance
 
+| GOAT 2 path | v1 source | Treatment |
+|---|---|---|
+| `crates/goat2-contracts/src/bot.rs` | `packages/contracts/src/botProfile.ts:70-83` @ `916b5ccc1b2` | Proposal fields and status adapted to Rust; face, expired status and accepted bot ID are GOAT 2 additions. |
+| `crates/goat2-host-core/src/bot/proposals.rs` | `apps/server/src/channels/channelBotProposals.ts:1-160` @ `916b5ccc1b2` | Proposal idempotency, cap, expiry and decision rules ported to Rust; host file storage and expiry broadcast are new. |
+| `crates/goat2-host-core/src/core/mcp_ops.rs`, `crates/goat2-host-mcp/src/mcp/mod.rs`, `crates/goat2-host-mcp-catalog/src/registry.json` | `apps/server/src/mcp/toolkits/channel/handlers.ts:295-320`, `tools.ts:138-144` @ `916b5ccc1b2` | Bot proposal tool adapted to GOAT 2's bot-only MCP path. |
+| `crates/goat2-host/tests/bot_runtime.rs` | `apps/server/src/channels/channelBotProposals.test.ts:1-84` @ `916b5ccc1b2` | Decision, expiry and accepted retry cases adapted to the Rust host harness; cap and clock-tick coverage are new. |
 ## Part 10 welcome popup (`goat2_onboarding_popup`, 2026-12-05)
 
 | GOAT 2 | GOAT 1 source at `916b5ccc1b2` | Relationship |
@@ -2971,6 +2977,7 @@ Sources read from GOAT v1 (`goat-si/goat`, MIT) @ `25cd07b7ba5` and goat-cu (`go
 | `crates/goat2-host/src/cua/driver.rs` | goat-cu `rust/crates/cua-driver-sdk/src/embedded.rs` (`allowed_environment_name`), `lib.rs` (`typed_success`, `refusal_message`, `normalize_result`); v1 `apps/desktop/native/computer-use-helper/McpRelay.swift` (manifest file + approved + standard mode) | adapted: the environment allow list and the refusal/typed-result rules re-written in the host over rmcp; v1's settings (manifest file, `APPROVED=1`, `standard`) kept, plus `DISABLE_UNRESTRICTED=1`, telemetry and update check off. |
 | `crates/goat2-host/Cargo.toml` -> `cua-driver-contract` | goat-cu `rust/crates/cua-driver-contract` | used as a git dependency at the pinned rev (not copied). |
 | `scripts/fetch-cua-driver.sh` | v1 `packages/shared/src/cuaDriverRelease.ts` (archive pins) | adapted: release assets checked against the release SHA256SUMS, the pinned sha256 and `gh attestation verify` (goat-ci workflow, pinned commit). |
+| `scripts/release/ensure-gh.sh`, `scripts/release/gh-checksums.txt`, `scripts/test-fetch-cua-driver.sh` | none (v1 release jobs ran only where gh was installed) | new: when gh is not on PATH (self-hosted lidge runner, Nightly 47569877200) fetch-cua-driver.sh uses the pinned gh 2.106.1 release archive for this OS/arch, sha256-checked against lines copied from the official `gh_2.106.1_checksums.txt` before extraction, for both `release download` and `attestation verify`; the offline harness covers mismatch, missing line, match and gh on PATH. |
 
 ## Computer use engine (lane P3-U `goat2_computer_use`, slice 5a, 2026-12-01)
 
@@ -4459,6 +4466,14 @@ GOAT 1 source pin: `916b5ccc1b2`.
 | `apps/web/src/host/demoFleetMachines.ts`, `?fake=machine-picker` | - (new) | A fake multi-machine fleet for the screen test, e2e and dev web build screenshots. |
 | `apps/web/src/v1/seam/goat2/newThreadDraft.ts` (carried project) | `apps/web/src/components/ChatView.tsx:1148-1158`, `hooks/useLogicalProjectEnvironments.ts:57-64`, `lib/retargetDraftWorkspace.ts:80-89`, `packages/contracts/src/environment.ts:428-430` | Adapted: switching machine keeps the same project there (repository grouping key; GOAT 2 adds a folder-name match for projects without an identity, as `remoteProject.ts`), and an explicit workspace choice carries. |
 | `apps/web/src/v1/seam/goat2/browser/forwardedShortcuts.ts`, `Goat2BrowserHost.tsx` (forwarded list), `ui-state/v1ShortcutsDispatch.ts` `dispatchForwardedCommand`, `App.tsx` (menu-action route) | `apps/web/src/components/ReopenClosedViewShortcut.tsx:50-63,233-261` | ported: v1's layout chords (sidebar.toggle, sidebar.toggleActivity, rightPanel.toggle/new/close, view.reopenClosed while a closed view exists) forwarded out of a focused guest page from the person's keybindings; rightPanel.toggleMaximized and workspace.focus* now routed through the same guarded dispatcher. |
+
+## Phone browser ownership metadata (2026-12-05)
+
+| GOAT 2 | GOAT 1 (`916b5ccc1b2`) | Treatment |
+|---|---|---|
+| `apps/desktop/src/preview/automation/AutomationPorts.ts`, `apps/desktop/src/screen/ScreenRelay.ts`, `crates/goat2-host-screen/src/screen/relay.rs`, `crates/goat2-host-ws/src/ws/mod.rs`, `crates/goat2-contracts/src/subscribe.rs` | `apps/mobile/src/features/browser/ThreadBrowserFloat.tsx:21-141` | New: local phone subscriptions receive host-owned tab state; navigation metadata is disabled after R2/R3 privacy findings. No phone pixel stream; remote-machine tabs stay masked. |
+| `apps/mobile/src/features/browser/ThreadBrowserFloat.tsx`, `apps/mobile/src/state/goat2PhoneCapabilities.ts`, `packages/v1/client-runtime/src/goat2/browserOwners.ts` | `apps/mobile/src/features/browser/ThreadBrowserFloat.tsx:21-141` | Adapted: a floating mobile browser card; GOAT 2 shows a placeholder and host-proven agent cursor with a mobile engine and machine pill, without title or address. |
+| `apps/desktop/src/preview/automation/AutomationPorts.ts`, `apps/desktop/src/screen/ScreenRelay.ts`, `crates/goat2-host-screen/src/screen/relay.rs`, `crates/goat2-host-ws/src/ws/mod.rs`, `crates/goat2-contracts/src/subscribe.rs` | `apps/mobile/src/features/browser/ThreadBrowserFloat.tsx:21-141` | New: local phone subscriptions receive host-owned tab state and redacted agent-only navigation metadata. No phone pixel stream; remote-machine tabs stay masked. |
 
 ## Composer screenshots fitted and compressed before upload (goat2_ts_p6_voice_offline S5, 2026-12-05)
 

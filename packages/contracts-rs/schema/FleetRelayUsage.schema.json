@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Daily relay readings for bound devices. Thresholds warn only and never stop traffic.",
+  "properties": {
+    "bytesToday": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "capBytes": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "deviceWarningBytes": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "perMachineBytes": {
+      "additionalProperties": {
+        "maximum": 9007199254740991,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "maxProperties": 1000,
+      "propertyNames": {
+        "maxLength": 256,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      },
+      "type": "object"
+    }
+  },
+  "required": [
+    "bytesToday",
+    "capBytes",
+    "deviceWarningBytes",
+    "perMachineBytes"
+  ],
+  "title": "FleetRelayUsage",
+  "type": "object"
+}

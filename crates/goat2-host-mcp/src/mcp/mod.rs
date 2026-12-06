@@ -40,7 +40,9 @@ pub mod part5_ops;
 pub(crate) use goat2_host_ports::mcp::workspace_path;
 use goat2_host_ports::mcp::{remote_dispatch, schedule};
 
+#[cfg(test)]
 use describe::describe;
+use describe::describe_with_proposals;
 // `invalid` and `signature` live in goat2-host-ports (the router and the host halves both answer with them).
 use goat2_host_ports::mcp::{invalid, invalid_args, signature};
 #[cfg(test)]
@@ -332,6 +334,8 @@ pub(crate) fn check_outside_client_policy(
             | "html.render"
             | "bot.notes_read"
             | "bot.notes_change"
+            | "bot.propose"
+            | "bot.proposals"
             | "review_findings.record"
             | "review_findings.export"
             | "pull_request.watch"
@@ -1378,7 +1382,13 @@ async fn dispatch(
             )
             .await
         }
-        "surface.describe" => describe(&args, caller, screen_capable, code_mode_exposed),
+        "surface.describe" => describe_with_proposals(
+            &args,
+            caller,
+            screen_capable,
+            code_mode_exposed,
+            host.bot_proposals_enabled(),
+        ),
         "html.list" => {
             host.html_list(caller, decode!(args, e, api::HtmlListArgs))
                 .await
@@ -1389,6 +1399,14 @@ async fn dispatch(
         }
         "bot.notes_read" => {
             host.bot_notes_read(caller, decode!(args, e, api::BotNotesReadArgs))
+                .await
+        }
+        "bot.propose" => {
+            host.bot_propose(caller, decode!(args, e, api::BotProposeArgs))
+                .await
+        }
+        "bot.proposals" => {
+            host.bot_proposals(caller, decode!(args, e, api::BotProposalsArgs))
                 .await
         }
         "bot.notes_change" => {
@@ -3753,7 +3771,13 @@ impl ServerHandler for CircuitGuardedService {
                             Ok(caller) => {
                                 let code_mode_exposed =
                                     self.inner.host.resolve_code_mode_exposed(&grant).await;
-                                describe(&args, &caller, grant.screen_capable, code_mode_exposed)
+                                describe_with_proposals(
+                                    &args,
+                                    &caller,
+                                    grant.screen_capable,
+                                    code_mode_exposed,
+                                    self.inner.host.bot_proposals_enabled(),
+                                )
                             }
                             Err(e) => e.into(),
                         },

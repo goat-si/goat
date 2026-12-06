@@ -1,28 +1,21 @@
 // Settings › Channels (Slack) on the phone, its parts: the manifest card (Create Slack App opens Slack's prefilled
-// create link; Copy Manifest YAML beside it), token entry with the prefix check and one-tap move, and the live
-// connection panel (status, Test ping, Reconnect, Disconnect, link code with Copy "link CODE", linked accounts).
+// create link; Copy Manifest YAML beside it) and the live connection panel (status, Test ping, Reconnect, link code
+// with Copy "link CODE", linked accounts with Unlink). Tokens and Disconnect stay in the desktop app: the phone socket
+// refuses those ops (phone.rs slack_channel_policy).
 import {
-  checkSlackTokenField,
   redactSlackSecrets,
   slackLinkCommand,
   slackManifestBundle,
-  swapSlackTokens,
   type Goat2SlackOpResult,
-  type SlackChannelOp,
   type SlackConnectionConfig,
   type SlackLinkedUserView,
   type SlackManifestPreset,
-  type SlackTokenField,
 } from "@goat/client-runtime/goat2/slack-channel";
 import { useState } from "react";
-import { Linking, Pressable, Text, TextInput, View } from "react-native";
+import { Linking, Pressable, Text, View } from "react-native";
 
 import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
-import {
-  mobileSlackConfigureOp,
-  mobileSlackErrorText,
-  mobileSlackTokensProblem,
-} from "./mobileSlackChannel";
+import { mobileSlackErrorText, type MobileSlackPhoneOp } from "./mobileSlackChannel";
 
 export function SlackButton(props: {
   readonly label: string;
@@ -120,7 +113,7 @@ export function MobileSlackManifestCard() {
         <Text className="text-foreground-muted">1. Create Slack App opens Slack with this manifest. Pick a workspace and choose Create.</Text>
         <Text className="text-foreground-muted">2. Choose Install to Workspace, then copy the Bot User OAuth Token (xoxb-) from OAuth & Permissions.</Text>
         <Text className="text-foreground-muted">3. In Basic Information › App-Level Tokens, make a token with connections:write and copy it (xapp-).</Text>
-        <Text className="text-foreground-muted">4. Paste both tokens into GOAT and connect.</Text>
+        <Text className="text-foreground-muted">4. Paste both tokens into the GOAT desktop app (Settings › Channels › Slack) and connect.</Text>
         <Text className="text-foreground-muted">5. Make a link code and DM the bot "link CODE".</Text>
       </View>
       {bundle.urlTooLong ? (
@@ -130,124 +123,12 @@ export function MobileSlackManifestCard() {
   );
 }
 
-function tokenNotice(field: SlackTokenField, value: string): { readonly text: string; readonly swap: boolean } | null {
-  const check = checkSlackTokenField(field, value);
-  if (check.kind === "swap") {
-    return check.belongsIn === "botToken"
-      ? { text: "This is a Bot Token (xoxb-). It belongs in the Bot Token field.", swap: true }
-      : { text: "This is an App-Level Token (xapp-). It belongs in the App-Level Token field.", swap: true };
-  }
-  if (check.kind === "wrong_kind") {
-    return {
-      text: check.found === "user"
-        ? "This is a user token (xoxp-). GOAT needs the Bot User OAuth Token (xoxb-)."
-        : "GOAT doesn't use this kind of Slack token.",
-      swap: false,
-    };
-  }
-  if (check.kind === "invalid" && value.trim().length >= 5) {
-    return { text: field === "appToken" ? "App-Level Tokens start with xapp-." : "Bot Tokens start with xoxb-.", swap: false };
-  }
-  return null;
-}
-
-function TokenInput(props: {
-  readonly field: SlackTokenField;
-  readonly label: string;
-  readonly where: string;
-  readonly stored: boolean;
-  readonly value: string;
-  readonly disabled: boolean;
-  readonly onChange: (value: string) => void;
-  readonly onSwap: () => void;
-}) {
-  const notice = tokenNotice(props.field, props.value);
-  return (
-    <View className="gap-1.5">
-      <Text className="font-medium text-foreground">{props.label}</Text>
-      <Text className="text-foreground-muted">{props.where}</Text>
-      <TextInput
-        accessibilityLabel={props.label}
-        testID={"slack-token-" + props.field}
-        value={props.value}
-        onChangeText={props.onChange}
-        editable={!props.disabled}
-        secureTextEntry
-        autoCapitalize="none"
-        autoCorrect={false}
-        placeholder={props.stored ? "Stored. Leave blank to keep it." : props.field === "appToken" ? "xapp-..." : "xoxb-..."}
-        className="min-h-[44px] rounded-xl border border-border px-3 text-foreground"
-      />
-      {notice ? (
-        <View testID={"slack-token-check-" + props.field} className="gap-2 rounded-xl border border-border px-3 py-2">
-          <Text className="text-foreground">{notice.text}</Text>
-          {notice.swap ? (
-            <SlackButton label="Move to the right field" testID={"slack-token-swap-" + props.field} disabled={props.disabled} onPress={props.onSwap} />
-          ) : null}
-        </View>
-      ) : null}
-    </View>
-  );
-}
-
-/** Step 2 on the phone, live hosts only: both tokens with the prefix check, then Connect. Tokens are never shown back. */
-export function MobileSlackTokenEntry(props: {
-  readonly config: SlackConnectionConfig | null;
-  readonly run: (op: SlackChannelOp) => Promise<Goat2SlackOpResult>;
-}) {
-  const [tokens, setTokens] = useState({ appToken: "", botToken: "" });
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<{ readonly text: string; readonly error: boolean } | null>(null);
-  const change = (field: SlackTokenField, value: string) => {
-    setMessage(null);
-    setTokens((current) => ({ ...current, [field]: value }));
-  };
-  const swap = (field: SlackTokenField) => {
-    const next = swapSlackTokens(tokens, field);
-    if (!next) return;
-    setTokens(next);
-    setMessage({ text: next[field].length > 0 ? "Swapped both tokens into their fields." : "Moved the token to its field.", error: false });
-  };
-  const connect = () => {
-    const problem = mobileSlackTokensProblem(props.config, tokens);
-    if (problem) {
-      setMessage({ text: problem, error: true });
-      return;
-    }
-    setBusy(true);
-    setMessage(null);
-    void props.run(mobileSlackConfigureOp(props.config, tokens)).then((result) => {
-      setBusy(false);
-      if (result.ok) setTokens({ appToken: "", botToken: "" });
-      else setMessage({ text: redactSlackSecrets(result.message), error: true });
-    });
-  };
-  return (
-    <View testID="slack-token-entry" className="gap-3 rounded-2xl border border-border bg-grouped-card px-4 py-4">
-      <Text className="font-medium text-foreground">Paste the tokens</Text>
-      <TokenInput
-        field="botToken" label="Bot Token (xoxb-)" where="Slack › OAuth & Permissions › Bot User OAuth Token, after Install to Workspace."
-        stored={props.config?.hasBotToken === true} value={tokens.botToken} disabled={busy}
-        onChange={(v) => change("botToken", v)} onSwap={() => swap("botToken")}
-      />
-      <TokenInput
-        field="appToken" label="App-Level Token (xapp-)" where="Slack › Basic Information › App-Level Tokens, with connections:write."
-        stored={props.config?.hasAppToken === true} value={tokens.appToken} disabled={busy}
-        onChange={(v) => change("appToken", v)} onSwap={() => swap("appToken")}
-      />
-      <Feedback text={message?.text ?? null} error={message?.error === true} testID="slack-token-message" />
-      <View className="flex-row">
-        <SlackButton primary label={busy ? "Connecting..." : "Connect Slack"} testID="slack-connect" disabled={busy} onPress={connect} />
-      </View>
-    </View>
-  );
-}
-
-/** A configured connection on a live host: status, actions, link code with copy, linked accounts. */
+/** A configured connection on a live host: status, Test ping, Reconnect, link code with copy, linked accounts. */
 export function MobileSlackConnectionPanel(props: {
+  readonly computer: string;
   readonly config: SlackConnectionConfig;
   readonly linkedUsers: ReadonlyArray<SlackLinkedUserView>;
-  readonly run: (op: SlackChannelOp) => Promise<Goat2SlackOpResult>;
+  readonly run: (op: MobileSlackPhoneOp) => Promise<Goat2SlackOpResult>;
 }) {
   const { config } = props;
   const [busy, setBusy] = useState<string | null>(null);
@@ -255,7 +136,7 @@ export function MobileSlackConnectionPanel(props: {
   const [code, setCode] = useState<{ readonly code: string; readonly expiresAt: string } | null>(null);
   const [copied, setCopied] = useState<{ readonly text: string; readonly error: boolean } | null>(null);
   type Outcome = { readonly text: string; readonly error: boolean };
-  const act = (name: string, op: SlackChannelOp, done: (result: Extract<Goat2SlackOpResult, { ok: true }>) => Outcome) => {
+  const act = (name: string, op: MobileSlackPhoneOp, done: (result: Extract<Goat2SlackOpResult, { ok: true }>) => Outcome) => {
     setBusy(name);
     setFeedback(null);
     void props.run(op).then((result) => {
@@ -299,13 +180,11 @@ export function MobileSlackConnectionPanel(props: {
             label={busy === "reconnect" ? "Reconnecting..." : "Reconnect"} testID="slack-reconnect" disabled={working}
             onPress={() => act("reconnect", { op: "reconnect", connectionId: config.connectionId }, () => ok("Reconnect requested."))}
           />
-          <SlackButton
-            label={busy === "disconnect" ? "Disconnecting..." : "Disconnect"} testID="slack-disconnect"
-            disabled={working || (!config.enabled && config.status === "disabled")}
-            onPress={() => act("disconnect", { op: "disconnect", connectionId: config.connectionId }, () => ok("Slack is off. Your tokens stay saved."))}
-          />
         </View>
         <Feedback text={feedback?.text ?? null} error={feedback?.error === true} testID="slack-action-feedback" />
+        <Text testID="slack-desktop-hint" className="text-foreground-muted">
+          {"To change the tokens or disconnect Slack, use the GOAT desktop app on " + props.computer + ": Settings › Channels › Slack."}
+        </Text>
       </View>
       <View testID="slack-link" className="gap-2 rounded-2xl border border-border bg-grouped-card px-4 py-4">
         <Text className="font-medium text-foreground">Link your Slack account</Text>

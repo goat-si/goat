@@ -223,6 +223,7 @@ async fn create_project(
             options: None,
         })),
         auto_pull: None,
+        repository_actions_enabled: None,
         project_icon: None,
         favicon_path: None,
         default_thread_env_mode: None,

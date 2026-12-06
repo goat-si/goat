@@ -173,9 +173,12 @@ fn ingest_block(
         return;
     };
     let declared_mime = inline.declared_mime.to_ascii_lowercase();
-    if let Some(viewed_path) = effective_viewed_path {
-        // T3 Code `#49136` pattern: when `viewedImagePath` already identifies the image on disk,
-        // skip decoding and duplicating Base64 bytes into `threads/<id>/blobs/`.
+    if let Some(viewed_path) = effective_viewed_path
+        && assets.can_serve_viewed_image_path(thread_id, viewed_path)
+    {
+        // T3 Code `#49136` pattern, guarded by real host serveability: only skip decoding and
+        // duplicating Base64 bytes into `threads/<id>/blobs/` when `viewedImagePath` is actually
+        // serveable via `workspace_asset_url` or `create_asset_url`.
         *block = json!({
             "type": "image_omitted",
             "mimeType": declared_mime,
@@ -292,7 +295,7 @@ mod tests {
         b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82,
     ];
 
-    fn make_assets() -> (tempfile::TempDir, AssetService, ThreadId) {
+    fn make_assets_with_cwd(cwd: &str) -> (tempfile::TempDir, AssetService, ThreadId) {
         let dir = tempfile::tempdir().unwrap();
         let (store, _) = LaneAStore::open(dir.path()).unwrap();
         let store = Arc::new(store);
@@ -301,7 +304,7 @@ mod tests {
             "providerInstanceId": "codex",
             "modelSelection": {"instanceId": "codex", "model": "test"},
             "runtimeMode": "full-access",
-            "cwd": "/tmp"
+            "cwd": cwd
         }))
         .unwrap();
         store
@@ -326,8 +329,16 @@ mod tests {
                 },
             )
             .unwrap();
-        let assets = AssetService::new(dir.path().join("threads"), store, None);
+        let assets = AssetService::new(
+            dir.path().join("threads"),
+            store,
+            Some(dir.path().to_path_buf()),
+        );
         (dir, assets, id)
+    }
+
+    fn make_assets() -> (tempfile::TempDir, AssetService, ThreadId) {
+        make_assets_with_cwd("/tmp")
     }
 
     #[test]
@@ -377,13 +388,22 @@ mod tests {
     }
 
     #[test]
-    fn skips_base64_blob_storage_when_viewed_image_path_is_present() {
-        let (dir, assets, id) = make_assets();
+    fn skips_base64_blob_storage_only_when_viewed_image_path_is_serveable() {
+        let ws = tempfile::tempdir().unwrap();
+        let ws_root = std::fs::canonicalize(ws.path()).unwrap();
+        let shots_dir = ws_root.join("screenshots");
+        std::fs::create_dir_all(&shots_dir).unwrap();
+        let page_path = shots_dir.join("page.png");
+        let block_path = shots_dir.join("block.png");
+        std::fs::write(&page_path, PNG_1X1).unwrap();
+        std::fs::write(&block_path, PNG_1X1).unwrap();
+
+        let (dir, assets, id) = make_assets_with_cwd(ws_root.to_str().unwrap());
         let png_b64 = base64::engine::general_purpose::STANDARD.encode(PNG_1X1);
 
-        // Top-level viewedImagePath skips Base64 decoding & blob storage for all inline image blocks.
+        // 1. Top-level serveable absolute path inside workspace skips redundant Base64 blob storage.
         let mut top_level = json!({
-            "viewedImagePath": "/tmp/screenshots/page.png",
+            "viewedImagePath": page_path.to_str().unwrap(),
             "content": [
                 {"type": "image", "mimeType": "image/png", "data": png_b64},
                 {"type": "text", "text": "captured"}
@@ -397,19 +417,19 @@ mod tests {
         );
         assert_eq!(
             top_level["content"][0]["viewedImagePath"],
-            "/tmp/screenshots/page.png"
+            page_path.to_str().unwrap()
         );
         assert!(top_level["content"][0].get("data").is_none());
         assert_eq!(top_level["content"][1]["text"], "captured");
 
-        // Block-level viewedImagePath also skips Base64 blob storage while preserving siblings.
+        // 2. Block-level serveable workspace-relative path also skips Base64 blob storage.
         let mut block_level = json!({
             "content": [
                 {
                     "type": "image",
                     "mimeType": "image/png",
                     "data": png_b64,
-                    "viewedImagePath": "/tmp/screenshots/block.png"
+                    "viewedImagePath": "screenshots/block.png"
                 }
             ]
         });
@@ -421,17 +441,66 @@ mod tests {
         );
         assert_eq!(
             block_level["content"][0]["viewedImagePath"],
-            "/tmp/screenshots/block.png"
+            "screenshots/block.png"
         );
 
-        // Confirm zero blob files were written to threads/<id>/blobs/.
         let blobs_dir = dir.path().join("threads").join(id.as_str()).join("blobs");
-        let blob_count = std::fs::read_dir(&blobs_dir)
+        let blob_count_after_serveable = std::fs::read_dir(&blobs_dir)
             .map(|rd| rd.count())
             .unwrap_or(0);
         assert_eq!(
-            blob_count, 0,
-            "viewedImagePath must skip writing redundant blob files"
+            blob_count_after_serveable, 0,
+            "serveable viewedImagePath must skip writing redundant blob files"
         );
+
+        // 3. Unserveable paths (outside-workspace /tmp file even if it exists, missing workspace
+        //    file, empty 0-byte file, non-image file, or escaping symlink) MUST persist inline
+        //    Base64 bytes to threads/<id>/blobs/.
+        let outside = tempfile::tempdir().unwrap();
+        let outside_png = outside.path().join("transient.png");
+        std::fs::write(&outside_png, PNG_1X1).unwrap();
+        let empty_png = shots_dir.join("empty.png");
+        std::fs::write(&empty_png, b"").unwrap();
+        let readme = ws_root.join("README.md");
+        std::fs::write(&readme, b"# not an image").unwrap();
+        let mut unserveable_cases = vec![
+            outside_png.to_str().unwrap().to_owned(),
+            ws_root
+                .join("screenshots/missing.png")
+                .to_str()
+                .unwrap()
+                .to_owned(),
+            "screenshots/missing.png".to_owned(),
+            empty_png.to_str().unwrap().to_owned(),
+            readme.to_str().unwrap().to_owned(),
+        ];
+        #[cfg(unix)]
+        {
+            let escape_link = shots_dir.join("escape.png");
+            std::os::unix::fs::symlink(&outside_png, &escape_link).unwrap();
+            unserveable_cases.push(escape_link.to_str().unwrap().to_owned());
+        }
+
+        for (idx, bad_path) in unserveable_cases.iter().enumerate() {
+            let mut output = json!({
+                "viewedImagePath": bad_path,
+                "content": [
+                    {"type": "image", "mimeType": "image/png", "data": png_b64}
+                ]
+            });
+            ingest_tool_output_value(&assets, &id, &mut output);
+            assert_eq!(
+                output["content"][0]["type"], "image",
+                "case {idx} ({bad_path}) must persist blob instead of omitting"
+            );
+            assert_eq!(output["content"][0]["mimeType"], "image/png");
+            let att_id = output["content"][0]["attachmentId"]
+                .as_str()
+                .expect("persisted attachmentId");
+            assert!(att_id.starts_with("timg_"));
+            let (stored_bytes, stored_mime) = assets.read_thread_blob(&id, att_id).unwrap();
+            assert_eq!(stored_bytes, PNG_1X1);
+            assert_eq!(stored_mime, "image/png");
+        }
     }
 }

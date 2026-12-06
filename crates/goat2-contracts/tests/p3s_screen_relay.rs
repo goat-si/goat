@@ -120,11 +120,26 @@ fn tab_events_round_trip_and_stay_closed() {
     let frame: ClientFrame = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(serde_json::to_value(&frame).unwrap(), value);
     let mut extra = value;
-    extra["url"] = json!("https://example.com/");
+    extra["unexpected"] = json!("https://example.com/");
     assert!(
         serde_json::from_value::<ClientFrame>(extra).is_err(),
-        "no url or title in events"
+        "unrecognized fields are refused"
     );
+}
+
+#[test]
+fn tab_event_metadata_is_optional_non_null_and_bounded() {
+    let base = json!({"type":"screen_tab_event","threadKey":"env-1:thread-1","tabRef":tab(),"kind":"state","controller":"agent"});
+    for field in ["title", "url"] {
+        for bad in [json!(null), json!("x".repeat(4097))] {
+            let mut value = base.clone();
+            value[field] = bad;
+            assert!(
+                serde_json::from_value::<ClientFrame>(value).is_err(),
+                "{field} must reject null and oversized values"
+            );
+        }
+    }
 }
 
 #[test]

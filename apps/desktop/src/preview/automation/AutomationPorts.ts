@@ -95,6 +95,9 @@ export interface ObserveSources {
   readonly frameTree: FrameTreeNode;
   readonly title: string;
   readonly cookies: ReadonlyArray<{ readonly name: string; readonly value: string }>;
+  /** Explicit completeness evidence required for automatic owner metadata. */
+  readonly cookiesComplete?: boolean;
+  readonly metadataSourcesComplete?: boolean;
 }
 
 /** The Manager surface the port needs (runtime tab ids). */
@@ -389,7 +392,7 @@ export function createAutomationPorts(deps: {
   const refOf = (runtimeTabId: string, tab: Pick<AgentTab, "threadKey" | "generation">): AgentTabRef => ({ threadId: tab.threadKey, tabId: runtimeTabId, generation: tab.generation });
   const emit = (runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState | null, reset?: SurfaceResetReason, ownerReport = true) => {
     const nav = state ? toAutomationNavState(state.navStatus, state) : { phase: "idle" as const, canGoBack: false, canGoForward: false };
-    const event: AutomationEvent = {
+    const event: Extract<AutomationEvent, { kind: "state" }> = {
       kind: "state",
       ref: refOf(runtimeTabId, tab),
       surfaceGeneration: tab.surfaceGeneration,
@@ -399,6 +402,7 @@ export function createAutomationPorts(deps: {
       ...(reset ? { reset } : {}),
     };
     for (const listener of [...listeners]) listener(event, tab.threadKey);
+
   };
 
   const offTabs = deps.tabs.subscribe((runtimeTabId, state) => {

@@ -14,6 +14,7 @@ import {
 import { slackLinkCommand, swapSlackTokens, type SlackTokenField } from "./slackManifest.ts";
 import { CredentialField, LinkCommandCopy, SlackChannelPicker, SlackManifestPanel, TokenCheckNotice, withNode } from "./SlackSetupParts.tsx";
 import { SlackSetupWizard } from "./SlackSetupWizard.tsx";
+import { useSlackChannelList } from "./useSlackChannelList.ts";
 import {
   BORDER, BORDER_STRONG, DANGER, DANGER_BORDER, MONO, SURFACE, SURFACE_MUTED, WARN, boxStyle, cardStyle, choicePillStyle,
   codeChipStyle, colGap, disclosureBtnStyle, inputStyle, pillStyle, rowBetween, rowCenter,
@@ -183,6 +184,7 @@ export function SlackSettingsPage({
   loadError = null,
   availableBots,
   availableChannels,
+  onListChannels,
   linkedUsers,
   onSave,
   onTestPing,
@@ -265,6 +267,9 @@ export function SlackSettingsPage({
   const connectionError = formatSlackConnectionError(liveStatus.lastError);
   const deliveryError = formatSlackDeliveryError(liveStatus.lastDeliveryError);
   const busy = saving || actionBusy !== null;
+  // Channels the host lists once Slack is connected; a host that cannot list them leaves manual IDs (and the prop's list).
+  const channelList = useSlackChannelList(onListChannels, config?.connectionId ?? null, liveStatus.status === "connected");
+  const channelOptions = channelList.channels ?? availableChannels;
 
   const updateDraft = (patch: Partial<EditableSettings>) => {
     setSaveError(null);
@@ -771,13 +776,24 @@ export function SlackSettingsPage({
                   </div>
                 </div>
 
+                {channelList.enabled ? (
+                  <div data-slack-channel-list={channelList.loading ? "loading" : channelList.failed ? "failed" : "listed"} style={rowBetween}>
+                    <span role="status" style={text(12, channelList.failed ? WARN : MUTED)}>
+                      {channelList.loading ? t("settings.slack.channelList.loading") : channelList.failed ? t("settings.slack.channelList.failed") : null}
+                    </span>
+                    <Button onClick={channelList.refresh} disabled={busy || channelList.loading} label={t("settings.slack.channelList.refresh")}>
+                      {t("settings.slack.channelList.refresh")}
+                    </Button>
+                  </div>
+                ) : null}
+
                 {draft.channelScope === "listed" ? (
                   <div data-channel-allowlist="" style={{ borderTop: `1px solid ${LINE}`, paddingTop: 12, ...colGap(10) }}>
                     <label htmlFor={`${idPrefix}-allow-channel`} style={text(13, INK, 500)}>{t("settings.slack.allowlist.label")}</label>
-                    {availableChannels && availableChannels.length > 0 ? (
+                    {channelOptions && channelOptions.length > 0 ? (
                       <>
                         <SlackChannelPicker
-                          kind="allowlist" channels={availableChannels} excludeIds={draft.allowedChannelIds} disabled={busy}
+                          kind="allowlist" channels={channelOptions} excludeIds={draft.allowedChannelIds} disabled={busy}
                           onPick={(channelId) => {
                             setChannelInputError(null);
                             if (!draft.allowedChannelIds.includes(channelId)) updateDraft({ allowedChannelIds: [...draft.allowedChannelIds, channelId] });
@@ -801,7 +817,7 @@ export function SlackSettingsPage({
                       <ul aria-label={t("settings.slack.allowlist.listAria")} style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexWrap: "wrap", gap: 6 }}>
                         {draft.allowedChannelIds.map((channelId) => (
                           <li key={channelId} style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "3px 8px", borderRadius: 6, border: `1px solid ${BORDER_STRONG}`, backgroundColor: SURFACE }}>
-                            {slackChannelLabel(availableChannels, channelId) ? <span style={text(12, INK, 500)}>{slackChannelLabel(availableChannels, channelId)}</span> : null}
+                            {slackChannelLabel(channelOptions, channelId) ? <span style={text(12, INK, 500)}>{slackChannelLabel(channelOptions, channelId)}</span> : null}
                             <span style={{ ...text(12, INK, 500), fontFamily: MONO }}>{channelId}</span>
                             <button
                               type="button" disabled={busy} aria-label={t("settings.slack.allowlist.removeAria", { id: channelId })}
@@ -834,9 +850,9 @@ export function SlackSettingsPage({
                   ) : (
                     <div data-bot-bindings-panel="" style={colGap(10)}>
                       <div style={text(12, MUTED)}>{t("settings.slack.bindings.description")}</div>
-                      {availableChannels && availableChannels.length > 0 && draft.botBindings.length < SLACK_BOT_BINDING_LIMIT ? (
+                      {channelOptions && channelOptions.length > 0 && draft.botBindings.length < SLACK_BOT_BINDING_LIMIT ? (
                         <SlackChannelPicker
-                          kind="binding" channels={availableChannels} excludeIds={draft.botBindings.map((b) => b.channelId)} disabled={busy}
+                          kind="binding" channels={channelOptions} excludeIds={draft.botBindings.map((b) => b.channelId)} disabled={busy}
                           onPick={(channelId) => { setBindingError(null); setBindingChannelInput(channelId); }}
                         />
                       ) : null}
@@ -879,7 +895,7 @@ export function SlackSettingsPage({
                           {draft.botBindings.map((binding, index) => (
                             <div key={binding.channelId} role="listitem" style={{ ...rowBetween, padding: "8px 12px", borderBottom: index < draft.botBindings.length - 1 ? `1px solid ${LINE}` : undefined }}>
                               <div style={{ ...rowCenter, minWidth: 0 }}>
-                                {slackChannelLabel(availableChannels, binding.channelId) ? <span style={text(12, INK, 500)}>{slackChannelLabel(availableChannels, binding.channelId)}</span> : null}
+                                {slackChannelLabel(channelOptions, binding.channelId) ? <span style={text(12, INK, 500)}>{slackChannelLabel(channelOptions, binding.channelId)}</span> : null}
                                 <span style={{ ...text(12, INK, 500), fontFamily: MONO }}>{binding.channelId}</span>
                                 <span style={text(12, FAINT)}>→</span>
                                 <span style={text(12, MUTED)}>{botNameById(binding.botId)}</span>

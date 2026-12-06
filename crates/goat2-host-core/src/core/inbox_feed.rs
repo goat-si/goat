@@ -303,6 +303,7 @@ impl Seen {
                 true
             }
             CardUpdate::BotChanged(_)
+            | CardUpdate::BotProposalChanged(_)
             | CardUpdate::BotRemoved { .. }
             | CardUpdate::BotWorkChanged { .. } => false,
             // The host's card relay missed cards (core::card_forward): the feed loop reads every

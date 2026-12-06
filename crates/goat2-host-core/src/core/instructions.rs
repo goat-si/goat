@@ -210,6 +210,19 @@ pub fn orchestration_for_session(
 
     push_rule(&mut out, RULE_SEARCH);
 
+    if is_bot && listed("bot.propose") {
+        push_rule(
+            &mut out,
+            "- `bot.propose` (if on): propose member bot (name, face, purpose, optional instructions, reason <=1000 chars); person accepts or dismisses.",
+        );
+    }
+    if is_bot && listed("bot.proposals") {
+        push_rule(
+            &mut out,
+            "- `bot.proposals` (if enabled): list own proposals, status.",
+        );
+    }
+
     if is_bot {
         if has_task_create {
             push_rule(&mut out, CHILD_WORK_BOT_DELTA_TASK);
@@ -626,6 +639,8 @@ const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "bot.read",
             "bot.create",
             "bot.update",
+            "bot.propose",
+            "bot.proposals",
             "bot.notes_read",
             "bot.notes_change",
             "skill.list",

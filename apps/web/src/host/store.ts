@@ -5,6 +5,7 @@ import type {
   ThreadCursor, TurnItem, ContentStreamKind, ThreadTokenUsageSnapshot, NativeAgentSummary,
 } from "./wire.ts";
 import { trimLiveLines } from "./liveLineWindow.ts";
+import { botResultWatermarkSeed, type BotResultWatermarkSeed } from "./botNotifyDedup.ts";
 import { COMMAND_OUTPUT_TAIL_UTF16, isKnownTurnItem, type BotWorkRow, type InheritedHistory, type InheritedHistoryCursor, type InheritedHistorySegment } from "@goat2/contracts-rs";
 import { presentFenced } from "./deriveThread.ts";
 import { threadKey, threadKeyParts } from "./threadIdentity.ts";
@@ -79,6 +80,11 @@ export interface ThreadView {
   usage: { usage: ThreadTokenUsageSnapshot; updatedAt: string } | null;
   /** Fold restored from the latest checkpoint line, if the replay started there. */
   checkpointFold: Fold | null;
+  /**
+   * Bot threads: what the lines a thread_reset dropped showed about delivered results. The replay starts at a
+   * checkpoint, which says nothing about results, so the run's closing words would otherwise show again.
+   */
+  botResultSeed?: BotResultWatermarkSeed | undefined;
   nativeAgents?: NativeAgentSummary[] | undefined;
   nativeAgentsTruncated?: number | undefined;
   nativeAgentsFrom?: number | undefined;
@@ -519,7 +525,10 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       return none({ ...state, botWork: { ...state.botWork, [frame.botId]: frame.rows } });
     case "thread_reset":
       if (state.threads[frame.threadId]?.subId !== frame.subId) return none(state);
-      return none(dropToolOutput(withThread(state, frame.threadId, (t) => ({ ...emptyThread(t.threadId, t.subId), resetCount: t.resetCount + 1, ...(frame.reason === "thread_missing" ? { subscriptionError: "Thread not found." } : {}) })), frame.threadId));
+      return none(dropToolOutput(withThread(state, frame.threadId, (t) => {
+        const botResultSeed = t.botResultSeed !== undefined || t.lines.some((line) => line.type === "user.notified") ? botResultWatermarkSeed(t.botResultSeed, t.lines) : undefined;
+        return { ...emptyThread(t.threadId, t.subId), resetCount: t.resetCount + 1, ...(botResultSeed !== undefined ? { botResultSeed } : {}), ...(frame.reason === "thread_missing" ? { subscriptionError: "Thread not found." } : {}) };
+      }), frame.threadId));
     case "thread_event": {
       const t = state.threads[frame.threadId];
       if (!t || t.subId !== frame.subId) return none(state);
@@ -532,6 +541,12 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
         const appended = !last || line.seq > last.seq ? [...v.lines, line] : mergeLines(v.lines, [line]);
         const windowed = v.loadedOlder || v.pageReqId !== null ? { lines: appended, trimmed: false } : trimLiveLines(appended);
         const next: ThreadView = { ...v, lines: windowed.lines, ...(windowed.trimmed ? { hasOlder: true, childHasOlder: true } : {}) };
+        if (windowed.trimmed) {
+          // Trimmed lines still count for the bot result watermark: fold them into the seed in log order.
+          const removed = appended.slice(0, appended.length - windowed.lines.length);
+          const seed = v.botResultSeed !== undefined || removed.some((l) => l.type === "user.notified") ? botResultWatermarkSeed(v.botResultSeed, removed) : undefined;
+          if (seed !== undefined) next.botResultSeed = seed;
+        }
         if (line.type === "checkpoint") {
           // Replay after a reset starts here; earlier lines are only reachable by read_page.
           if (v.lines.length === 0) { next.hasOlder = line.seq > 1; next.childHasOlder = line.seq > 1; }

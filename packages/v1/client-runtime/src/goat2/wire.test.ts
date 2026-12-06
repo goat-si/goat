@@ -102,6 +102,19 @@ describe("phone wire", () => {
     expect(result.error).toBeInstanceOf(Goat2SubscriptionError);
     expect(result.sent.filter(x => x.type === "unsubscribe").map(x => x.subId)).toEqual(expect.arrayContaining([result.a, result.b]));
   });
+  it("keeps a thread subscription alive across an owner-stream fence and replay", async () => {
+    const frames = await run(scoped((h, w) => Effect.gen(function*() {
+      yield* w.hello;
+      const fiber = yield* Effect.forkChild(Stream.runCollect(w.subscribe({ type: "subscribe_thread", threadId: "t", after: null }).pipe(Stream.take(2))));
+      yield* Effect.yieldNow;
+      const sub = h.sent.find(x => x.type === "subscribe_thread");
+      if (!sub || !("subId" in sub)) throw new Error("missing thread subscription");
+      h.push({ type: "error", subId: sub.subId, code: "owner_stream_lagged", message: "owners need replay" });
+      h.push({ type: "browser_tab_owners_caught_up", subId: sub.subId, threadId: "t", ownerEpoch: "epoch" });
+      return Array.from(yield* Fiber.join(fiber));
+    })));
+    expect(frames.map(frame => frame.type)).toEqual(["error", "browser_tab_owners_caught_up"]);
+  });
   it("delivers scripted subscription frames and fails active streams on close", async () => {
     const host = makeHostDouble({ subscriptions: { subscribe_cards: [{ type: "card_removed", threadId: "t", cardSeq: 1 }] } });
     const outcome = await run(scoped((h, w) => Effect.gen(function*() {
@@ -146,6 +159,22 @@ describe("phone wire", () => {
       type: "appearance_updated",
       appearance: { themeMode: "dark", customThemes: [] },
     });
+  });
+  it("delivers bot proposal changes to the card subscription", async () => {
+    expect(HOST_TYPES.has("bot_proposal_changed")).toBe(true);
+    const result = await run(scoped((h, w) => Effect.gen(function*() {
+      yield* w.hello;
+      const fiber = yield* Effect.forkChild(Stream.runCollect(w.subscribe({ type: "subscribe_cards", after: null }).pipe(Stream.take(1))));
+      yield* Effect.yieldNow;
+      const sub = h.sent.find(x => x.type === "subscribe_cards");
+      if (!sub || !("subId" in sub)) throw new Error("missing subscribe_cards");
+      h.push({ type: "bot_proposal_changed", subId: sub.subId, proposal: {
+        proposalId: "p1", name: "Helper", face: { shape: "squircle", color: "zinc", goat: false },
+        purpose: "Help", reason: "Useful", expiresAt: "2026-12-12T00:00:00Z", status: "pending",
+      } });
+      return Array.from(yield* Fiber.join(fiber));
+    })));
+    expect(result).toEqual([expect.objectContaining({ type: "bot_proposal_changed", proposal: expect.objectContaining({ proposalId: "p1" }) })]);
   });
   it("delivers project_clones frames to their subscription", async () => {
     const result = await run(scoped((h, w) => Effect.gen(function*() {

@@ -537,6 +537,9 @@ impl Projects {
         let fail_dir_sync = self.fail_dir_sync.load(std::sync::atomic::Ordering::SeqCst);
         #[cfg(not(test))]
         let fail_dir_sync = false;
+        let _policy_guard = crate::worktree::setup_script::REPOSITORY_ACTION_POLICY_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         match atomic_write(
             &self.options.path,
             &bytes,
@@ -1249,6 +1252,9 @@ impl Projects {
     /// Must ONLY be called from person-authenticated UI paths (`core/commands.rs` /
     /// `Projects::open_folder`), never from agent/bot MCP paths (`core/mcp_ops.rs`).
     pub fn seed_setup_script_approval_if_unapproved(&self, project: &Project) {
+        if project.scripts.is_empty() && project.repository_actions_enabled == Some(false) {
+            return;
+        }
         let Some(data_dir) = self.options.path.parent() else {
             return;
         };
@@ -1296,6 +1302,12 @@ impl Projects {
             })?;
         let project_root = Path::new(project.workspace_root.as_str());
         let wt = worktree.unwrap_or(project_root);
+        if project.scripts.is_empty() && project.repository_actions_enabled == Some(false) {
+            return Err(ProjectsError::Invalid {
+                project_id: project_id.clone(),
+                detail: "Repository actions are disabled for this project.".to_owned(),
+            });
+        }
         let resolved;
         let spec = match script {
             Some(spec) => spec,

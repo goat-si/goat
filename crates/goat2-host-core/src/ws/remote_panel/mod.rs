@@ -245,12 +245,14 @@ async fn execute_workspace_panel(
                     command_error(Reason::NotAvailable, "Thread has no workspace folder.")
                 })?;
             let service = host.files();
+            let internal = host.files_internal_dir();
             let canonical = ws.canonical_cwd;
-            let listing =
-                tokio::task::spawn_blocking(move || service.list(&canonical, &directory_path))
-                    .await
-                    .map_err(|e| command_error(Reason::Internal, e.to_string()))?
-                    .map_err(|e| e.to_command_error())?;
+            let listing = tokio::task::spawn_blocking(move || {
+                service.list_excluding(&canonical, &directory_path, internal.as_deref())
+            })
+            .await
+            .map_err(|e| command_error(Reason::Internal, e.to_string()))?
+            .map_err(|e| e.to_command_error())?;
             serde_json::to_value(CommandValue {
                 workspace_listing: Some(listing),
                 ..Default::default()

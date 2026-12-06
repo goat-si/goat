@@ -461,7 +461,7 @@
       "type": "object"
     },
     "AssetUrl": {
-      "description": "v1 `AssetCreateUrlResult` (`relativeUrl`, `expiresAt`): a same-origin path on the host's\n127.0.0.1 port with a signed token. Re-mint before `expiresAt` (v1 `makeLongLivedAssetUrlFamily`).",
+      "description": "v1 `AssetCreateUrlResult` (`relativeUrl`, `expiresAt`, optional `imageDimensions` and\n`fileRevision`): a same-origin path on the host's 127.0.0.1 port with a signed token. Re-mint\nbefore `expiresAt` (v1 `makeLongLivedAssetUrlFamily`).",
       "properties": {
         "expiresAt": {
           "description": "Unix time in milliseconds.",
@@ -469,6 +469,24 @@
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
+        },
+        "fileRevision": {
+          "description": "Strong file revision token (inode/size/mtime) for cache-busting edited assets.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "imageDimensions": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ImageDimensions"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Sniffed natural pixel dimensions (EXIF orientation applied for JPEG); omitted for non-images."
         },
         "relativeUrl": {
           "type": "string"
@@ -678,6 +696,77 @@
         "defaultModelSelection"
       ],
       "type": "object"
+    },
+    "BotProposal": {
+      "description": "A proposed member bot awaiting a person's decision.",
+      "properties": {
+        "botId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expiresAt": {
+          "type": "string"
+        },
+        "face": {
+          "$ref": "#/$defs/BotFace"
+        },
+        "instructions": {
+          "maxLength": 16384,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "proposalId": {
+          "type": "string"
+        },
+        "purpose": {
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/BotProposalStatus"
+        }
+      },
+      "required": [
+        "proposalId",
+        "name",
+        "face",
+        "purpose",
+        "reason",
+        "expiresAt",
+        "status"
+      ],
+      "type": "object"
+    },
+    "BotProposalStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "pending",
+            "accepted",
+            "dismissed",
+            "expired"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "BotRole": {
       "description": "`main` is the GOAT bot; every other bot is a `member`.",
@@ -1992,6 +2081,15 @@
             }
           ]
         },
+        "botProposals": {
+          "items": {
+            "$ref": "#/$defs/BotProposal"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "botWork": {
           "description": "Result of `list_bot_work`.",
           "items": {
@@ -2036,6 +2134,9 @@
             "boolean",
             "null"
           ]
+        },
+        "defaultModelSelection": {
+          "$ref": "#/$defs/ModelSelection"
         },
         "deleteReceipt": {
           "$ref": "#/$defs/ThreadDeleteReceipt",
@@ -2165,6 +2266,12 @@
         },
         "machineNewThreadOptions": {
           "$ref": "#/$defs/MachineNewThreadOptions"
+        },
+        "mainBotModelChosenByPerson": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "mcpCallTool": {
           "anyOf": [
@@ -2418,6 +2525,13 @@
               "type": "null"
             }
           ]
+        },
+        "onboardingCompletedAt": {
+          "type": "string"
+        },
+        "onboardingStartedAt": {
+          "description": "Local client preferences, returned flat for client_settings_get/update.",
+          "type": "string"
         },
         "opencodexSync": {
           "$ref": "#/$defs/OpenCodexSyncResult",
@@ -5233,6 +5347,50 @@
       ],
       "type": "object"
     },
+    "FleetRelayUsage": {
+      "description": "Daily relay readings for bound devices. Thresholds warn only and never stop traffic.",
+      "properties": {
+        "bytesToday": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "capBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "deviceWarningBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "perMachineBytes": {
+          "additionalProperties": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxProperties": 1000,
+          "propertyNames": {
+            "maxLength": 256,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "bytesToday",
+        "capBytes",
+        "deviceWarningBytes",
+        "perMachineBytes"
+      ],
+      "type": "object"
+    },
     "FleetRuntimeKind": {
       "description": "Runtime category inside `fleet_update_check.runtimes`.",
       "enum": [
@@ -5387,6 +5545,10 @@
             "$ref": "#/$defs/FleetMachine"
           },
           "type": "array"
+        },
+        "relay": {
+          "$ref": "#/$defs/FleetRelayUsage",
+          "description": "Relay usage, when readings are available. Thresholds are informational; no traffic is stopped."
         }
       },
       "required": [
@@ -6870,6 +7032,13 @@
             "null"
           ]
         },
+        "hardHold": {
+          "description": "Present and true when admission is held by hard pressure.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "level": {
           "$ref": "#/$defs/HostPressureLevel"
         },
@@ -6961,6 +7130,7 @@
             "cpu",
             "memory",
             "disk",
+            "thermal",
             "event_loop"
           ],
           "type": "string"
@@ -7334,6 +7504,28 @@
         "nativeTurnIds",
         "nativeItemIds",
         "nativeRequestIds"
+      ],
+      "type": "object"
+    },
+    "ImageDimensions": {
+      "description": "Natural pixel dimensions of an image asset, sniffed from the image header on mint (v1\n`AssetImageDimensions`).",
+      "properties": {
+        "height": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "width": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "width",
+        "height"
       ],
       "type": "object"
     },
@@ -11640,6 +11832,10 @@
             }
           ]
         },
+        "repositoryActionsEnabled": {
+          "description": "Absent on older projects means repository actions are enabled.",
+          "type": "boolean"
+        },
         "repositoryIdentity": {
           "anyOf": [
             {
@@ -11962,6 +12158,10 @@
               "type": "null"
             }
           ]
+        },
+        "repositoryActionsEnabled": {
+          "description": "Absent on older projects means repository actions are enabled.",
+          "type": "boolean"
         },
         "repositoryIdentity": {
           "anyOf": [
@@ -18614,6 +18814,16 @@
     "SlackChannelResult": {
       "description": "Result of a `slack_channel` command: the connection after the op, plus what the op asked for.",
       "properties": {
+        "channels": {
+          "description": "`list_channels` op only.",
+          "items": {
+            "$ref": "#/$defs/SlackChannelSummary"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "config": {
           "anyOf": [
             {
@@ -18668,6 +18878,31 @@
           "type": "string"
         }
       ]
+    },
+    "SlackChannelSummary": {
+      "description": "One Slack channel the bot can see (`list_channels` op).",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "isMember": {
+          "description": "The bot is in the channel (it only hears channels it is a member of).",
+          "type": "boolean"
+        },
+        "isPrivate": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "isPrivate",
+        "isMember"
+      ],
+      "type": "object"
     },
     "SlackConnectionConfig": {
       "description": "Public configuration and status snapshot for a Slack connection.\n\nTokens are write-only and never included in this struct.",
@@ -25256,6 +25491,10 @@
           "description": "This host runs the bot model policy ([crate::BOT_MODEL_POLICY_CAPABILITY]): approved\nfallbacks, `send_input.modelOverride`, structured model refusals and\n`run.accepted.actualExecution`. Omitted when false.",
           "type": "boolean"
         },
+        "botProposals": {
+          "description": "This host supports listing and resolving bot proposals.",
+          "type": "boolean"
+        },
         "botStallAlerts": {
           "description": "True when this host's bot work watchdog runs (`GOAT2_BOT_WATCHDOG`): a bot's worker quiet\nfor 20 minutes is told on the bot's thread (`user.notified` `stall`) and `work_stall_wait`\nis answered. The Stop/Wait line shows only then. Omitted when false.",
           "type": "boolean"
@@ -25428,6 +25667,10 @@
         },
         "screenRelay": {
           "description": "True when this host serves the screen relay to the desktop (P3-S; GOAT2_SCREEN_RELAY on\nand relay protocol 2). The desktop attaches only when this is true. Omitted when false,\nas a host before this field sends.",
+          "type": "boolean"
+        },
+        "screenRelayOwnerMetadata": {
+          "description": "The relay accepts redacted browser-owner metadata on tab events.",
           "type": "boolean"
         },
         "screenRelayReady": {
@@ -26207,8 +26450,17 @@
         "threadId": {
           "$ref": "#/$defs/ThreadId"
         },
+        "title": {
+          "description": "Redacted navigation metadata, present only for an agent-owned tab.",
+          "maxLength": 4096,
+          "type": "string"
+        },
         "type": {
           "const": "browser_tab_owner",
+          "type": "string"
+        },
+        "url": {
+          "maxLength": 4096,
           "type": "string"
         }
       },
@@ -26657,6 +26909,27 @@
         "type",
         "subId",
         "bot"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "A proposed bot changed state (on the `subscribe_cards` stream).",
+      "properties": {
+        "proposal": {
+          "$ref": "#/$defs/BotProposal"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "bot_proposal_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "proposal"
       ],
       "type": "object"
     },

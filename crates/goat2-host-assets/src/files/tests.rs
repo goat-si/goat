@@ -1779,7 +1779,7 @@ mod file_io_tests {
         assert!(file.contents.starts_with("caf"));
         assert_eq!(
             read(&cwd, "nope.txt").unwrap_err(),
-            FileFailure::OperationFailed
+            FileFailure::DeletedOnDisk
         );
         let missing = file_io::read(&cwd, "nope/deeper.txt", true, None, None, B).unwrap();
         assert_eq!(
@@ -2624,5 +2624,621 @@ mod anchored_list_tests {
             anchored::read_dir_in(&held).unwrap(),
             vec![(odd.to_owned(), anchored::EntryKind::File)]
         );
+    }
+
+    #[test]
+    fn s4b_host_read_maps_enoent_and_eacces_distinctly_without_leaking_paths() {
+        use super::{file_io, file_io::FileFailure};
+        use std::os::unix::fs::PermissionsExt;
+        const B: usize = 4 * 1024 * 1024;
+        let base = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(base.path()).unwrap();
+        let repo = base.join("repo");
+        let outside = base.join("outside");
+        let internal = base.join("goat2-data");
+        let managed_wt = internal.join("worktrees/proj/w1");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(internal.join("secrets")).unwrap();
+        std::fs::create_dir_all(&managed_wt).unwrap();
+        std::fs::write(internal.join("secrets/token"), "SECRET_TOKEN_VALUE").unwrap();
+        std::fs::write(managed_wt.join("README.md"), "# wt").unwrap();
+        let cwd = repo.to_str().unwrap();
+
+        // Missing file inside repo -> DeletedOnDisk (ENOENT), never OperationFailed or path leak.
+        let missing_rel =
+            file_io::read(cwd, "does-not-exist.md", false, None, Some(&internal), B).unwrap_err();
+        assert_eq!(missing_rel, FileFailure::DeletedOnDisk);
+        let err = missing_rel.to_command_error();
+        assert_eq!(err.code, goat2_contracts::AgentSurfaceErrorCode::NotFound);
+        assert_eq!(err.reason, "deleted_on_disk");
+        assert!(!err.message.contains("does-not-exist.md"));
+
+        // Missing outside-repo absolute path -> DeletedOnDisk (ENOENT).
+        let missing_abs_path = outside.join("absent-secret-name.md");
+        let missing_abs = file_io::read(
+            cwd,
+            missing_abs_path.to_str().unwrap(),
+            false,
+            None,
+            Some(&internal),
+            B,
+        )
+        .unwrap_err();
+        assert_eq!(missing_abs, FileFailure::DeletedOnDisk);
+        assert!(
+            !missing_abs
+                .to_command_error()
+                .message
+                .contains("absent-secret-name")
+        );
+
+        // Missing file inside host internal data dir -> WorkspacePathOutsideRoot (no existence oracle!).
+        let internal_missing = internal.join("secrets/missing.token");
+        assert_eq!(
+            file_io::read(
+                cwd,
+                internal_missing.to_str().unwrap(),
+                false,
+                None,
+                Some(&internal),
+                B,
+            )
+            .unwrap_err(),
+            FileFailure::WorkspacePathOutsideRoot
+        );
+
+        // symlink/.. escape from a symlink targeting a managed worktree must NOT probe internal.
+        let wt_link = outside.join("wt-link");
+        std::os::unix::fs::symlink(&managed_wt, &wt_link).unwrap();
+        for probe in [
+            format!("{}/../../../secrets/missing.token", wt_link.display()),
+            format!("{}/../../../secrets/token", wt_link.display()),
+            format!("{}/../../../worktrees", wt_link.display()),
+        ] {
+            assert_eq!(
+                file_io::read(cwd, &probe, false, None, Some(&internal), B).unwrap_err(),
+                FileFailure::WorkspacePathOutsideRoot,
+                "symlink/.. probe must be blocked before canonicalize: {probe}"
+            );
+        }
+
+        // Dangling symlink targeting a missing file inside internal -> WorkspacePathOutsideRoot
+        // (never OperationFailed, so dangling symlinks cannot be an existence oracle).
+        let dangling_probe = outside.join("dangling-internal");
+        std::os::unix::fs::symlink(internal.join("secrets/nope.token"), &dangling_probe).unwrap();
+        assert_eq!(
+            file_io::read(
+                cwd,
+                dangling_probe.to_str().unwrap(),
+                false,
+                None,
+                Some(&internal),
+                B,
+            )
+            .unwrap_err(),
+            FileFailure::WorkspacePathOutsideRoot
+        );
+
+        // Symlink to internal/secrets + /.. must also be refused before canonicalize.
+        let secrets_link = outside.join("secrets-link");
+        std::os::unix::fs::symlink(internal.join("secrets"), &secrets_link).unwrap();
+        assert_eq!(
+            file_io::read(
+                cwd,
+                &format!("{}/../host.json", secrets_link.display()),
+                false,
+                None,
+                Some(&internal),
+                B,
+            )
+            .unwrap_err(),
+            FileFailure::WorkspacePathOutsideRoot
+        );
+
+        // GOAT 1 serverInternalPaths parity: /dev/fd and symlinks to /dev/fd are refused.
+        let dev_fd_link = outside.join("fd-link");
+        std::os::unix::fs::symlink("/dev/fd", &dev_fd_link).unwrap();
+        for probe in ["/dev/fd/0", &format!("{}/0", dev_fd_link.display())] {
+            assert_eq!(
+                file_io::read(cwd, probe, false, None, Some(&internal), B).unwrap_err(),
+                FileFailure::WorkspacePathOutsideRoot,
+                "dev/fd probe must be refused: {probe}"
+            );
+        }
+
+        // On case-insensitive Unix volumes (e.g. macOS APFS), alternate case spellings of internal
+        // must still be refused for both existing and missing targets (no case-bypass oracle).
+        let alt_case = base.join("GOAT2-DATA");
+        if alt_case.exists() {
+            for probe in [
+                alt_case.join("secrets/token"),
+                alt_case.join("secrets/missing.token"),
+            ] {
+                assert_eq!(
+                    file_io::read(
+                        cwd,
+                        probe.to_str().unwrap(),
+                        false,
+                        None,
+                        Some(&internal),
+                        B,
+                    )
+                    .unwrap_err(),
+                    FileFailure::WorkspacePathOutsideRoot,
+                    "case-variant internal probe must be refused: {}",
+                    probe.display()
+                );
+            }
+        }
+
+        // Unreadable file (chmod 000) outside internal -> PermissionDenied; inside internal ->
+        // WorkspacePathOutsideRoot (no permission oracle).
+        let denied_file = outside.join("locked.txt");
+        let internal_locked = internal.join("secrets/locked.txt");
+        std::fs::write(&denied_file, "TOP_SECRET_BODY").unwrap();
+        std::fs::write(&internal_locked, "INTERNAL_SECRET").unwrap();
+        std::fs::set_permissions(&denied_file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::set_permissions(&internal_locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let unreadable = std::fs::File::open(&denied_file).is_err();
+        let denied_res = file_io::read(
+            cwd,
+            denied_file.to_str().unwrap(),
+            false,
+            None,
+            Some(&internal),
+            B,
+        );
+        let internal_locked_res = file_io::read(
+            cwd,
+            internal_locked.to_str().unwrap(),
+            false,
+            None,
+            Some(&internal),
+            B,
+        );
+        let _ = std::fs::set_permissions(&denied_file, std::fs::Permissions::from_mode(0o644));
+        let _ = std::fs::set_permissions(&internal_locked, std::fs::Permissions::from_mode(0o644));
+        assert_eq!(
+            internal_locked_res.unwrap_err(),
+            FileFailure::WorkspacePathOutsideRoot
+        );
+        if unreadable {
+            let err = denied_res.unwrap_err().to_command_error();
+            assert_eq!(
+                err.code,
+                goat2_contracts::AgentSurfaceErrorCode::PermissionDenied
+            );
+            assert_eq!(err.reason, "permission_denied");
+            assert!(!err.message.contains("locked.txt"));
+            assert!(!err.message.contains("TOP_SECRET_BODY"));
+        }
+    }
+
+    #[test]
+    fn s4b_host_list_allows_outside_repo_folders_with_guards() {
+        use super::service;
+        use goat2_contracts::WorkspaceEntryKind;
+        use std::os::unix::fs::PermissionsExt;
+        let base = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(base.path()).unwrap();
+        let repo = base.join("repo");
+        let skill_dir = base.join("skills/aside-jun");
+        let refs_dir = skill_dir.join("references");
+        let internal = base.join("goat2-data");
+        let managed_wt = internal.join("worktrees/proj/my-wt");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&refs_dir).unwrap();
+        std::fs::create_dir_all(internal.join("secrets")).unwrap();
+        std::fs::create_dir_all(&managed_wt).unwrap();
+        std::fs::write(skill_dir.join("SKILL.md"), "# skill").unwrap();
+        std::fs::write(refs_dir.join("codemode.md"), "# ref").unwrap();
+        std::fs::write(internal.join("secrets/token"), "SECRET").unwrap();
+        std::fs::write(internal.join("host.json"), "{}").unwrap();
+        std::fs::write(managed_wt.join("README.md"), "# ok").unwrap();
+        // .git (and uppercase .GIT) inside outside folder must never be listed or enterable.
+        std::fs::create_dir_all(skill_dir.join(".git")).unwrap();
+        std::fs::write(skill_dir.join(".git/HEAD"), "ref: refs/heads/main").unwrap();
+        let _ = std::fs::create_dir_all(refs_dir.join(".GIT"));
+        // Symlink cycle back to parent & symlink into internal must be omitted.
+        std::os::unix::fs::symlink(&skill_dir, skill_dir.join("loop")).unwrap();
+        std::os::unix::fs::symlink(internal.join("secrets"), skill_dir.join("leak")).unwrap();
+
+        let svc = service();
+        let cwd = repo.to_str().unwrap();
+        let skill_str = skill_dir.to_str().unwrap();
+        let refs_str = refs_dir.to_str().unwrap();
+
+        // Plain `list()` stays strictly workspace-relative (defense-in-depth).
+        assert_eq!(
+            svc.list(cwd, skill_str).unwrap_err().reason(),
+            "directory_list_failed"
+        );
+
+        let listed = svc.list_excluding(cwd, skill_str, Some(&internal)).unwrap();
+        let entries: Vec<(String, WorkspaceEntryKind)> = listed
+            .entries
+            .into_iter()
+            .map(|e| (e.path, e.kind))
+            .collect();
+        assert_eq!(
+            entries,
+            vec![
+                (format!("{skill_str}/SKILL.md"), WorkspaceEntryKind::File),
+                (
+                    format!("{skill_str}/references"),
+                    WorkspaceEntryKind::Directory
+                ),
+            ]
+        );
+
+        // .GIT child is hidden and entering .git / .GIT is refused without leaking paths.
+        let nested = svc.list_excluding(cwd, refs_str, Some(&internal)).unwrap();
+        assert_eq!(
+            nested
+                .entries
+                .iter()
+                .map(|e| e.path.as_str())
+                .collect::<Vec<_>>(),
+            vec![format!("{refs_str}/codemode.md")]
+        );
+        for git_path in [skill_dir.join(".git"), refs_dir.join(".GIT")] {
+            let err = svc
+                .list_excluding(cwd, git_path.to_str().unwrap(), Some(&internal))
+                .unwrap_err()
+                .to_command_error();
+            assert_eq!(err.reason, "directory_list_failed");
+            assert!(!err.message.contains("aside-jun"));
+            assert!(!err.message.contains(base.to_str().unwrap()));
+        }
+
+        // Listing the parent of `internal` (analogous to `~`) must hide `internal` itself.
+        let parent_listed = svc
+            .list_excluding(cwd, base.to_str().unwrap(), Some(&internal))
+            .unwrap();
+        assert!(
+            !parent_listed
+                .entries
+                .iter()
+                .any(|e| e.path.ends_with("/goat2-data")),
+            "parent listing must hide host internal data dir: {:?}",
+            parent_listed.entries
+        );
+
+        // Relative `list_excluding` from parent `cwd` into `internal` (existing, missing, file)
+        // must all return DirectoryRestricted without leaking existence or paths.
+        let base_cwd = base.to_str().unwrap();
+        for rel_probe in [
+            "goat2-data",
+            "goat2-data/secrets",
+            "goat2-data/secrets/nope",
+            "goat2-data/host.json",
+            "goat2-data/worktrees",
+        ] {
+            let err = svc
+                .list_excluding(base_cwd, rel_probe, Some(&internal))
+                .unwrap_err()
+                .to_command_error();
+            assert_eq!(
+                err.code,
+                goat2_contracts::AgentSurfaceErrorCode::PermissionDenied,
+                "relative probe {rel_probe}"
+            );
+            assert_eq!(err.reason, "workspace_path_outside_root", "{rel_probe}");
+            assert!(!err.message.contains("goat2-data"));
+        }
+
+        // Outside-repo probes into internal: existing, missing, worktrees container, symlink/..,
+        // dangling symlink, /dev/fd, and case-variant spelling -> all DirectoryRestricted.
+        let wt_link = base.join("wt-link");
+        std::os::unix::fs::symlink(&managed_wt, &wt_link).unwrap();
+        let dangling_dir = base.join("dangling-dir");
+        std::os::unix::fs::symlink(internal.join("secrets/nope"), &dangling_dir).unwrap();
+        let mut restricted_probes = vec![
+            internal.to_str().unwrap().to_owned(),
+            internal.join("secrets/nope").to_str().unwrap().to_owned(),
+            internal.join("worktrees").to_str().unwrap().to_owned(),
+            format!("{}/../../../secrets/nope", wt_link.display()),
+            format!("{}/../../../secrets", wt_link.display()),
+            dangling_dir.to_str().unwrap().to_owned(),
+            "/dev/fd".to_owned(),
+        ];
+        let alt_case = base.join("GOAT2-DATA");
+        if alt_case.exists() {
+            restricted_probes.push(alt_case.join("secrets").to_str().unwrap().to_owned());
+            restricted_probes.push(alt_case.join("secrets/nope").to_str().unwrap().to_owned());
+        }
+        for probe in restricted_probes {
+            let err = svc
+                .list_excluding(cwd, &probe, Some(&internal))
+                .unwrap_err()
+                .to_command_error();
+            assert_eq!(
+                err.code,
+                goat2_contracts::AgentSurfaceErrorCode::PermissionDenied,
+                "probe {probe}"
+            );
+            assert_eq!(err.reason, "workspace_path_outside_root", "probe {probe}");
+            assert!(!err.message.contains("goat2-data"));
+            assert!(!err.message.contains(base.to_str().unwrap()));
+        }
+
+        // Managed worktree inside internal/worktrees is allowed.
+        let wt_str = managed_wt.to_str().unwrap();
+        let wt_listed = svc.list_excluding(cwd, wt_str, Some(&internal)).unwrap();
+        assert_eq!(
+            wt_listed
+                .entries
+                .iter()
+                .map(|e| e.path.as_str())
+                .collect::<Vec<_>>(),
+            vec![format!("{wt_str}/README.md")]
+        );
+
+        // Outside-repo regular file (and symlink to file) -> FailedPrecondition without path leak.
+        let file_symlink = base.join("link-to-skill-md");
+        std::os::unix::fs::symlink(skill_dir.join("SKILL.md"), &file_symlink).unwrap();
+        for non_dir in [skill_dir.join("SKILL.md"), file_symlink] {
+            let err = svc
+                .list_excluding(cwd, non_dir.to_str().unwrap(), Some(&internal))
+                .unwrap_err()
+                .to_command_error();
+            assert_eq!(
+                err.code,
+                goat2_contracts::AgentSurfaceErrorCode::FailedPrecondition
+            );
+            assert_eq!(err.reason, "directory_list_failed");
+            assert!(!err.message.contains("SKILL.md"));
+            assert!(!err.message.contains(base.to_str().unwrap()));
+        }
+
+        // Missing outside-repo folder -> NotFound without leaking path.
+        let missing_dir = base.join("does-not-exist-dir");
+        let missing_err = svc
+            .list_excluding(cwd, missing_dir.to_str().unwrap(), Some(&internal))
+            .unwrap_err()
+            .to_command_error();
+        assert_eq!(
+            missing_err.code,
+            goat2_contracts::AgentSurfaceErrorCode::NotFound
+        );
+        assert_eq!(missing_err.reason, "directory_list_failed");
+        assert!(!missing_err.message.contains("does-not-exist-dir"));
+
+        // TOCTOU folder swap on outside-repo listing -> path-free DirectoryReadFailed.
+        let swap_dir = base.join("swap-me");
+        let swap_moved = base.join("swap-moved");
+        std::fs::create_dir_all(&swap_dir).unwrap();
+        let (from, to) = (swap_dir.clone(), swap_moved.clone());
+        list::list_hook::set(
+            swap_dir.clone(),
+            list::list_hook::Stage::Recheck,
+            move || {
+                let _ = std::fs::rename(&from, &to);
+                let _ = std::fs::create_dir_all(&from);
+            },
+        );
+        let toctou_err = svc
+            .list_excluding(cwd, swap_dir.to_str().unwrap(), Some(&internal))
+            .unwrap_err()
+            .to_command_error();
+        assert_eq!(toctou_err.reason, "directory_list_failed");
+        assert!(!toctou_err.message.contains("swap-me"));
+        assert!(!toctou_err.message.contains(base.to_str().unwrap()));
+
+        // Unreadable outside-repo folder (chmod 000) -> PermissionDenied without leaking path.
+        let locked_dir = base.join("locked-dir");
+        std::fs::create_dir_all(&locked_dir).unwrap();
+        std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let unreadable = std::fs::read_dir(&locked_dir).is_err();
+        let locked_res = svc.list_excluding(cwd, locked_dir.to_str().unwrap(), Some(&internal));
+        let _ = std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o755));
+        if unreadable {
+            let err = locked_res.unwrap_err().to_command_error();
+            assert_eq!(
+                err.code,
+                goat2_contracts::AgentSurfaceErrorCode::PermissionDenied
+            );
+            assert_eq!(err.reason, "permission_denied");
+            assert!(!err.message.contains("locked-dir"));
+        }
+    }
+}
+
+/// Cross-platform S4b-host tests (run on Unix AND Windows).
+mod s4b_host_cross_platform_tests {
+    use super::super::{file_io, list};
+    use super::service;
+    use goat2_contracts::{AgentSurfaceErrorCode, WorkspaceEntryKind};
+
+    #[test]
+    fn entry_prefix_and_join_handle_unix_and_windows_separators_cleanly() {
+        // Unix host prefixes.
+        assert_eq!(list::normalize_host_entry_prefix("/", false), "/");
+        assert_eq!(list::normalize_host_entry_prefix("///", false), "/");
+        assert_eq!(list::normalize_host_entry_prefix("~", false), "~");
+        assert_eq!(list::normalize_host_entry_prefix("~/", false), "~");
+        assert_eq!(list::normalize_host_entry_prefix("~\\", false), "~");
+        assert_eq!(list::normalize_host_entry_prefix("~/sub/", false), "~/sub");
+        assert_eq!(
+            list::normalize_host_entry_prefix("/tmp/foo\\", false),
+            "/tmp/foo\\"
+        );
+
+        assert_eq!(list::join_entry_path("/", "Users", true, false), "/Users");
+        assert_eq!(
+            list::join_entry_path("~", "SKILL.md", true, false),
+            "~/SKILL.md"
+        );
+        assert_eq!(
+            list::join_entry_path("~/sub", "a.md", true, false),
+            "~/sub/a.md"
+        );
+        assert_eq!(
+            list::join_entry_path("/tmp/foo\\", "a.md", true, false),
+            "/tmp/foo\\/a.md"
+        );
+        assert_eq!(
+            list::join_entry_path("es5/foo\\", "a.txt", false, false),
+            "es5/foo\\/a.txt"
+        );
+
+        // Windows host prefixes: never produce mixed `C:\dir/child` separators.
+        assert_eq!(list::normalize_host_entry_prefix("C:\\", true), "C:\\");
+        assert_eq!(list::normalize_host_entry_prefix("C:/", true), "C:\\");
+        assert_eq!(
+            list::normalize_host_entry_prefix("C:\\dir\\", true),
+            "C:\\dir"
+        );
+        assert_eq!(list::normalize_host_entry_prefix("~\\", true), "~");
+        assert_eq!(
+            list::join_entry_path("C:\\", "Users", true, true),
+            "C:\\Users"
+        );
+        assert_eq!(
+            list::join_entry_path("C:\\dir", "a.md", true, true),
+            "C:\\dir\\a.md"
+        );
+        assert_eq!(
+            list::join_entry_path("C:/dir", "a.md", true, true),
+            "C:/dir/a.md"
+        );
+        assert_eq!(list::join_entry_path("~", "a.md", true, true), "~/a.md");
+    }
+
+    #[test]
+    fn windows_network_and_device_namespace_classifier_blocks_unc_and_device_paths() {
+        for blocked in [
+            r"\\server\share\file.txt",
+            "//server/share/file.txt",
+            r"\\?\UNC\server\share\file.txt",
+            r"\\?\GLOBALROOT\Device\Mup\attacker\share",
+            r"\\.\pipe\docker_engine",
+            r"\\.\GLOBALROOT\Device\Mup\attacker\share",
+        ] {
+            assert!(
+                file_io::is_windows_network_or_device_str(blocked),
+                "expected network/device path to be blocked: {blocked}"
+            );
+        }
+        for local in [
+            r"C:\Users\jun\notes.md",
+            r"\\?\C:\Users\jun\notes.md",
+            "\\?/D:/repo/file.md",
+            "/Users/jun/notes.md",
+            "~/notes.md",
+            "relative/path.md",
+        ] {
+            assert!(
+                !file_io::is_windows_network_or_device_str(local),
+                "expected local path to be allowed: {local}"
+            );
+        }
+    }
+
+    #[test]
+    fn outside_repo_listing_and_guards_work_cross_platform() {
+        let base = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(base.path()).unwrap();
+        let repo = base.join("repo");
+        let outside = base.join("outside-folder");
+        let internal = base.join("goat2-data");
+        let wt = internal.join("worktrees/proj/wt1");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(outside.join("sub")).unwrap();
+        std::fs::create_dir_all(outside.join(".GIT")).unwrap();
+        std::fs::create_dir_all(internal.join("secrets")).unwrap();
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(outside.join("note.md"), "# hi").unwrap();
+        std::fs::write(outside.join("sub/inner.md"), "# inner").unwrap();
+        std::fs::write(outside.join(".GIT/config"), "x").unwrap();
+        std::fs::write(internal.join("secrets/key"), "SECRET").unwrap();
+        std::fs::write(wt.join("ok.txt"), "ok").unwrap();
+
+        let svc = service();
+        let cwd = repo.to_str().unwrap();
+        let outside_str = outside.to_str().unwrap();
+
+        // Plain `list` refuses outside-repo folder; `list_excluding` allows it and hides `.GIT`.
+        assert_eq!(
+            svc.list(cwd, outside_str).unwrap_err().reason(),
+            "directory_list_failed"
+        );
+        let listed = svc
+            .list_excluding(cwd, outside_str, Some(&internal))
+            .unwrap();
+        assert_eq!(listed.entries.len(), 2);
+        assert!(
+            listed
+                .entries
+                .iter()
+                .any(|e| { e.kind == WorkspaceEntryKind::File && e.path.ends_with("note.md") })
+        );
+        assert!(
+            listed
+                .entries
+                .iter()
+                .any(|e| { e.kind == WorkspaceEntryKind::Directory && e.path.ends_with("sub") })
+        );
+        assert!(
+            !listed
+                .entries
+                .iter()
+                .any(|e| e.path.to_ascii_lowercase().contains(".git"))
+        );
+
+        // Entering `.GIT` or `GIT~1` is refused without path leak.
+        for bad in [outside.join(".GIT"), outside.join("GIT~1")] {
+            let err = svc
+                .list_excluding(cwd, bad.to_str().unwrap(), Some(&internal))
+                .unwrap_err()
+                .to_command_error();
+            assert_eq!(err.reason, "directory_list_failed");
+            assert!(!err.message.contains("outside-folder"));
+        }
+
+        // Missing outside folder -> NotFound; regular file -> FailedPrecondition; zero path leak.
+        let missing = svc
+            .list_excluding(
+                cwd,
+                base.join("absent-dir").to_str().unwrap(),
+                Some(&internal),
+            )
+            .unwrap_err()
+            .to_command_error();
+        assert_eq!(missing.code, AgentSurfaceErrorCode::NotFound);
+        assert!(!missing.message.contains("absent-dir"));
+
+        let not_dir = svc
+            .list_excluding(
+                cwd,
+                outside.join("note.md").to_str().unwrap(),
+                Some(&internal),
+            )
+            .unwrap_err()
+            .to_command_error();
+        assert_eq!(not_dir.code, AgentSurfaceErrorCode::FailedPrecondition);
+        assert!(!not_dir.message.contains("note.md"));
+
+        // Internal data dir, missing paths inside it, and `worktrees` container are restricted,
+        // while a managed worktree inside `worktrees` is allowed.
+        for blocked in [
+            internal.clone(),
+            internal.join("secrets/absent"),
+            internal.join("worktrees"),
+        ] {
+            let err = svc
+                .list_excluding(cwd, blocked.to_str().unwrap(), Some(&internal))
+                .unwrap_err()
+                .to_command_error();
+            assert_eq!(err.code, AgentSurfaceErrorCode::PermissionDenied);
+            assert_eq!(err.reason, "workspace_path_outside_root");
+            assert!(!err.message.contains("goat2-data"));
+        }
+        let wt_listed = svc
+            .list_excluding(cwd, wt.to_str().unwrap(), Some(&internal))
+            .unwrap();
+        assert_eq!(wt_listed.entries.len(), 1);
+        assert!(wt_listed.entries[0].path.ends_with("ok.txt"));
     }
 }

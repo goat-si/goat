@@ -80,12 +80,15 @@ describe("cross-language seam contracts", () => {
       "git_delete_branch",
       "native_app_icon_url",
       "resume_computer_use",
-      // runGoat2SlackOp sends only when phone_hello advertises slack_channel.
-      // The current Rust host keeps Slack local; slackChannelMethods.test.ts verifies zero sends.
-      "slack_channel",
     ]);
     const denied = new Set(frames.filter(frame => variants.has(frame.split(":")[1]!)).map(frame => frame.split(":")[1]!));
     expect(denied).toEqual(desktopOnly);
+    // slack_channel is classified per op (slack_channel_policy): the token-free ops reach a paired phone, while
+    // configure (write-only xapp-/xoxb- tokens) and disconnect stay on the desktop.
+    expect(classified.has("slack_channel")).toBe(true);
+    expect(variants.has("slack_channel")).toBe(false);
+    const slackPolicy = source("crates/goat2-host-ws/src/ws/phone.rs").split("pub fn slack_channel_policy")[1]?.split("\n}\n")[0];
+    expect(slackPolicy).toMatch(/Op::Configure \{ \.\. \} \| Op::Disconnect \{ \.\. \} => PhoneFramePolicy::LocalUiOnly/);
     expect(classified.has("git_init")).toBe(true);
     expect(variants.has("git_init")).toBe(false);
     expect(variants.has("subscribe_memory")).toBe(false);

@@ -242,7 +242,7 @@ async fn execute_create(
         }
     };
 
-    let mut bot_profile = created_val.as_ref().and_then(|v| v.bot.clone());
+    let mut bot_profile = created_val.as_ref().and_then(|v| v.bot.as_deref().cloned());
     let created_bot_id = bot_profile
         .as_ref()
         .map(|b| b.bot_id.clone())
@@ -281,7 +281,7 @@ async fn execute_create(
         {
             Ok(Some(val)) => {
                 if let Some(updated) = val.bot {
-                    bot_profile = Some(updated);
+                    bot_profile = Some(*updated);
                 }
             }
             Ok(None) => {}

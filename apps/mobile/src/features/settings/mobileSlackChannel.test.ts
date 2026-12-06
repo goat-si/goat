@@ -2,12 +2,11 @@ import { slackManifestBundle } from "@goat/client-runtime/goat2/slack-channel";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  isMobileSlackPhoneOp,
   mobileSlackAvailabilityState,
-  mobileSlackConfigureOp,
   mobileSlackErrorText,
   mobileSlackNeedsSetup,
   mobileSlackStatusText,
-  mobileSlackTokensProblem,
 } from "./mobileSlackChannel";
 
 const tok = (prefix: string) => [prefix, "1111", "2222", "abcdef"].join("-");
@@ -37,23 +36,19 @@ describe("mobile Slack channel model", () => {
     expect(mobileSlackStatusText({ kind: "ready", computer: "Mac", config: CONFIG, linkedUsers: [] })).toBe("Connected");
   });
 
-  it("configures with both tokens and keeps the connection's policy; a new one starts linked-only", () => {
-    expect(mobileSlackConfigureOp(CONFIG, { appToken: " " + tok("xapp") + " ", botToken: "" })).toEqual({
-      op: "configure", connectionId: "slack-main", enabled: true, authMode: "workspace", unlinkedRuntimeModeCeiling: "auto",
-      channelScope: "listed", allowedChannelIds: ["C0123456789"], botBindings: [{ channelId: "C0123456789", botId: "b1" }],
-      credentials: { appToken: tok("xapp"), clearCredentials: false },
-    });
-    expect(mobileSlackConfigureOp(null, { appToken: tok("xapp"), botToken: tok("xoxb") })).toMatchObject({
-      enabled: true, authMode: "linked", unlinkedRuntimeModeCeiling: "approval-required", channelScope: "all",
-      credentials: { appToken: tok("xapp"), botToken: tok("xoxb") },
-    });
-  });
-
-  it("blocks Connect without both tokens or with the wrong prefixes, naming kinds only", () => {
-    expect(mobileSlackTokensProblem(null, { appToken: tok("xapp"), botToken: "" })).toContain("Add both");
-    expect(mobileSlackTokensProblem(null, { appToken: tok("xapp"), botToken: tok("xoxp") })).toBe("The Bot Token starts with xoxb-.");
-    expect(mobileSlackTokensProblem(null, { appToken: tok("xapp"), botToken: tok("xoxb") })).toBeNull();
-    expect(mobileSlackTokensProblem(CONFIG, { appToken: "", botToken: "" })).toBeNull();
+  it("sends only the token-free ops the phone socket allows (phone.rs slack_channel_policy)", () => {
+    const id = "slack-main";
+    expect(isMobileSlackPhoneOp({ op: "get_settings" })).toBe(true);
+    expect(isMobileSlackPhoneOp({ op: "list_channels" })).toBe(true);
+    expect(isMobileSlackPhoneOp({ op: "test_ping", connectionId: id })).toBe(true);
+    expect(isMobileSlackPhoneOp({ op: "reconnect", connectionId: id })).toBe(true);
+    expect(isMobileSlackPhoneOp({ op: "issue_link_code", connectionId: id })).toBe(true);
+    expect(isMobileSlackPhoneOp({ op: "unlink_user", connectionId: id, slackUserId: "U1" })).toBe(true);
+    expect(isMobileSlackPhoneOp({ op: "disconnect", connectionId: id })).toBe(false);
+    expect(isMobileSlackPhoneOp({
+      op: "configure", connectionId: id, enabled: true, authMode: "linked", unlinkedRuntimeModeCeiling: "approval-required",
+      channelScope: "all", allowedChannelIds: [], botBindings: [], credentials: { botToken: tok("xoxb"), clearCredentials: false },
+    })).toBe(false);
   });
 
   it("never shows a token-shaped error", () => {
