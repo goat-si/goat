@@ -420,7 +420,18 @@ func TestAVersionAnnouncedInAnEarlierSyncDoesNotCountAfterTheMemberDowngrades(t 
 		t.Fatal(err)
 	}
 	b.done <- nil
-	startWith(t, ctx, rs, b.st, func(o *Options) { o.Announce = "-" })
+	// Wait until the relay drops the stopped daemon's uplink sockets and drains prior uplink
+	// events before restarting b; otherwise startWith's WaitOnline can return on the old uplink
+	// before the downgraded daemon has authenticated, causing a's sync probe to see b offline
+	// and fall back to b's cached 1.1 announcement.
+	if err := rs.WaitUplinkSocketsDone(ctx, b.d.NodeID()); err != nil {
+		t.Fatalf("the relay never ended b's stopped uplink sockets: %v", err)
+	}
+	rs.DrainUplinks(b.d.NodeID())
+	b2 := startWith(t, ctx, rs, b.st, func(o *Options) { o.Announce = "-" })
+	if err := rs.NextUplink(ctx, b2.d.NodeID()); err != nil {
+		t.Fatalf("the downgraded daemon's uplink never authenticated: %v", err)
+	}
 	if err := Call(a.st, Request{Op: "lock", On: false}, &r); err == nil || !strings.Contains(err.Error(), "b") {
 		t.Fatalf("unlock after b downgraded: %v, want a refusal naming b", err)
 	}
