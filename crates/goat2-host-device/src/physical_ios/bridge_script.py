@@ -643,6 +643,126 @@ _NAMED_BUTTONS = {
     "mute": (0x0C, 0xE2, 0.05),
     "siri": (0x0C, 0xCF, 1.0),
 }
+_HID_MODIFIER_ALIASES = {
+    "shift": "shift",
+    "shiftleft": "shift",
+    "shiftright": "shift",
+    "ctrl": "ctrl",
+    "control": "ctrl",
+    "controlleft": "ctrl",
+    "controlright": "ctrl",
+    "alt": "alt",
+    "altleft": "alt",
+    "altright": "alt",
+    "option": "alt",
+    "opt": "alt",
+    "command": "command",
+    "cmd": "command",
+    "meta": "command",
+    "metaleft": "command",
+    "metaright": "command",
+    "os": "command",
+    "super": "command",
+}
+_HID_KEY_ALIASES = {
+    "enter": "enter",
+    "return": "enter",
+    "numpadenter": "enter",
+    "escape": "escape",
+    "esc": "escape",
+    "backspace": "backspace",
+    "bs": "backspace",
+    "tab": "tab",
+    "space": "space",
+    "spacebar": "space",
+    "up": "up",
+    "arrowup": "up",
+    "down": "down",
+    "arrowdown": "down",
+    "left": "left",
+    "arrowleft": "left",
+    "right": "right",
+    "arrowright": "right",
+    "delete": "delete",
+    "del": "delete",
+    "forwarddelete": "delete",
+    "insert": "insert",
+    "ins": "insert",
+    "home": "home",
+    "end": "end",
+    "pageup": "pageup",
+    "pgup": "pageup",
+    "pagedown": "pagedown",
+    "pgdn": "pagedown",
+    "capslock": "capslock",
+    "volumeup": "volume-up",
+    "audiovolumeup": "volume-up",
+    "volumedown": "volume-down",
+    "audiovolumedown": "volume-down",
+    "mute": "mute",
+    "volumemute": "mute",
+    "audiovolumemute": "mute",
+    "lock": "lock",
+    "power": "lock",
+    "sleep": "lock",
+    "lockscreen": "lock",
+    "siri": "siri",
+    **{f"f{n}": f"f{n}" for n in range(1, 13)},
+}
+_HARDWARE_BUTTON_ALIASES = {
+    "home": "home",
+    "homebutton": "home",
+    "apphome": "home",
+    "lock": "lock",
+    "power": "lock",
+    "sleep": "lock",
+    "lockscreen": "lock",
+    "volumeup": "volume-up",
+    "audiovolumeup": "volume-up",
+    "volumedown": "volume-down",
+    "audiovolumedown": "volume-down",
+    "mute": "mute",
+    "volumemute": "mute",
+    "audiovolumemute": "mute",
+    "siri": "siri",
+}
+_HARDWARE_KEYPRESS_BUTTONS = frozenset(("lock", "volume-up", "volume-down", "mute", "siri"))
+
+
+def _compact_token(value):
+    return re.sub(r"[\s_-]+", "", str(value).strip().lower())
+
+
+def normalize_hid_modifier(modifier):
+    compact = _compact_token(modifier)
+    return _HID_MODIFIER_ALIASES.get(compact, str(modifier).strip().lower())
+
+
+def normalize_hid_key(key):
+    raw = str(key)
+    if raw == " ":
+        return "space"
+    if raw in ("\r", "\n"):
+        return "enter"
+    if raw == "\t":
+        return "tab"
+    if len(raw) == 1:
+        return raw
+    compact = _compact_token(raw)
+    return _HID_KEY_ALIASES.get(compact, raw.strip())
+
+
+def normalize_hardware_button(name):
+    return _HARDWARE_BUTTON_ALIASES.get(_compact_token(name))
+
+
+def normalize_stream_format(stream_fmt):
+    if stream_fmt is None or str(stream_fmt).strip() == "":
+        return "hvcc"
+    low = str(stream_fmt).strip().lower()
+    if low in ("hvcc", "annexb", "mjpeg"):
+        return low
+    raise BridgeError(400, "invalid_input", "Unsupported stream format")
 
 
 class BridgeError(Exception):
@@ -1507,41 +1627,62 @@ class CoreDeviceTransportAdapter:
         return uhid, kbd_id
 
     async def _send_hid_key(self, udid, rsd, hid, key, modifiers=()):
+        norm_key = normalize_hid_key(key)
+        norm_mods = [normalize_hid_modifier(m) for m in modifiers]
         if hasattr(hid, "send_key"):
-            await _maybe_await(hid.send_key(key, modifiers=list(modifiers)))
+            await _maybe_await(hid.send_key(norm_key, modifiers=norm_mods))
             return
         from pymobiledevice3.remote.core_device import hid_service as hs
         uhid, kbd_id = await self._ensure_keyboard(udid, rsd)
         mod_map = {
             "shift": getattr(hs, "KEY_LEFT_SHIFT", 225),
             "ctrl": getattr(hs, "KEY_LEFT_CTRL", 224),
-            "control": getattr(hs, "KEY_LEFT_CTRL", 224),
             "alt": getattr(hs, "KEY_LEFT_ALT", 226),
-            "option": getattr(hs, "KEY_LEFT_ALT", 226),
             "command": getattr(hs, "KEY_LEFT_GUI", 227),
-            "cmd": getattr(hs, "KEY_LEFT_GUI", 227),
-            "meta": getattr(hs, "KEY_LEFT_GUI", 227),
         }
         named_map = {
             "enter": getattr(hs, "KEY_ENTER", 40),
-            "return": getattr(hs, "KEY_ENTER", 40),
             "escape": getattr(hs, "KEY_ESC", 41),
-            "esc": getattr(hs, "KEY_ESC", 41),
             "backspace": getattr(hs, "KEY_BACKSPACE", 42),
             "tab": getattr(hs, "KEY_TAB", 43),
             "space": getattr(hs, "KEY_SPACE", 44),
-            "up": getattr(hs, "KEY_UP", 82),
-            "down": getattr(hs, "KEY_DOWN", 81),
-            "left": getattr(hs, "KEY_LEFT", 80),
+            "capslock": getattr(hs, "KEY_CAPS_LOCK", 57),
+            "f1": getattr(hs, "KEY_F1", 58),
+            "f2": getattr(hs, "KEY_F2", 59),
+            "f3": getattr(hs, "KEY_F3", 60),
+            "f4": getattr(hs, "KEY_F4", 61),
+            "f5": getattr(hs, "KEY_F5", 62),
+            "f6": getattr(hs, "KEY_F6", 63),
+            "f7": getattr(hs, "KEY_F7", 64),
+            "f8": getattr(hs, "KEY_F8", 65),
+            "f9": getattr(hs, "KEY_F9", 66),
+            "f10": getattr(hs, "KEY_F10", 67),
+            "f11": getattr(hs, "KEY_F11", 68),
+            "f12": getattr(hs, "KEY_F12", 69),
+            "insert": getattr(hs, "KEY_INSERT", 73),
+            "home": getattr(hs, "KEY_HOME", 74),
+            "pageup": getattr(hs, "KEY_PAGE_UP", 75),
+            "delete": getattr(hs, "KEY_DELETE", 76),
+            "end": getattr(hs, "KEY_END", 77),
+            "pagedown": getattr(hs, "KEY_PAGE_DOWN", 78),
             "right": getattr(hs, "KEY_RIGHT", 79),
+            "left": getattr(hs, "KEY_LEFT", 80),
+            "down": getattr(hs, "KEY_DOWN", 81),
+            "up": getattr(hs, "KEY_UP", 82),
+            "mute": getattr(hs, "KEY_MUTE", 127),
+            "volume-up": getattr(hs, "KEY_VOLUME_UP", 128),
+            "volume-down": getattr(hs, "KEY_VOLUME_DOWN", 129),
         }
-        codes = [mod_map[str(m).lower()] for m in modifiers if str(m).lower() in mod_map]
-        key_str = str(key)
-        low = key_str.lower()
+        codes = []
+        for m in norm_mods:
+            usage = mod_map.get(m)
+            if usage is not None and usage not in codes:
+                codes.append(usage)
+        low = norm_key.lower()
         if low in named_map:
             codes.append(named_map[low])
-        elif len(key_str) == 1 and key_str in getattr(hs, "ASCII_TO_HID", {}):
-            usage, needs_shift = hs.ASCII_TO_HID[key_str]
+        elif len(norm_key) == 1 and norm_key in getattr(hs, "ASCII_TO_HID", {}):
+            usage, needs_shift = hs.ASCII_TO_HID[norm_key]
             if needs_shift and mod_map["shift"] not in codes:
                 codes.append(mod_map["shift"])
             codes.append(usage)
@@ -1727,12 +1868,21 @@ class CoreDeviceTransportAdapter:
                 else:
                     await self._send_hid_text(udid, rsd, hid, text)
             elif ctype in ("keyPress", "key_press"):
-                hid = await _ensure_indigo() if indigo_cls is not None and uhid_cls is None else None
-                await self._send_hid_key(
-                    udid, rsd, hid, str(command.get("key", "")), modifiers=list(command.get("modifiers") or [])
-                )
+                norm_key = normalize_hid_key(command.get("key", ""))
+                modifiers = list(command.get("modifiers") or [])
+                if not modifiers and norm_key in _HARDWARE_KEYPRESS_BUTTONS and indigo_cls is not None:
+                    hid = await _ensure_indigo()
+                    page, code, hold = _NAMED_BUTTONS[norm_key]
+                    down = getattr(hs, "HID_BUTTON_STATE_DOWN", 1)
+                    up = getattr(hs, "HID_BUTTON_STATE_UP", 0)
+                    await _maybe_await(hid.send_button(page, code, down))
+                    await asyncio.sleep(hold)
+                    await _maybe_await(hid.send_button(page, code, up))
+                else:
+                    hid = await _ensure_indigo() if indigo_cls is not None and uhid_cls is None else None
+                    await self._send_hid_key(udid, rsd, hid, norm_key, modifiers=modifiers)
             elif ctype == "button":
-                name = str(command.get("name", "")).lower()
+                name = normalize_hardware_button(command.get("name", ""))
                 if name not in _NAMED_BUTTONS:
                     raise BridgeError(400, "invalid_input", "Unsupported hardware button")
                 hid = await _ensure_indigo()
@@ -1893,30 +2043,42 @@ class CoreDeviceTransportAdapter:
         `DisplayService.start_video_stream(..., ltrp_enabled=False)`, runs a
         1 Hz RTCP RR + rate-limited PLI loop, and yields binary WebCodecs frames.
         """
+        stream_fmt = normalize_stream_format(stream_fmt)
         depacketizer = HevcRtpDepacketizer()
         rtcp_ctrl = RtcpFeedbackController(interval=1.0)
         emitted_irap_ts = None
         hvcc_sent = False
+        discontinuity_pending = False
 
         def _encode_au(ts, nals):
-            nonlocal emitted_irap_ts, hvcc_sent
+            nonlocal emitted_irap_ts, hvcc_sent, discontinuity_pending
             is_key = any(_nal_type(n) in _IRAP_NAL_TYPES for n in nals)
             ts_us = (int(ts) * 1_000_000) // 90_000
+            disc_flag = _WEBCODECS_FLAG_DISCONTINUITY if discontinuity_pending else 0
             if stream_fmt == "mjpeg":
+                discontinuity_pending = False
                 annexb, _, _, emitted_irap_ts = annexb_nals(
                     nals, depacketizer.parameter_sets, emitted_irap_ts, ts
                 )
                 return encode_mjpeg_frame_from_hevc(annexb)
             if stream_fmt == "annexb":
+                discontinuity_pending = False
                 payload, has_irap, has_ps, emitted_irap_ts = annexb_nals(
                     nals, depacketizer.parameter_sets, emitted_irap_ts, ts
                 )
-                flags = (_WEBCODECS_FLAG_KEYFRAME if has_irap else 0) | (
-                    _WEBCODECS_FLAG_HAS_PARAM_SETS if has_ps else 0
+                flags = (
+                    (_WEBCODECS_FLAG_KEYFRAME if has_irap else 0)
+                    | (_WEBCODECS_FLAG_HAS_PARAM_SETS if has_ps else 0)
+                    | disc_flag
                 )
                 return ghev_envelope(payload, ts_us, flags=flags)
             # Preferred hvcC + 4-byte BE length-prefixed NALUs for Chromium VideoToolbox
-            flags = _WEBCODECS_FLAG_HVCC_LENGTH_PREFIXED | (_WEBCODECS_FLAG_KEYFRAME if is_key else 0)
+            discontinuity_pending = False
+            flags = (
+                _WEBCODECS_FLAG_HVCC_LENGTH_PREFIXED
+                | (_WEBCODECS_FLAG_KEYFRAME if is_key else 0)
+                | disc_flag
+            )
             out_prefix = b""
             if not hvcc_sent and all(k in depacketizer.parameter_sets for k in (32, 33, 34)):
                 hvcc = build_hvcc_config(
@@ -1934,7 +2096,11 @@ class CoreDeviceTransportAdapter:
                 try:
                     au = depacketizer.feed(pkt)
                 except ValueError:
+                    discontinuity_pending = True
                     continue
+                if depacketizer.needs_pli:
+                    discontinuity_pending = True
+                    depacketizer.needs_pli = False
                 if au is not None:
                     frame = _encode_au(au[0], au[1])
                     if frame is not None:
@@ -2046,16 +2212,21 @@ class CoreDeviceTransportAdapter:
                 try:
                     au = depacketizer.feed(pkt)
                 except ValueError:
+                    discontinuity_pending = True
                     au = None
                 target_ssrc = depacketizer.ssrc if depacketizer.ssrc is not None else remote_ssrc
-                if depacketizer.needs_pli and rtcp_dest is not None and target_ssrc is not None:
-                    pli = rtcp_ctrl.pli(local_ssrc, target_ssrc)
-                    if pli is not None:
-                        try:
-                            await _maybe_await(transport.sendto(pli, rtcp_dest[0], rtcp_dest[1]))
-                            depacketizer.needs_pli = False
-                        except Exception:
-                            pass
+                if depacketizer.needs_pli:
+                    discontinuity_pending = True
+                    if rtcp_dest is not None and target_ssrc is not None:
+                        pli = rtcp_ctrl.pli(local_ssrc, target_ssrc)
+                        if pli is not None:
+                            try:
+                                await _maybe_await(transport.sendto(pli, rtcp_dest[0], rtcp_dest[1]))
+                                depacketizer.needs_pli = False
+                            except Exception:
+                                pass
+                    else:
+                        depacketizer.needs_pli = False
                 if au is not None:
                     frame = _encode_au(au[0], au[1])
                     if frame is not None:
@@ -2539,7 +2710,7 @@ class BridgeServer:
         writer.write(handshake)
         await writer.drain()
         if action == "stream.hevc":
-            stream_fmt = query_map.get("format", "hvcc").lower()
+            raw_fmt = query_map.get("format")
             adapter = self.manager.transport_adapter
             write_lock = asyncio.Lock()
             client_closed = asyncio.Event()
@@ -2549,6 +2720,7 @@ class BridgeServer:
                     await _ws_write_frame(writer, opcode, payload)
 
             async def _stream_loop():
+                stream_fmt = normalize_stream_format(raw_fmt)
                 gen = adapter.iter_stream_frames(udid, stream_fmt)
                 try:
                     async for frame in gen:

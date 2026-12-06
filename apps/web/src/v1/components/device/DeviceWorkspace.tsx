@@ -63,14 +63,16 @@ export function DeviceWorkspace(props: {
   });
   const documentVisible = useDocumentVisible();
   const activeVisible = props.visible && documentVisible;
-  const runsHostCommands = props.hostKind === "local" || props.hostKind === "ssh";
   const physicalMeta = props.device.physical ? readDevicePhysicalMeta(props.device) : null;
   const isPhysicalIos = props.device.physical === true && props.device.platform === "ios";
+  // Physical iOS devices use CoreDevice endpoints rather than simulator host detail/action RPCs.
+  const runsHostCommands = !isPhysicalIos && (props.hostKind === "local" || props.hostKind === "ssh");
   const controls = useDeviceControls({
     ...props,
     access,
     visible: activeVisible && runsHostCommands,
   });
+  const hostControlsError = runsHostCommands ? controls.error : null;
   const runPhysicalControl = async (action: "pause" | "resume" | "takeover") => {
     if (!canConfigure || physicalPending !== null) return;
     setPhysicalPending(action);
@@ -195,9 +197,9 @@ export function DeviceWorkspace(props: {
             </div>
           </div>
         ) : null}
-        {screenshotError || physicalError || (controls.error && !toolsOpen) ? (
+        {screenshotError || physicalError || (hostControlsError && !toolsOpen) ? (
           <p role="alert" className="px-3 py-2 text-xs text-destructive">
-            {screenshotError ?? physicalError ?? controls.error}
+            {screenshotError ?? physicalError ?? hostControlsError}
           </p>
         ) : null}
         <div className="min-h-0 flex-1">
@@ -215,14 +217,16 @@ export function DeviceWorkspace(props: {
             renderControls={(view) => (
               <DeviceControlsRail
                 platform={props.device.platform}
-                hostKind={props.hostKind}
+                hostKind={runsHostCommands ? props.hostKind : undefined}
                 handle={view.handle}
                 view={view}
                 controls={controls}
                 screenshotPending={screenshotPending}
                 onScreenshot={() => void saveScreenshot()}
-                toolsOpen={toolsOpen}
-                onTools={() => setToolsOpen(!toolsOpen)}
+                toolsOpen={runsHostCommands && toolsOpen}
+                onTools={() => {
+                  if (runsHostCommands) setToolsOpen(!toolsOpen);
+                }}
                 onClose={props.onClose}
                 onPowerOff={props.onPowerOff}
                 onOpenSettings={props.onOpenSettings}

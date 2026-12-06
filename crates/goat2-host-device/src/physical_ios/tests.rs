@@ -2603,3 +2603,144 @@ async fn sidecar_install_command_timeout_kills_hung_child() {
     assert!(status.success());
     assert_eq!(backend.starting_children_len_for_test(), 0);
 }
+
+#[test]
+fn sidecar_normalizes_dom_special_keys_modifiers_buttons_and_stream_formats() {
+    for (input, expected) in [
+        ("ArrowUp", "up"),
+        ("ArrowDown", "down"),
+        ("ArrowLeft", "left"),
+        ("ArrowRight", "right"),
+        ("Enter", "enter"),
+        ("Return", "enter"),
+        ("NumpadEnter", "enter"),
+        ("\n", "enter"),
+        ("Backspace", "backspace"),
+        ("Escape", "escape"),
+        ("Esc", "escape"),
+        ("Tab", "tab"),
+        ("\t", "tab"),
+        (" ", "space"),
+        ("Space", "space"),
+        ("Spacebar", "space"),
+        ("Delete", "delete"),
+        ("ForwardDelete", "delete"),
+        ("Home", "home"),
+        ("End", "end"),
+        ("PageUp", "pageup"),
+        ("PageDown", "pagedown"),
+        ("VolumeUp", "volume-up"),
+        ("AudioVolumeDown", "volume-down"),
+        ("AudioVolumeMute", "mute"),
+        ("Lock", "lock"),
+        ("Power", "lock"),
+        ("Siri", "siri"),
+        ("F12", "f12"),
+        ("a", "a"),
+    ] {
+        assert_eq!(normalize_hid_key(input), expected, "key={input:?}");
+    }
+
+    assert_eq!(normalize_hid_modifier("Meta"), "command");
+    assert_eq!(normalize_hid_modifier("Control"), "ctrl");
+    assert_eq!(normalize_hid_modifier("Option"), "alt");
+    assert_eq!(normalize_hid_modifier("ShiftLeft"), "shift");
+
+    assert_eq!(normalize_hardware_button("Home"), Some("home"));
+    assert_eq!(normalize_hardware_button("VolumeUp"), Some("volume-up"));
+    assert_eq!(
+        normalize_hardware_button("AudioVolumeDown"),
+        Some("volume-down")
+    );
+    assert_eq!(normalize_hardware_button("Power"), Some("lock"));
+    assert_eq!(normalize_hardware_button("Mute"), Some("mute"));
+    assert_eq!(normalize_hardware_button("UnknownButton"), None);
+
+    match normalize_physical_input_command(PhysicalInputCommand::KeyPress {
+        key: "ArrowUp".into(),
+        modifiers: vec!["Meta".into(), "Shift".into()],
+    }) {
+        PhysicalInputCommand::KeyPress { key, modifiers } => {
+            assert_eq!(key, "up");
+            assert_eq!(modifiers, vec!["command", "shift"]);
+        }
+        other => panic!("unexpected variant: {other:?}"),
+    }
+
+    match normalize_physical_input_command(PhysicalInputCommand::Button {
+        name: "AudioVolumeUp".into(),
+    }) {
+        PhysicalInputCommand::Button { name } => assert_eq!(name, "volume-up"),
+        other => panic!("unexpected variant: {other:?}"),
+    }
+
+    assert_eq!(normalize_stream_format(None).unwrap(), "hvcc");
+    assert_eq!(normalize_stream_format(Some("")).unwrap(), "hvcc");
+    assert_eq!(normalize_stream_format(Some("HVCC")).unwrap(), "hvcc");
+    assert_eq!(normalize_stream_format(Some("annexb")).unwrap(), "annexb");
+    assert_eq!(normalize_stream_format(Some("MJPEG")).unwrap(), "mjpeg");
+    assert_eq!(
+        normalize_stream_format(Some("bogus")),
+        Err(PhysicalIosError::InvalidInput(
+            "Unsupported stream format".into()
+        ))
+    );
+}
+
+#[tokio::test]
+async fn sidecar_stream_ws_endpoint_with_format_preserves_default_and_supports_annexb() {
+    let Some(python) = find_python310_for_test().await else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("bridge_script.py");
+    std::fs::write(&script, EMBEDDED_BRIDGE_SCRIPT).unwrap();
+    let backend = SidecarBackend::new(SidecarConfig {
+        data_dir: dir.path().to_path_buf(),
+        install_mjpeg_fallback: false,
+        python_override: Some(python.into()),
+        script_override: Some(script),
+        extra_env: vec![],
+    })
+    .unwrap();
+
+    let default_ep = backend.stream_ws_endpoint(UDID).await.unwrap();
+    assert!(
+        default_ep
+            .url
+            .ends_with(&format!("/devices/{UDID}/stream.hevc")),
+        "default endpoint must omit format query (GHEV hvcc default): {}",
+        default_ep.url
+    );
+
+    let hvcc_ep = backend
+        .stream_ws_endpoint_with_format(UDID, Some("hvcc"))
+        .await
+        .unwrap();
+    assert!(
+        hvcc_ep
+            .url
+            .ends_with(&format!("/devices/{UDID}/stream.hevc")),
+        "hvcc endpoint should match default URL: {}",
+        hvcc_ep.url
+    );
+
+    let annexb_ep = backend
+        .stream_ws_endpoint_with_format(UDID, Some("annexb"))
+        .await
+        .unwrap();
+    assert!(
+        annexb_ep
+            .url
+            .ends_with(&format!("/devices/{UDID}/stream.hevc?format=annexb")),
+        "annexb endpoint must pass ?format=annexb: {}",
+        annexb_ep.url
+    );
+
+    let bad = backend
+        .stream_ws_endpoint_with_format(UDID, Some("invalid"))
+        .await;
+    assert!(matches!(bad, Err(PhysicalIosError::InvalidInput(_))));
+
+    backend.stop_sidecar().await.unwrap();
+}

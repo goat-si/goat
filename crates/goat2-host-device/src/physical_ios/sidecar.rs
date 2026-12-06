@@ -39,6 +39,113 @@ pub const SIDECAR_VENV_TIMEOUT: Duration = Duration::from_secs(60);
 pub const SIDECAR_PIP_INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
 pub const MAX_WIFI_HOSTS: usize = 256;
 
+fn compact_token(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '\t' | '\n' | '\r' | '_' | '-'))
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// Normalize DOM `KeyboardEvent.key` names and common aliases to canonical bridge key tokens.
+pub fn normalize_hid_key(raw: &str) -> String {
+    match raw {
+        " " => return "space".to_owned(),
+        "\r" | "\n" => return "enter".to_owned(),
+        "\t" => return "tab".to_owned(),
+        _ => {}
+    }
+    if raw.chars().count() == 1 {
+        return raw.to_owned();
+    }
+    let compact = compact_token(raw);
+    match compact.as_str() {
+        "enter" | "return" | "numpadenter" => "enter".to_owned(),
+        "escape" | "esc" => "escape".to_owned(),
+        "backspace" | "bs" => "backspace".to_owned(),
+        "tab" => "tab".to_owned(),
+        "space" | "spacebar" => "space".to_owned(),
+        "up" | "arrowup" => "up".to_owned(),
+        "down" | "arrowdown" => "down".to_owned(),
+        "left" | "arrowleft" => "left".to_owned(),
+        "right" | "arrowright" => "right".to_owned(),
+        "delete" | "del" | "forwarddelete" => "delete".to_owned(),
+        "insert" | "ins" => "insert".to_owned(),
+        "home" => "home".to_owned(),
+        "end" => "end".to_owned(),
+        "pageup" | "pgup" => "pageup".to_owned(),
+        "pagedown" | "pgdn" => "pagedown".to_owned(),
+        "capslock" => "capslock".to_owned(),
+        "volumeup" | "audiovolumeup" => "volume-up".to_owned(),
+        "volumedown" | "audiovolumedown" => "volume-down".to_owned(),
+        "mute" | "volumemute" | "audiovolumemute" => "mute".to_owned(),
+        "lock" | "power" | "sleep" | "lockscreen" => "lock".to_owned(),
+        "siri" => "siri".to_owned(),
+        "f1" | "f2" | "f3" | "f4" | "f5" | "f6" | "f7" | "f8" | "f9" | "f10" | "f11" | "f12" => {
+            compact
+        }
+        _ => raw.trim().to_owned(),
+    }
+}
+
+/// Normalize DOM keyboard modifier names to canonical sidecar tokens.
+pub fn normalize_hid_modifier(raw: &str) -> String {
+    match compact_token(raw).as_str() {
+        "shift" | "shiftleft" | "shiftright" => "shift".to_owned(),
+        "ctrl" | "control" | "controlleft" | "controlright" => "ctrl".to_owned(),
+        "alt" | "altleft" | "altright" | "option" | "opt" => "alt".to_owned(),
+        "command" | "cmd" | "meta" | "metaleft" | "metaright" | "os" | "super" => {
+            "command".to_owned()
+        }
+        _ => raw.trim().to_ascii_lowercase(),
+    }
+}
+
+/// Normalize DOM/camelCase hardware button names to canonical sidecar button tokens.
+pub fn normalize_hardware_button(raw: &str) -> Option<&'static str> {
+    match compact_token(raw).as_str() {
+        "home" | "homebutton" | "apphome" => Some("home"),
+        "lock" | "power" | "sleep" | "lockscreen" => Some("lock"),
+        "volumeup" | "audiovolumeup" => Some("volume-up"),
+        "volumedown" | "audiovolumedown" => Some("volume-down"),
+        "mute" | "volumemute" | "audiovolumemute" => Some("mute"),
+        "siri" => Some("siri"),
+        _ => None,
+    }
+}
+
+/// Canonicalize `KeyPress` and `Button` tokens before forwarding to the sidecar.
+pub fn normalize_physical_input_command(command: PhysicalInputCommand) -> PhysicalInputCommand {
+    match command {
+        PhysicalInputCommand::KeyPress { key, modifiers } => PhysicalInputCommand::KeyPress {
+            key: normalize_hid_key(&key),
+            modifiers: modifiers
+                .iter()
+                .map(|m| normalize_hid_modifier(m))
+                .collect(),
+        },
+        PhysicalInputCommand::Button { name } => PhysicalInputCommand::Button {
+            name: normalize_hardware_button(&name)
+                .map(str::to_owned)
+                .unwrap_or_else(|| name.trim().to_ascii_lowercase()),
+        },
+        other => other,
+    }
+}
+
+/// Validate and normalize the sidecar `/stream.hevc` wire format query parameter.
+pub fn normalize_stream_format(raw: Option<&str>) -> Result<&'static str, PhysicalIosError> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok("hvcc"),
+        Some(value) if value.eq_ignore_ascii_case("hvcc") => Ok("hvcc"),
+        Some(value) if value.eq_ignore_ascii_case("annexb") => Ok("annexb"),
+        Some(value) if value.eq_ignore_ascii_case("mjpeg") => Ok("mjpeg"),
+        Some(_) => Err(PhysicalIosError::InvalidInput(
+            "Unsupported stream format".into(),
+        )),
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct BoundedWifiHosts {
     entries: HashMap<String, String>,
@@ -916,15 +1023,41 @@ impl SidecarBackend {
         Ok(())
     }
     async fn ws(&self, udid: &str, action: &str) -> SidecarResult<SidecarWsEndpoint> {
+        self.ws_with_query(udid, action, None).await
+    }
+    async fn ws_with_query(
+        &self,
+        udid: &str,
+        action: &str,
+        query: Option<&str>,
+    ) -> SidecarResult<SidecarWsEndpoint> {
         let canonical = validate_udid(udid)?;
         let path = Self::device_path(&canonical, action)?;
         let (port, bearer_token) = self.ensure_running().await?;
         let wifi_host = self.get_wifi_host(&canonical);
+        let url = match query {
+            Some(q) if !q.is_empty() => format!("ws://127.0.0.1:{port}{path}?{q}"),
+            _ => format!("ws://127.0.0.1:{port}{path}"),
+        };
         Ok(SidecarWsEndpoint {
-            url: format!("ws://127.0.0.1:{port}{path}"),
+            url,
             bearer_token,
             wifi_host,
         })
+    }
+    pub async fn stream_ws_endpoint_with_format(
+        &self,
+        udid: &str,
+        format: Option<&str>,
+    ) -> SidecarResult<SidecarWsEndpoint> {
+        let fmt = normalize_stream_format(format)?;
+        let query = match fmt {
+            "hvcc" => None,
+            "annexb" => Some("format=annexb"),
+            "mjpeg" => Some("format=mjpeg"),
+            _ => None,
+        };
+        self.ws_with_query(udid, "stream.hevc", query).await
     }
 }
 
@@ -1000,7 +1133,7 @@ impl PhysicalIosBackend for SidecarBackend {
         command: PhysicalInputCommand,
         control_epoch: u64,
     ) -> SidecarResult<()> {
-        let command = serde_json::to_value(command)
+        let command = serde_json::to_value(normalize_physical_input_command(command))
             .map_err(|_| PhysicalIosError::InvalidInput("Invalid input".into()))?;
         let body = json!({"command": command, "controlEpoch": control_epoch, "blockSensitiveApps": self.block_sensitive_apps.load(Ordering::Acquire)});
         self.post_device(udid, "input", Some(body)).await

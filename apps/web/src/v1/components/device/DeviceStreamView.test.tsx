@@ -785,4 +785,119 @@ describe("DeviceStreamView & DevicePanel parity", () => {
       root.unmount();
     });
   });
+
+  it("skips simulator detail and action RPCs and hides simulator-only controls for physical iOS in DeviceWorkspace", async () => {
+    const requestedUrls: string[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.endsWith("/api/device/detail")) {
+        return new Response(
+          JSON.stringify({
+            hostId: HOST_ID,
+            deviceId: "SIM-IPHONE-1",
+            settings: { appearance: "light", textSize: "default" },
+            foregroundApp: null,
+            readAt: new Date().toISOString(),
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify(makeDeviceState(true)), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+
+    // 1. Physical iOS device must NOT call /api/device/detail or /api/device/action
+    //    and must hide simulator-only Appearance, Text size, and Tools buttons.
+    await act(async () => {
+      root.render(
+        createElement(
+          AppAtomRegistryProvider,
+          null,
+          createElement(DeviceWorkspace, {
+            environmentId: ENV_ID,
+            device: {
+              hostId: HOST_ID,
+              id: DeviceId.make("00008140-PHYS-GUARD"),
+              platform: "ios",
+              name: "Physical iPhone",
+              version: "iOS 27.2",
+              booted: true,
+              physical: true,
+              transport: "usb",
+              allowControl: false,
+              paused: false,
+            },
+            hostLabel: "This machine",
+            hostKind: "local",
+            hostDiagnostics: undefined,
+            visible: true,
+            onClose: vi.fn(),
+            onPowerOff: vi.fn(),
+          }),
+        ),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(requestedUrls.some((url) => url.includes("/api/device/detail"))).toBe(false);
+    expect(requestedUrls.some((url) => url.includes("/api/device/action"))).toBe(false);
+    expect(host.querySelector('[data-physical-control-bar]')).not.toBeNull();
+    expect(host.querySelector('button[aria-label="Device tools"]')).toBeNull();
+    expect(host.querySelector('button[aria-label="Text size"]')).toBeNull();
+    expect(host.querySelector('button[aria-label="Switch to dark mode"]')).toBeNull();
+    expect(host.querySelector('button[aria-label="Home"]')).not.toBeNull();
+    expect(host.querySelector('button[aria-label="Save screenshot"]')).not.toBeNull();
+    expect(host.querySelector('button[aria-label="More device actions"]')).not.toBeNull();
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+
+    // 2. Non-physical iOS Simulator still loads /api/device/detail and exposes Device tools.
+    requestedUrls.length = 0;
+    await act(async () => {
+      root.render(
+        createElement(
+          AppAtomRegistryProvider,
+          null,
+          createElement(DeviceWorkspace, {
+            environmentId: ENV_ID,
+            device: {
+              hostId: HOST_ID,
+              id: DeviceId.make("SIM-IPHONE-1"),
+              platform: "ios",
+              name: "iPhone 17 Simulator",
+              version: "iOS 27.0",
+              booted: true,
+              physical: false,
+            },
+            hostLabel: "This machine",
+            hostKind: "local",
+            hostDiagnostics: undefined,
+            visible: true,
+            onClose: vi.fn(),
+            onPowerOff: vi.fn(),
+          }),
+        ),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await vi.waitFor(() => {
+      expect(requestedUrls.some((url) => url.includes("/api/device/detail"))).toBe(true);
+    });
+    expect(host.querySelector('[data-physical-control-bar]')).toBeNull();
+    expect(host.querySelector('button[aria-label="Device tools"]')).not.toBeNull();
+    expect(host.querySelector('button[aria-label="Text size"]')).not.toBeNull();
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
 });

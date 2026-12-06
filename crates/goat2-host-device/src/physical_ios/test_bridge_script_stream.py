@@ -71,10 +71,11 @@ async def read_server_ws_frame(reader):
     return opcode, payload
 
 
-async def open_stream_ws(port, udid=UDID):
+async def open_stream_ws(port, udid=UDID, query="format=hvcc"):
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    qs = f"?{query}" if query else ""
     req = (
-        f"GET /devices/{udid}/stream.hevc?format=hvcc HTTP/1.1\r\n"
+        f"GET /devices/{udid}/stream.hevc{qs} HTTP/1.1\r\n"
         "Host: 127.0.0.1\r\n"
         f"Authorization: Bearer {TOKEN}\r\n"
         "Upgrade: websocket\r\n"
@@ -469,6 +470,222 @@ class BridgeScriptStreamHardeningTests(unittest.IsolatedAsyncioTestCase):
         finally:
             asyncio.create_task = orig_create_task
             loop.set_exception_handler(prev_handler)
+
+    async def test_special_keys_and_hardware_buttons_normalization(self):
+        self.assertEqual(self.mod.normalize_hid_key("ArrowUp"), "up")
+        self.assertEqual(self.mod.normalize_hid_key("ArrowDown"), "down")
+        self.assertEqual(self.mod.normalize_hid_key("ArrowLeft"), "left")
+        self.assertEqual(self.mod.normalize_hid_key("ArrowRight"), "right")
+        self.assertEqual(self.mod.normalize_hid_key("Enter"), "enter")
+        self.assertEqual(self.mod.normalize_hid_key("Return"), "enter")
+        self.assertEqual(self.mod.normalize_hid_key("NumpadEnter"), "enter")
+        self.assertEqual(self.mod.normalize_hid_key("Backspace"), "backspace")
+        self.assertEqual(self.mod.normalize_hid_key("Escape"), "escape")
+        self.assertEqual(self.mod.normalize_hid_key("Esc"), "escape")
+        self.assertEqual(self.mod.normalize_hid_key("Tab"), "tab")
+        self.assertEqual(self.mod.normalize_hid_key(" "), "space")
+        self.assertEqual(self.mod.normalize_hid_key("Spacebar"), "space")
+        self.assertEqual(self.mod.normalize_hid_key("Delete"), "delete")
+        self.assertEqual(self.mod.normalize_hid_key("ForwardDelete"), "delete")
+        self.assertEqual(self.mod.normalize_hid_key("Home"), "home")
+        self.assertEqual(self.mod.normalize_hid_key("End"), "end")
+        self.assertEqual(self.mod.normalize_hid_key("PageUp"), "pageup")
+        self.assertEqual(self.mod.normalize_hid_key("PageDown"), "pagedown")
+        self.assertEqual(self.mod.normalize_hid_key("VolumeUp"), "volume-up")
+        self.assertEqual(self.mod.normalize_hid_key("AudioVolumeDown"), "volume-down")
+        self.assertEqual(self.mod.normalize_hid_key("AudioVolumeMute"), "mute")
+        self.assertEqual(self.mod.normalize_hid_key("Lock"), "lock")
+        self.assertEqual(self.mod.normalize_hid_key("Power"), "lock")
+        self.assertEqual(self.mod.normalize_hid_key("a"), "a")
+        self.assertEqual(self.mod.normalize_hid_modifier("Control"), "ctrl")
+        self.assertEqual(self.mod.normalize_hid_modifier("Option"), "alt")
+        self.assertEqual(self.mod.normalize_hid_modifier("Meta"), "command")
+        self.assertEqual(self.mod.normalize_hardware_button("VolumeUp"), "volume-up")
+        self.assertEqual(self.mod.normalize_hardware_button("AudioVolumeDown"), "volume-down")
+        self.assertEqual(self.mod.normalize_hardware_button("Power"), "lock")
+        self.assertEqual(self.mod.normalize_hardware_button("Home"), "home")
+
+        # End-to-end send_input test against mock UniversalHIDServiceService + IndigoHIDService
+        adapter = self._make_adapter()
+        kbd_events = []
+        btn_events = []
+
+        hid_mod = types.ModuleType("pymobiledevice3.remote.core_device.hid_service")
+        hid_mod.__spec__ = importlib.util.spec_from_loader(hid_mod.__name__, loader=None)
+        hid_mod.KEYBOARD_ATTACH_SETTLE_SECONDS = 0.0
+        hid_mod.KEY_LEFT_CTRL = 224
+        hid_mod.KEY_LEFT_SHIFT = 225
+        hid_mod.KEY_LEFT_ALT = 226
+        hid_mod.KEY_LEFT_GUI = 227
+        hid_mod.KEY_ENTER = 40
+        hid_mod.KEY_ESC = 41
+        hid_mod.KEY_BACKSPACE = 42
+        hid_mod.KEY_TAB = 43
+        hid_mod.KEY_SPACE = 44
+        hid_mod.KEY_UP = 82
+        hid_mod.KEY_DOWN = 81
+        hid_mod.KEY_LEFT = 80
+        hid_mod.KEY_RIGHT = 79
+        hid_mod.ASCII_TO_HID = {"a": (4, False), "c": (6, False)}
+        hid_mod.HID_BUTTON_STATE_DOWN = 1
+        hid_mod.HID_BUTTON_STATE_UP = 0
+
+        class FakeUniversalHid:
+            def __init__(self, rsd):
+                self.rsd = rsd
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                pass
+
+            async def create_keyboard_service(self):
+                return 7
+
+            async def send_keyboard(self, service_id, usage_codes=()):
+                kbd_events.append((service_id, list(usage_codes)))
+
+        class FakeIndigoHid:
+            def __init__(self, rsd):
+                self.rsd = rsd
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                pass
+
+            async def send_button(self, page, code, state_val):
+                btn_events.append((page, code, state_val))
+
+        hid_mod.UniversalHIDServiceService = FakeUniversalHid
+        hid_mod.IndigoHIDService = FakeIndigoHid
+        sys.modules["pymobiledevice3.remote.core_device.hid_service"] = hid_mod
+
+        for key_name, expected_code in (
+            ("ArrowUp", 82),
+            ("ArrowDown", 81),
+            ("ArrowLeft", 80),
+            ("ArrowRight", 79),
+            ("Return", 40),
+            ("Backspace", 42),
+            ("Escape", 41),
+            ("Tab", 43),
+            (" ", 44),
+            ("Delete", 76),
+            ("Home", 74),
+            ("End", 77),
+            ("PageUp", 75),
+            ("PageDown", 78),
+        ):
+            kbd_events.clear()
+            await adapter.send_input(UDID, {"type": "keyPress", "key": key_name, "modifiers": []})
+            self.assertEqual(kbd_events, [(7, [expected_code]), (7, [])], f"key={key_name}")
+
+        # Modified shortcut with DOM modifier names
+        kbd_events.clear()
+        await adapter.send_input(UDID, {"type": "keyPress", "key": "c", "modifiers": ["Meta", "Shift"]})
+        self.assertEqual(kbd_events, [(7, [227, 225, 6]), (7, [])])
+
+        # Hardware button keys via keyPress (without modifiers) and button command
+        btn_events.clear()
+        await adapter.send_input(UDID, {"type": "keyPress", "key": "VolumeUp", "modifiers": []})
+        self.assertEqual(btn_events, [(0x0C, 0xE9, 1), (0x0C, 0xE9, 0)])
+
+        btn_events.clear()
+        await adapter.send_input(UDID, {"type": "keyPress", "key": "Lock", "modifiers": []})
+        self.assertEqual(btn_events, [(0x0C, 0x30, 1), (0x0C, 0x30, 0)])
+
+        btn_events.clear()
+        await adapter.send_input(UDID, {"type": "button", "name": "AudioVolumeDown"})
+        self.assertEqual(btn_events, [(0x0C, 0xEA, 1), (0x0C, 0xEA, 0)])
+
+        with self.assertRaises(self.mod.BridgeError) as ctx:
+            await adapter.send_input(UDID, {"type": "keyPress", "key": "UnsupportedKey", "modifiers": []})
+        self.assertEqual(ctx.exception.status, 400)
+        self.assertEqual(ctx.exception.code, "invalid_input")
+
+    async def test_stream_hevc_supports_default_hvcc_and_annexb_and_discontinuity_and_rejects_bad_format(self):
+        adapter = self._make_adapter()
+        vps = bytes([32 << 1, 1, 0xAA, 0xBB])
+        sps = bytes([33 << 1, 1]) + bytes(range(1, 16))
+        pps = bytes([34 << 1, 1, 0xCC, 0xDD])
+        idr = bytes([19 << 1, 1, 0x11, 0x22, 0x33])
+        trail = bytes([1 << 1, 1, 0x44, 0x55])
+
+        async def sample_rtp():
+            yield make_rtp_packet(1, 90000, 77, vps, marker=False)
+            yield make_rtp_packet(2, 90000, 77, sps, marker=False)
+            yield make_rtp_packet(3, 90000, 77, pps, marker=False)
+            yield make_rtp_packet(4, 90000, 77, idr, marker=True)
+            # Introduce sequence gap (skip seq 5) -> next AU should carry discontinuity flag (0x04)
+            yield make_rtp_packet(6, 93000, 77, trail, marker=True)
+            yield make_rtp_packet(7, 96000, 77, trail, marker=True)
+
+        # 1. Default / hvcc mode: GHEV + HVCC_LENGTH_PREFIXED (0x08) + KEYFRAME (0x01) + HAS_PARAM_SETS (0x02)
+        hvcc_frames = [f async for f in adapter.iter_stream_frames(UDID, stream_fmt="hvcc", rtp_source=sample_rtp())]
+        self.assertEqual(len(hvcc_frames), 2)
+        self.assertEqual(hvcc_frames[0][:4], b"GHEV")
+        self.assertEqual(hvcc_frames[0][4], 1)
+        flags0 = hvcc_frames[0][5]
+        self.assertEqual(flags0 & 0x0B, 0x0B)  # keyframe | has_param_sets | hvcc_length_prefixed
+        self.assertEqual(flags0 & 0x04, 0x00)  # no discontinuity on clean first AU
+        self.assertEqual(hvcc_frames[1][5] & 0x04, 0x04)  # discontinuity after seq gap
+
+        # 2. Annex-B mode: GHEV + Annex-B 00 00 00 01 start codes (HVCC flag 0x08 NOT set)
+        annexb_frames = [f async for f in adapter.iter_stream_frames(UDID, stream_fmt="annexb", rtp_source=sample_rtp())]
+        self.assertEqual(len(annexb_frames), 2)
+        self.assertEqual(annexb_frames[0][:4], b"GHEV")
+        self.assertEqual(annexb_frames[0][4], 1)
+        flags_ab = annexb_frames[0][5]
+        self.assertEqual(flags_ab & 0x08, 0x00)  # Annex-B (not hvcc length-prefixed)
+        self.assertEqual(flags_ab & 0x03, 0x03)  # keyframe | has_param_sets
+        payload_ab = annexb_frames[0][16:]
+        self.assertTrue(payload_ab.startswith(b"\x00\x00\x00\x01"))
+        self.assertIn(b"\x00\x00\x00\x01" + idr, payload_ab)
+        self.assertEqual(annexb_frames[1][5] & 0x04, 0x04)  # discontinuity propagated in annexb too
+
+        # 3. WS endpoint: omitted format defaults to hvcc, ?format=annexb selects annexb, invalid rejects cleanly
+        mgr = self.mod.DeviceBridgeManager(transport_adapter=adapter)
+        srv = self.mod.BridgeServer(TOKEN, NONCE, manager=mgr)
+        with contextlib.redirect_stdout(io.StringIO()):
+            port = await srv.start()
+        try:
+            # Default (omitted ?format=) -> GHEV with hvcc flag
+            r_def, w_def = await open_stream_ws(port, query="")
+            op_def, payload_def = await asyncio.wait_for(read_server_ws_frame(r_def), timeout=2.0)
+            self.assertEqual(op_def, 0x02)
+            self.assertTrue(payload_def.startswith(b"GHEV"))
+            self.assertEqual(payload_def[5] & 0x08, 0x08)
+            w_def.close()
+            await w_def.wait_closed()
+            await asyncio.wait_for(self.harness.created_svcs[0].stopped_event.wait(), timeout=1.5)
+
+            # Explicit ?format=annexb -> GHEV with Annex-B payload
+            r_ab, w_ab = await open_stream_ws(port, query="format=annexb")
+            op_ab, payload_ab_ws = await asyncio.wait_for(read_server_ws_frame(r_ab), timeout=2.0)
+            self.assertEqual(op_ab, 0x02)
+            self.assertTrue(payload_ab_ws.startswith(b"GHEV"))
+            self.assertEqual(payload_ab_ws[5] & 0x08, 0x00)
+            self.assertTrue(payload_ab_ws[16:].startswith(b"\x00\x00\x00\x01"))
+            w_ab.close()
+            await w_ab.wait_closed()
+            await asyncio.wait_for(self.harness.created_svcs[1].stopped_event.wait(), timeout=1.5)
+
+            # Unsupported format -> structured JSON WS error frame without starting a new DisplayService
+            created_before = len(self.harness.created_svcs)
+            r_bad, w_bad = await open_stream_ws(port, query="format=bogus")
+            op_bad, err_bytes = await asyncio.wait_for(read_server_ws_frame(r_bad), timeout=2.0)
+            self.assertEqual(op_bad, 0x01)
+            err_obj = self.mod.json.loads(err_bytes.decode("utf-8"))
+            self.assertFalse(err_obj["ok"])
+            self.assertEqual(err_obj["code"], "invalid_input")
+            self.assertEqual(len(self.harness.created_svcs), created_before)
+            w_bad.close()
+            await w_bad.wait_closed()
+        finally:
+            await shutdown_server_bounded(srv)
 
 
 if __name__ == "__main__":

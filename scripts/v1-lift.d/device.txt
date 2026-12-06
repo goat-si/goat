@@ -51,7 +51,7 @@ adapted:packages/client-runtime/src/device/phoneScene.ts 10e8c6a7a51594eea7ca404
 # Web device component adaptations (W2-L2 tablet and fold parity, L1 3D and idle reclamation):
 adapted:apps/web/src/components/device/phoneTrackpad.ts a39eca361cd9f50e905390059f3161b7998ee57f7b2dbe660b2745a8904ca575  # avoid per-wheel getBoundingClientRect when clientWidth/Height present
 adapted:apps/web/src/components/device/DevicePhoneViewport.tsx a8fe4a82982edfa2c769eaea645946e3d29927cd6b847f92264df74ed1340ddc  # preloadPhoneViewer, directFrameSink wiring, cached pointerdown DOMRect
-adapted:apps/web/src/components/device/DeviceWorkspace.tsx d9aedb524b1956feaaa539ac6897f3b7d77c200843357aec141235fa45228744  # onOpenSettings wiring + useDocumentVisible idle pause
+adapted:apps/web/src/components/device/DeviceWorkspace.tsx e3590b70966f7ba1a6e87e91e3f0e2c2e695bb0a9b98826b235587fbb276cf70  # onOpenSettings wiring, useDocumentVisible idle pause, physical iOS simulator-RPC guard
 adapted:apps/web/src/components/device/DeviceControlsRail.tsx 2aabad3c135f349aa28a0f3fb79940c6eca1f4e9a7fbe2f1d8b1e833c33f005f  # Device settings item in More device actions menu
 adapted:apps/web/src/components/device/deviceFrameLayout.ts d4c4a5e21b497d23124d2fc55b9d7d80c2743fe78252299992e5977c3420904b  # optional 5th padding parameter preserving 4-arg contract
 adapted:apps/web/src/components/device/deviceStreamSession.ts fc07a07eee5ecb321d92889db68e39aadee1cf4a3139ec29a4a44ba9259e695f  # setDirectFrameSink GPU bypass + finalizer canvas reclamation
