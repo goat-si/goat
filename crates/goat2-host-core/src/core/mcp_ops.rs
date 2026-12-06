@@ -762,11 +762,28 @@ impl Host {
 
     async fn finish_secret_handoff(
         &self,
-        thread_id: &ThreadId,
+        caller: &Caller,
         request_id: &RequestId,
         delivery: Option<SecretDelivery>,
         outcome: &RequestOutcome,
     ) -> SurfaceResult {
+        let thread_id = &caller.thread_id;
+        let _vault_fence =
+            if *outcome == RequestOutcome::Saved && outside_client_for_caller(caller).is_none() {
+                let permit = self.inner.memory.send_fence_read().await;
+                if !crate::bot::capabilities::effective_thread_capabilities(self, thread_id)
+                    .personal_vaults
+                {
+                    return err(
+                        ErrorCode::PermissionDenied,
+                        "capability_denied",
+                        "This thread cannot access personal vaults.",
+                    );
+                }
+                Some(permit)
+            } else {
+                None
+            };
         match outcome {
             RequestOutcome::Saved => {
                 let Some(secrets) = self.secret_requests() else {
@@ -9304,7 +9321,7 @@ impl McpHost for Host {
                         Err(e) => return *e,
                     };
                     return self
-                        .finish_secret_handoff(&caller.thread_id, &request_id, delivery, &outcome)
+                        .finish_secret_handoff(caller, &request_id, delivery, &outcome)
                         .await;
                 }
                 if args.wait == Some(false) {
@@ -9350,12 +9367,7 @@ impl McpHost for Host {
                         .await;
                     }
                     return self
-                        .finish_secret_handoff(
-                            &caller.thread_id,
-                            &request_id,
-                            delivery,
-                            &resolved.outcome,
-                        )
+                        .finish_secret_handoff(caller, &request_id, delivery, &resolved.outcome)
                         .await;
                 }
             }
@@ -9509,7 +9521,7 @@ impl McpHost for Host {
             }
         };
         close_on_drop.armed = false;
-        self.finish_secret_handoff(&caller.thread_id, &request_id, delivery, &outcome)
+        self.finish_secret_handoff(caller, &request_id, delivery, &outcome)
             .await
     }
 
@@ -14155,8 +14167,8 @@ mod mcp3b_contract_tests {
             &host,
             "isolated".into(),
             "test".into(),
-            face,
-            model,
+            face.clone(),
+            model.clone(),
             goat2_contracts::BotRole::Member,
         )
         .unwrap();
@@ -14185,6 +14197,28 @@ mod mcp3b_contract_tests {
         assert_eq!(
             result.error().map(|e| e.reason.as_str()),
             Some("cross_context_capability_denied")
+        );
+        let sibling = crate::bot::registry::create_bot(
+            &host,
+            "other isolated".into(),
+            "test".into(),
+            face,
+            model,
+            goat2_contracts::BotRole::Member,
+        )
+        .unwrap();
+        crate::bot::registry::update_bot(&host, &sibling.bot_id, |bot| {
+            bot.capabilities =
+                Some(goat2_contracts::bot::BotSessionCapabilities::NO_PERSONAL_CAPABILITIES);
+        })
+        .unwrap();
+        let args: ThreadSendArgs =
+            serde_json::from_value(json!({"threadId": sibling.session_thread_id, "text":"hello"}))
+                .unwrap();
+        let chat = host.thread_send(&caller, args).await;
+        assert_eq!(
+            chat.error().map(|e| e.reason.as_str()),
+            Some("capability_denied")
         );
         let memory = host
             .memory_status(&caller, crate::api::MemoryStatusArgs {})
@@ -14449,6 +14483,93 @@ mod mcp3b_contract_tests {
             Some("cross_context_capability_denied")
         );
         assert!(host.inner.store.read_after(&recipient.session_thread_id, 0).unwrap().iter().all(|line| !matches!(&line.event, LogEvent::InputAccepted(input) if input.text == "race message")));
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn vault_access_serializes_with_capability_revocation() {
+        use crate::api::WsHost;
+        use goat2_contracts::bot::BotSessionCapabilities as Caps;
+        use std::time::Duration;
+        let (_dir, host, _, _) = make_host();
+        let bot = crate::bot::registry::create_bot(
+            &host,
+            "vault".into(),
+            "test".into(),
+            goat2_contracts::BotFace {
+                shape: "circle".into(),
+                color: "blue".into(),
+                goat: false,
+            },
+            ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-5".into(),
+                options: None,
+            },
+            goat2_contracts::BotRole::Member,
+        )
+        .unwrap();
+        let crate::screen::supervisor::VaultAccess::Granted(permit) =
+            crate::bot::capabilities::try_vault_access(&host, &bot.session_thread_id)
+        else {
+            panic!("vault initially allowed");
+        };
+        let mut caps = Caps::PERSONAL_CAPABILITIES;
+        caps.personal_vaults = false;
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(100),
+                host.inner.memory.send_fence_pause()
+            )
+            .await
+            .is_err(),
+            "a vault operation did not hold the policy fence"
+        );
+        drop(permit);
+        let policy_update = host.inner.memory.send_fence_pause().await.unwrap();
+        assert!(matches!(
+            crate::bot::capabilities::try_vault_access(&host, &bot.session_thread_id),
+            crate::screen::supervisor::VaultAccess::Busy
+        ));
+        drop(policy_update);
+        host.command(goat2_contracts::ClientFrame::UpdateBot {
+            capabilities: Some(caps),
+            req_id: "vault-revoke".into(),
+            client_request_id: "vault-revoke".into(),
+            bot_id: bot.bot_id,
+            name: None,
+            purpose: None,
+            face: None,
+            default_model_selection: None,
+            instructions: None,
+            exclude_shared_memory: None,
+            tools: None,
+            approved_fallbacks: None,
+        })
+        .await
+        .unwrap();
+        assert!(matches!(
+            crate::bot::capabilities::try_vault_access(&host, &bot.session_thread_id),
+            crate::screen::supervisor::VaultAccess::Denied
+        ));
+        let caller = Caller {
+            thread_id: bot.session_thread_id.clone(),
+            run_id: RunId::new("vault-run"),
+            process_generation: 1,
+            kind: ThreadKind::Bot,
+        };
+        let result = host
+            .finish_secret_handoff(
+                &caller,
+                &goat2_contracts::RequestId::new("saved-secret"),
+                Some(goat2_contracts::SecretDelivery::File),
+                &goat2_contracts::RequestOutcome::Saved,
+            )
+            .await;
+        assert_eq!(
+            result.error().map(|error| error.reason.as_str()),
+            Some("capability_denied")
+        );
         host.shutdown().await;
     }
 

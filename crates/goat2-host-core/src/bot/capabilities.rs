@@ -3,14 +3,30 @@ use goat2_contracts::{ThreadId, ThreadKind};
 
 use crate::core::Host;
 
+pub(crate) fn try_vault_access(
+    host: &Host,
+    thread: &ThreadId,
+) -> crate::screen::supervisor::VaultAccess {
+    let Some(permit) = host.inner.memory.try_send_fence_read() else {
+        return crate::screen::supervisor::VaultAccess::Busy;
+    };
+    if effective_thread_capabilities(host, thread).personal_vaults {
+        crate::screen::supervisor::VaultAccess::Granted(permit)
+    } else {
+        crate::screen::supervisor::VaultAccess::Denied
+    }
+}
+
 pub(crate) fn install_vault_policy(host: &Host) {
     let inner = std::sync::Arc::downgrade(&host.inner);
     host.inner
         .screen
         .set_vault_policy(std::sync::Arc::new(move |id| {
-            inner.upgrade().is_some_and(|inner| {
-                effective_thread_capabilities(&Host { inner }, &ThreadId::new(id)).personal_vaults
-            })
+            inner
+                .upgrade()
+                .map_or(crate::screen::supervisor::VaultAccess::Denied, |inner| {
+                    try_vault_access(&Host { inner }, &ThreadId::new(id))
+                })
         }));
 }
 

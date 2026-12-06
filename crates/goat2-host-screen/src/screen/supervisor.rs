@@ -1497,7 +1497,12 @@ impl Drop for Ticket {
     }
 }
 
-pub type VaultPolicy = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+pub enum VaultAccess {
+    Granted(tokio::sync::OwnedRwLockReadGuard<()>),
+    Denied,
+    Busy,
+}
+pub type VaultPolicy = Arc<dyn Fn(&str) -> VaultAccess + Send + Sync>;
 
 pub struct Supervisor {
     app_engine: Option<Arc<dyn super::app_port::AppEngine>>,

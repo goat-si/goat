@@ -6278,7 +6278,7 @@ mod tests {
         let relay = relay();
         let _desktop = FakeDesktop::attach(&relay, desktop);
         let s = supervisor(&relay, None);
-        s.set_vault_policy(Arc::new(|_| false));
+        s.set_vault_policy(Arc::new(|_| crate::screen::supervisor::VaultAccess::Denied));
         let res = cell(
             &s,
             "turn-denied",
@@ -6309,6 +6309,22 @@ mod tests {
             ])
         );
         assert_eq!(res.possibly_landed_call_ids, vec![1]);
+        s.set_vault_policy(Arc::new(|_| crate::screen::supervisor::VaultAccess::Busy));
+        let busy = cell(
+            &s,
+            "turn-busy",
+            "c-busy",
+            r#"
+            const t = await screen.openTab({url: 'https://app.example/login'});
+            try { await t.fillSecret('#pw', 'secret-ref:0123456789abcdef0123456789abcdef'); }
+            catch (e) { return {code:e.code, nothingSent:e.nothingSent}; }
+        "#,
+        )
+        .await;
+        assert_eq!(
+            busy.frame["value"],
+            json!({"code":"policy_busy", "nothingSent":true})
+        );
     }
 
     #[tokio::test]

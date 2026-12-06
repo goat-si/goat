@@ -2171,19 +2171,33 @@ impl ScreenChild {
                                 if let Some(method) =
                                     super::tabs::TabMethod::route(method_name, tab_target)
                                 {
-                                    if matches!(
+                                    let vault_permit = if matches!(
                                         method,
                                         super::tabs::TabMethod::FillSecret
                                             | super::tabs::TabMethod::FillLogin
                                             | super::tabs::TabMethod::FillCard
                                             | super::tabs::TabMethod::FillOneTimeCode
-                                    ) && vault_policy
-                                        .as_ref()
-                                        .is_some_and(|policy| !policy(thread))
-                                    {
-                                        send_frame(input, &json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"], "error":{"code":"capability_denied", "message":"This thread cannot access personal vaults.", "effectStarted":false, "nothingSent":true}})).await?;
-                                        continue;
-                                    }
+                                    ) {
+                                        if let Some(policy) = vault_policy.as_ref() {
+                                            match policy(thread) {
+                                                super::supervisor::VaultAccess::Granted(permit) => {
+                                                    Some(permit)
+                                                }
+                                                super::supervisor::VaultAccess::Denied => {
+                                                    send_frame(input, &json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"], "error":{"code":"capability_denied", "message":"This thread cannot access personal vaults.", "effectStarted":false, "nothingSent":true}})).await?;
+                                                    continue;
+                                                }
+                                                super::supervisor::VaultAccess::Busy => {
+                                                    send_frame(input, &json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"], "error":{"code":"policy_busy", "message":"A capability update is in progress; retry after it finishes.", "effectStarted":false, "nothingSent":true, "retryable":true}})).await?;
+                                                    continue;
+                                                }
+                                            }
+                                        } else {
+                                            None
+                                        }
+                                    } else {
+                                        None
+                                    };
                                     let call_id =
                                         frame["callId"].as_u64().ok_or(ChildError::Protocol)?;
                                     // Only a call that can change the tab can have landed; a read that is
@@ -2216,6 +2230,7 @@ impl ScreenChild {
                                         &images,
                                     )
                                     .await;
+                                    drop(vault_permit);
                                     let body = reply_outcome.body;
                                     let may_have_landed = reply_outcome.may_have_landed;
                                     let mut delivery_guard = DeliveryGuard {

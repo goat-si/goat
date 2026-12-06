@@ -1747,6 +1747,11 @@ impl MemoryService {
         Arc::clone(&self.send_fence).read_owned().await
     }
 
+    /// Take a policy read permit without waiting behind a pending revocation.
+    pub fn try_send_fence_read(&self) -> Option<tokio::sync::OwnedRwLockReadGuard<()>> {
+        Arc::clone(&self.send_fence).try_read_owned().ok()
+    }
+
     /// P0-01.8: held exclusively by a memory-off or ceiling change around storing it, so writes
     /// gathered under the old policy finish first and none starts after. None = a write admitted
     /// before did not finish within [SEND_FENCE_PAUSE_BOUND]: the caller must refuse the change
