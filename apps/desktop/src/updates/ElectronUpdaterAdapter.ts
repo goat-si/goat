@@ -2,23 +2,36 @@ import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import { desktopText } from "../i18n/desktopText.ts";
 import { createHash } from "node:crypto";
 import { lstat, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { basename, resolve, sep } from "node:path";
+import { resolve } from "node:path";
 import { compareSemverVersions, parseSemver } from "./semver.ts";
 import {
   DEFAULT_MAX_IN_MEMORY_ED25519_BYTES,
+  assertManifestArtifactVersionConsistency,
+  assertManifestChannelConsistency,
+  assertManifestNotExpired,
   captureBundleSnapshot,
+  createCanonicalManifestPayload,
   digestHexEqual,
   hashFileOnDisk,
   isArtifactFingerprintSwapped,
   isBundleSnapshotSwapped,
+  isLoopbackHost,
   keysRequireInMemoryEd25519,
   parseContentRange,
   parseSha512Hex,
   parseSignatureBytes,
+  readBoundedJsonResponse,
+  resolveArtifactFileName,
+  resolveContainedPath,
+  validateFeedUrl,
+  validateSafeFileName,
+  verifyDetachedSignatureBytes,
   verifyDetachedSignatureFile,
   type ArtifactFingerprint,
   type BundleSnapshot,
+  type ValidateFeedUrlOptions,
 } from "./updateIntegrity.ts";
+export { validateFeedUrl, type ValidateFeedUrlOptions } from "./updateIntegrity.ts";
 import type {
   DownloadedUpdateInfo,
   UpdateInfo,
@@ -33,6 +46,7 @@ export interface NativeAutoUpdaterLike {
 
 export interface UpdateFeedArtifact {
   readonly url: string;
+  readonly channel?: string;
   readonly sha256?: string;
   readonly sha512?: string;
   readonly signature?: string;
@@ -43,6 +57,10 @@ export interface UpdateFeedArtifact {
 
 export interface UpdateFeedManifest {
   readonly version: string;
+  readonly channel?: string;
+  readonly expiresAt?: string;
+  readonly manifestSignature?: string;
+  readonly manifestSignatureAlgorithm?: string;
   readonly url?: string;
   readonly sha256?: string;
   readonly sha512?: string;
@@ -60,6 +78,7 @@ export interface ElectronUpdaterAdapterOptions {
   readonly currentVersion: string;
   readonly cacheDir: string;
   readonly feedBaseUrl?: string | null;
+  readonly isPackaged?: boolean;
   readonly platform?: NodeJS.Platform;
   readonly arch?: string;
   readonly fetch?: typeof globalThis.fetch;
@@ -67,13 +86,16 @@ export interface ElectronUpdaterAdapterOptions {
   readonly downloadTimeoutMs?: number;
   readonly maxDownloadBytes?: number;
   readonly maxEd25519Bytes?: number;
+  readonly now?: () => number;
   readonly nativeAutoUpdater?: NativeAutoUpdaterLike;
-  /** Trusted PEM-encoded public keys used for detached artifact signature verification. */
+  /** Trusted PEM-encoded public keys used for detached artifact/manifest signature verification. */
   readonly trustedPublicKeysPem?: readonly string[];
   /** Explicit fail-closed reason when release public key resolution failed or is missing. */
   readonly trustedPublicKeysError?: string | (() => Error);
   /** When true, refuse any artifact that lacks a valid detached cryptographic signature. */
   readonly requireSignature?: boolean;
+  /** When true, refuse any manifest that lacks a valid detached cryptographic manifestSignature. */
+  readonly requireSignedManifest?: boolean;
   /** Optional path to the running application bundle or executable monitored for swap tampering. */
   readonly bundlePath?: string;
   /**
@@ -96,6 +118,9 @@ export interface ElectronUpdaterAdapterOptions {
 
 interface PendingOffer {
   readonly version: string;
+  readonly channel: string;
+  readonly downgradeAuthorized: boolean;
+  readonly urlPolicy: ValidateFeedUrlOptions;
   readonly artifactUrl: string;
   readonly sha256: string | null;
   readonly sha512Hex: string | null;
@@ -121,71 +146,7 @@ const DEFAULT_MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
 const MAX_REDIRECT_HOPS = 3;
 const SAFE_CHANNEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/iu;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/iu;
-const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
-
-export function validateFeedUrl(rawUrl: string): URL {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    throw new UpdateDiagnostic("updateUrlMalformed");
-  }
-  if (parsed.username !== "" || parsed.password !== "") {
-    throw new UpdateDiagnostic("updateDiagnostic01");
-  }
-  if (parsed.protocol === "https:") return parsed;
-  if (parsed.protocol === "http:" && LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
-    return parsed;
-  }
-  throw new UpdateDiagnostic("updateDiagnostic02", { v1: String(parsed.protocol) });
-}
-
-function validateSafeFileName(candidate: string): string {
-  const trimmed = candidate.trim();
-  if (
-    trimmed.length === 0 ||
-    trimmed.length > 180 ||
-    trimmed === "." ||
-    trimmed === ".." ||
-    trimmed.includes("/") ||
-    trimmed.includes("\\") ||
-    trimmed.includes("\0") ||
-    trimmed.includes("..") ||
-    basename(trimmed) !== trimmed
-  ) {
-    throw new UpdateDiagnostic("updateDiagnostic03");
-  }
-  if (!/^[a-zA-Z0-9._-]+$/u.test(trimmed)) {
-    throw new UpdateDiagnostic("updateDiagnostic04");
-  }
-  return trimmed;
-}
-
-function resolveArtifactFileName(explicitFileName: unknown, artifactUrl: URL, version: string): string {
-  if (explicitFileName !== undefined) {
-    if (typeof explicitFileName !== "string") {
-      throw new UpdateDiagnostic("updateDiagnostic05");
-    }
-    return validateSafeFileName(explicitFileName);
-  }
-  const urlBase = decodeURIComponent(basename(artifactUrl.pathname));
-  if (urlBase.length > 0 && urlBase !== "/" && /^[a-zA-Z0-9._-]+$/u.test(urlBase) && !urlBase.includes("..")) {
-    return validateSafeFileName(urlBase);
-  }
-  const safeVersion = version.replace(/[^a-zA-Z0-9._-]/gu, "_");
-  return validateSafeFileName(`goat2-update-${safeVersion}.bin`);
-}
-
-function resolveContainedPath(cacheDir: string, fileName: string): string {
-  const root = resolve(cacheDir);
-  const full = resolve(root, fileName);
-  const prefix = root.endsWith(sep) ? root : `${root}${sep}`;
-  if (!full.startsWith(prefix)) {
-    throw new UpdateDiagnostic("updateDiagnostic06");
-  }
-  return full;
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -217,6 +178,9 @@ function parseOfferFromManifest(
   manifestUrl: URL,
   platform: NodeJS.Platform,
   arch: string,
+  urlPolicy: ValidateFeedUrlOptions,
+  activeChannel: string,
+  allowPrerelease: boolean,
 ): PendingOffer {
   if (!isRecord(rawManifest)) {
     throw new UpdateDiagnostic("updateDiagnostic09");
@@ -241,7 +205,7 @@ function parseOfferFromManifest(
   }
   let resolvedArtifactUrl: URL;
   try {
-    resolvedArtifactUrl = validateFeedUrl(new URL(rawArtifactUrl, manifestUrl).toString());
+    resolvedArtifactUrl = validateFeedUrl(new URL(rawArtifactUrl, manifestUrl).toString(), urlPolicy);
   } catch (error) {
     if (error instanceof Error) throw error;
     throw new UpdateDiagnostic("updateArtifactUrlInvalid");
@@ -271,6 +235,17 @@ function parseOfferFromManifest(
   const expectedSize = rawSize;
 
   const targetFileName = resolveArtifactFileName(artifact["fileName"], resolvedArtifactUrl, version);
+  assertManifestChannelConsistency({
+    activeChannel,
+    offerVersion: version,
+    allowPrerelease,
+    manifestChannel: rawManifest["channel"],
+    artifactChannel: artifact !== rawManifest ? artifact["channel"] : undefined,
+    targetFileName,
+    artifactUrl: resolvedArtifactUrl,
+  });
+  assertManifestArtifactVersionConsistency(version, targetFileName, resolvedArtifactUrl);
+
   const info: UpdateInfo = {
     version,
     ...(rawManifest["releaseNotes"] !== undefined ? { releaseNotes: rawManifest["releaseNotes"] } : {}),
@@ -282,6 +257,9 @@ function parseOfferFromManifest(
 
   return {
     version,
+    channel: activeChannel,
+    downgradeAuthorized: false,
+    urlPolicy,
     artifactUrl: resolvedArtifactUrl.toString(),
     sha256,
     sha512Hex,
@@ -293,16 +271,16 @@ function parseOfferFromManifest(
   };
 }
 
-function buildManifestUrl(feedBaseUrl: string, channel: string): URL {
+function buildManifestUrl(feedBaseUrl: string, channel: string, urlOptions: ValidateFeedUrlOptions): URL {
   if (!SAFE_CHANNEL_RE.test(channel) || channel.includes("..")) {
     throw new UpdateDiagnostic("updateDiagnostic15");
   }
-  const base = validateFeedUrl(feedBaseUrl);
+  const base = validateFeedUrl(feedBaseUrl, urlOptions);
   if (base.pathname.endsWith(".json")) {
     return base;
   }
   const normalizedBase = base.toString().endsWith("/") ? base.toString() : `${base.toString()}/`;
-  return validateFeedUrl(new URL(`${encodeURIComponent(channel)}.json`, normalizedBase).toString());
+  return validateFeedUrl(new URL(`${encodeURIComponent(channel)}.json`, normalizedBase).toString(), urlOptions);
 }
 
 function parseContentLength(header: string | null): number | null {
@@ -332,6 +310,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
   private lastDownloaded: {
     readonly file: string;
     readonly info: DownloadedUpdateInfo;
+    readonly downgradeAuthorized: boolean;
     readonly fingerprint: ArtifactFingerprint;
     readonly signature: Buffer | null;
     readonly signatureAlgorithm: string | null;
@@ -410,11 +389,22 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
     return false;
   }
 
+  private deriveTransitionUrlPolicy(initialUrl: URL): ValidateFeedUrlOptions {
+    const allowLoopbackHttp = initialUrl.protocol === "http:" && this.options.isPackaged !== true;
+    const rejectNonPublicTargets = initialUrl.protocol === "https:" && !isLoopbackHost(initialUrl.hostname);
+    return { allowLoopbackHttp, rejectNonPublicTargets };
+  }
+
   private async fetchValidated(
     initialUrl: URL,
-    init: { readonly headers?: Readonly<Record<string, string>>; readonly timeoutMs: number },
+    init: {
+      readonly headers?: Readonly<Record<string, string>>;
+      readonly timeoutMs: number;
+      readonly urlPolicy?: ValidateFeedUrlOptions;
+    },
   ): Promise<Response> {
-    let currentUrl = validateFeedUrl(initialUrl.toString());
+    const policy = init.urlPolicy ?? this.deriveTransitionUrlPolicy(initialUrl);
+    let currentUrl = validateFeedUrl(initialUrl.toString(), policy);
     const signal = AbortSignal.timeout(init.timeoutMs);
     for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
       const response = await this.fetchImpl(currentUrl.toString(), {
@@ -423,9 +413,15 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         redirect: "manual",
         signal,
       });
+      const hopPolicy: ValidateFeedUrlOptions = {
+        allowLoopbackHttp: currentUrl.protocol === "http:" && policy.allowLoopbackHttp === true,
+        rejectNonPublicTargets:
+          policy.rejectNonPublicTargets === true ||
+          (currentUrl.protocol === "https:" && !isLoopbackHost(currentUrl.hostname)),
+      };
       if (typeof response.url === "string" && response.url.length > 0) {
         try {
-          validateFeedUrl(response.url);
+          validateFeedUrl(response.url, hopPolicy);
         } catch (error) {
           await response.body?.cancel().catch(() => undefined);
           throw error;
@@ -440,12 +436,33 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         if (hop === MAX_REDIRECT_HOPS) {
           throw new UpdateDiagnostic("updateDiagnostic18");
         }
-        currentUrl = validateFeedUrl(new URL(location, currentUrl).toString());
+        currentUrl = validateFeedUrl(new URL(location, currentUrl).toString(), hopPolicy);
         continue;
       }
       return response;
     }
     throw new UpdateDiagnostic("updateDiagnostic18");
+  }
+
+  private verifyManifestEnvelopeIfRequired(rawManifest: Record<string, unknown>): void {
+    const rawSig = rawManifest["manifestSignature"];
+    const mustVerify = this.options.requireSignedManifest === true || rawSig !== undefined;
+    if (!mustVerify) return;
+    const trustedKeys = this.options.trustedPublicKeysPem ?? [];
+    if (trustedKeys.length === 0) {
+      const reason = this.options.trustedPublicKeysError;
+      throw typeof reason === "function" ? reason() : typeof reason === "string" ? new Error(reason) : new UpdateDiagnostic("updateNoTrustedKeys");
+    }
+    const sigBytes = parseSignatureBytes(rawSig);
+    if (sigBytes === null) {
+      throw new UpdateDiagnostic("updateDiagnostic38");
+    }
+    const rawAlg = rawManifest["manifestSignatureAlgorithm"];
+    const sigAlg = typeof rawAlg === "string" && rawAlg.trim().length > 0 ? rawAlg.trim() : null;
+    const canonical = createCanonicalManifestPayload(rawManifest);
+    if (!verifyDetachedSignatureBytes(canonical, sigBytes, trustedKeys, sigAlg)) {
+      throw new UpdateDiagnostic("updateDiagnostic39");
+    }
   }
 
   async checkForUpdates(): Promise<unknown> {
@@ -459,28 +476,42 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
     try {
       await this.ensureBundleSnapshot();
       this.emit("checking-for-update");
+      if (parseSemver(this.options.currentVersion) === null) {
+        throw new UpdateDiagnostic("updateDiagnostic24");
+      }
       const rawFeed = this.options.feedBaseUrl?.trim() ?? "";
       if (rawFeed.length === 0) {
         throw new UpdateDiagnostic("updateDiagnostic21");
       }
-      const manifestUrl = buildManifestUrl(rawFeed, this.channel);
+      const initialUrlPolicy: ValidateFeedUrlOptions = { allowLoopbackHttp: this.options.isPackaged !== true };
+      const manifestUrl = buildManifestUrl(rawFeed, this.channel, initialUrlPolicy);
+      const transitionPolicy = this.deriveTransitionUrlPolicy(manifestUrl);
       const response = await this.fetchValidated(manifestUrl, {
         headers: { accept: "application/json" },
         timeoutMs: this.requestTimeoutMs,
+        urlPolicy: transitionPolicy,
       });
       if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);
         throw new UpdateDiagnostic("updateDiagnostic22", { v1: String(response.status) });
       }
 
-      let manifestJson: unknown;
-      try {
-        manifestJson = await response.json();
-      } catch {
-        throw new UpdateDiagnostic("updateDiagnostic23");
+      const manifestJson = await readBoundedJsonResponse(response);
+      if (!isRecord(manifestJson)) {
+        throw new UpdateDiagnostic("updateDiagnostic09");
       }
+      this.verifyManifestEnvelopeIfRequired(manifestJson);
+      assertManifestNotExpired(manifestJson["expiresAt"], this.options.now?.());
 
-      const offer = parseOfferFromManifest(manifestJson, manifestUrl, this.platform, this.arch);
+      const offer = parseOfferFromManifest(
+        manifestJson,
+        manifestUrl,
+        this.platform,
+        this.arch,
+        transitionPolicy,
+        this.channel,
+        this.allowPrerelease,
+      );
       const parsedOffer = parseSemver(offer.version);
       if (parsedOffer === null) {
         throw new UpdateDiagnostic("updateDiagnostic24");
@@ -492,13 +523,17 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
       }
 
       const cmp = compareSemverVersions(offer.version, this.options.currentVersion);
-      if ((!this.allowDowngrade && cmp <= 0) || (this.allowDowngrade && cmp === 0)) {
+      if (cmp < 0 && !this.allowDowngrade) {
+        this.pendingOffer = null;
+        throw new UpdateDiagnostic("updateDiagnostic10");
+      }
+      if (cmp === 0) {
         this.pendingOffer = null;
         this.emit("update-not-available", offer.info);
         return { updateInfo: offer.info };
       }
 
-      this.pendingOffer = offer;
+      this.pendingOffer = { ...offer, downgradeAuthorized: cmp < 0 && this.allowDowngrade };
       this.emit("update-available", offer.info);
       return { updateInfo: offer.info };
     } catch (error) {
@@ -585,7 +620,11 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
 
     try {
       await this.ensureBundleSnapshot();
-      const artifactUrl = validateFeedUrl(offer.artifactUrl);
+      const cmp = compareSemverVersions(offer.version, this.options.currentVersion);
+      if (cmp === 0 || (cmp < 0 && !offer.downgradeAuthorized)) {
+        throw new UpdateDiagnostic("updateDiagnostic10");
+      }
+      const artifactUrl = validateFeedUrl(offer.artifactUrl, offer.urlPolicy);
       await mkdir(cacheDir, { recursive: true, mode: 0o700 });
 
       const totalBytes = offer.expectedSize;
@@ -617,6 +656,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
             }
           : {}),
         timeoutMs: this.downloadTimeoutMs,
+        urlPolicy: offer.urlPolicy,
       });
 
       if (response.status === 416 && resumable.offset > 0) {
@@ -626,6 +666,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         resumable = { offset: 0, ifRange: null };
         response = await this.fetchValidated(artifactUrl, {
           timeoutMs: this.downloadTimeoutMs,
+          urlPolicy: offer.urlPolicy,
         });
       }
 
@@ -801,6 +842,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
       this.lastDownloaded = {
         file: finalPath,
         info: downloadedInfo,
+        downgradeAuthorized: offer.downgradeAuthorized,
         fingerprint: {
           file: finalPath,
           size: finalStat.size,
@@ -852,6 +894,11 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
 
     this.installInFlight = true;
     try {
+      const installCmp = compareSemverVersions(downloaded.info.version, this.options.currentVersion);
+      if (installCmp === 0 || (installCmp < 0 && !downloaded.downgradeAuthorized)) {
+        this.lastDownloaded = null;
+        throw new UpdateDiagnostic("updateDiagnostic10");
+      }
       if (await this.detectBundleSwap()) {
         this.lastDownloaded = null;
         throw new UpdateDiagnostic("updateDiagnostic43");

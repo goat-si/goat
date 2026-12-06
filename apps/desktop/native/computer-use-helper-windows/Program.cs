@@ -26,8 +26,13 @@ public static class Program
 
         if (driverPolicy is null)
         {
+#if DEBUG
             Console.Error.WriteLine(
                 $"GOAT 2 Computer Use: WARNING driver verification disabled via dev opt-out ({DriverVerificationConfig.DevOptOutFlag} / {DriverVerificationConfig.DevOptOutEnvVar}).");
+#else
+            Console.Error.WriteLine("GOAT 2 Computer Use: refused to start without an active driver verification policy.");
+            return 77;
+#endif
         }
 
         if (mcpMode)
@@ -54,6 +59,13 @@ public static class Program
                     return 77;
                 }
             }
+#if !DEBUG
+            else
+            {
+                Console.Error.WriteLine("GOAT 2 Computer Use: refused to relay cua-driver.exe without driver verification.");
+                return 77;
+            }
+#endif
 
             string greeting = BuildMcpHelloGreeting(Environment.ProcessId);
             Console.Error.WriteLine(greeting);

@@ -3,7 +3,7 @@
 // The renderer is served from <scheme>://app/ out of the packaged apps/web build.
 import { readFile, stat } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
-import { protocol } from "electron";
+import * as Electron from "electron";
 
 export const DESKTOP_HOST = "app";
 // GOAT 2 (Dev) must share nothing with GOAT v1 ("goat" / "goat-dev"); release GOAT 2 gets "goat2" later.
@@ -47,7 +47,8 @@ export function makeDesktopContentSecurityPolicy(scheme: string): string {
     `font-src 'self' ${scheme}: data: https://fonts.gstatic.com`,
     "worker-src 'self' blob:",
     "frame-src 'self' blob: http: https:",
-    "object-src 'self' blob: http: https:",
+    "object-src 'none'",
+    "base-uri 'self'",
     "form-action 'self'",
   ].join("; ");
 }
@@ -75,7 +76,7 @@ export function registerDesktopSchemePrivilegesSync(
     corsEnabled: true,
     stream: true,
   };
-  protocol.registerSchemesAsPrivileged([
+  Electron.protocol.registerSchemesAsPrivileged([
     // Custom schemes skip Chromium's V8 code cache unless they opt in.
     // Dev stays off: Vite serves changing code at stable URLs.
     { scheme: DESKTOP_PRODUCTION_SCHEME, privileges: { ...privileges, codeCache: true } },
@@ -147,7 +148,7 @@ export async function serveDesktopAsset(request: Request, assetDirectory: string
 /** Serves the packaged renderer from `assetDirectory` with v1's content security policy. */
 export function registerDesktopProtocol(scheme: string, assetDirectory: string): void {
   const contentSecurityPolicy = makeDesktopContentSecurityPolicy(scheme);
-  protocol.handle(scheme, async (request) =>
+  Electron.protocol.handle(scheme, async (request) =>
     withContentSecurityPolicy(await serveDesktopAsset(request, assetDirectory), contentSecurityPolicy),
   );
 }

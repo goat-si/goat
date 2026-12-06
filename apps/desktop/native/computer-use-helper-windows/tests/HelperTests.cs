@@ -201,7 +201,7 @@ public sealed class HelperTests
                 });
 
             Assert.NotNull(defaultPolicy);
-            Assert.False(defaultPolicy!.RequireSigned);
+            Assert.True(defaultPolicy!.RequireSigned);
 
             AuthenticodeVerificationResult result = defaultPolicy.VerifySignedFile(tempDriver);
             Assert.False(result.Accepted);
@@ -325,19 +325,32 @@ public sealed class HelperTests
             File.WriteAllText(tempDriver, "pinned-unsigned-driver-bytes");
             string actualSha256 = AuthenticodePolicy.ComputeFileSha256(tempDriver);
 
-            // 1. Default shipping mode (no publishers, no SHA-256): unsigned bundled driver is accepted.
+            // 1. Default shipping mode (no publishers, no SHA-256): unsigned / signature-stripped
+            //    driver fails closed with RequireSigned=true ("unsigned_driver").
             AuthenticodePolicy? defaultPolicy = DriverVerificationConfig.ResolvePolicy(
                 Array.Empty<string>(),
                 getEnvironmentVariable: _ => null,
                 verifyWinTrust: _ => WinTrustVerifier.ClassifyWinTrustStatus(WinTrustVerifier.TrustENoSignature));
             Assert.NotNull(defaultPolicy);
-            Assert.False(defaultPolicy!.RequireSigned);
+            Assert.True(defaultPolicy!.RequireSigned);
             AuthenticodeVerificationResult defaultUnsigned = defaultPolicy.VerifySignedFile(tempDriver);
-            Assert.True(defaultUnsigned.Accepted);
-            Assert.Equal("unsigned_allowed", defaultUnsigned.Reason);
+            Assert.False(defaultUnsigned.Accepted);
+            Assert.Equal("unsigned_driver", defaultUnsigned.Reason);
 
-            // 2. Default mode with pinned SHA-256: matching digest accepted (including sha256: prefix),
-            //    mismatched digest rejected, malformed digest fails closed.
+            // Even explicit requireSigned:false without a pinned SHA-256 digest fails closed.
+            var unpinnedPolicy = new AuthenticodePolicy(
+                requireSigned: false,
+                verifyWinTrust: _ => WinTrustVerifier.ClassifyWinTrustStatus(WinTrustVerifier.TrustENoSignature));
+            AuthenticodeVerificationResult unpinnedUnsigned = unpinnedPolicy.VerifySignedFile(tempDriver);
+            Assert.False(unpinnedUnsigned.Accepted);
+            Assert.Equal("unsigned_driver", unpinnedUnsigned.Reason);
+
+            // 2. Pinned SHA-256 behavior:
+            //    - In Debug, matching SHA-256 accepts an unsigned dev binary ("unsigned_sha256_verified"),
+            //      while mismatched/malformed SHA-256 fail closed.
+            //    - In Release, GOAT2_CUA_DRIVER_SHA256 MUST NEVER disable RequireSigned: unsigned binaries
+            //      still fail closed with "unsigned_driver", and SHA-256 acts strictly as an extra digest pin
+            //      on top of a valid Authenticode signature.
             AuthenticodePolicy? matchingShaPolicy = DriverVerificationConfig.ResolvePolicy(
                 Array.Empty<string>(),
                 getEnvironmentVariable: key => key == DriverVerificationConfig.DriverSha256EnvVar
@@ -345,9 +358,11 @@ public sealed class HelperTests
                     : null,
                 verifyWinTrust: _ => WinTrustVerifier.ClassifyWinTrustStatus(WinTrustVerifier.TrustENoSignature));
             Assert.NotNull(matchingShaPolicy);
-            AuthenticodeVerificationResult shaAccepted = matchingShaPolicy!.VerifySignedFile(tempDriver);
-            Assert.True(shaAccepted.Accepted);
-            Assert.Equal("unsigned_sha256_verified", shaAccepted.Reason);
+            AuthenticodeVerificationResult shaUnsignedResult = matchingShaPolicy!.VerifySignedFile(tempDriver);
+#if DEBUG
+            Assert.False(matchingShaPolicy.RequireSigned);
+            Assert.True(shaUnsignedResult.Accepted);
+            Assert.Equal("unsigned_sha256_verified", shaUnsignedResult.Reason);
 
             AuthenticodePolicy? mismatchedShaPolicy = DriverVerificationConfig.ResolvePolicy(
                 Array.Empty<string>(),
@@ -370,6 +385,66 @@ public sealed class HelperTests
             AuthenticodeVerificationResult shaInvalid = malformedShaPolicy!.VerifySignedFile(tempDriver);
             Assert.False(shaInvalid.Accepted);
             Assert.Equal("invalid_sha256_config", shaInvalid.Reason);
+#else
+            Assert.True(matchingShaPolicy.RequireSigned);
+            Assert.False(shaUnsignedResult.Accepted);
+            Assert.Equal("unsigned_driver", shaUnsignedResult.Reason);
+
+            // Even explicit requireSigned:false with a matching SHA-256 fails closed on TrustENoSignature in Release.
+            var releaseDirectShaPolicy = new AuthenticodePolicy(
+                requireSigned: false,
+                expectedSha256: actualSha256,
+                verifyWinTrust: _ => WinTrustVerifier.ClassifyWinTrustStatus(WinTrustVerifier.TrustENoSignature));
+            AuthenticodeVerificationResult directUnsigned = releaseDirectShaPolicy.VerifySignedFile(tempDriver);
+            Assert.False(directUnsigned.Accepted);
+            Assert.Equal("unsigned_driver", directUnsigned.Reason);
+
+            // On a validly Authenticode-signed binary in Release, GOAT2_CUA_DRIVER_SHA256 still pins the digest.
+            AuthenticodeCertificateEvidence validEvidence = new(
+                SubjectDistinguishedName: "CN=GOAT Labs, O=GOAT Labs, C=US",
+                LeafThumbprint: "1111111111111111111111111111111111111111",
+                RootThumbprint: "AA11BB22CC33DD44EE55FF6677889900AABBCCDD",
+                EnhancedKeyUsageOids: [AuthenticodePolicy.CodeSigningEkuOid],
+                ChainTrusted: true,
+                NotExpiredOrTimestamped: true,
+                Revoked: false,
+                WinTrustVerified: true);
+
+            AuthenticodePolicy? signedMatchingSha = DriverVerificationConfig.ResolvePolicy(
+                Array.Empty<string>(),
+                getEnvironmentVariable: key => key == DriverVerificationConfig.DriverSha256EnvVar
+                    ? $"sha256:{actualSha256.ToLowerInvariant()}"
+                    : null,
+                verifyWinTrust: _ => WinTrustVerifier.ClassifyWinTrustStatus(0),
+                extractEvidence: _ => validEvidence);
+            Assert.NotNull(signedMatchingSha);
+            Assert.True(signedMatchingSha!.RequireSigned);
+            Assert.True(signedMatchingSha.VerifySignedFile(tempDriver).Accepted);
+
+            AuthenticodePolicy? signedMismatchSha = DriverVerificationConfig.ResolvePolicy(
+                Array.Empty<string>(),
+                getEnvironmentVariable: key => key == DriverVerificationConfig.DriverSha256EnvVar
+                    ? new string('0', 64)
+                    : null,
+                verifyWinTrust: _ => WinTrustVerifier.ClassifyWinTrustStatus(0),
+                extractEvidence: _ => validEvidence);
+            Assert.NotNull(signedMismatchSha);
+            AuthenticodeVerificationResult signedMismatchResult = signedMismatchSha!.VerifySignedFile(tempDriver);
+            Assert.False(signedMismatchResult.Accepted);
+            Assert.Equal("sha256_mismatch", signedMismatchResult.Reason);
+
+            AuthenticodePolicy? signedMalformedSha = DriverVerificationConfig.ResolvePolicy(
+                Array.Empty<string>(),
+                getEnvironmentVariable: key => key == DriverVerificationConfig.DriverSha256EnvVar
+                    ? "not-a-valid-sha256"
+                    : null,
+                verifyWinTrust: _ => WinTrustVerifier.ClassifyWinTrustStatus(0),
+                extractEvidence: _ => validEvidence);
+            Assert.NotNull(signedMalformedSha);
+            AuthenticodeVerificationResult signedInvalidResult = signedMalformedSha!.VerifySignedFile(tempDriver);
+            Assert.False(signedInvalidResult.Accepted);
+            Assert.Equal("invalid_sha256_config", signedInvalidResult.Reason);
+#endif
 
             // 3. Publisher policy configured via GOAT2_CUA_WINDOWS_PUBLISHERS: unsigned driver rejected.
             AuthenticodePolicy? publisherPolicy = DriverVerificationConfig.ResolvePolicy(
@@ -408,29 +483,64 @@ public sealed class HelperTests
     }
 
     [Fact]
-    public void DriverVerificationConfig_EnablesPolicyByDefaultAndRequiresExplicitDevOptOut()
+    public void DriverVerificationConfig_EnablesStrictSignedPolicyByDefaultAndRestrictsDevOptOutToDebug()
     {
         AuthenticodePolicy? defaultPolicy = DriverVerificationConfig.ResolvePolicy(
             Array.Empty<string>(),
             getEnvironmentVariable: _ => null);
         Assert.NotNull(defaultPolicy);
-        Assert.False(defaultPolicy!.RequireSigned);
+        Assert.True(defaultPolicy!.RequireSigned);
         Assert.Empty(defaultPolicy.AllowedSubjects);
 
         AuthenticodePolicy? disabledEnvFalse = DriverVerificationConfig.ResolvePolicy(
             Array.Empty<string>(),
             getEnvironmentVariable: key => key == DriverVerificationConfig.DevOptOutEnvVar ? "0" : null);
         Assert.NotNull(disabledEnvFalse);
+        Assert.True(disabledEnvFalse!.RequireSigned);
 
         AuthenticodePolicy? optedOutFlag = DriverVerificationConfig.ResolvePolicy(
             [DriverVerificationConfig.DevOptOutFlag],
-            getEnvironmentVariable: _ => null);
-        Assert.Null(optedOutFlag);
+            getEnvironmentVariable: _ => null,
+            verifyWinTrust: _ => WinTrustVerifier.ClassifyWinTrustStatus(WinTrustVerifier.TrustENoSignature));
 
         AuthenticodePolicy? optedOutEnv = DriverVerificationConfig.ResolvePolicy(
             Array.Empty<string>(),
-            getEnvironmentVariable: key => key == DriverVerificationConfig.DevOptOutEnvVar ? "1" : null);
+            getEnvironmentVariable: key => key == DriverVerificationConfig.DevOptOutEnvVar ? "1" : null,
+            verifyWinTrust: _ => WinTrustVerifier.ClassifyWinTrustStatus(WinTrustVerifier.TrustENoSignature));
+
+#if DEBUG
+        Assert.True(DriverVerificationConfig.IsDevOptOutEnabled([DriverVerificationConfig.DevOptOutFlag], _ => null));
+        Assert.True(DriverVerificationConfig.IsDevOptOutEnabled(
+            Array.Empty<string>(),
+            key => key == DriverVerificationConfig.DevOptOutEnvVar ? "1" : null));
+        Assert.Null(optedOutFlag);
         Assert.Null(optedOutEnv);
+#else
+        Assert.False(DriverVerificationConfig.IsDevOptOutEnabled([DriverVerificationConfig.DevOptOutFlag], _ => null));
+        Assert.False(DriverVerificationConfig.IsDevOptOutEnabled(
+            Array.Empty<string>(),
+            key => key == DriverVerificationConfig.DevOptOutEnvVar ? "1" : null));
+        Assert.NotNull(optedOutFlag);
+        Assert.True(optedOutFlag!.RequireSigned);
+        Assert.NotNull(optedOutEnv);
+        Assert.True(optedOutEnv!.RequireSigned);
+
+        string tempDriver = Path.GetTempFileName();
+        try
+        {
+            AuthenticodeVerificationResult flagResult = optedOutFlag.VerifySignedFile(tempDriver);
+            Assert.False(flagResult.Accepted);
+            Assert.Equal("unsigned_driver", flagResult.Reason);
+
+            AuthenticodeVerificationResult envResult = optedOutEnv.VerifySignedFile(tempDriver);
+            Assert.False(envResult.Accepted);
+            Assert.Equal("unsigned_driver", envResult.Reason);
+        }
+        finally
+        {
+            File.Delete(tempDriver);
+        }
+#endif
     }
 
     [Fact]
@@ -509,6 +619,21 @@ public sealed class HelperTests
                     hostInput: input,
                     hostOutput: output,
                     driverPolicy: defaultPolicyWithTamperedSig));
+
+            // Unsigned / signature-stripped driver is also refused by default before spawning.
+            AuthenticodePolicy? defaultPolicyWithUnsigned = DriverVerificationConfig.ResolvePolicy(
+                Array.Empty<string>(),
+                getEnvironmentVariable: _ => null,
+                verifyWinTrust: _ => WinTrustVerifier.ClassifyWinTrustStatus(WinTrustVerifier.TrustENoSignature));
+            Assert.NotNull(defaultPolicyWithUnsigned);
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                relay.RunDriverRelayAsync(
+                    driverPath: tempDriver,
+                    capabilityManifestPath: Path.GetFullPath(tempDriver),
+                    parentPid: 0,
+                    hostInput: input,
+                    hostOutput: output,
+                    driverPolicy: defaultPolicyWithUnsigned));
         }
         finally
         {
@@ -517,28 +642,55 @@ public sealed class HelperTests
     }
 
     [Fact]
-    public void DriverService_ReadReadinessAllowsUnsignedBundledDriverInDefaultModeAndBlocksTamperedDriver()
+    public void DriverService_ReadReadinessBlocksUnsignedAndTamperedDriverInDefaultModeAndAllowsSignedDriver()
     {
         string tempDriver = Path.GetTempFileName();
         try
         {
             var safety = new DesktopSafetyState(ScreenLocked: false, SecureDesktopActive: false, Reason: null);
 
-            AuthenticodePolicy? unsignedAllowedPolicy = DriverVerificationConfig.ResolvePolicy(
+            AuthenticodePolicy? unsignedDefaultPolicy = DriverVerificationConfig.ResolvePolicy(
                 Array.Empty<string>(),
                 getEnvironmentVariable: _ => null,
                 verifyWinTrust: _ => WinTrustVerifier.ClassifyWinTrustStatus(WinTrustVerifier.TrustENoSignature));
+            var unsignedService = new DriverService(
+                version: "0.69.0",
+                driverPath: tempDriver,
+                emitLine: _ => { },
+                driverPolicy: unsignedDefaultPolicy,
+                readDesktopSafety: () => safety,
+                hasInteractiveWindowStation: () => true);
+
+            HelperReadinessReport unsignedReport = unsignedService.ReadReadiness();
+            Assert.False(unsignedReport.Ready);
+            Assert.Equal("driver_untrusted", unsignedReport.StatusCode);
+            Assert.NotNull(unsignedReport.DiagnosticReason);
+            Assert.Contains("unsigned_driver", unsignedReport.DiagnosticReason);
+
+            AuthenticodePolicy? signedDefaultPolicy = DriverVerificationConfig.ResolvePolicy(
+                Array.Empty<string>(),
+                getEnvironmentVariable: _ => null,
+                verifyWinTrust: _ => WinTrustVerifier.ClassifyWinTrustStatus(0),
+                extractEvidence: _ => new AuthenticodeCertificateEvidence(
+                    SubjectDistinguishedName: "CN=GOAT Labs, O=GOAT Labs, C=US",
+                    LeafThumbprint: "1111111111111111111111111111111111111111",
+                    RootThumbprint: "AA11BB22CC33DD44EE55FF6677889900AABBCCDD",
+                    EnhancedKeyUsageOids: [AuthenticodePolicy.CodeSigningEkuOid],
+                    ChainTrusted: true,
+                    NotExpiredOrTimestamped: true,
+                    Revoked: false,
+                    WinTrustVerified: true));
             var readyService = new DriverService(
                 version: "0.69.0",
                 driverPath: tempDriver,
                 emitLine: _ => { },
-                driverPolicy: unsignedAllowedPolicy,
+                driverPolicy: signedDefaultPolicy,
                 readDesktopSafety: () => safety,
                 hasInteractiveWindowStation: () => true);
 
-            HelperReadinessReport unsignedReport = readyService.ReadReadiness();
-            Assert.True(unsignedReport.Ready);
-            Assert.Equal("ready", unsignedReport.StatusCode);
+            HelperReadinessReport signedReport = readyService.ReadReadiness();
+            Assert.True(signedReport.Ready);
+            Assert.Equal("ready", signedReport.StatusCode);
 
             AuthenticodePolicy? tamperedPolicy = DriverVerificationConfig.ResolvePolicy(
                 Array.Empty<string>(),

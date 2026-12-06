@@ -483,6 +483,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     currentVersion: options.appVersion,
     cacheDir,
     feedBaseUrl,
+    isPackaged: options.isPackaged,
     platform,
     arch,
     ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
