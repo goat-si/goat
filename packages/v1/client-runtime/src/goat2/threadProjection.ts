@@ -158,6 +158,141 @@ export function decodeScopedTurnItemId(id: string): { readonly runId: string; re
 
 const REQUEST_KINDS: ReadonlySet<string> = new Set<ProviderRequestKind>(["command", "file-read", "file-change", "mcp-elicitation", "permission"]);
 const DECISIONS: ReadonlySet<string> = new Set<ProviderApprovalDecision>(["accept", "acceptForSession", "acceptAlways", "decline", "cancel"]);
+const SINGLE_CALL_APPROVAL_DECISIONS: ReadonlySet<string> = new Set<ProviderApprovalDecision>(["accept", "decline", "cancel"]);
+const CUA_PERMISSION_REQUEST_KINDS: ReadonlySet<string> = new Set(["computer_use_permission", "permission_needed"]);
+const CUA_APPROVAL_KINDS: ReadonlySet<string> = new Set([
+  "computer_use",
+  "computer_use_app",
+  "computer_use_site",
+  "computer_use_sensitive",
+  "computer_use_bring_to_front",
+]);
+const CUA_PERMISSION_TEXT_PATTERN =
+  /accessibility|screen\s*(?:&|and)?\s*(?:system\s+audio\s+)?recording|computer[\s-]use\s+permission|helper\s+(?:did\s+not|didn't)\s+(?:answer|respond)|wayland[_\s-]*portal|desktop\s+portal|at[\s_-]*spi|toolkit-accessibility|uac[_\s-]*secure[_\s-]*desktop|secure\s+desktop|session[\s_-]*0|uia[_\s-]*helper|ui\s+automation/i;
+const CUA_HUMAN_PAUSE_PATTERN =
+  /paused,\s*you\s+used\s+the\s+screen|stopped\s+sending\s+input\s+to\s+apps\s+when\s+you\s+used\s+the\s+mouse\s+or\s+keyboard/i;
+const CUA_SUMMARY_APP_PATTERN = /^allow\s+computer\s+use\s+for\s+([^:\n]+?)(?::|\s*$)/i;
+const CUA_CONTEXT_APP_PATTERN =
+  /requested\s+(?:additional\s+)?computer\s+use(?:\s+access)?\s+for\s+apps:\s*([^\n.]+)/i;
+const CUA_APPROVAL_TEXT_PATTERN = /^(?:allow|request(?:ed)?)\s+computer\s+use\b/i;
+
+type ProjectedApprovalCard = Extract<OrchestrationV2TurnItem, { readonly type: "approval_request" }>;
+type ApprovalOptionItem = {
+  readonly decision: ProviderApprovalDecision;
+  readonly label: string;
+  readonly warning?: string | undefined;
+};
+
+const DEFAULT_SINGLE_CALL_APPROVAL_OPTIONS: ReadonlyArray<ApprovalOptionItem> = [
+  { decision: "accept", label: "Allow once" },
+  { decision: "decline", label: "Decline" },
+];
+const DEFAULT_CUA_APP_APPROVAL_OPTIONS: ReadonlyArray<ApprovalOptionItem> = [
+  { decision: "accept", label: "Allow once" },
+  { decision: "acceptForSession", label: "Allow session" },
+  { decision: "decline", label: "Decline" },
+];
+const SIGNIN_APPROVAL_OPTIONS: ReadonlyArray<ApprovalOptionItem> = [
+  { decision: "accept", label: "Continue" },
+  { decision: "cancel", label: "Cancel" },
+];
+const CUA_RESUME_APPROVAL_OPTIONS: ReadonlyArray<ApprovalOptionItem> = [
+  { decision: "accept", label: "Resume" },
+  { decision: "decline", label: "Keep paused" },
+];
+const CUA_PERMISSION_APPROVAL_OPTIONS: ReadonlyArray<ApprovalOptionItem> = [
+  { decision: "accept", label: "Check again" },
+  { decision: "cancel", label: "Not now" },
+];
+
+function singleCallApprovalOptions(
+  existing: ProjectedApprovalCard["options"],
+): ReadonlyArray<ApprovalOptionItem> {
+  if (existing !== undefined && existing.length > 0) {
+    const filtered = existing.filter((opt) => SINGLE_CALL_APPROVAL_DECISIONS.has(opt.decision));
+    return filtered.length > 0 ? filtered : [{ decision: "cancel", label: "Dismiss" }];
+  }
+  return DEFAULT_SINGLE_CALL_APPROVAL_OPTIONS;
+}
+
+function extractCuaApprovalTarget(opened: RequestOpened): string | null {
+  const structured = optStr(opened.computerUseApp?.app);
+  if (structured !== undefined) return structured;
+  const fromSummary = optStr(CUA_SUMMARY_APP_PATTERN.exec(opened.summary.trim())?.[1]);
+  if (fromSummary !== undefined) return fromSummary;
+  const fromContext = opened.context
+    ? optStr(CUA_CONTEXT_APP_PATTERN.exec(opened.context)?.[1])
+    : undefined;
+  return fromContext ?? null;
+}
+
+function normalizeApprovalRequestCard(
+  card: ProjectedApprovalCard,
+  opened: RequestOpened,
+  rawRequestKind?: string,
+): ProjectedApprovalCard {
+  const combined = `${opened.summary} ${opened.context ?? ""} ${card.prompt ?? ""} ${card.reason ?? ""}`;
+  if (opened.kind === "signin") {
+    return {
+      ...card,
+      appName: card.appName ?? "Sign in",
+      prompt: nonBlank(card.prompt ?? opened.summary, "Sign in required"),
+      options: SIGNIN_APPROVAL_OPTIONS,
+    };
+  }
+  const isCuaId = opened.requestId.startsWith("cua_");
+  if (isCuaId && CUA_HUMAN_PAUSE_PATTERN.test(combined)) {
+    return {
+      ...card,
+      appName: "Computer use paused",
+      prompt: nonBlank(card.prompt ?? opened.summary, "Paused, you used the screen"),
+      options: CUA_RESUME_APPROVAL_OPTIONS,
+    };
+  }
+  if (
+    CUA_PERMISSION_REQUEST_KINDS.has(opened.kind) ||
+    ((isCuaId || card.requestKind === "permission") && CUA_PERMISSION_TEXT_PATTERN.test(combined))
+  ) {
+    return {
+      ...card,
+      appName: "Computer use permission",
+      prompt: nonBlank(card.prompt ?? opened.summary, "Computer use permission needed"),
+      options: CUA_PERMISSION_APPROVAL_OPTIONS,
+    };
+  }
+  const cuaTarget = extractCuaApprovalTarget(opened);
+  const isCuaKind = rawRequestKind !== undefined && CUA_APPROVAL_KINDS.has(rawRequestKind);
+  const isCuaApproval =
+    cuaTarget !== null ||
+    isCuaKind ||
+    isCuaId ||
+    CUA_APPROVAL_TEXT_PATTERN.test(opened.summary.trim()) ||
+    (opened.context !== undefined && CUA_APPROVAL_TEXT_PATTERN.test(opened.context.trim()));
+  if (isCuaApproval) {
+    const appName = cuaTarget !== null ? `Computer use: ${cuaTarget}` : "Computer use";
+    const isSensitive = rawRequestKind === "computer_use_sensitive";
+    const options =
+      opened.codeCellApproval !== undefined
+        ? singleCallApprovalOptions(card.options)
+        : card.options !== undefined && card.options.length > 0
+          ? card.options
+          : isSensitive
+            ? DEFAULT_SINGLE_CALL_APPROVAL_OPTIONS
+            : DEFAULT_CUA_APP_APPROVAL_OPTIONS;
+    return {
+      ...card,
+      appName,
+      options,
+    };
+  }
+  if (opened.codeCellApproval !== undefined) {
+    return {
+      ...card,
+      options: singleCallApprovalOptions(card.options),
+    };
+  }
+  return card;
+}
 const ACTORS: ReadonlySet<string> = new Set(["user", "agent", "system"]);
 const SOURCES: ReadonlySet<string> = new Set(["web", "mobile", "mcp", "provider", "server"]);
 const RUNTIME_MODES: ReadonlySet<string> = new Set(["approval-required", "auto-accept-edits", "auto", "full-access"]);
@@ -786,6 +921,7 @@ const mapRunOutcome = (o: string): OrchestrationV2RunStatus =>
 
 const mapReqKind = (k: string, item: TurnItem | undefined): ProviderRequestKind | "user_input" | "auth_refresh" | null =>
   k === "approval" ? (item !== undefined && isKnownTurnItem(item) && item.type === "approval_request" ? clampReqKind(item.requestKind) : "permission")
+    : CUA_PERMISSION_REQUEST_KINDS.has(k) ? "permission"
     : k === "secret" || k === "handoff" ? "permission"
     : k === "question" || k === "decision" || k === "resend" ? "user_input"
     : k === "signin" ? "auth_refresh" : null;
@@ -1382,6 +1518,13 @@ export function projectGoat2Thread(
       const out = state.toolOutput[entry.item.id];
       const outMatches = out !== undefined && (out.finishedRunId === entry.runId || (out.finishedRunId === undefined && entry.runId === (activeRunId ?? fallbackLatestRunId)));
       let item = outMatches ? overlayOutput(projected, out) : projected;
+      if (item.type === "approval_request") {
+        const req = matched ?? requests.get(item.requestId);
+        if (req !== undefined) {
+          const rawKind = isKnownTurnItem(source) && source.type === "approval_request" ? source.requestKind : undefined;
+          item = normalizeApprovalRequestCard(item, req.opened, rawKind);
+        }
+      }
       if ((item.type === "approval_request" || item.type === "user_input_request") && (item.status === "waiting" || item.status === "running")) {
         const req = requests.get(item.requestId);
         if (req !== undefined && req.status !== "pending") item = { ...item, status: req.status === "resolved" ? "completed" : "cancelled" };
@@ -1495,7 +1638,14 @@ export function projectGoat2Thread(
       const projected = projectTurnItem(scopeRemoteTurnItem(enriched, threadId));
       if (projected === null) continue;
       const out = state.toolOutput[rawId];
-      const item = out !== undefined && out.finishedRunId === undefined ? overlayOutput(projected, out) : projected;
+      let item = out !== undefined && out.finishedRunId === undefined ? overlayOutput(projected, out) : projected;
+      if (item.type === "approval_request") {
+        const req = matched ?? requests.get(item.requestId);
+        if (req !== undefined) {
+          const rawKind = isKnownTurnItem(enriched) && enriched.type === "approval_request" ? enriched.requestKind : undefined;
+          item = normalizeApprovalRequestCard(item, req.opened, rawKind);
+        }
+      }
       if (out !== undefined && out.finishedRunId === undefined) handledOutputs.add(rawId);
       if (item.ordinal > maxOrdinal) maxOrdinal = item.ordinal;
       projectedItems.push({ item, synthetic: false });
@@ -1555,7 +1705,17 @@ export function projectGoat2Thread(
         let card: OrchestrationV2TurnItem | null = null;
         if (req.opened.item !== undefined) {
           const p = projectTurnItem(scopeRemoteTurnItem({ ...req.opened.item, id: allocId(req.opened.item.id, req.opened.runId) }, threadId));
-          if (p !== null && p.type === expected) card = p;
+          if (p !== null && p.type === expected) {
+            if (p.type === "approval_request") {
+              const rawKind =
+                isKnownTurnItem(req.opened.item) && req.opened.item.type === "approval_request"
+                  ? req.opened.item.requestKind
+                  : undefined;
+              card = normalizeApprovalRequestCard(p, req.opened, rawKind);
+            } else {
+              card = p;
+            }
+          }
         }
         if (card === null) {
           const cardId = allocId(req.opened.itemId ?? `req-${req.opened.requestId}`, req.opened.runId);
@@ -1604,7 +1764,12 @@ export function projectGoat2Thread(
                 reason: req.opened.context,
               });
           const decoded = Schema.decodeUnknownOption(OrchestrationV2TurnItem)(raw);
-          if (Option.isSome(decoded)) card = decoded.value;
+          if (Option.isSome(decoded)) {
+            card =
+              decoded.value.type === "approval_request"
+                ? normalizeApprovalRequestCard(decoded.value, req.opened)
+                : decoded.value;
+          }
         }
         if (card !== null) { requestCards.set(req.opened.requestId, expected); projectedItems.push({ item: card, synthetic: true }); }
       }
