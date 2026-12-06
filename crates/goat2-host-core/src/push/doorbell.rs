@@ -93,6 +93,8 @@ fn retry_after(headers: &reqwest::header::HeaderMap) -> Duration {
 }
 pub struct Doorbell {
     shared: Option<Arc<Shared>>,
+    #[cfg(test)]
+    recorded: Option<Arc<Mutex<Vec<PushKind>>>>,
 }
 impl Drop for Doorbell {
     fn drop(&mut self) {
@@ -103,7 +105,18 @@ impl Drop for Doorbell {
 }
 impl Doorbell {
     pub fn disabled() -> Self {
-        Self { shared: None }
+        Self {
+            shared: None,
+            #[cfg(test)]
+            recorded: None,
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn recording(recorded: Arc<Mutex<Vec<PushKind>>>) -> Self {
+        Self {
+            shared: None,
+            recorded: Some(recorded),
+        }
     }
     pub fn spawn(
         cfg: PushRelayConfig,
@@ -145,9 +158,16 @@ impl Doorbell {
         ));
         Self {
             shared: Some(shared),
+            #[cfg(test)]
+            recorded: None,
         }
     }
     pub fn ring(&self, ev: DoorbellEvent) {
+        #[cfg(test)]
+        if let Some(recorded) = &self.recorded {
+            recorded.lock().unwrap().push(ev.kind);
+            return;
+        }
         let Some(shared) = &self.shared else { return };
         let mut state = shared.state.lock().unwrap();
         if state.queue.len() == 256 {

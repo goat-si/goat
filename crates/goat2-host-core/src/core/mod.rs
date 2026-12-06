@@ -885,6 +885,7 @@ struct DiskOverflow {
 }
 
 pub struct Inner {
+    doorbell: OnceLock<crate::push::doorbell::Doorbell>,
     pub opts: HostOptions,
     /// Read-state re-sends (mark_read) of this process, one entry per thread with the newest cardSeq
     /// at its latest mark ([Host::read_refreshed_since]). Never evicted, so a subscriber away for any
@@ -1725,6 +1726,7 @@ impl Host {
         let client_tokens = crate::auth::ClientTokenStore::new(&opts.data_dir);
         let host = Self {
             inner: Arc::new(Inner {
+                doorbell: OnceLock::new(),
                 storage_cleanup: Default::default(),
                 worktree_snapshots: crate::worktree::snapshot::SnapshotStore::new(&opts.data_dir),
                 title_jobs: Arc::new(tokio::sync::Semaphore::new(1)),
@@ -3378,7 +3380,26 @@ impl Host {
 
     /// Append and broadcast. Every log write goes through here.
     pub fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
-        self.append_with(id, events, false)
+        self.append_with(id, events, false, true)
+    }
+
+    pub fn set_doorbell(
+        &self,
+        doorbell: crate::push::doorbell::Doorbell,
+    ) -> Result<(), crate::push::doorbell::Doorbell> {
+        self.inner.doorbell.set(doorbell)
+    }
+
+    pub fn doorbell_gate(&self) -> crate::push::doorbell::HostOutputGate {
+        crate::push::doorbell::HostOutputGate(Arc::downgrade(&self.inner))
+    }
+
+    pub(crate) fn append_replay(
+        &self,
+        id: &ThreadId,
+        events: Vec<LogEvent>,
+    ) -> StoreResult<Appended> {
+        self.append_with(id, events, false, false)
     }
 
     /// Called under the approval registry's publication guard, before store and live delivery.
@@ -3557,7 +3578,7 @@ impl Host {
         id: &ThreadId,
         events: Vec<LogEvent>,
     ) -> StoreResult<Appended> {
-        self.append_with(id, events, true)
+        self.append_with(id, events, true, true)
     }
 
     fn append_with(
@@ -3565,6 +3586,7 @@ impl Host {
         id: &ThreadId,
         mut events: Vec<LogEvent>,
         durable: bool,
+        ring: bool,
     ) -> StoreResult<Appended> {
         // Lane A syncs send-boundary batches (run.started) before append returns.
         let _ = durable;
@@ -3577,7 +3599,7 @@ impl Host {
         self.reseal_tool_outputs(&mut events, sealed);
         self.redact_approval_events(&mut events);
         let appended = self.inner.store.append(id, events)?;
-        self.publish(id, &appended);
+        self.publish_inner(id, &appended, ring);
         Ok(appended)
     }
 
@@ -3764,6 +3786,31 @@ impl Host {
     }
 
     pub(crate) fn publish(&self, id: &ThreadId, appended: &Appended) {
+        self.publish_inner(id, appended, true);
+    }
+
+    fn publish_inner(&self, id: &ThreadId, appended: &Appended, ring: bool) {
+        if ring && let Some(doorbell) = self.inner.doorbell.get() {
+            use crate::push::{doorbell::DoorbellEvent, sign::PushKind};
+            let bot = appended.card.kind == goat2_contracts::ThreadKind::Bot;
+            for line in &appended.lines {
+                let kind = match &line.event {
+                    LogEvent::UserNotified(n)
+                        if bot && n.kind == goat2_contracts::NotifyKind::Result =>
+                    {
+                        Some(PushKind::BotReply)
+                    }
+                    LogEvent::RequestOpened(_) => Some(PushKind::NeedsYou),
+                    _ => None,
+                };
+                if let Some(kind) = kind {
+                    doorbell.ring(DoorbellEvent {
+                        kind,
+                        thread_id: id.clone(),
+                    });
+                }
+            }
+        }
         // A finished run's html.render pages can no longer be recovered by its rows (pool P3).
         for line in &appended.lines {
             if let LogEvent::RunFinished(done) = &line.event {
