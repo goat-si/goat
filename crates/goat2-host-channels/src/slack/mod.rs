@@ -1574,6 +1574,7 @@ impl SlackChannelManager {
                     self.record_delivery_error(
                         connection_id,
                         "retryable_delivery_error",
+                        &secret_refs,
                         Some(entry.reply_address.channel_id.clone()),
                         outcome_now,
                     );
@@ -1590,6 +1591,7 @@ impl SlackChannelManager {
                     self.record_delivery_error(
                         connection_id,
                         "ambiguous",
+                        &secret_refs,
                         Some(entry.reply_address.channel_id.clone()),
                         outcome_now,
                     );
@@ -1606,6 +1608,7 @@ impl SlackChannelManager {
                     self.record_delivery_error(
                         connection_id,
                         &code,
+                        &secret_refs,
                         Some(entry.reply_address.channel_id.clone()),
                         outcome_now,
                     );
@@ -1792,9 +1795,18 @@ impl SlackChannelManager {
         &self,
         connection_id: &str,
         code: &str,
+        secret_refs: &[&str],
         channel_id: Option<String>,
         now_ms: u64,
     ) {
+        let mut live_secrets = self.connection_secret_values(connection_id);
+        for secret in secret_refs {
+            if !secret.is_empty() && !live_secrets.iter().any(|s| s == secret) {
+                live_secrets.push((*secret).to_owned());
+            }
+        }
+        let all_secret_refs: Vec<&str> = live_secrets.iter().map(String::as_str).collect();
+        let redacted_code = redact_slack_error(code, &all_secret_refs);
         let updated = {
             let mut map = self
                 .connections
@@ -1805,7 +1817,7 @@ impl SlackChannelManager {
                     .map(|dt| dt.to_rfc3339())
                     .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_owned());
                 conn.last_delivery_error = Some(SlackDeliveryError {
-                    code: redact_slack_error(code, &[]),
+                    code: redacted_code,
                     at,
                     channel_id,
                 });
