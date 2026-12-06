@@ -10781,6 +10781,50 @@ impl WsHost for Host {
         Some(self.watch_admission())
     }
 
+    fn has_fleet_observers(&self) -> bool {
+        self.inner
+            .fleet_observers
+            .load(std::sync::atomic::Ordering::Relaxed)
+            > 0
+    }
+
+    fn register_fleet_observer(&self) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        struct FleetObserverGuard {
+            count: Arc<std::sync::atomic::AtomicUsize>,
+            pen_links: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>>,
+            _pen_guard: Option<crate::pen_links::PenObserverGuard>,
+        }
+        impl Drop for FleetObserverGuard {
+            fn drop(&mut self) {
+                self.count.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                self._pen_guard.take();
+                if let Some(links) = self
+                    .pen_links
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone()
+                {
+                    links.notify_observer_change();
+                }
+            }
+        }
+        self.inner
+            .fleet_observers
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let pen_guard = self
+            .inner
+            .pen_links
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|links| links.acquire_observer());
+        Some(Box::new(FleetObserverGuard {
+            count: Arc::clone(&self.inner.fleet_observers),
+            pen_links: Arc::clone(&self.inner.pen_links),
+            _pen_guard: pen_guard,
+        }))
+    }
+
     fn watch_storage_cleanup(
         &self,
     ) -> Option<

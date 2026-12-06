@@ -1944,6 +1944,7 @@ async fn r5_lru_capacity_eviction_on_30_machine_mesh_pins_focus_and_keeps_evicte
             max_child_links: 0,
             max_work_links: 0,
             idle_evict_after: Duration::from_secs(300),
+            ..PenLinksConfig::default()
         },
     );
     pen_links.sync(&snapshot);
@@ -2093,6 +2094,7 @@ async fn r5_evict_idle_links_reaps_idle_visible_and_mux_streams_but_preserves_fo
             max_child_links: 0,
             max_work_links: 0,
             idle_evict_after: Duration::from_millis(400),
+            ..PenLinksConfig::default()
         },
     );
     pen_links.sync(&[
@@ -2325,6 +2327,7 @@ async fn reconcile_links_clears_connection_path_on_both_uninterest_and_capacity_
             max_child_links: 0,
             max_work_links: 0,
             idle_evict_after: Duration::from_secs(300),
+            ..PenLinksConfig::default()
         },
     );
     pen_links.sync(&[
@@ -2540,6 +2543,7 @@ async fn detach_vs_attach_concurrency_never_drops_wanted_link_or_leaks_unwanted_
             max_child_links: 0,
             max_work_links: 0,
             idle_evict_after: Duration::ZERO,
+            ..PenLinksConfig::default()
         },
     );
     pen_links.sync(&[
@@ -2900,6 +2904,8 @@ fn decide_identity_refusal_logs_device_and_node_ids() {
 #[tokio::test]
 async fn a_working_remote_machine_is_linked_without_any_ui_interest() {
     let fx = setup_two_hosts_with(PenLinksConfig::default()).await;
+    // Simulate a Desktop Hub with a connected UI client (zero per-machine Focus/Visible interest).
+    let _cards = fx.remote_links.hub().subscribe();
     assert!(!fx.remote_links.has_link(REMOTE_DEVICE_ID));
     assert_eq!(
         fx.pen_links.interest_level(REMOTE_DEVICE_ID),

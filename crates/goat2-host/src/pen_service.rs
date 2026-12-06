@@ -678,6 +678,8 @@ async fn session(
     });
     if let Some(links) = &pen_links {
         active_phones.attach(links);
+        let obs_host = host.clone();
+        links.add_active_client_check(Arc::new(move || obs_host.has_fleet_observers()));
         links.set_peer_access(access.clone());
         links.sync(&first.members);
     }

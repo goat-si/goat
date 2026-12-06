@@ -937,6 +937,8 @@ pub struct Inner {
     pub overflow_trigger: OnceLock<Arc<crate::ws::OverflowTrigger>>,
     /// The current Pen service run's member links (R-D S16): set while a run is in a mesh.
     pub pen_links: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>>,
+    /// Active UI/phone `subscribe_fleet*` observer count for Client-Gated Star.
+    pub fleet_observers: Arc<std::sync::atomic::AtomicUsize>,
     /// Remote thread dispatch over Pen 2 (`/mesh/rpc`), scope bindings, and origin report routing.
     pub remote_dispatch: Arc<crate::mcp::remote_dispatch::RemoteDispatchService>,
     /// Remote update coordinator (canonical deduplication, auth checks, atomic rollback).
@@ -1705,6 +1707,7 @@ impl Host {
                 control_plane: OnceLock::new(),
                 overflow_trigger: OnceLock::new(),
                 pen_links: pen_links.clone(),
+                fleet_observers: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
                 remote_dispatch: crate::mcp::remote_dispatch::RemoteDispatchService::open(
                     Some(&opts.data_dir),
                     Some(Arc::new(crate::mcp::remote_dispatch::PenPeerDialer::new(

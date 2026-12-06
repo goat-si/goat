@@ -340,6 +340,15 @@ pub trait WsHost: Send + Sync + 'static {
     fn watch_host_status(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         None
     }
+    /// Acquires a RAII guard while a UI/phone client subscribes to fleet feeds (`subscribe_fleet`,
+    /// `subscribe_fleet_summary`, `subscribe_fleet_usage`) so Client-Gated Star wakes immediately.
+    fn register_fleet_observer(&self) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        None
+    }
+    /// Whether any UI/phone client currently holds a fleet feed subscription on this host.
+    fn has_fleet_observers(&self) -> bool {
+        false
+    }
     /// The host's markdown-first memory service (Lane MS-H); None = memory not wired.
     fn memory(&self) -> Option<Arc<crate::memory::MemoryService>> {
         None

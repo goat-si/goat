@@ -748,6 +748,22 @@ impl ActiveClientStreams {
     }
 }
 
+/// RAII observer guard returned by [`PenLinks::acquire_observer`]; keeps Client-Gated Star active
+/// while held (e.g. during a UI `subscribe_fleet*` feed) and wakes idle reconciliation on drop.
+pub struct PenObserverGuard {
+    links: Weak<PenLinks>,
+    count: Arc<AtomicUsize>,
+}
+
+impl Drop for PenObserverGuard {
+    fn drop(&mut self) {
+        self.count.fetch_sub(1, Ordering::Relaxed);
+        if let Some(links) = self.links.upgrade() {
+            links.notify_observer_change();
+        }
+    }
+}
+
 struct TrackedClientIo {
     inner: PeerIo,
     tracker: Arc<ActiveClientStreams>,
@@ -1529,8 +1545,11 @@ pub struct PenLinks {
     lru_evictions: AtomicU64,
     /// Live Pen peer capability access table for fail-closed outbound `/mesh/memory` gating.
     peer_access: Mutex<Option<Arc<crate::ws::peer::PeerAccess>>>,
-    /// Optional predicate for additional active local UI/phone clients (e.g. paired phone streams).
-    active_client_check: Mutex<Option<ActiveClientCheck>>,
+    /// Optional predicates for additional active local UI/phone clients (e.g. paired phone streams,
+    /// active `subscribe_fleet*` UI feeds).
+    active_client_checks: Mutex<Vec<ActiveClientCheck>>,
+    /// Reference-counted active observer guards acquired via [`PenLinks::acquire_observer`].
+    observer_count: Arc<AtomicUsize>,
     reaper_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     unlinked_probe_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pending_rechecks: Mutex<HashMap<String, String>>,
@@ -1685,7 +1704,8 @@ impl PenLinks {
             mux_reuses: AtomicU64::new(0),
             lru_evictions: AtomicU64::new(0),
             peer_access: Mutex::new(None),
-            active_client_check: Mutex::new(None),
+            active_client_checks: Mutex::new(Vec::new()),
+            observer_count: Arc::new(AtomicUsize::new(0)),
             reaper_task: Mutex::new(None),
             unlinked_probe_task: Mutex::new(None),
             pending_rechecks: Mutex::new(HashMap::new()),
@@ -1718,7 +1738,6 @@ impl PenLinks {
                 DEFAULT_UNLINKED_PROBE_INTERVAL,
                 probe_wake,
                 this.links.hub().watch_subscribers(),
-                this.observer_tx.subscribe(),
             ));
             *this
                 .unlinked_probe_task
@@ -1748,18 +1767,44 @@ impl PenLinks {
                 interval,
                 wake,
                 self.links.hub().watch_subscribers(),
-                self.observer_tx.subscribe(),
             )));
         }
     }
 
-    /// Register an optional predicate for additional active local UI/phone clients (such as
-    /// paired phone streams managed by `pen_service`).
+    /// Replace the optional predicate list for additional active local UI/phone clients.
     pub fn set_active_client_check(&self, check: Option<ActiveClientCheck>) {
-        *self
-            .active_client_check
+        let mut checks = self
+            .active_client_checks
             .lock()
-            .unwrap_or_else(|p| p.into_inner()) = check;
+            .unwrap_or_else(|p| p.into_inner());
+        checks.clear();
+        if let Some(check) = check {
+            checks.push(check);
+        }
+    }
+
+    /// Add an additional predicate reporting an active local UI/phone client without replacing
+    /// previously registered predicates (e.g. paired phones + WS `subscribe_fleet*` observers).
+    pub fn add_active_client_check(&self, check: ActiveClientCheck) {
+        let active = check();
+        self.active_client_checks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(check);
+        if active {
+            self.notify_observer_change();
+        }
+    }
+
+    /// Acquire a RAII observer guard (e.g. while a UI `subscribe_fleet*` feed is open) so
+    /// Client-Gated Star wakes immediately and returns to idle when the last observer drops.
+    pub fn acquire_observer(self: &Arc<Self>) -> PenObserverGuard {
+        self.observer_count.fetch_add(1, Ordering::Relaxed);
+        self.notify_observer_change();
+        PenObserverGuard {
+            links: Arc::downgrade(self),
+            count: Arc::clone(&self.observer_count),
+        }
     }
 
     /// Wake client-gated probing and work-link reconciliation after an external client attaches
@@ -1768,15 +1813,22 @@ impl PenLinks {
         self.observer_tx.send_modify(|n| *n = n.wrapping_add(1));
     }
 
+    fn has_active_client_predicate(&self) -> bool {
+        if self.observer_count.load(Ordering::Relaxed) > 0 {
+            return true;
+        }
+        self.active_client_checks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .any(|check| check())
+    }
+
     fn has_active_observer_with_interest_flag(&self, has_interest: bool) -> bool {
         if !self.config.client_gated || has_interest || self.links.hub().subscriber_count() > 0 {
             return true;
         }
-        self.active_client_check
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .is_some_and(|check| check())
+        self.has_active_client_predicate()
     }
 
     /// Whether this host currently has an active UI/phone subscriber or explicit machine
@@ -1785,13 +1837,7 @@ impl PenLinks {
         if !self.config.client_gated || self.links.hub().subscriber_count() > 0 {
             return true;
         }
-        if self
-            .active_client_check
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .is_some_and(|check| check())
-        {
+        if self.has_active_client_predicate() {
             return true;
         }
         self.interests
@@ -5150,7 +5196,6 @@ async fn unlinked_probe_loop(
     interval: Duration,
     wake: Arc<tokio::sync::Notify>,
     mut subscriber_rx: watch::Receiver<u64>,
-    mut observer_rx: watch::Receiver<u64>,
 ) {
     let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -5159,12 +5204,6 @@ async fn unlinked_probe_loop(
             _ = tick.tick() => true,
             _ = wake.notified() => false,
             res = subscriber_rx.changed() => {
-                if res.is_err() {
-                    return;
-                }
-                true
-            }
-            res = observer_rx.changed() => {
                 if res.is_err() {
                     return;
                 }
