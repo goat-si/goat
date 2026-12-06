@@ -7,6 +7,7 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/directaddrs"
 	"github.com/goat-si/goat/apps/pen/internal/ident"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
+	"github.com/goat-si/goat/apps/pen/internal/relays"
 	"github.com/goat-si/goat/apps/pen/internal/session"
 	"github.com/goat-si/goat/apps/pen/internal/wire"
 )
@@ -65,7 +66,7 @@ func (d *Daemon) serveAddrs(sec *session.Secure, a addrsAdmission) {
 		sec.Close(wire.CodeNotAdmitted)
 		return
 	}
-	rec, err := directaddrs.Encode(d.directCandidates())
+	rec, err := directaddrs.EncodeWithRelays(d.directCandidates(), relays.Allowed(d.relays()))
 	if err != nil {
 		d.opt.Logf("addrs: %v", err)
 		sec.Close(wire.CodeOffline)

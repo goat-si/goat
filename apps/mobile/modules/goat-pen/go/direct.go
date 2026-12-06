@@ -31,11 +31,13 @@ func SetDirectAddrCacheFile(path string) {
 	direct.path, direct.cache = path, mobile.NewDirectAddrCache(path)
 }
 
-// NodeWithDirectHints describes a node for a dial: its relays, the direct candidates LAN discovery found (lanHints,
-// newline-separated) and the ones the node itself told this phone earlier, merged (pen/mobile NodeFromHints drops
-// duplicates and unusable ones). Every candidate still has to pass the Noise handshake with noisePub.
+// NodeWithDirectHints describes a node for a dial: the relays the node itself told this phone earlier, then its saved
+// relays (pen/mobile DirectAddrCache.DialRelays), and the direct candidates LAN discovery found (lanHints,
+// newline-separated) merged with the ones the node told this phone (pen/mobile NodeFromHints drops duplicates and
+// unusable ones). Every candidate still has to pass the Noise handshake with noisePub.
 func NodeWithDirectHints(nodeID, noisePub, lanHints, relays string) (*mobile.Node, error) {
-	return mobile.NodeFromHints(nodeID, noisePub, lanHints+"\n"+directCache().Hints(nodeID, noisePub), relays)
+	c := directCache()
+	return mobile.NodeFromHints(nodeID, noisePub, lanHints+"\n"+c.Hints(nodeID, noisePub), c.DialRelays(nodeID, noisePub, relays))
 }
 
 // ForgetDirectAddrs drops what a node told this phone; call it when the phone unpairs the node.

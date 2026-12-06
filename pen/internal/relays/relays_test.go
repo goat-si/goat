@@ -2,6 +2,7 @@ package relays
 
 import (
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/goat-si/goat/apps/pen/internal/state"
@@ -66,5 +67,19 @@ func TestOracleRelayIsAllowlistedInReleaseAndDev(t *testing.T) {
 		if !found {
 			t.Fatalf("%s missing Oracle relay %s", name, oracle)
 		}
+	}
+}
+
+// A host's relay refresh (contract "Relay refresh", v1.11) and the phone reading it keep only listed relays, once
+// each, spelled as the list spells them, so a phone compares them with its pairing QR's relays as plain text.
+func TestAllowedKeepsListedRelaysInTheListsSpelling(t *testing.T) {
+	listed := List()[0]
+	host := strings.TrimPrefix(listed, "https://")
+	got := Allowed([]string{"wss://" + host, listed + "/", "https://unlisted.example", listed + "/path", "wss://" + host + ":8443", "not a url"})
+	if len(got) != 1 || got[0] != listed {
+		t.Fatalf("Allowed = %q, want [%q]", got, listed)
+	}
+	if got := Allowed(nil); len(got) != 0 {
+		t.Fatalf("Allowed(nil) = %q", got)
 	}
 }

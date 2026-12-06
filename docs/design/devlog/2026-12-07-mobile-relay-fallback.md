@@ -50,3 +50,31 @@ the dial budget).
 - Refresh a paired machine's saved relays from the host (a relays answer beside "Direct addresses") so the first try
   goes to the right relay.
 - Same-relay phone-slot roaming (above).
+
+## Follow-ups done (lane `goat2_mobile_relay_roam_refresh`, base `e6435f57614`)
+
+- Same-path phone-slot roaming: `roamVictimLocked` no longer skips the key's sessions on the new handshake's own path,
+  so a phone whose 4 slots are held by half-open sessions on one relay (or one direct peer) gets the one extra slot and,
+  after key confirmation only, its oldest registered `service` session is closed 4409. Another key's sessions,
+  pairings and `addrs` sessions are never closed. No idle threshold: the phone's socket governor keeps at most two
+  sockets plus one racing, so four live service sessions from one key are not a healthy phone's steady state. Contract
+  "A phone that changed path". Red first: `TestPhoneRoamsOnSameRelay` (`pen/internal/daemon/roam_test.go`) got 4429
+  before the change.
+- Relay refresh (contract "Relay refresh", v1.11): the `addrs` answer may carry the host's allowlisted relays, in the
+  allowlist's spelling, trimmed so the line stays within 1024 bytes (older phones refuse longer answers). `pen/mobile`
+  keeps them with the node's cache entry, and the app bridge (`apps/mobile/modules/goat-pen/go/direct.go`
+  `NodeWithDirectHints`) races them first, then the QR's relays, each once. An older host omits the member and the
+  phone keeps its QR relays. Red first: `TestNodeWithDirectHintsRacesTheRelaysTheNodeToldThePhoneFirst` had only the
+  QR relays in the dial target; `TestFetchedRelaysPersistAndJoinNextDial`, `TestRelayAnswersStayCompatibleAndBounded`
+  and `TestAllowedKeepsListedRelaysInTheListsSpelling` cover persistence, the size bound and the allowlist.
+- Verification: `go vet ./...` and `go test -count=1 ./...` in `pen/` and in `apps/mobile/modules/goat-pen/go` pass.
+
+Phone test (after an app build with these changes and the host's Pen updated):
+
+1. Open the app on Wi-Fi and use the paired machine once, so a relay session asks the host for its addresses and
+   relays (the cache is refreshed after a relay win, at most once every 30 s per machine).
+2. Turn Wi-Fi off (5G only), reopen the machine: it connects through the host's current relay on the first try.
+3. Switch Wi-Fi <-> 5G several times within a minute, reopening the machine each time: no "busy (4429)" error; the host
+   log may show "phone slots: closing the oldest session of a listed phone for its new session".
+
+NOT RUN: a physical phone on Wi-Fi/5G; iOS/Android binding builds; load/flake proofs (no new timing bound).
