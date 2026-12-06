@@ -3751,6 +3751,7 @@ async fn host_status(
                         remote_thread_context: host.serves_remote_thread_context(),
                         // lane goat2_p7_host_events S2: stall notices and work_stall_wait.
                         bot_stall_alerts: host.serves_bot_stall_alerts(),
+                        bot_stall_stop: host.serves_bot_stall_stop(),
                         // lane goat2_p7_host_events S5: bot work rows.
                         bot_work_ledger: host.serves_bot_work_ledger(),
                         // Add a machine over SSH (lane goat2_ssh_fleet_connect): ssh_hosts_list / ssh_connect / ssh_forget.
@@ -7248,6 +7249,8 @@ mod tests {
         work_rows: std::sync::Mutex<HashMap<BotId, Vec<goat2_contracts::BotWorkRow>>>,
         /// What [WsHost::serves_bot_work_ledger] answers.
         serves_work: std::sync::atomic::AtomicBool,
+        serves_stall_stop: std::sync::atomic::AtomicBool,
+        test_host_status: std::sync::Mutex<Option<crate::api::HostStatusValue>>,
         lines: broadcast::Sender<ThreadLive>,
         inject_line: std::sync::atomic::AtomicBool,
         stalled_ms: std::sync::atomic::AtomicU64,
@@ -7308,6 +7311,13 @@ mod tests {
     const ANSWER_MARK: &str = "ANSWER-CONTENT-";
     #[async_trait]
     impl WsHost for Fake {
+        fn host_status(&self) -> Option<crate::api::HostStatusValue> {
+            self.test_host_status.lock().unwrap().clone()
+        }
+        fn serves_bot_stall_stop(&self) -> bool {
+            self.serves_stall_stop
+                .load(std::sync::atomic::Ordering::SeqCst)
+        }
         fn read_refreshed_since(&self, card_seq: u64) -> Vec<ThreadId> {
             self.read_refreshed
                 .lock()
@@ -7573,6 +7583,47 @@ mod tests {
             bot_work_kind: None,
         }
     }
+    #[tokio::test]
+    async fn host_status_announces_stall_stop_only_when_the_handler_serves_it() {
+        let (_dir, host, url) = setup().await;
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/host_frame/host_status.json"
+        ))
+        .unwrap();
+        *host.test_host_status.lock().unwrap() = Some(crate::api::HostStatusValue {
+            pressure: serde_json::from_value(fixture["pressure"].clone()).unwrap(),
+            disk: serde_json::from_value(fixture["disk"].clone()).unwrap(),
+            admission: serde_json::from_value(fixture["admission"].clone()).unwrap(),
+            screen_relay_ready: false,
+            provider_routes: Vec::new(),
+            git_text_generation: false,
+            folders_not_responding: Vec::new(),
+        });
+        *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
+            machines: Vec::new(),
+            alerts: Vec::new(),
+            relay: None,
+        }));
+        for enabled in [false, true] {
+            host.serves_stall_stop
+                .store(enabled, std::sync::atomic::Ordering::SeqCst);
+            let mut ws = connect(&url).await;
+            write(
+                &mut ws,
+                json!({"type": "subscribe_host_status", "subId": "s"}),
+            )
+            .await;
+            let status = read_until(&mut ws, |f| f["type"] == "host_status").await;
+            assert_eq!(
+                status
+                    .get("botStallStop")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                enabled
+            );
+        }
+    }
+
     async fn setup() -> (tempfile::TempDir, Arc<Fake>, String) {
         setup_with(None).await
     }
@@ -7596,6 +7647,8 @@ mod tests {
             bot_list: Default::default(),
             work_rows: Default::default(),
             serves_work: std::sync::atomic::AtomicBool::new(false),
+            serves_stall_stop: std::sync::atomic::AtomicBool::new(false),
+            test_host_status: Default::default(),
             lines,
             inject_line: std::sync::atomic::AtomicBool::new(false),
             stalled_ms: std::sync::atomic::AtomicU64::new(0),
@@ -11483,6 +11536,8 @@ mod tests {
             bot_list: Default::default(),
             work_rows: Default::default(),
             serves_work: std::sync::atomic::AtomicBool::new(false),
+            serves_stall_stop: std::sync::atomic::AtomicBool::new(false),
+            test_host_status: Default::default(),
             lines,
             inject_line: std::sync::atomic::AtomicBool::new(false),
             stalled_ms: std::sync::atomic::AtomicU64::new(0),

@@ -540,6 +540,10 @@ pub trait WsHost: Send + Sync + 'static {
     fn serves_bot_stall_alerts(&self) -> bool {
         false
     }
+    /// Run-fenced Stop is available on watchdog notices.
+    fn serves_bot_stall_stop(&self) -> bool {
+        false
+    }
     /// The bot work ledger runs and its rows are served (S5): sent as `host_status.botWorkLedger`.
     fn serves_bot_work_ledger(&self) -> bool {
         false

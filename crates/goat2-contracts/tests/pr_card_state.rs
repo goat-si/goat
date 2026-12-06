@@ -311,6 +311,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         },
         folders_not_responding: Vec::new(),
         bot_stall_alerts: false,
+        bot_stall_stop: false,
         bot_work_ledger: false,
         phones: None,
         push: false,

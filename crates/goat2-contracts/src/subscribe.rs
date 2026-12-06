@@ -1992,6 +1992,18 @@ pub enum ClientFrame {
         /// answers `not_found` instead of quieting a newer stall.
         last_activity_at: String,
     },
+    /// Stop only the worker run and quiet stretch named by a watchdog notice.
+    WorkStallStop {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+        run_id: RunId,
+        last_activity_at: String,
+    },
     WriteBotNotes {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -7039,6 +7051,9 @@ impl ClientFrame {
             | Self::WorkStallWait {
                 client_request_id, ..
             }
+            | Self::WorkStallStop {
+                client_request_id, ..
+            }
             | Self::WriteBotNotes {
                 client_request_id, ..
             }
@@ -8771,6 +8786,10 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         bot_stall_alerts: bool,
+        /// True when run-fenced Stop on a watchdog notice is available.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        bot_stall_stop: bool,
         /// True when this host keeps the bot work ledger (`GOAT2_BOT_WATCHDOG`) and serves its rows
         /// (`list_bot_work`, `bot_work_changed`). Omitted when false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]

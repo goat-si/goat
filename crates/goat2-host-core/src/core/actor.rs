@@ -844,6 +844,11 @@ pub enum Msg {
         cascade: bool,
         reply: Reply<crate::api::InterruptOutcome>,
     },
+    StopStalled {
+        run_id: RunId,
+        last_activity_at: String,
+        reply: Reply<Option<RunId>>,
+    },
     /// Like [`Msg::Interrupt`], enforcing `ceiling` against the target card's live `runtime_mode`
     /// inside the target actor before interrupting.
     InterruptWithCeiling {
@@ -1024,7 +1029,7 @@ impl std::fmt::Debug for Msg {
             Msg::TuiReleased => "tui_released",
             Msg::SwitchProvider { .. } => "switch_provider",
             Msg::ReconcileBotProvider { .. } => "reconcile_bot_provider",
-            Msg::Stop { .. } | Msg::StopCascade { .. } => "stop",
+            Msg::Stop { .. } | Msg::StopCascade { .. } | Msg::StopStalled { .. } => "stop",
             Msg::CancelTask { .. } => "cancel_task",
             Msg::Interrupt { .. } | Msg::InterruptWithCeiling { .. } => "interrupt",
             Msg::ResumeQueue(_) => "resume_queue",
@@ -1360,6 +1365,26 @@ enum Phase {
     WaitingPermit,
     Starting(RunPermit),
     Running(ActiveRun),
+}
+
+/// A missing fence permits the ordinary Stop; a fenced Stop requires the same active run.
+fn stop_fence_matches(expected: Option<&RunId>, active: Option<&RunId>) -> bool {
+    expected.is_none() || expected == active
+}
+
+#[cfg(test)]
+mod stall_stop_fence_tests {
+    use super::*;
+
+    #[test]
+    fn synthetic_actor_run_state_must_still_match_after_screen_fence() {
+        let old = RunId::new("old");
+        let replacement = RunId::new("replacement");
+        assert!(stop_fence_matches(Some(&old), Some(&old)));
+        assert!(!stop_fence_matches(Some(&old), None));
+        assert!(!stop_fence_matches(Some(&old), Some(&replacement)));
+        assert!(stop_fence_matches(None, Some(&replacement)));
+    }
 }
 
 struct ActiveRun {
@@ -1964,6 +1989,7 @@ fn refuse_deleted(msg: Msg) {
         Msg::Interrupt { reply, .. } | Msg::InterruptWithCeiling { reply, .. } => {
             drop(reply.send(Err(gone())))
         }
+        Msg::StopStalled { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::SwitchProvider { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::ReconcileBotProvider { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::Stop {
@@ -2799,6 +2825,27 @@ impl Actor {
                     .interrupt(run_id, hold, reason, stopped_by, cascade)
                     .await;
                 let _ = reply.send(Ok(outcome));
+            }
+            Msg::StopStalled {
+                run_id,
+                last_activity_at,
+                reply,
+            } => {
+                let matches_run =
+                    matches!(&self.phase, Phase::Running(run) if run.run_id == run_id);
+                let result = if matches_run
+                    && crate::bot::watchdog::stall_can_stop(
+                        &self.host,
+                        &self.id,
+                        &run_id,
+                        &last_activity_at,
+                    ) {
+                    self.stop_inner_fenced(true, true, false, Some(&run_id))
+                        .await
+                } else {
+                    None
+                };
+                let _ = reply.send(Ok(result));
             }
             Msg::InterruptWithCeiling {
                 run_id,
@@ -10168,8 +10215,26 @@ impl Actor {
         mark_person: bool,
         cascade_hold: bool,
     ) -> Option<RunId> {
+        self.stop_inner_fenced(hold, mark_person, cascade_hold, None)
+            .await
+    }
+
+    async fn stop_inner_fenced(
+        &mut self,
+        hold: bool,
+        mark_person: bool,
+        cascade_hold: bool,
+        expected_run: Option<&RunId>,
+    ) -> Option<RunId> {
         if matches!(self.phase, Phase::Running(_)) {
             self.stop_screen().await;
+        }
+        let active = match &self.phase {
+            Phase::Running(run) => Some(&run.run_id),
+            _ => None,
+        };
+        if !stop_fence_matches(expected_run, active) {
+            return None;
         }
         // A queued start not begun yet does not happen: its input stays queued.
         self.start_only = None;
@@ -10232,6 +10297,11 @@ impl Actor {
                 }
                 let (run_id, turn_id) = (run.run_id.clone(), run.turn_id.clone());
                 self.stop_wait_children_with_hold(&run_id, cascade_hold);
+                // A fenced watchdog Stop acknowledges the already-stopping run without sending
+                // a second interrupt, which could fail and tear down the engine session.
+                if already_stopping && expected_run.is_some() {
+                    return Some(run_id);
+                }
                 if turn_id.is_empty() {
                     self.finish_run(RunOutcome::Interrupted, Some("stopped".to_owned()))
                         .await;

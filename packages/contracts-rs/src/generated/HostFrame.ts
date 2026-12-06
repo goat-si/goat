@@ -299,6 +299,10 @@ remoteThreadContext?: boolean,
  */
 botStallAlerts?: boolean,
 /**
+ * True when run-fenced Stop on a watchdog notice is available.
+ */
+botStallStop?: boolean,
+/**
  * True when this host keeps the bot work ledger (`GOAT2_BOT_WATCHDOG`) and serves its rows
  * (`list_bot_work`, `bot_work_changed`). Omitted when false.
  */

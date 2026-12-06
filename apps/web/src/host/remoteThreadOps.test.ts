@@ -32,6 +32,11 @@ describe("REMOTE_THREAD_OPS", () => {
     expect(remoteThreadOp("start_thread")).toBeNull();
     expect(remoteThreadOp("subscribe_fleet")).toBeNull();
   });
+
+  it("refuses stall Stop for workers on another host until routing is available", () => {
+    expect(remoteThreadOp("work_stall_stop")?.remote).toBe("unsupported");
+    expect(remoteThreadOp("work_stall_wait")?.remote).toBe("local");
+  });
 });
 
 class ScriptedTransport implements Transport {
@@ -69,6 +74,14 @@ describe("HostClient remote thread guard", () => {
     const result = await client.command({ type: "rename_thread", threadId: "t-remote", title: "New name" });
     expect(result).toMatchObject({ ok: false, error: { code: "failed_precondition", reason: "remote_unsupported", message: "Renaming a thread on jun's MacBook Pro isn't available from here yet." } });
     expect(transport.sent.some((f) => f.type === "rename_thread")).toBe(false);
+    client.close();
+  });
+
+  it("does not send stall Stop for a remote worker", async () => {
+    const { transport, client } = connected();
+    const result = await client.command({ type: "work_stall_stop", threadId: "t-remote", runId: "run-1", lastActivityAt: "2027-01-15T08:00:00.000Z" });
+    expect(result).toMatchObject({ ok: false, error: { reason: "remote_unsupported" } });
+    expect(transport.sent.some((f) => f.type === "work_stall_stop")).toBe(false);
     client.close();
   });
 

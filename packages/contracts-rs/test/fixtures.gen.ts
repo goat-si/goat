@@ -3236,6 +3236,15 @@ export const client_frame__watch_thread_pull_request = {
   "watching": true
 } satisfies ClientFrame;
 
+export const client_frame__work_stall_stop = {
+  "clientRequestId": "request-1",
+  "lastActivityAt": "2027-01-15T08:00:00.000Z",
+  "reqId": "req-1",
+  "runId": "run-1",
+  "threadId": "thread-1",
+  "type": "work_stall_stop"
+} satisfies ClientFrame;
+
 export const client_frame__work_stall_wait = {
   "clientRequestId": "c",
   "lastActivityAt": "2027-01-15T08:00:00.000Z",

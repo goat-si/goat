@@ -220,6 +220,7 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::StartThread { .. } => "StartThread",
         crate::api::Command::StopThread { .. } => "StopThread",
         crate::api::Command::WorkStallWait { .. } => "WorkStallWait",
+        crate::api::Command::WorkStallStop { .. } => "WorkStallStop",
         crate::api::Command::ListBotWork { .. } => "ListBotWork",
         crate::api::Command::StopHeldTurn { .. } => "StopHeldTurn",
         crate::api::Command::StopAgents { .. } => "StopAgents",

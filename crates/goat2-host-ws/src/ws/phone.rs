@@ -969,6 +969,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::StartThread { .. }
         | ClientFrame::StopThread { .. }
         | ClientFrame::WorkStallWait { .. }
+        | ClientFrame::WorkStallStop { .. }
         | ClientFrame::StopHeldTurn { .. }
         | ClientFrame::ResolveRequest { .. }
         | ClientFrame::StopAgents { .. }
@@ -1332,6 +1333,25 @@ pub(super) fn deny_frame(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn stall_stop_has_the_same_phone_scope_as_wait() {
+        for kind in ["work_stall_wait", "work_stall_stop"] {
+            let frame: ClientFrame = serde_json::from_value(json!({
+                "type": kind, "reqId": "r", "clientRequestId": "c", "threadId": "t",
+                "runId": "run", "lastActivityAt": "2027-01-15T08:00:00.000Z"
+            }))
+            .unwrap();
+            assert!(phone_frame_allowed_for_scopes(
+                &frame,
+                &["orchestration:operate"]
+            ));
+            assert!(!phone_frame_allowed_for_scopes(
+                &frame,
+                &["orchestration:read"]
+            ));
+        }
+    }
 
     use crate::speech::{
         AccelerationPreference, AccelerationStateMachine, ActiveAccelerator, SpeechBackend,

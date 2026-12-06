@@ -42,6 +42,7 @@ GOAT 1 `apps/web/src/components/sidebar/SidebarUpdatePill.tsx:264-298` and `useU
 | `bot/watchdog.rs` `WatchdogAlert::id` for a started run | `channelWorkerStall.ts:19-26` (`stall:<taskId>:<runId>:<activityAt>`) | adapted: the work id is the worker thread id; one notice per quiet stretch |
 | `bot/watchdog.rs` `notify_stall`, `stall_text`; `goat2-contracts` `UserNotified.stall`, `NotifyKind::Notice`, `NotificationSource::Watchdog` | `channelWorkerStall.ts:12-17,27-42` (`stallNotice`, a receipt to the task's origin) | adapted: the origin surface is the bot's thread, as a `user.notified` notice (no inbox item, the bot is not woken); the copy offers Stop and Wait buttons instead of 'say "stop"' |
 | `work_stall_wait`, `WorkEntry.stall_waited`, `host_status.botStallAlerts` | `channelWorkerStall.ts:17` ("or keep waiting") | written new: GOAT 1's keep waiting is doing nothing; GOAT 2 records it so the work row leaves "no progress" for that stretch |
+| `work_stall_stop`, `host_status.botStallStop` | `channelWorkerStall.ts:12-17` ("stop") | adapted: the person's Stop names the notified run and quiet stretch; the worker actor fences the stop to that run. |
 
 | GOAT 2 adaptation | GOAT 1 source | Behavior |
 | --- | --- | --- |

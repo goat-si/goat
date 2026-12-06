@@ -4409,6 +4409,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SetProviderInstance { .. }
         | Command::UpdateBot { .. }
         | Command::WorkStallWait { .. }
+        | Command::WorkStallStop { .. }
         | Command::ListBotWork { .. }
         | Command::WriteBotNotes { .. } => 6,
         Command::AcceptAcpRegistryUrlAuth { .. }
@@ -7413,6 +7414,39 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 ..Default::default()
             })
         }
+        Command::WorkStallStop {
+            thread_id,
+            run_id,
+            last_activity_at,
+            ..
+        } => {
+            if !crate::bot::watchdog::serves_rows(host) {
+                return Err(Refused::from(command_error(
+                    Reason::NotAvailable,
+                    "the bot work watchdog is not enabled",
+                )));
+            }
+            if crate::bot::watchdog::stall_can_stop(host, &thread_id, &run_id, &last_activity_at) {
+                #[cfg(test)]
+                pause_stall_stop(&thread_id).await;
+                let stopped = ask(host, &thread_id, |reply| Msg::StopStalled {
+                    run_id,
+                    last_activity_at,
+                    reply,
+                })
+                .await?;
+                if stopped.is_some() {
+                    return Ok(CommandValue {
+                        thread_id: Some(thread_id),
+                        ..Default::default()
+                    });
+                }
+            }
+            Err(Refused::from(command_error(
+                Reason::ThreadNotFound,
+                "no tracked work of this thread is on that run",
+            )))
+        }
         Command::WorkStallWait {
             thread_id,
             run_id,
@@ -7440,6 +7474,33 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             .await
             .map_err(Refused::from),
         _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
+    }
+}
+
+#[cfg(test)]
+type StallStopHook = (
+    goat2_contracts::ThreadId,
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+
+#[cfg(test)]
+pub(crate) static STALL_STOP_HOOK: std::sync::Mutex<Option<StallStopHook>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(test)]
+async fn pause_stall_stop(thread: &goat2_contracts::ThreadId) {
+    let hook = {
+        let mut slot = STALL_STOP_HOOK.lock().unwrap();
+        if slot.as_ref().is_some_and(|(id, _, _)| id == thread) {
+            slot.take()
+        } else {
+            None
+        }
+    };
+    if let Some((_, entered, resume)) = hook {
+        let _ = entered.send(());
+        let _ = resume.await;
     }
 }
 
@@ -10202,6 +10263,9 @@ impl WsHost for Host {
         true
     }
     fn serves_bot_stall_alerts(&self) -> bool {
+        crate::bot::watchdog::enabled()
+    }
+    fn serves_bot_stall_stop(&self) -> bool {
         crate::bot::watchdog::enabled()
     }
     fn serves_bot_work_ledger(&self) -> bool {

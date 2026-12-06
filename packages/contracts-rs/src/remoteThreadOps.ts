@@ -49,6 +49,7 @@ export const REMOTE_THREAD_OPS = {
     remote: "local",
     why: "The bot's own host answers Wait from its work ledger of the workers that bot started.",
   },
+  work_stall_stop: no("Stopping"),
   // control and thread view
   send_input: OWNER, stop_thread: OWNER, resolve_request: OWNER, mark_read: OWNER, subscribe_thread: OWNER, read_page: OWNER,
   // panels: files

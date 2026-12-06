@@ -6618,6 +6618,43 @@
       "type": "object"
     },
     {
+      "description": "Stop only the worker run and quiet stretch named by a watchdog notice.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "lastActivityAt": {
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "work_stall_stop",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "runId",
+        "lastActivityAt"
+      ],
+      "type": "object"
+    },
+    {
       "properties": {
         "botId": {
           "$ref": "#/$defs/BotId"
