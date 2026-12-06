@@ -40,6 +40,8 @@ pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "goat_bot_list",
     "goat_bot_notes_change",
     "goat_bot_notes_read",
+    "goat_bot_proposals",
+    "goat_bot_propose",
     "goat_bot_read",
     "goat_bot_update",
     "goat_browser_claim_list",

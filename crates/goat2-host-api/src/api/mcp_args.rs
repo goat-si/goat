@@ -681,6 +681,27 @@ pub struct BotNotesReadArgs {
     pub query: Option<String>,
 }
 
+/// `bot.propose` / `goat_bot_propose`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BotProposeArgs {
+    pub name: String,
+    #[serde(default)]
+    pub face: Option<goat2_contracts::BotFace>,
+    pub purpose: String,
+    #[serde(default)]
+    pub instructions: Option<String>,
+    pub reason: String,
+    pub client_request_id: String,
+}
+
+/// `bot.proposals`: reconcile the calling bot's proposal request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BotProposalsArgs {
+    pub client_request_id: String,
+}
+
 /// \`bot.notes_change\` / \`goat_bot_notes_change\`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

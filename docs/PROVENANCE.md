@@ -1,5 +1,11 @@
 # Provenance
 
+| GOAT 2 path | v1 source | Treatment |
+|---|---|---|
+| `crates/goat2-contracts/src/bot.rs` | `packages/contracts/src/botProfile.ts:70-83` @ `916b5ccc1b2` | Proposal fields and status adapted to Rust; face, expired status and accepted bot ID are GOAT 2 additions. |
+| `crates/goat2-host-core/src/bot/proposals.rs` | `apps/server/src/channels/channelBotProposals.ts:1-160` @ `916b5ccc1b2` | Proposal idempotency, cap, expiry and decision rules ported to Rust; host file storage and expiry broadcast are new. |
+| `crates/goat2-host-core/src/core/mcp_ops.rs`, `crates/goat2-host-mcp/src/mcp/mod.rs`, `crates/goat2-host-mcp-catalog/src/registry.json` | `apps/server/src/mcp/toolkits/channel/handlers.ts:295-320`, `tools.ts:138-144` @ `916b5ccc1b2` | Bot proposal tool adapted to GOAT 2's bot-only MCP path. |
+| `crates/goat2-host/tests/bot_runtime.rs` | `apps/server/src/channels/channelBotProposals.test.ts:1-84` @ `916b5ccc1b2` | Decision, expiry and accepted retry cases adapted to the Rust host harness; cap and clock-tick coverage are new. |
 ## Part 10 welcome popup (`goat2_onboarding_popup`, 2026-12-05)
 
 | GOAT 2 | GOAT 1 source at `916b5ccc1b2` | Relationship |

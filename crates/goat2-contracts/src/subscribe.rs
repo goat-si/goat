@@ -961,6 +961,27 @@ pub enum ClientFrame {
         #[schemars(with = "bool")]
         refresh: Option<bool>,
     },
+    #[serde(deserialize_with = "closed_keybindings_get")]
+    #[schemars(extend("additionalProperties" = false))]
+    ClientSettingsGet {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+    },
+    #[serde(deserialize_with = "closed_client_settings_update")]
+    #[schemars(extend("additionalProperties" = false))]
+    ClientSettingsUpdate {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        patch: crate::ClientPreferencesPatch,
+    },
     /// Read this machine's custom keyboard shortcuts (Settings > Shortcuts; `<dataDir>/keybindings.json`).
     /// Answered by `command_result` with `value.keybindings` (the custom rules in file order; `[]` when
     /// there are none) and `value.keybindingsConfigPath`. Local UI connections only; clients send it only
@@ -1813,6 +1834,24 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         bot_id: BotId,
+    },
+    ListBotProposals {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+    },
+    ResolveBotProposal {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        proposal_id: String,
+        accept: bool,
     },
     ListBotNotes {
         #[serde(deserialize_with = "client_frame_id")]
@@ -6682,6 +6721,9 @@ impl ClientFrame {
             | Self::UpdateSettings {
                 client_request_id, ..
             }
+            | Self::ClientSettingsUpdate {
+                client_request_id, ..
+            }
             | Self::UpsertMcpServer {
                 client_request_id, ..
             }
@@ -6881,6 +6923,12 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::ListBotNotes {
+                client_request_id, ..
+            }
+            | Self::ListBotProposals {
+                client_request_id, ..
+            }
+            | Self::ResolveBotProposal {
                 client_request_id, ..
             }
             | Self::ListBotWork {
@@ -7277,7 +7325,7 @@ pub struct CommandValue {
     )]
     #[ts(optional)]
     #[schemars(with = "StorageMeasurement")]
-    pub storage_measurement: Option<StorageMeasurement>,
+    pub storage_measurement: Option<Box<StorageMeasurement>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -7389,7 +7437,11 @@ pub struct CommandValue {
     pub subagent_activity: Option<crate::SubagentActivity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub bot: Option<BotProfile>,
+    #[schemars(with = "Option<BotProfile>")]
+    pub bot: Option<Box<BotProfile>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub bot_proposals: Option<Vec<crate::BotProposal>>,
     /// Result of create_phone_invite (R-D). Holds the invite secret: local UI socket only, never logged. Absent-only.
     #[serde(
         default,
@@ -7825,6 +7877,34 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::UsageLedgerSnapshot")]
     pub usage_ledger: Option<Box<crate::UsageLedgerSnapshot>>,
+    /// Local client preferences, returned flat for client_settings_get/update.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub onboarding_started_at: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub onboarding_completed_at: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::ModelSelection")]
+    pub default_model_selection: Option<crate::ModelSelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub main_bot_model_chosen_by_person: Option<bool>,
     /// Result of `keybindings_get` and `keybindings_save`: this machine's custom keyboard shortcuts,
     /// in file order. Absent-only; null is invalid.
     #[serde(
@@ -8581,6 +8661,10 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         ssh_connect: bool,
+        /// This host supports listing and resolving bot proposals.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        bot_proposals: bool,
         /// True when this host answers `tailnet_peers_list` (this tailnet's machines not in this fleet yet). Omitted
         /// when false, as a host before this field sends.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -9470,6 +9554,11 @@ pub enum HostFrame {
     BotChanged {
         sub_id: String,
         bot: Box<BotProfile>,
+    },
+    /// A proposed bot changed state (on the `subscribe_cards` stream).
+    BotProposalChanged {
+        sub_id: String,
+        proposal: Box<crate::BotProposal>,
     },
     /// A bot was removed (on the `subscribe_cards` stream).
     BotRemoved { sub_id: String, bot_id: BotId },
@@ -10402,6 +10491,11 @@ closed_frame!(closed_keybindings_get, (String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String
 }, |r: Raw| (r.req_id, r.client_request_id));
+closed_frame!(closed_client_settings_update, (String, String, crate::ClientPreferencesPatch), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    patch: crate::ClientPreferencesPatch
+}, |r: Raw| (r.req_id, r.client_request_id, r.patch));
 closed_frame!(closed_measure_storage, (String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String

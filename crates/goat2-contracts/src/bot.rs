@@ -26,6 +26,69 @@ pub enum BotRole {
     Member,
 }
 
+crate::open_enum! {
+    /// Lifecycle of a bot proposal.
+    pub enum BotProposalStatus {
+        Pending => "pending",
+        Accepted => "accepted",
+        Dismissed => "dismissed",
+        Expired => "expired",
+    }
+}
+
+/// A proposed member bot awaiting a person's decision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BotProposal {
+    pub proposal_id: String,
+    pub name: String,
+    pub face: BotFace,
+    pub purpose: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::instructions"
+    )]
+    #[ts(optional, as = "Option<String>")]
+    #[schemars(with = "Option<String>", length(max = 16384))]
+    pub instructions: Option<String>,
+    #[serde(
+        deserialize_with = "proposal_reason",
+        serialize_with = "serialize_proposal_reason"
+    )]
+    #[schemars(length(min = 1, max = 1000))]
+    pub reason: String,
+    pub expires_at: String,
+    pub status: BotProposalStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub bot_id: Option<BotId>,
+}
+
+fn proposal_reason<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    let value = value.trim();
+    if value.is_empty() || value.chars().count() > 1000 {
+        return Err(serde::de::Error::custom(
+            "reason must contain 1 to 1000 characters",
+        ));
+    }
+    Ok(value.to_owned())
+}
+
+fn serialize_proposal_reason<S: serde::Serializer>(
+    value: &str,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let value = value.trim();
+    if value.is_empty() || value.chars().count() > 1000 {
+        return Err(serde::ser::Error::custom(
+            "reason must contain 1 to 1000 characters",
+        ));
+    }
+    serializer.serialize_str(value)
+}
+
 /// The `"all"` of a [BotToolAllowlist].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -264,6 +327,32 @@ mod tests {
         assert!(!BotTools::narrowed(Some(&ab), Some(&ab)), "unchanged");
         // v1 botToolsRefusal: a bot runs only while its tools are not narrower than all.
         assert!(BotTools::narrowed(None, Some(&abc)));
+    }
+
+    #[test]
+    fn proposal_roundtrips_and_checks_reason_and_instructions() {
+        let input = serde_json::json!({
+            "proposalId": "proposal-1", "name": "Ops", "purpose": "Deploys",
+            "face": { "shape": "round", "color": "#224466", "goat": false },
+            "reason": "  help deploy  ", "expiresAt": "2026-12-12T00:00:00Z",
+            "status": "pending", "instructions": "Be careful"
+        });
+        let proposal: BotProposal = serde_json::from_value(input.clone()).unwrap();
+        assert_eq!(proposal.reason, "help deploy");
+        let encoded = serde_json::to_value(&proposal).unwrap();
+        assert_eq!(
+            serde_json::from_value::<BotProposal>(encoded).unwrap(),
+            proposal
+        );
+        let mut invalid = input.clone();
+        invalid["reason"] = "   ".into();
+        assert!(serde_json::from_value::<BotProposal>(invalid).is_err());
+        let mut invalid = proposal;
+        invalid.reason = " ".into();
+        assert!(serde_json::to_value(invalid).is_err());
+        let mut invalid = input;
+        invalid["instructions"] = "x".repeat(16385).into();
+        assert!(serde_json::from_value::<BotProposal>(invalid).is_err());
     }
 
     #[test]

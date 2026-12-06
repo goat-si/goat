@@ -53,6 +53,35 @@ pub(crate) struct ClosedModelSelection {
     #[ts(optional)]
     pub options: Option<Vec<ClosedProviderOptionSelection>>,
 }
+pub(crate) fn present_client_selection<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Option<ModelSelection>>, D::Error> {
+    let selection = crate::serde_util::present_nullable::<D, ClosedModelSelection>(d)?
+        .map(|v| v.map(Into::into));
+    if selection
+        .as_ref()
+        .and_then(|v| v.as_ref())
+        .is_some_and(|v| !valid_client_model_selection(v))
+    {
+        return Err(de::Error::custom("invalid model selection"));
+    }
+    Ok(selection)
+}
+
+/// Validate a stored or input selection without discarding unknown fields.
+pub fn valid_client_model_selection_value(value: serde_json::Value) -> bool {
+    let Ok(selection) = serde_json::from_value::<ClosedModelSelection>(value) else {
+        return false;
+    };
+    let id = selection.instance_id.as_str();
+    !id.trim().is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
+}
+
+pub fn valid_client_model_selection(selection: &ModelSelection) -> bool {
+    serde_json::to_value(selection)
+        .ok()
+        .is_some_and(valid_client_model_selection_value)
+}
 impl From<ClosedModelSelection> for ModelSelection {
     fn from(value: ClosedModelSelection) -> Self {
         Self {

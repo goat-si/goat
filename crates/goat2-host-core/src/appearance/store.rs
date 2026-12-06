@@ -15,7 +15,24 @@ use tokio::sync::watch;
 
 const SETTINGS_DIR: &str = "settings";
 const CLIENT_FILE: &str = "client.json";
+const CLIENT_MARKER: &str = "client.initialized";
 const KEYBINDINGS_FILE: &str = "keybindings.json";
+
+#[cfg(test)]
+thread_local! {
+    /// Test fault: the next client.json write on this thread fails as an I/O error would.
+    pub(crate) static FAIL_NEXT_CLIENT_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn write_client_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(test)]
+    if FAIL_NEXT_CLIENT_WRITE.with(|f| f.replace(false)) {
+        return Err(std::io::Error::other(
+            "injected client settings write failure",
+        ));
+    }
+    atomic_write(path, bytes)
+}
 
 /// Why [AppearanceStore::replace_keybindings] wrote nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +55,7 @@ struct FileSlot<T> {
 pub struct AppearanceStore {
     client: FileSlot<ClientAppearanceSettings>,
     keybindings: FileSlot<Vec<KeybindingEntry>>,
+    client_exists: std::sync::atomic::AtomicBool,
 }
 
 impl AppearanceStore {
@@ -47,10 +65,20 @@ impl AppearanceStore {
         let client_path = data_dir.join(SETTINGS_DIR).join(CLIENT_FILE);
         let keybindings_path = data_dir.join(KEYBINDINGS_FILE);
 
+        let client_present = client_path.exists();
+        let marker_path = client_path.with_file_name(CLIENT_MARKER);
+        // The marker is written only after client.json was saved once, so marker without file means the saved
+        // file was deleted; a first write that never completed leaves no marker and stays a fresh install.
+        let client_exists = client_present || marker_path.exists();
         let (client_settings, client_frozen) = load_client_file(&client_path);
+        if client_present && let Err(error) = ensure_client_marker(&client_path) {
+            // The file itself is there and readable: keep serving it and mark it on the next write or start.
+            tracing::warn!(%error, "client settings marker unavailable; retried on the next write");
+        }
         let (bindings, keybindings_frozen) = load_keybindings_file(&keybindings_path);
 
         Self {
+            client_exists: std::sync::atomic::AtomicBool::new(client_exists),
             client: FileSlot {
                 path: client_path,
                 current: watch::channel(client_settings).0,
@@ -70,12 +98,190 @@ impl AppearanceStore {
         self.client.current.borrow().clone()
     }
 
+    pub fn read_preferences(&self) -> Result<goat2_contracts::ClientPreferences, String> {
+        if let Some(why) = &self.client.frozen {
+            return Err(why.clone());
+        }
+        self.verify_client_disk()?;
+        let extra = &self.read_client().extra;
+        let mut value = serde_json::Map::new();
+        for key in [
+            "onboardingStartedAt",
+            "onboardingCompletedAt",
+            "defaultModelSelection",
+        ] {
+            if let Some(v) = extra.get(key) {
+                value.insert(key.to_owned(), v.clone());
+            }
+        }
+        if let Some(model) = value.get("defaultModelSelection")
+            && !goat2_contracts::project_ops::valid_client_model_selection_value(model.clone())
+        {
+            return Err("invalid client preferences".into());
+        }
+        let preferences: goat2_contracts::ClientPreferences =
+            serde_json::from_value(serde_json::Value::Object(value))
+                .map_err(|_| "invalid client preferences".to_owned())?;
+        if preferences
+            .onboarding_started_at
+            .as_deref()
+            .is_some_and(|v| chrono::DateTime::parse_from_rfc3339(v).is_err())
+        {
+            return Err("invalid client preferences".into());
+        }
+        if preferences
+            .onboarding_completed_at
+            .as_deref()
+            .is_some_and(|v| chrono::DateTime::parse_from_rfc3339(v).is_err())
+        {
+            return Err("invalid client preferences".into());
+        }
+        if preferences
+            .default_model_selection
+            .as_ref()
+            .is_some_and(|v| !goat2_contracts::project_ops::valid_client_model_selection(v))
+        {
+            return Err("invalid client preferences".into());
+        }
+        Ok(preferences)
+    }
+
+    pub fn update_preferences(
+        &self,
+        patch: goat2_contracts::ClientPreferencesPatch,
+    ) -> Result<goat2_contracts::ClientPreferences, String> {
+        self.read_preferences()?;
+        if patch
+            .onboarding_started_at
+            .as_deref()
+            .is_some_and(|v| chrono::DateTime::parse_from_rfc3339(v).is_err())
+        {
+            return Err("invalid onboarding timestamp".into());
+        }
+        if patch
+            .onboarding_completed_at
+            .as_deref()
+            .is_some_and(|v| chrono::DateTime::parse_from_rfc3339(v).is_err())
+        {
+            return Err("invalid onboarding timestamp".into());
+        }
+        if patch
+            .default_model_selection
+            .as_ref()
+            .and_then(|v| v.as_ref())
+            .is_some_and(|v| !goat2_contracts::project_ops::valid_client_model_selection(v))
+        {
+            return Err("invalid model selection".into());
+        }
+        let next = self.update_client_when(true, |settings| {
+            if let Some(value) = patch.onboarding_started_at {
+                settings
+                    .extra
+                    .insert("onboardingStartedAt".into(), value.into());
+            }
+            if let Some(value) = patch.onboarding_completed_at {
+                settings
+                    .extra
+                    .insert("onboardingCompletedAt".into(), value.into());
+            }
+            if let Some(value) = patch.default_model_selection {
+                match value {
+                    Some(selection) => {
+                        settings.extra.insert(
+                            "defaultModelSelection".into(),
+                            serde_json::to_value(selection).expect("selection serializes"),
+                        );
+                    }
+                    None => {
+                        settings.extra.remove("defaultModelSelection");
+                    }
+                }
+            }
+        })?;
+        let mut value = serde_json::Map::new();
+        for key in [
+            "onboardingStartedAt",
+            "onboardingCompletedAt",
+            "defaultModelSelection",
+        ] {
+            if let Some(v) = next.extra.get(key) {
+                value.insert(key.to_owned(), v.clone());
+            }
+        }
+        serde_json::from_value(serde_json::Value::Object(value))
+            .map_err(|_| "invalid client preferences".to_owned())
+    }
+
+    /// Check the file against the live state before acknowledging a settings update or replay.
+    pub fn verify_client_disk(&self) -> Result<(), String> {
+        if let Some(why) = &self.client.frozen {
+            return Err(why.clone());
+        }
+        let _guard = self
+            .client
+            .write_lock
+            .lock()
+            .expect("client settings write");
+        self.checked_client_disk(&self.read_client()).map(|_| ())
+    }
+
+    pub fn verify_client_disk_exists(&self) -> Result<(), String> {
+        if let Some(why) = &self.client.frozen {
+            return Err(why.clone());
+        }
+        let _guard = self
+            .client
+            .write_lock
+            .lock()
+            .expect("client settings write");
+        self.checked_client_disk(&self.read_client())?;
+        if !self.client.path.is_file() {
+            return Err("the appearance settings file is missing".into());
+        }
+        Ok(())
+    }
+
+    fn checked_client_disk(
+        &self,
+        current: &ClientAppearanceSettings,
+    ) -> Result<serde_json::Value, String> {
+        match std::fs::read(&self.client.path) {
+            Ok(bytes) => {
+                let value: serde_json::Value = serde_json::from_slice(&bytes)
+                    .map_err(|_| "the appearance settings file cannot be read".to_owned())?;
+                let disk: ClientAppearanceSettingsFile = serde_json::from_value(value.clone())
+                    .map_err(|_| "the appearance settings file cannot be read".to_owned())?;
+                if disk.settings != *current {
+                    return Err("the appearance settings file changed on disk".into());
+                }
+                Ok(value)
+            }
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && !self
+                        .client_exists
+                        .load(std::sync::atomic::Ordering::Relaxed) =>
+            {
+                Ok(serde_json::json!({}))
+            }
+            Err(e) => Err(format!("appearance settings file unavailable: {e}")),
+        }
+    }
+
     pub fn watch_client(&self) -> watch::Receiver<ClientAppearanceSettings> {
         self.client.current.subscribe()
     }
 
     pub fn update_client(
         &self,
+        change: impl FnOnce(&mut ClientAppearanceSettings),
+    ) -> Result<ClientAppearanceSettings, String> {
+        self.update_client_when(false, change)
+    }
+
+    fn update_client_when(
+        &self,
+        ensure_file: bool,
         change: impl FnOnce(&mut ClientAppearanceSettings),
     ) -> Result<ClientAppearanceSettings, String> {
         if let Some(why) = &self.client.frozen {
@@ -87,18 +293,34 @@ impl AppearanceStore {
             .lock()
             .expect("client settings write");
         let current = self.read_client();
+        let mut value = self.checked_client_disk(&current)?;
         let mut next = current.clone();
         change(&mut next);
-        if next == current {
+        if next == current && (!ensure_file || self.client.path.is_file()) {
             return Ok(next);
         }
         let envelope = ClientAppearanceSettingsFile {
             version: APPEARANCE_CLIENT_SETTINGS_VERSION,
             settings: next.clone(),
         };
-        let bytes = serde_json::to_vec_pretty(&envelope).map_err(|e| e.to_string())?;
-        atomic_write(&self.client.path, &bytes)
+        let object = value
+            .as_object_mut()
+            .ok_or("invalid client settings envelope")?;
+        object.insert("version".into(), serde_json::json!(envelope.version));
+        object.insert(
+            "settings".into(),
+            serde_json::to_value(envelope.settings).map_err(|e| e.to_string())?,
+        );
+        let bytes = serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?;
+        // client.json first, then the marker: an interrupted or failed first write leaves no marker, so it can
+        // never be mistaken for a deleted file (that would refuse reads on every later start).
+        write_client_file(&self.client.path, &bytes)
             .map_err(|e| format!("appearance settings not saved: {e}"))?;
+        self.client_exists
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Err(error) = ensure_client_marker(&self.client.path) {
+            tracing::warn!(%error, "client settings saved; marker retried on the next write or start");
+        }
         self.client.current.send_replace(next.clone());
         Ok(next)
     }
@@ -289,6 +511,32 @@ fn decode_keybindings_file(bytes: &[u8]) -> (Vec<KeybindingEntry>, Option<String
     };
     tracing::warn!("{why}; using default keybindings");
     (Vec::new(), Some(why.to_owned()))
+}
+
+// The marker is written and synced before client.json, so a missing established file remains
+// distinguishable from a first install even after a crash or restart.
+fn ensure_client_marker(client_path: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = client_path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("missing settings directory"))?;
+    std::fs::create_dir_all(dir)?;
+    let marker = dir.join(CLIENT_MARKER);
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(marker)
+    {
+        Ok(mut file) => {
+            file.write_all(b"1\n")?;
+            file.sync_all()?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    #[cfg(unix)]
+    std::fs::File::open(dir)?.sync_all()?;
+    Ok(())
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -561,5 +809,164 @@ mod tests {
             .update_client(|c| c.theme_mode = "dark".into())
             .unwrap();
         assert!(rx.has_changed().unwrap());
+    }
+}
+
+#[cfg(test)]
+mod client_preferences_tests {
+    use super::*;
+    use goat2_contracts::ClientPreferencesPatch;
+    use serde_json::json;
+
+    #[test]
+    fn fresh_legacy_and_roundtrip_keep_unrelated_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AppearanceStore::open(dir.path());
+        assert_eq!(
+            serde_json::to_value(store.read_preferences().unwrap()).unwrap(),
+            json!({})
+        );
+        let path = dir.path().join("settings/client.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"version":1,"futureEnvelope":true,"settings":{"themeMode":"dark","futureSetting":42}}"#).unwrap();
+        let store = AppearanceStore::open(dir.path());
+        assert_eq!(
+            serde_json::to_value(store.read_preferences().unwrap()).unwrap(),
+            json!({})
+        );
+        let patch: ClientPreferencesPatch = serde_json::from_value(json!({"onboardingStartedAt":"2026-12-05T00:00:00Z","onboardingCompletedAt":"2026-12-05T00:00:00Z","defaultModelSelection":{"instanceId":"codex","model":"gpt-5"}})).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let invalid = serde_json::from_value(json!({"onboardingStartedAt":"now"})).unwrap();
+        assert!(store.update_preferences(invalid).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let saved = store.update_preferences(patch).unwrap();
+        assert_eq!(
+            saved.onboarding_completed_at.as_deref(),
+            Some("2026-12-05T00:00:00Z")
+        );
+        assert_eq!(
+            saved.onboarding_started_at.as_deref(),
+            Some("2026-12-05T00:00:00Z")
+        );
+        let reopened = AppearanceStore::open(dir.path());
+        assert_eq!(reopened.read_preferences().unwrap(), saved);
+        let disk: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(disk["futureEnvelope"], true);
+        assert_eq!(disk["settings"]["futureSetting"], 42);
+        assert_eq!(disk["settings"]["themeMode"], "dark");
+        let patch = serde_json::from_value(json!({"defaultModelSelection":null})).unwrap();
+        assert!(
+            reopened
+                .update_preferences(patch)
+                .unwrap()
+                .default_model_selection
+                .is_none()
+        );
+        assert!(
+            AppearanceStore::open(dir.path())
+                .read_preferences()
+                .unwrap()
+                .default_model_selection
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn interrupted_first_write_recovers_after_restart_but_a_deleted_saved_file_stays_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let started: ClientPreferencesPatch = serde_json::from_value(
+            serde_json::json!({"onboardingStartedAt":"2026-12-05T00:00:00Z"}),
+        )
+        .unwrap();
+        let first = AppearanceStore::open(dir.path());
+        FAIL_NEXT_CLIENT_WRITE.with(|f| f.set(true));
+        assert!(first.update_preferences(started.clone()).is_err());
+        // The same process keeps working after the failed first write.
+        assert!(first.read_preferences().is_ok());
+        drop(first);
+        // Restart: nothing was saved, so this is still a fresh install, not a deleted file.
+        let restarted = AppearanceStore::open(dir.path());
+        assert_eq!(restarted.read_preferences().unwrap(), Default::default());
+        let saved = restarted.update_preferences(started).unwrap();
+        assert_eq!(
+            saved.onboarding_started_at.as_deref(),
+            Some("2026-12-05T00:00:00Z")
+        );
+        drop(restarted);
+        // A file that was saved and then deleted is still refused, before and after a restart.
+        std::fs::remove_file(dir.path().join("settings/client.json")).unwrap();
+        assert!(
+            AppearanceStore::open(dir.path())
+                .read_preferences()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn empty_update_creates_file_for_safe_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AppearanceStore::open(dir.path());
+        assert_eq!(
+            store
+                .update_preferences(ClientPreferencesPatch::default())
+                .unwrap(),
+            Default::default()
+        );
+        let path = dir.path().join("settings/client.json");
+        assert!(path.is_file());
+        std::fs::remove_file(path).unwrap();
+        assert!(
+            store
+                .update_preferences(ClientPreferencesPatch::default())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn legacy_file_is_marked_and_missing_file_after_restart_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings/client.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"version":1,"settings":{"themeMode":"dark"}}"#).unwrap();
+        let legacy = AppearanceStore::open(dir.path());
+        assert!(legacy.read_preferences().is_ok());
+        assert!(dir.path().join("settings/client.initialized").exists());
+        std::fs::remove_file(path).unwrap();
+        assert!(legacy.read_preferences().is_err());
+        assert!(
+            AppearanceStore::open(dir.path())
+                .read_preferences()
+                .is_err()
+        );
+        let pristine = tempfile::tempdir().unwrap();
+        assert!(
+            AppearanceStore::open(pristine.path())
+                .read_preferences()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn corrupt_or_invalid_preferences_refuse_reads_and_writes() {
+        for body in [
+            "broken",
+            r#"{"version":1,"settings":{"onboardingCompletedAt":7}}"#,
+            r#"{"version":1,"settings":{"onboardingCompletedAt":"now"}}"#,
+            r#"{"version":1,"settings":{"defaultModelSelection":{"instanceId":"codex","model":""}}}"#,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("settings/client.json");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, body).unwrap();
+            let store = AppearanceStore::open(dir.path());
+            assert!(store.read_preferences().is_err());
+            assert!(
+                store
+                    .update_preferences(ClientPreferencesPatch::default())
+                    .is_err()
+            );
+            assert_eq!(std::fs::read_to_string(path).unwrap(), body);
+        }
     }
 }

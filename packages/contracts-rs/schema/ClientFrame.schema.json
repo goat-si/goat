@@ -329,6 +329,28 @@
       ],
       "type": "string"
     },
+    "ClientPreferencesPatch": {
+      "additionalProperties": false,
+      "properties": {
+        "defaultModelSelection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClosedModelSelection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "onboardingCompletedAt": {
+          "type": "string"
+        },
+        "onboardingStartedAt": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "ClosedMachineRef": {
       "additionalProperties": false,
       "properties": {
@@ -4837,6 +4859,60 @@
     },
     {
       "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "client_settings_get",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "patch": {
+          "$ref": "#/$defs/ClientPreferencesPatch"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "client_settings_update",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "patch"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Read this machine's custom keyboard shortcuts (Settings > Shortcuts; `<dataDir>/keybindings.json`).\nAnswered by `command_result` with `value.keybindings` (the custom rules in file order; `[]` when\nthere are none) and `value.keybindingsConfigPath`. Local UI connections only; clients send it only\nwhen `host_status.keybindings` is true.",
       "properties": {
         "clientRequestId": {
@@ -5984,6 +6060,62 @@
         "reqId",
         "clientRequestId",
         "botId"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "list_bot_proposals",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "accept": {
+          "type": "boolean"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "proposalId": {
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "resolve_bot_proposal",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "proposalId",
+        "accept"
       ],
       "type": "object"
     },

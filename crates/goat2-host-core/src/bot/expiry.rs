@@ -51,6 +51,11 @@ pub(crate) fn start(host: &Host) {
         loop {
             every.tick().await;
             sweep(&h).await;
+            if h.options().bot_proposals_enabled
+                && let Err(err) = super::proposals::expire(&h).await
+            {
+                tracing::warn!(%err, "bot proposal expiry failed");
+            }
         }
     });
     host.track(&task);

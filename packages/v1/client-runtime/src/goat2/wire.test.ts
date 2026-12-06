@@ -160,6 +160,22 @@ describe("phone wire", () => {
       appearance: { themeMode: "dark", customThemes: [] },
     });
   });
+  it("delivers bot proposal changes to the card subscription", async () => {
+    expect(HOST_TYPES.has("bot_proposal_changed")).toBe(true);
+    const result = await run(scoped((h, w) => Effect.gen(function*() {
+      yield* w.hello;
+      const fiber = yield* Effect.forkChild(Stream.runCollect(w.subscribe({ type: "subscribe_cards", after: null }).pipe(Stream.take(1))));
+      yield* Effect.yieldNow;
+      const sub = h.sent.find(x => x.type === "subscribe_cards");
+      if (!sub || !("subId" in sub)) throw new Error("missing subscribe_cards");
+      h.push({ type: "bot_proposal_changed", subId: sub.subId, proposal: {
+        proposalId: "p1", name: "Helper", face: { shape: "squircle", color: "zinc", goat: false },
+        purpose: "Help", reason: "Useful", expiresAt: "2026-12-12T00:00:00Z", status: "pending",
+      } });
+      return Array.from(yield* Fiber.join(fiber));
+    })));
+    expect(result).toEqual([expect.objectContaining({ type: "bot_proposal_changed", proposal: expect.objectContaining({ proposalId: "p1" }) })]);
+  });
   it("delivers project_clones frames to their subscription", async () => {
     const result = await run(scoped((h, w) => Effect.gen(function*() {
       yield* w.hello;

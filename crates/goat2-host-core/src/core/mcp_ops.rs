@@ -3015,6 +3015,9 @@ fn redact_provider_value(value: &mut serde_json::Value, secrets: &[String]) {
 
 #[async_trait]
 impl McpHost for Host {
+    fn bot_proposals_enabled(&self) -> bool {
+        self.options().bot_proposals_enabled
+    }
     async fn provider_list(
         &self,
         caller: &Caller,
@@ -8158,6 +8161,54 @@ impl McpHost for Host {
         args: crate::api::BotNotesReadArgs,
     ) -> SurfaceResult {
         crate::bot::mcp::notes_read(self, caller, args).await
+    }
+
+    async fn bot_proposals(
+        &self,
+        caller: &Caller,
+        args: crate::api::BotProposalsArgs,
+    ) -> SurfaceResult {
+        if !self.options().bot_proposals_enabled {
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "not_available",
+                "bot proposals are disabled",
+                false,
+            );
+        }
+        if caller.kind != goat2_contracts::ThreadKind::Bot
+            || crate::bot::registry::bot_of_thread(self, &caller.thread_id).is_none()
+        {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "not_a_bot",
+                "only bot threads can read proposals",
+                false,
+            );
+        }
+        match crate::bot::proposals::list_for_bot(self, caller, &args.client_request_id).await {
+            Ok(value) => SurfaceResult::ok(serde_json::json!({"botProposals": value})),
+            Err(e) => SurfaceResult::err(e.code, e.reason, e.message, e.retryable),
+        }
+    }
+    async fn bot_propose(
+        &self,
+        caller: &Caller,
+        args: crate::api::BotProposeArgs,
+    ) -> SurfaceResult {
+        if !self.options().bot_proposals_enabled {
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "not_available",
+                "bot proposals are disabled",
+                false,
+            );
+        }
+        let _fenced = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        crate::bot::proposals::propose(self, caller, args).await
     }
 
     async fn bot_notes_change(

@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 248] = [
+pub const ROOTS: [&str; 249] = [
     "PullRequestPermissionsResult",
     "PullRequestActionInput",
     "PullRequestUpdateInput",
@@ -102,6 +102,7 @@ pub const ROOTS: [&str; 248] = [
     "DirectRoute",
     "AgentCursorSnapshot",
     "BotProfile",
+    "BotProposal",
     "CardFile",
     "ChannelAttentionEvent",
     "ClientFrame",
@@ -397,6 +398,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<HostEngineGroup>(&cfg)?;
         export::<DirectRoute>(&cfg)?;
         export::<BotProfile>(&cfg)?;
+        export::<BotProposal>(&cfg)?;
         export::<CardFile>(&cfg)?;
         export::<ChannelAttentionEvent>(&cfg)?;
         export::<DecisionAnswerInput>(&cfg)?;
@@ -845,6 +847,7 @@ fn schema_file<T: JsonSchema>(files: &mut Files, name: &str) {
 pub fn render_json_schemas() -> Files {
     let mut files = Files::new();
     schema_file::<BotProfile>(&mut files, "BotProfile");
+    schema_file::<BotProposal>(&mut files, "BotProposal");
     schema_file::<CardFile>(&mut files, "CardFile");
     schema_file::<ChannelAttentionEvent>(&mut files, "ChannelAttentionEvent");
     schema_file::<DecisionAnswerInput>(&mut files, "DecisionAnswerInput");
@@ -1217,6 +1220,7 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "thread_card",
         "card_file",
         "bot_profile",
+        "bot_proposal",
         "channel_attention_event",
         "decision_answer_input",
         "decision_escalate_input",

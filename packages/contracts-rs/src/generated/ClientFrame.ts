@@ -12,6 +12,7 @@ import type { CardsOptions } from "./CardsOptions.ts";
 import type { ChatAttachmentInput } from "./ChatAttachmentInput.ts";
 import type { CleanupPreviewId } from "./CleanupPreviewId.ts";
 import type { CleanupPreviewResponse } from "./CleanupPreviewResponse.ts";
+import type { ClientPreferencesPatch } from "./ClientPreferencesPatch.ts";
 import type { ClosedModelSelection } from "./ClosedModelSelection.ts";
 import type { ComposerContextRecord } from "./ComposerContextRecord.ts";
 import type { CursorNameLabel } from "./CursorNameLabel.ts";
@@ -158,7 +159,7 @@ machine?: MachineRef, } | { "type": "subscribe_usage", subId: string, } | { "typ
  * its frames (host status `remotePreview`), latest-only, with that machine's Pause,
  * Private and Stop applied before any queued picture. A host before it refuses the field.
  */
-machine?: MachineRef, bundleId?: string, target?: string, maxWidth?: number, frameIntervalMs?: number, } | { "type": "query_usage", reqId: string, refresh?: boolean, } | { "type": "keybindings_get", reqId: string, clientRequestId: string, } | { "type": "measure_storage", reqId: string, clientRequestId: string, } | { "type": "keybindings_save", reqId: string, clientRequestId: string, rules: Array<KeybindingEntry>, ifAbsent?: boolean, } | { "type": "subscribe_projects", subId: string, } | { "type": "subscribe_project_clones", subId: string, } | { "type": "clone_project", reqId: string, clientRequestId: string, remoteUrl: string, destinationPath: string, title?: string, protocol?: SourceControlCloneProtocol, } | { "type": "cancel_project_clone", reqId: string, clientRequestId: string, cloneId: string, } | { "type": "create_project", reqId: string, clientRequestId: string, title: string, workspaceRoot?: string, createWorkspaceRootIfMissing?: boolean,
+machine?: MachineRef, bundleId?: string, target?: string, maxWidth?: number, frameIntervalMs?: number, } | { "type": "query_usage", reqId: string, refresh?: boolean, } | { "type": "client_settings_get", reqId: string, clientRequestId: string, } | { "type": "client_settings_update", reqId: string, clientRequestId: string, patch: ClientPreferencesPatch, } | { "type": "keybindings_get", reqId: string, clientRequestId: string, } | { "type": "measure_storage", reqId: string, clientRequestId: string, } | { "type": "keybindings_save", reqId: string, clientRequestId: string, rules: Array<KeybindingEntry>, ifAbsent?: boolean, } | { "type": "subscribe_projects", subId: string, } | { "type": "subscribe_project_clones", subId: string, } | { "type": "clone_project", reqId: string, clientRequestId: string, remoteUrl: string, destinationPath: string, title?: string, protocol?: SourceControlCloneProtocol, } | { "type": "cancel_project_clone", reqId: string, clientRequestId: string, cloneId: string, } | { "type": "create_project", reqId: string, clientRequestId: string, title: string, workspaceRoot?: string, createWorkspaceRootIfMissing?: boolean,
 /**
  * Absent or null: no default model.
  */
@@ -348,7 +349,7 @@ tools?: BotTools,
  * Checked against the bot's model after this change ([crate::validate_approved_fallbacks]):
  * `invalid_request` names the entry that fails.
  */
-approvedFallbacks?: Array<ApprovedFallback>, } | { "type": "archive_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "restore_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "delete_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "list_bot_notes", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "list_bot_work", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "work_stall_wait", reqId: string, clientRequestId: string, threadId: ThreadId, runId: RunId,
+approvedFallbacks?: Array<ApprovedFallback>, } | { "type": "archive_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "restore_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "delete_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "list_bot_proposals", reqId: string, clientRequestId: string, } | { "type": "resolve_bot_proposal", reqId: string, clientRequestId: string, proposalId: string, accept: boolean, } | { "type": "list_bot_notes", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "list_bot_work", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "work_stall_wait", reqId: string, clientRequestId: string, threadId: ThreadId, runId: RunId,
 /**
  * The notice's `stall.lastActivityAt`: a Wait from an older quiet stretch of the same run
  * answers `not_found` instead of quieting a newer stall.

@@ -110,6 +110,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         bot_work_ledger: false,
         pull_request_methods: Vec::new(),
         ssh_connect: false,
+        bot_proposals: false,
         code_join: false,
         code_joins: Vec::new(),
         tailnet_peers: false,
@@ -122,9 +123,15 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         bot_model_policy: false,
     };
     let status_json = serde_json::to_value(&status_frame).unwrap();
+    assert!(status_json.get("botProposals").is_none());
     assert!(host_validator.is_valid(&status_json), "{status_json}");
     let decoded_status: HostFrame = serde_json::from_value(status_json.clone()).unwrap();
     assert_eq!(decoded_status, status_frame);
+    let mut enabled = status_json.clone();
+    enabled["botProposals"] = json!(true);
+    assert!(host_validator.is_valid(&enabled));
+    let enabled_frame: HostFrame = serde_json::from_value(enabled.clone()).unwrap();
+    assert_eq!(serde_json::to_value(enabled_frame).unwrap(), enabled);
 
     // Null devImport is rejected (absent-only).
     let mut null_status = status_json.clone();

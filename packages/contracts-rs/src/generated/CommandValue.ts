@@ -5,6 +5,7 @@ import type { AssetUrl } from "./AssetUrl.ts";
 import type { AttachmentUploadUrl } from "./AttachmentUploadUrl.ts";
 import type { BotId } from "./BotId.ts";
 import type { BotProfile } from "./BotProfile.ts";
+import type { BotProposal } from "./BotProposal.ts";
 import type { BotWorkRow } from "./BotWorkRow.ts";
 import type { ChannelListBotNotesResult } from "./ChannelListBotNotesResult.ts";
 import type { CheckpointRevertResult } from "./CheckpointRevertResult.ts";
@@ -54,6 +55,7 @@ import type { MemoryRevertResult } from "./MemoryRevertResult.ts";
 import type { MemorySearchResult } from "./MemorySearchResult.ts";
 import type { MemorySemanticStatus } from "./MemorySemanticStatus.ts";
 import type { MemoryStatusSnapshot } from "./MemoryStatusSnapshot.ts";
+import type { ModelSelection } from "./ModelSelection.ts";
 import type { OpenCodexSyncResult } from "./OpenCodexSyncResult.ts";
 import type { PhoneInvite } from "./PhoneInvite.ts";
 import type { Project } from "./Project.ts";
@@ -128,7 +130,7 @@ botWork?: Array<BotWorkRow>, turnItem?: TurnItem,
 /**
  * Reply-only get_turn_item detail; absent unless a subagent transcript can be read. Never logged or live.
  */
-subagentActivity?: SubagentActivity, bot?: BotProfile,
+subagentActivity?: SubagentActivity, bot?: BotProfile, botProposals?: Array<BotProposal>,
 /**
  * Result of create_phone_invite (R-D). Holds the invite secret: local UI socket only, never logged. Absent-only.
  */
@@ -376,6 +378,10 @@ memoryEffectivePrompt?: MemoryEffectivePromptPreview,
  * Result of `query_usage`: the multi-window usage ledger snapshot. Absent-only; null is invalid.
  */
 usageLedger?: UsageLedgerSnapshot,
+/**
+ * Local client preferences, returned flat for client_settings_get/update.
+ */
+onboardingStartedAt?: string, onboardingCompletedAt?: string, defaultModelSelection?: ModelSelection, mainBotModelChosenByPerson?: boolean,
 /**
  * Result of `keybindings_get` and `keybindings_save`: this machine's custom keyboard shortcuts,
  * in file order. Absent-only; null is invalid.

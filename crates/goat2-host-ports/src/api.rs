@@ -212,6 +212,26 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::ClientAppearanceSettings>> {
         None
     }
+    fn read_client_preferences(
+        &self,
+    ) -> Result<goat2_contracts::ClientPreferences, Box<CommandError>> {
+        Err(Box::new(command_error(
+            Reason::NotAvailable,
+            "client settings unavailable",
+        )))
+    }
+    fn update_client_preferences(
+        &self,
+        _patch: goat2_contracts::ClientPreferencesPatch,
+    ) -> Result<goat2_contracts::ClientPreferences, Box<CommandError>> {
+        Err(Box::new(command_error(
+            Reason::NotAvailable,
+            "client settings unavailable",
+        )))
+    }
+    fn main_bot_model_chosen_by_person(&self) -> Option<bool> {
+        None
+    }
     /// This machine's custom keyboard shortcuts (`<dataDir>/keybindings.json`), current rules and every
     /// saved change; None = this host keeps no keybindings (`host_status.keybindings` false).
     fn watch_keybindings(
@@ -522,6 +542,10 @@ pub trait WsHost: Send + Sync + 'static {
     fn serves_ssh_connect(&self) -> bool {
         false
     }
+    /// This host supports bot proposal review commands.
+    fn serves_bot_proposals(&self) -> bool {
+        false
+    }
     /// This host answers `code_join_start`, `code_join_finish` and `code_join_answer`: sent as
     /// `host_status.codeJoin`.
     fn serves_code_join(&self) -> bool {
@@ -693,6 +717,10 @@ pub struct HostDiagnosticsArgs {
 /// effects. Every method returns the v1 three-shape envelope.
 #[async_trait]
 pub trait McpHost: Send + Sync + 'static {
+    /// Whether bot proposal tools are enabled on this host.
+    fn bot_proposals_enabled(&self) -> bool {
+        false
+    }
     /// Resolve a bearer token. `None` = unknown or revoked token (HTTP 401).
     fn grant(&self, token: &str) -> Option<McpGrant>;
     /// Where keyed call outcomes are kept across restarts (`<dataDir>/mcp-keys/mcp-keys.sqlite`); None
@@ -978,6 +1006,26 @@ pub trait McpHost: Send + Sync + 'static {
             ErrorCode::Unavailable,
             "not_supported",
             "no bot notes here",
+            false,
+        )
+    }
+    /// A bot reads pending proposals.
+    async fn bot_proposals(&self, caller: &Caller, args: BotProposalsArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "no bot proposals here",
+            false,
+        )
+    }
+    /// A bot proposes a member bot for review.
+    async fn bot_propose(&self, caller: &Caller, args: BotProposeArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "no bot proposals here",
             false,
         )
     }

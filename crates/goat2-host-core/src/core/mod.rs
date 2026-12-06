@@ -252,6 +252,10 @@ fn platform_sandbox_probe() -> Option<SandboxProbeRunner> {
 /// Tunables; [HostOptions::new] uses the Part 1 values, tests shrink the timers.
 #[derive(Clone)]
 pub struct HostOptions {
+    /// Enable bot proposal review while the corresponding UI is available.
+    pub bot_proposals_enabled: bool,
+    /// Clock used for proposal expiry, injectable by tests.
+    pub proposal_clock: Arc<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync>,
     /// The one host switch for Plan interaction mode. Off by default (owner 2026-12-05: Plan mode is disabled and
     /// every thread runs in default mode): Plan is refused from every client and agent (`interactionMode: plan` on
     /// commands, MCP thread.start/thread.launch/task.create, remote launch/task), `default`/`inherit` are accepted,
@@ -504,6 +508,7 @@ impl HostOptions {
         rollout: bool,
     ) -> Self {
         Self {
+            bot_proposals_enabled: std::env::var("GOAT2_BOT_PROPOSALS").as_deref() == Ok("1"),
             data_dir,
             clone_allowed_roots: None,
             clone_git_bin: None,
@@ -546,6 +551,7 @@ impl HostOptions {
             pressure_interval: crate::pressure::SAMPLE_INTERVAL,
             restart_stale_deadline: Duration::from_secs(5),
             bot_guards: crate::bot::guards::GuardOptions::default(),
+            proposal_clock: Arc::new(chrono::Utc::now),
             secret_reader: None,
             passkey_backend: None,
             secret_clock: None,

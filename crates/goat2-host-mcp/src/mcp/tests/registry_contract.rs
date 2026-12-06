@@ -238,6 +238,7 @@ fn validate(entries: &[Value]) -> Result<(), String> {
                     // C5-36: the calling thread's uploads.json keeps each key and its answer.
                     "attachment.prepare_upload" => Some("upload record"),
                     "origin.report" => Some("origin_report"),
+                    "bot.propose" => Some("proposal store"),
                     _ => None,
                 };
                 let reason = e

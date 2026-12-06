@@ -607,6 +607,7 @@ fn remember(
                     | "create_asset_url"
                     | "browse_directory"
                     | "list_bot_notes"
+                    | "list_bot_proposals"
                     | "search_acp_registry"
                     | "computer_use_permissions"
             )
@@ -1628,6 +1629,26 @@ fn digest_of(args: &Value) -> Value {
     )
 }
 
+#[allow(clippy::result_large_err)]
+fn replay_client_settings(host: &Host, reply: CommandReply) -> CommandReply {
+    let mut value = reply?;
+    host.inner
+        .appearance
+        .verify_client_disk_exists()
+        .map_err(|e| command_error(Reason::NotAvailable, e))?;
+    let current = host
+        .inner
+        .appearance
+        .read_preferences()
+        .map_err(|e| command_error(Reason::NotAvailable, e))?;
+    value.onboarding_started_at = current.onboarding_started_at;
+    value.onboarding_completed_at = current.onboarding_completed_at;
+    value.default_model_selection = current.default_model_selection;
+    value.main_bot_model_chosen_by_person = WsHost::main_bot_model_chosen_by_person(host);
+    value.deduped = Some(true);
+    Ok(value)
+}
+
 /// Run one command with the dedupe rule.
 #[derive(Debug, Clone)]
 pub(crate) struct CallerRun {
@@ -2252,6 +2273,13 @@ async fn handle_merge_back_inner(
     };
     crate::send_trace::mark("command_lock_acquired");
     let args = dedupe_args(&frame);
+    // Cached acknowledgements are valid only while the settings file still matches the host.
+    if matches!(frame, Command::ClientSettingsUpdate { .. }) {
+        host.inner
+            .appearance
+            .verify_client_disk()
+            .map_err(|e| command_error(Reason::NotAvailable, e))?;
+    }
     // execute_part is an exhaustive match and assigns every memory command to part 11.
     // Keep admission and completion serialized with other request IDs, but never hold the
     // global command lock while memory work runs. Detached execution keeps the reservation
@@ -2310,6 +2338,7 @@ async fn handle_merge_back_inner(
     let pull_receipt = matches!(&frame, Command::GitPull { .. });
     let checkout_receipt = matches!(&frame, Command::GitPreparePullRequestThread { .. });
     let git_receipt = checkout_receipt || pull_receipt;
+    let client_settings_receipt = matches!(&frame, Command::ClientSettingsUpdate { .. });
     let pr_write = super::command_receipts::is_pr_write(&frame);
     let durable = super::command_receipts::is_durable_receipt_command(&frame);
     // Stop must remain usable even if the durable key store is unavailable (fall back to memory
@@ -2338,6 +2367,9 @@ async fn handle_merge_back_inner(
         && let Some(reply) =
             box_find_command_receipt(host, &key, &args, receipt_best_effort, fork_worktree).await
     {
+        if client_settings_receipt {
+            return replay_client_settings(host, *reply);
+        }
         return *reply;
     }
     // Remote starts remain caller-owned so cancelling the caller drops the dial and releases
@@ -2561,6 +2593,9 @@ async fn handle_merge_back_inner(
             ));
         }
         if !entry.rerun {
+            if client_settings_receipt {
+                return replay_client_settings(host, entry.reply);
+            }
             return with_saved_path(entry.reply, &frame).map(|mut v| {
                 v.deduped = Some(true);
                 v
@@ -2767,15 +2802,17 @@ async fn handle_merge_back_inner(
         return reply;
     }
     // Reserve uncertain outcomes durably before any Git or forge mutation.
-    if git_receipt || pr_write {
+    if git_receipt || pr_write || client_settings_receipt {
         let key_host = host.clone();
         let keys = tokio::task::spawn_blocking(move || key_host.keys())
             .await
             .map_err(|_| {
                 command_error(Reason::NotAvailable, "command receipt store unavailable")
             })?;
-        if git_receipt {
-            let reserved = if pull_receipt {
+        if git_receipt || client_settings_receipt {
+            let reserved = if client_settings_receipt {
+                super::command_receipts::reserve_client_settings(&keys, &key, &args).await
+            } else if pull_receipt {
                 super::command_receipts::reserve_git_pull(&keys, &key, &args).await
             } else {
                 super::command_receipts::reserve_checkout(&keys, &key, &args).await
@@ -2967,6 +3004,7 @@ async fn handle_merge_back_inner(
             | Command::StopAgents { .. }
             | Command::BrowseDirectory { .. }
             | Command::ListBotNotes { .. }
+            | Command::ListBotProposals { .. }
             | Command::ListBotWork { .. }
             | Command::SearchAcpRegistry { .. }
             | Command::ComputerUsePermissions { .. }
@@ -3010,7 +3048,7 @@ async fn handle_merge_back_inner(
         Some(guard) => guard,
         None => host.inner.command_lock.lock(command_label).await,
     };
-    let executed = if git_receipt {
+    let executed = if git_receipt || client_settings_receipt {
         let reply_ref = match &executed {
             Ok(v) => Ok(v),
             Err(r) => Err(&r.error),
@@ -3019,7 +3057,10 @@ async fn handle_merge_back_inner(
         let keys = tokio::task::spawn_blocking(move || key_host.keys()).await;
         let stored = match keys {
             Ok(keys) => {
-                if pull_receipt {
+                if client_settings_receipt {
+                    super::command_receipts::finish_client_settings(&keys, &key, &args, reply_ref)
+                        .await
+                } else if pull_receipt {
                     super::command_receipts::finish_git_pull(&keys, &key, &args, reply_ref).await
                 } else {
                     super::command_receipts::finish_checkout(&keys, &key, &args, reply_ref).await
@@ -3028,7 +3069,11 @@ async fn handle_merge_back_inner(
             Err(_) => Err(()),
         };
         if stored.is_err() {
-            Err(command_error(Reason::UnknownOutcome, "The Git operation may have changed the repository; its outcome could not be recorded. Check the repository before using a new request.").into())
+            Err(command_error(Reason::UnknownOutcome, if client_settings_receipt {
+                "Client settings may have changed; the outcome could not be recorded. Check settings before using a new request."
+            } else {
+                "The Git operation may have changed the repository; its outcome could not be recorded. Check the repository before using a new request."
+            }).into())
         } else {
             executed.map_err(Refused::cached)
         }
@@ -4357,6 +4402,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::DeleteBot { .. }
         | Command::DeleteProviderInstance { .. }
         | Command::ListBotNotes { .. }
+        | Command::ListBotProposals { .. }
+        | Command::ResolveBotProposal { .. }
         | Command::RefreshProviders { .. }
         | Command::RestoreBot { .. }
         | Command::SetProviderInstance { .. }
@@ -4386,7 +4433,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::OpenProjectFolder { .. }
         | Command::RetryThread { .. }
         | Command::UpdateProject { .. } => 8,
-        Command::RemoveMcpServer { .. }
+        Command::ClientSettingsUpdate { .. }
+        | Command::RemoveMcpServer { .. }
         | Command::RescanGlobalSkills { .. }
         | Command::UpdateSettings { .. }
         | Command::UpsertMcpServer { .. } => 9,
@@ -4414,6 +4462,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SubscribeUsage { .. }
         | Command::SubscribePreviewFrames { .. }
         | Command::QueryUsage { .. }
+        | Command::ClientSettingsGet { .. }
         | Command::KeybindingsGet { .. }
         | Command::MeasureStorage { .. }
         | Command::KeybindingsSave { .. }
@@ -6514,6 +6563,28 @@ async fn execute_3(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             if let Err(msg) = goat2_contracts::validate_composer_context_records(&context_records) {
                 return Err(command_error(Reason::InvalidRequest, msg).into());
             }
+            if let Some(bot) = crate::bot::registry::bot_of_thread(host, &thread_id)
+                && bot.role == goat2_contracts::BotRole::Main
+            {
+                // Unreadable preferences (newer or corrupt file, deleted saved file) never block the main bot:
+                // they cannot show a welcome in progress, and the web asks for a model before its first send.
+                let prefs = host
+                    .inner
+                    .appearance
+                    .read_preferences()
+                    .inspect_err(|error| tracing::warn!(%error, "client preferences unreadable; main-bot send guard skipped"))
+                    .ok();
+                if prefs.is_some_and(|prefs| {
+                    prefs.onboarding_started_at.is_some() || prefs.onboarding_completed_at.is_some()
+                }) && crate::bot::registry::default_model_chosen_by_host(host, &bot)
+                {
+                    return Err(command_error(
+                        Reason::NotAllowed,
+                        "Choose a model for GOAT before sending your message.",
+                    )
+                    .into());
+                }
+            }
             // Bot model policy: a one-reply override is checked before anything is written; a
             // host with the policy off refuses it (never runs the thread's model in its place).
             if let Some(model_override) = &model_override {
@@ -7308,6 +7379,16 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         Command::DeleteBot { bot_id, .. } => crate::bot::commands::delete_bot(host, &bot_id)
             .await
             .map_err(Refused::from),
+        Command::ListBotProposals { .. } => crate::bot::proposals::list(host)
+            .await
+            .map_err(Refused::from),
+        Command::ResolveBotProposal {
+            proposal_id,
+            accept,
+            ..
+        } => crate::bot::proposals::resolve(host, &proposal_id, accept)
+            .await
+            .map_err(Refused::from),
         Command::ListBotNotes { bot_id, .. } => crate::bot::commands::list_bot_notes(host, &bot_id)
             .await
             .map_err(Refused::from),
@@ -7625,6 +7706,16 @@ async fn execute_8(
 async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
     let store = host.inner.store.clone();
     match frame {
+        Command::ClientSettingsUpdate { patch, .. } => {
+            let value = WsHost::update_client_preferences(host, patch).map_err(Refused::from)?;
+            Ok(CommandValue {
+                onboarding_started_at: value.onboarding_started_at,
+                onboarding_completed_at: value.onboarding_completed_at,
+                default_model_selection: value.default_model_selection,
+                main_bot_model_chosen_by_person: WsHost::main_bot_model_chosen_by_person(host),
+                ..CommandValue::default()
+            })
+        }
         // docs/structure/71 I-2: absent fields stay; the change is saved before it is published to
         // subscribe_settings, which carries the new value (the answer has none).
         Command::UpdateSettings {
@@ -10122,6 +10213,9 @@ impl WsHost for Host {
     fn serves_ssh_connect(&self) -> bool {
         true
     }
+    fn serves_bot_proposals(&self) -> bool {
+        self.options().bot_proposals_enabled
+    }
     fn serves_bot_tools(&self) -> bool {
         self.inner.opts.bot_tools_enabled
     }
@@ -10456,6 +10550,65 @@ impl WsHost for Host {
         &self,
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::ComputerUseControlState>> {
         Some(self.inner.computer_use_state.subscribe())
+    }
+
+    fn read_client_preferences(
+        &self,
+    ) -> Result<goat2_contracts::ClientPreferences, Box<crate::api::CommandError>> {
+        self.inner.appearance.read_preferences().map_err(|e| {
+            Box::new(crate::api::command_error(
+                crate::api::Reason::NotAvailable,
+                e,
+            ))
+        })
+    }
+    fn update_client_preferences(
+        &self,
+        patch: goat2_contracts::ClientPreferencesPatch,
+    ) -> Result<goat2_contracts::ClientPreferences, Box<crate::api::CommandError>> {
+        if patch
+            .onboarding_started_at
+            .as_deref()
+            .is_some_and(|value| chrono::DateTime::parse_from_rfc3339(value).is_err())
+            || patch
+                .onboarding_completed_at
+                .as_deref()
+                .is_some_and(|value| chrono::DateTime::parse_from_rfc3339(value).is_err())
+            || patch
+                .default_model_selection
+                .as_ref()
+                .and_then(|value| value.as_ref())
+                .is_some_and(|value| {
+                    !goat2_contracts::project_ops::valid_client_model_selection(value)
+                })
+        {
+            return Err(Box::new(crate::api::command_error(
+                crate::api::Reason::InvalidParams,
+                "invalid client preferences",
+            )));
+        }
+        self.inner
+            .appearance
+            .update_preferences(patch)
+            .map_err(|e| {
+                Box::new(crate::api::command_error(
+                    crate::api::Reason::NotAvailable,
+                    e,
+                ))
+            })
+    }
+    fn main_bot_model_chosen_by_person(&self) -> Option<bool> {
+        let bot = self
+            .inner
+            .bots
+            .lock()
+            .ok()?
+            .iter()
+            .find(|bot| bot.role == goat2_contracts::BotRole::Main)?
+            .clone();
+        Some(!crate::bot::registry::default_model_chosen_by_host(
+            self, &bot,
+        ))
     }
 
     fn watch_keybindings(
@@ -11171,6 +11324,177 @@ fn code_join_error(e: crate::code_join::CodeJoinError) -> goat2_contracts::Comma
 mod dedupe_tests {
 
     use super::*;
+
+    #[tokio::test]
+    async fn onboarding_skipped_main_send_is_refused_before_attachments() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        let main = host
+            .bots_snapshot()
+            .into_iter()
+            .find(|b| b.role == goat2_contracts::BotRole::Main)
+            .unwrap();
+        host.inner
+            .appearance
+            .update_preferences(
+                serde_json::from_value(
+                    serde_json::json!({"onboardingStartedAt":"2026-12-05T00:00:00Z"}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let frame = serde_json::from_value(serde_json::json!({"type":"send_input","reqId":"r","clientRequestId":"onboarding-send","threadId":main.session_thread_id,"text":"hello","mode":"followup","attachments":[{"type":"file","id":"missing","name":"missing.txt","mimeType":"text/plain","sizeBytes":1}]})).unwrap();
+        let error = host.command(frame).await.unwrap_err();
+        assert_eq!(error.reason, "not_allowed");
+        assert!(
+            host.inner
+                .store
+                .read_after(&main.session_thread_id, 0)
+                .unwrap()
+                .iter()
+                .all(|l| !matches!(l.event, LogEvent::InputAccepted(_)))
+        );
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn onboarding_main_send_compatibility_and_unreadable_preferences() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+
+        for case in [
+            "legacy",
+            "same",
+            "alternate",
+            "unreadable",
+            "other",
+            "history",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            if case == "unreadable" {
+                std::fs::create_dir_all(dir.path().join("settings")).unwrap();
+                std::fs::write(dir.path().join("settings/client.json"), b"not json").unwrap();
+            }
+            let (store, _) = LaneAStore::open(dir.path()).unwrap();
+            let host = Host::open(
+                HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+                Arc::new(store),
+                Arc::new(FakeEngine::new(FakeScript::default())),
+                StallRecorder::open(dir.path()).unwrap(),
+            )
+            .unwrap();
+            host.start(&[]).await.unwrap();
+            let main = host
+                .bots_snapshot()
+                .into_iter()
+                .find(|b| b.role == goat2_contracts::BotRole::Main)
+                .unwrap();
+            if case == "history" {
+                let first = serde_json::from_value(serde_json::json!({"type":"send_input","reqId":"first","clientRequestId":"first","threadId":main.session_thread_id,"text":"hello","mode":"followup"})).unwrap();
+                host.command(first).await.unwrap();
+            }
+            if case != "legacy" && case != "unreadable" {
+                host.inner
+                    .appearance
+                    .update_preferences(
+                        serde_json::from_value(
+                            serde_json::json!({"onboardingStartedAt":"2026-12-05T00:00:00Z"}),
+                        )
+                        .unwrap(),
+                    )
+                    .unwrap();
+            }
+            if case == "same" || case == "alternate" {
+                let mut selection = main.default_model_selection.clone();
+                if case == "alternate" {
+                    selection.model = "another-model".into();
+                }
+                let update = serde_json::from_value(serde_json::json!({
+                    "type":"update_bot", "reqId":"update", "clientRequestId":"update",
+                    "botId":main.bot_id, "defaultModelSelection":selection
+                }))
+                .unwrap();
+                host.command(update).await.unwrap();
+            }
+            let thread = if case == "other" {
+                let start = serde_json::from_value(serde_json::json!({"type":"start_thread","reqId":"start","clientRequestId":"start","kind":"user","cwd":"/tmp","modelSelection":{"instanceId":"codex","model":"test-model"}})).unwrap();
+                host.command(start).await.unwrap().thread_id.unwrap()
+            } else {
+                main.session_thread_id
+            };
+            let frame = serde_json::from_value(serde_json::json!({"type":"send_input","reqId":"r","clientRequestId":"send","threadId":thread,"text":"hello","mode":"followup"})).unwrap();
+            let result = host.command(frame).await;
+            // A corrupt client.json is never a welcome in progress: the main bot keeps working.
+            if case == "history" {
+                assert_eq!(result.unwrap_err().reason, "not_allowed");
+            } else {
+                assert!(result.is_ok(), "{case}: {result:?}");
+            }
+            host.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn onboarding_interrupted_first_settings_write_does_not_block_main_sends_after_restart() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+
+        let dir = tempfile::tempdir().unwrap();
+        let open = || {
+            let (store, _) = LaneAStore::open(dir.path()).unwrap();
+            Host::open(
+                HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+                Arc::new(store),
+                Arc::new(FakeEngine::new(FakeScript::default())),
+                StallRecorder::open(dir.path()).unwrap(),
+            )
+            .unwrap()
+        };
+        let host = open();
+        host.start(&[]).await.unwrap();
+        crate::appearance::store::FAIL_NEXT_CLIENT_WRITE.with(|f| f.set(true));
+        let started: goat2_contracts::ClientPreferencesPatch = serde_json::from_value(
+            serde_json::json!({"onboardingStartedAt":"2026-12-05T00:00:00Z"}),
+        )
+        .unwrap();
+        assert!(host.inner.appearance.update_preferences(started).is_err());
+        host.shutdown().await;
+        // Release the thread store's lock before the restart opens it again.
+        drop(host);
+
+        let host = open();
+        host.start(&[]).await.unwrap();
+        assert!(host.inner.appearance.read_preferences().is_ok());
+        let main = host
+            .bots_snapshot()
+            .into_iter()
+            .find(|b| b.role == goat2_contracts::BotRole::Main)
+            .unwrap();
+        let frame = serde_json::from_value(serde_json::json!({"type":"send_input","reqId":"r","clientRequestId":"send","threadId":main.session_thread_id,"text":"hello","mode":"followup"})).unwrap();
+        let result = host.command(frame).await;
+        assert!(result.is_ok(), "{result:?}");
+        host.shutdown().await;
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn workspace_record_scan_has_one_overall_deadline() {

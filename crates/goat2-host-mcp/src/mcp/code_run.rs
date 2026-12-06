@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use crate::api::{self, ActiveCodeCellCall, ErrorCode, McpGrant, SurfaceResult};
 use crate::mcp::code_mode::{CodeModeTelemetry, emit_code_mode_telemetry};
-use crate::mcp::{Service, describe, entry};
+use crate::mcp::{Service, describe_with_proposals, entry};
 use crate::screen::child::{CellRequest, ChildError};
 use crate::screen::goat_port::{
     CellMode, CodeCellCallMeta, CodeCellRunContext, GoatCallOutcome, GoatCallPort,
@@ -405,7 +405,13 @@ impl GoatCallPort for ServiceGoatCallPort {
                 Ok(fresh_caller) => {
                     // Hide `screen.run` and `code.run` inside a code cell since recursive calls to them
                     // are unconditionally refused below.
-                    let res = describe(&args, &fresh_caller, false, false);
+                    let res = describe_with_proposals(
+                        &args,
+                        &fresh_caller,
+                        false,
+                        false,
+                        self.service.host.bot_proposals_enabled(),
+                    );
                     Self::surface_to_outcome(res, true)
                 }
                 Err(err) => Self::surface_to_outcome(err.into(), true),

@@ -1,0 +1,7 @@
+{
+  "type": "resolve_bot_proposal",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "proposalId": "proposal-1",
+  "accept": true
+}

@@ -614,7 +614,7 @@ async fn handle_bot_update(host: &Host, caller: &Caller, args: Value) -> Surface
         Err(error) => return crate::control::command_error_to_surface(host, error),
     };
 
-    let Some(profile) = updated.bot.or_else(|| host.bot(&bot_id)) else {
+    let Some(profile) = updated.bot.map(|b| *b).or_else(|| host.bot(&bot_id)) else {
         return SurfaceResult::err(
             ErrorCode::NotFound,
             "bot_not_found",
