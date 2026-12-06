@@ -51,6 +51,10 @@ const SECTION_TEXT_LIMIT: usize = 3000;
 const BUTTON_VALUE_LIMIT: usize = 2000;
 /// Slack's limit of elements in one actions block.
 const MAX_BUTTONS: usize = 25;
+/// Per-`(connection_id, user_id)` cooldown before enqueuing another unlinked/link-rejected notice.
+pub(super) const AUTH_NOTICE_COOLDOWN: Duration = Duration::from_secs(60);
+/// Hard cap on tracked cooldown entries so unlinked-user floods cannot exhaust memory.
+pub(super) const AUTH_NOTICE_COOLDOWN_MAX_ENTRIES: usize = 4_096;
 /// Starter prompts for the agent's Messages tab and a new Assistant thread.
 pub(crate) const SUGGESTED_PROMPTS: [(&str, &str); 4] = [
     ("What can you do?", "What can you help me with?"),
@@ -157,6 +161,9 @@ struct Inner {
     resolving: HashSet<String>,
     /// Posts of a request's card that surely never left (with its thread), for the backoff.
     card_attempts: HashMap<String, (String, u32)>,
+    /// Bounded per-`(connection_id, user_id)` cooldown timestamps for `AccountNotLinked` /
+    /// `LinkCodeRejected` notices so unlinked users cannot flood `slack_outbox`.
+    auth_notice_cooldown: HashMap<(String, String), Instant>,
 }
 
 /// The agent-surface state of one host's Slack runtime. In memory: a restart starts clean, and
@@ -164,6 +171,57 @@ struct Inner {
 #[derive(Default)]
 pub(crate) struct AgentState {
     inner: Mutex<Inner>,
+}
+
+impl AgentState {
+    /// Returns `true` when an auth/link notice may be enqueued for `(connection_id, user_id)` and
+    /// records the cooldown timestamp; returns `false` when still within cooldown or when the
+    /// bounded table is saturated by active cooldowns (fail-closed against OOM/flooding).
+    pub(super) fn allow_auth_notice(&self, connection_id: &str, user_id: &str) -> bool {
+        self.allow_auth_notice_at(
+            connection_id,
+            user_id,
+            Instant::now(),
+            AUTH_NOTICE_COOLDOWN,
+            AUTH_NOTICE_COOLDOWN_MAX_ENTRIES,
+        )
+    }
+
+    pub(super) fn allow_auth_notice_at(
+        &self,
+        connection_id: &str,
+        user_id: &str,
+        now: Instant,
+        cooldown: Duration,
+        max_entries: usize,
+    ) -> bool {
+        let mut inner = self.lock();
+        let key = (connection_id.to_owned(), user_id.to_owned());
+        if let Some(last) = inner.auth_notice_cooldown.get(&key)
+            && now.saturating_duration_since(*last) < cooldown
+        {
+            return false;
+        }
+        if !inner.auth_notice_cooldown.contains_key(&key)
+            && inner.auth_notice_cooldown.len() >= max_entries
+        {
+            inner
+                .auth_notice_cooldown
+                .retain(|_, ts| now.saturating_duration_since(*ts) < cooldown);
+            if inner.auth_notice_cooldown.len() >= max_entries {
+                return false;
+            }
+        }
+        inner.auth_notice_cooldown.insert(key, now);
+        true
+    }
+
+    pub(super) fn clear_auth_notice_cooldown(&self, connection_id: &str, user_id: &str) {
+        let mut inner = self.lock();
+        inner
+            .auth_notice_cooldown
+            .remove(&(connection_id.to_owned(), user_id.to_owned()));
+    }
 }
 
 /// A reply line of a conversation thread, as the outbox scan sees it.
@@ -1040,7 +1098,9 @@ async fn authorize(
                 channel_id: &channel,
                 slack_user_id: &user,
                 is_direct_message: channel.starts_with('D'),
-                requested_runtime_mode: None,
+                // Request FullAccess so `effective_runtime_mode` reports the actor's true
+                // configured ceiling (`linked_ceiling` or `unlinked_runtime_mode_ceiling`).
+                requested_runtime_mode: Some(goat2_contracts::RuntimeMode::FullAccess),
             },
         )?)
     })
@@ -1091,14 +1151,19 @@ pub(crate) async fn agent_session_stopped(
     let Some(conversation) = conversation_by_key(rt, connection_id, key).await else {
         return;
     };
-    if authorize(rt, connection_id, team, channel, user)
-        .await
-        .is_none()
-    {
+    let Some(actor) = authorize(rt, connection_id, team, channel, user).await else {
         return;
-    }
+    };
+    // Match `resolve_click`: enforce the actor's ceiling atomically inside the target thread actor
+    // and never let an unlinked Workspace user interrupt an elevated `full-access` session.
+    let stop_ceiling = if !actor.linked && actor.ceiling == goat2_contracts::RuntimeMode::FullAccess
+    {
+        goat2_contracts::RuntimeMode::Auto
+    } else {
+        actor.ceiling
+    };
     let stopped = host
-        .interrupt_thread(
+        .interrupt_thread_with_ceiling(
             crate::api::InterruptArgs {
                 thread_id: ThreadId::new(conversation.thread_id.clone()),
                 run_id: None,
@@ -1108,10 +1173,15 @@ pub(crate) async fn agent_session_stopped(
                 client_request_id: None,
             },
             false,
+            stop_ceiling,
         )
         .await;
     if let Err(refusal) = stopped {
         tracing::debug!(thread = %conversation.thread_id, message = %refusal.message, "Slack Stop interrupted nothing");
+        if refusal.code == Reason::RuntimeModeEscalationDenied || refusal.code == Reason::NotAllowed
+        {
+            return;
+        }
     }
     rt.agent
         .lock()

@@ -1339,3 +1339,259 @@ async fn stream_answer(h: &Harness, thread: &ThreadId, item: &str, head: &str, t
     })
     .await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workspace_unlinked_user_cannot_stop_full_access_session() {
+    let h = harness_with(held()).await;
+    handle_command(
+        &h.host,
+        SlackChannelOp::Configure {
+            connection_id: None,
+            enabled: true,
+            auth_mode: SlackAuthMode::Workspace,
+            unlinked_runtime_mode_ceiling: goat2_contracts::RuntimeMode::ApprovalRequired,
+            channel_scope: SlackChannelScope::All,
+            allowed_channel_ids: Vec::new(),
+            bot_bindings: Vec::new(),
+            credentials: Some(SlackCredentialsInput {
+                app_token: Some(APP_TOKEN.into()),
+                bot_token: Some(BOT_TOKEN.into()),
+                signing_secret: None,
+                clear_credentials: false,
+            }),
+        },
+    )
+    .await
+    .unwrap();
+    let rt = runtime(&h.host).unwrap();
+    let lease_seq = rt.running_lease(DEFAULT_CONNECTION_ID).unwrap();
+    rt.manager()
+        .auth()
+        .link_user_with_ceiling(
+            DEFAULT_CONNECTION_ID,
+            "T0123",
+            "U0ALICE",
+            "owner",
+            goat2_contracts::RuntimeMode::FullAccess,
+            1,
+        )
+        .unwrap();
+
+    let root = "1700001500.000100";
+    let thread = ask_bot(&h, &rt, lease_seq, "EvWsStop1", root).await;
+    turn_of(&h, &thread).await;
+    // Elevate the conversation thread to FullAccess (e.g. from desktop GOAT UI).
+    h.host
+        .append(
+            &thread,
+            vec![LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    runtime_mode: Some(goat2_contracts::RuntimeMode::FullAccess),
+                    ..Default::default()
+                },
+            ))],
+        )
+        .unwrap();
+    let active = |h: &Harness| {
+        h.host
+            .inner
+            .store
+            .card(&thread)
+            .and_then(|c| c.active_run_id)
+    };
+    wait_for(|| active(&h)).await;
+    assert_eq!(
+        h.host
+            .inner
+            .store
+            .card(&thread)
+            .unwrap()
+            .engine
+            .runtime_mode,
+        goat2_contracts::RuntimeMode::FullAccess
+    );
+
+    // Unlinked Workspace user (capped at approval-required) tries to Stop Alice's full-access run.
+    h.emit(stop_event(lease_seq, root, "U0UNLINKED"));
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(
+        active(&h).is_some(),
+        "unlinked workspace user must not interrupt a full-access session"
+    );
+    assert!(h.engine.active_turn(&thread).is_some());
+
+    // Linked owner with full-access ceiling CAN stop it.
+    h.emit(stop_event(lease_seq, root, "U0ALICE"));
+    wait_for(|| active(&h).is_none().then_some(())).await;
+    h.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unlinked_user_notices_are_rate_limited_and_do_not_flood_outbox() {
+    let (h, rt, lease_seq) = connected(FakeScript::default()).await;
+    // Pause flush by pointing outbox check directly after inbound acks; we check durable outbox count.
+    for idx in 0..5 {
+        let ev = format!("EvSpam-{idx}");
+        let ts = format!("170000160{idx}.000100");
+        let handoff = format!("h-spam-{idx}");
+        h.emit(SlackBridgeEvent::Inbound {
+            connection_id: DEFAULT_CONNECTION_ID.into(),
+            handoff_id: handoff.clone(),
+            envelope: mention(&ev, &ts, "U0SPAMMER", lease_seq),
+        });
+        let ans = wait_for(|| {
+            h.calls("slack/inbound_result")
+                .into_iter()
+                .find(|p| p["handoffId"] == handoff.as_str())
+        })
+        .await;
+        assert_eq!(ans["ok"], true, "{ans}");
+    }
+    let rows = rt
+        .manager()
+        .outbox()
+        .list_by_connection(DEFAULT_CONNECTION_ID)
+        .unwrap();
+    assert_eq!(
+        rows.len(),
+        1,
+        "repeated unlinked-user messages within cooldown must enqueue at most one notice: {rows:?}"
+    );
+    h.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn existing_conversation_does_not_route_messages_to_archived_bot() {
+    let h = harness_with(FakeScript::default()).await;
+    let bot_id = goat2_contracts::BotId::new("bot_slack_arch_test");
+    crate::bot::registry::create_bot_with_id(
+        &h.host,
+        bot_id.clone(),
+        "Archive Me".into(),
+        "Test archived routing".into(),
+        goat2_contracts::BotFace {
+            shape: "squircle".into(),
+            color: "zinc".into(),
+            goat: false,
+        },
+        crate::bot::registry::initial_main_bot_selection(&h.host),
+        goat2_contracts::BotRole::Member,
+        None,
+    )
+    .unwrap();
+
+    handle_command(
+        &h.host,
+        SlackChannelOp::Configure {
+            connection_id: None,
+            enabled: true,
+            auth_mode: SlackAuthMode::Linked,
+            unlinked_runtime_mode_ceiling: goat2_contracts::RuntimeMode::ApprovalRequired,
+            channel_scope: SlackChannelScope::All,
+            allowed_channel_ids: Vec::new(),
+            bot_bindings: vec![goat2_contracts::SlackBotBinding {
+                channel_id: CHANNEL.into(),
+                bot_id: bot_id.clone(),
+            }],
+            credentials: Some(SlackCredentialsInput {
+                app_token: Some(APP_TOKEN.into()),
+                bot_token: Some(BOT_TOKEN.into()),
+                signing_secret: None,
+                clear_credentials: false,
+            }),
+        },
+    )
+    .await
+    .unwrap();
+    let rt = runtime(&h.host).unwrap();
+    let lease_seq = rt.running_lease(DEFAULT_CONNECTION_ID).unwrap();
+    rt.manager()
+        .auth()
+        .link_user(DEFAULT_CONNECTION_ID, "T0123", "U0ALICE", "owner", 1)
+        .unwrap();
+
+    let root = "1700001700.000100";
+    let thread = ask_bot(&h, &rt, lease_seq, "EvArch1", root).await;
+    let inputs_before = lines(&h, &thread)
+        .into_iter()
+        .filter(|l| matches!(l.event, LogEvent::InputAccepted(_)))
+        .count();
+    assert_eq!(inputs_before, 1);
+
+    // Archive the bound bot.
+    let archived = crate::bot::commands::archive_bot(&h.host, &bot_id).await;
+    assert!(archived.is_ok(), "{archived:?}");
+
+    // Send a follow-up in the exact same Slack thread.
+    let handoff = "h-EvArch2";
+    h.emit(SlackBridgeEvent::Inbound {
+        connection_id: DEFAULT_CONNECTION_ID.into(),
+        handoff_id: handoff.into(),
+        envelope: json!({
+            "connectionId": DEFAULT_CONNECTION_ID,
+            "leaseSeq": lease_seq,
+            "envelopeId": "env-EvArch2",
+            "isDirectMessage": false,
+            "surface": "mention",
+            "text": "second message after archive",
+            "replyAddress": { "channelId": CHANNEL, "teamId": "T0123", "threadTs": root },
+            "dedup": {
+                "eventId": "EvArch2",
+                "messageTs": "1700001701.000200",
+                "threadTs": root,
+                "channelId": CHANNEL,
+                "userId": "U0ALICE",
+                "teamId": "T0123",
+            },
+        }),
+    });
+    let ans = wait_for(|| {
+        h.calls("slack/inbound_result")
+            .into_iter()
+            .find(|p| p["handoffId"] == handoff)
+    })
+    .await;
+    assert_eq!(ans["ok"], true, "{ans}");
+
+    let inputs_after = lines(&h, &thread)
+        .into_iter()
+        .filter(|l| matches!(l.event, LogEvent::InputAccepted(_)))
+        .count();
+    assert_eq!(
+        inputs_after, 1,
+        "follow-up message must NOT be delivered into an archived bot's conversation thread"
+    );
+    let rows = rt
+        .manager()
+        .outbox()
+        .list_by_connection(DEFAULT_CONNECTION_ID)
+        .unwrap();
+    assert!(
+        rows.iter().any(|r| r.text.contains("not available")),
+        "expected unavailable bot notice in outbox: {rows:?}"
+    );
+    h.host.shutdown().await;
+}
+
+#[test]
+fn auth_notice_cooldown_is_bounded_and_expires_cleanly() {
+    let state = super::super::agent::AgentState::default();
+    let t0 = std::time::Instant::now();
+    let window = Duration::from_secs(60);
+
+    // Same user within cooldown is suppressed; expires after 60s.
+    assert!(state.allow_auth_notice_at("c1", "U1", t0, window, 2));
+    assert!(!state.allow_auth_notice_at("c1", "U1", t0 + Duration::from_secs(10), window, 2));
+    assert!(state.allow_auth_notice_at("c1", "U2", t0 + Duration::from_secs(10), window, 2));
+
+    // Bounded table saturated with active cooldowns fails closed (prevents OOM & eviction bypass).
+    assert!(!state.allow_auth_notice_at("c1", "U3", t0 + Duration::from_secs(20), window, 2));
+    // Existing user still suppressed.
+    assert!(!state.allow_auth_notice_at("c1", "U1", t0 + Duration::from_secs(30), window, 2));
+
+    // Once U1's cooldown expires at t0+61s, U1 is pruned so U3 fits alongside still-active U2
+    // (inserted at t0+10s); once U2 also expires at t0+71s, U1 fits again cleanly.
+    assert!(state.allow_auth_notice_at("c1", "U3", t0 + Duration::from_secs(61), window, 2));
+    assert!(!state.allow_auth_notice_at("c1", "U1", t0 + Duration::from_secs(61), window, 2));
+    assert!(state.allow_auth_notice_at("c1", "U1", t0 + Duration::from_secs(71), window, 2));
+}

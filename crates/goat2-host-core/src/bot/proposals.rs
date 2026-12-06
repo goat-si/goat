@@ -10,11 +10,17 @@ use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::sync::Arc;
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Entry {
     request_hash: String,
     proposal: BotProposal,
+    #[serde(default, skip_serializing_if = "is_false")]
+    bot_creation_pending: bool,
 }
 
 fn path(host: &Host) -> std::path::PathBuf {
@@ -131,10 +137,85 @@ fn create_accepted(
     .map_err(|e| e.to_string())
 }
 
+fn reconcile_accepted_entries(host: &Host, entries: &mut [Entry]) -> Result<usize, String> {
+    let mut recovered = 0usize;
+    let mut dirty = false;
+    for entry in entries.iter_mut() {
+        if entry.proposal.status != BotProposalStatus::Accepted || !entry.bot_creation_pending {
+            continue;
+        }
+        let Some(bot_id) = entry.proposal.bot_id.as_ref() else {
+            continue;
+        };
+        if host.bot(bot_id).is_some() {
+            entry.bot_creation_pending = false;
+            dirty = true;
+            continue;
+        }
+        match create_accepted(host, &entry.proposal) {
+            Ok(profile) => {
+                entry.bot_creation_pending = false;
+                dirty = true;
+                recovered += 1;
+                tracing::info!(
+                    proposal_id = %entry.proposal.proposal_id,
+                    bot_id = %profile.bot_id,
+                    "reconciled accepted bot proposal missing from registry"
+                );
+            }
+            Err(err) => {
+                tracing::warn!(
+                    proposal_id = %entry.proposal.proposal_id,
+                    bot_id = %bot_id,
+                    %err,
+                    "failed to reconcile accepted bot proposal"
+                );
+            }
+        }
+    }
+    if recovered > 0 {
+        super::models::request(host);
+    }
+    if dirty {
+        save(host, entries)?;
+    }
+    Ok(recovered)
+}
+
+/// Completes bot creation for any durably `Accepted` proposal whose two-phase creation is still
+/// pending (`bot_creation_pending == true`, e.g. after a crash between `save()` and
+/// `create_accepted()`). Intentionally deleted bots (`bot_creation_pending == false`) are never
+/// recreated.
+pub(crate) async fn reconcile_accepted(host: &Host) -> Result<usize, String> {
+    if !host.options().bot_proposals_enabled {
+        return Ok(0);
+    }
+    let _guard = host.inner.bot.proposals_lock.lock().await;
+    let mut entries = read(host)?;
+    reconcile_accepted_entries(host, &mut entries)
+}
+
+/// Lightweight startup hook: if a durable proposals store exists, reconcile any orphaned
+/// `Accepted` proposals whose bot creation was interrupted prior to restart.
+pub(crate) fn start(host: &Host) {
+    if !host.options().bot_proposals_enabled || !path(host).exists() {
+        return;
+    }
+    let h = host.clone();
+    let task = tokio::spawn(async move {
+        if let Err(err) = reconcile_accepted(&h).await {
+            tracing::warn!(%err, "startup bot proposal reconciliation failed");
+        }
+    });
+    host.track(&task);
+}
+
 pub(crate) async fn expire(host: &Host) -> Result<(), String> {
     let _guard = host.inner.bot.proposals_lock.lock().await;
     let mut entries = read(host)?;
-    sweep(host, &mut entries)
+    sweep(host, &mut entries)?;
+    let _ = reconcile_accepted_entries(host, &mut entries)?;
+    Ok(())
 }
 
 #[allow(clippy::result_large_err)]
@@ -241,6 +322,7 @@ pub(crate) async fn propose(host: &Host, caller: &Caller, args: BotProposeArgs) 
         entries.push(Entry {
             request_hash,
             proposal: proposal.clone(),
+            bot_creation_pending: false,
         });
         save(host, &entries).map_err(internal)?;
         publish(host, &proposal);
@@ -321,59 +403,355 @@ pub(crate) async fn resolve(
     let _guard = host.inner.bot.proposals_lock.lock().await;
     let mut entries = read(host).map_err(internal)?;
     sweep(host, &mut entries).map_err(internal)?;
-    let entry = entries
-        .iter_mut()
-        .find(|e| e.proposal.proposal_id == id)
+    let entry_index = entries
+        .iter()
+        .position(|e| e.proposal.proposal_id == id)
         .ok_or_else(|| command_err(ErrorCode::NotFound, "not_found", "proposal not found"))?;
-    let p = &mut entry.proposal;
     let wanted = if accept {
         BotProposalStatus::Accepted
     } else {
         BotProposalStatus::Dismissed
     };
-    if p.status != BotProposalStatus::Pending && p.status != wanted {
-        return Err(command_err(
-            ErrorCode::NotFound,
-            "not_found",
-            "proposal not found",
-        ));
+    {
+        let p = &entries[entry_index].proposal;
+        if p.status != BotProposalStatus::Pending && p.status != wanted {
+            return Err(command_err(
+                ErrorCode::NotFound,
+                "not_found",
+                "proposal not found",
+            ));
+        }
     }
-    let changed = p.status != wanted;
+    let changed = entries[entry_index].proposal.status != wanted;
     if changed {
         // v1 commits the decision with bot creation (channelBotProposals.ts:141-153).
-        // Persist first; an interrupted create never allows this decision to be dismissed.
+        // Persist first with `bot_creation_pending = true` when accepting; an interrupted
+        // create never allows this decision to be dismissed and can be recovered without
+        // recreating a bot that was later intentionally deleted.
+        let entry = &mut entries[entry_index];
         if accept {
-            p.bot_id = Some(BotId::new(format!("bot_proposal_{}", p.proposal_id)));
+            entry.proposal.bot_id = Some(BotId::new(format!(
+                "bot_proposal_{}",
+                entry.proposal.proposal_id
+            )));
+            entry.bot_creation_pending = true;
         }
-        p.status = wanted;
-        let updated = p.clone();
+        entry.proposal.status = wanted;
+        let updated = entry.proposal.clone();
         save(host, &entries).map_err(internal)?;
         publish(host, &updated);
+    } else if accept
+        && entries[entry_index].bot_creation_pending
+        && entries[entry_index].proposal.bot_id.is_none()
+    {
+        let entry = &mut entries[entry_index];
+        entry.proposal.bot_id = Some(BotId::new(format!(
+            "bot_proposal_{}",
+            entry.proposal.proposal_id
+        )));
+        save(host, &entries).map_err(internal)?;
     }
     let mut value = CommandValue::default();
     if accept {
-        let proposal = entries
-            .iter()
-            .find(|e| e.proposal.proposal_id == id)
-            .expect("proposal retained");
-        let profile = if changed {
-            create_accepted(host, &proposal.proposal).map_err(internal)?
+        let entry = &entries[entry_index];
+        // Only recover via `create_accepted` when two-phase creation is still pending.
+        // If `bot_creation_pending == false` and the bot is missing, it was already created
+        // and later intentionally deleted — never recreate it.
+        let existing_profile = if changed {
+            None
         } else {
-            proposal
+            entry
                 .proposal
                 .bot_id
                 .as_ref()
-                .and_then(|id| host.bot(id))
-                .ok_or_else(|| {
-                    command_err(ErrorCode::NotFound, "not_found", "accepted bot not found")
-                })?
+                .and_then(|bot_id| host.bot(bot_id))
         };
-        if changed {
+        let (profile, created_now) = match existing_profile {
+            Some(profile) => (profile, false),
+            None if entry.bot_creation_pending => (
+                create_accepted(host, &entry.proposal).map_err(internal)?,
+                true,
+            ),
+            None => {
+                return Err(command_err(
+                    ErrorCode::NotFound,
+                    "not_found",
+                    "accepted bot not found",
+                ));
+            }
+        };
+        if created_now {
             super::models::request(host);
+        }
+        if entries[entry_index].bot_creation_pending {
+            entries[entry_index].bot_creation_pending = false;
+            save(host, &entries).map_err(internal)?;
         }
         value.bot_id = Some(profile.bot_id.clone());
         value.thread_id = Some(profile.session_thread_id.clone());
         value.bot = Some(Box::new(profile));
     }
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::HostOptions;
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+
+    async fn test_host(dir: &std::path::Path) -> Host {
+        let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
+        let mut opts = HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into());
+        opts.bot_proposals_enabled = true;
+        let host = Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        host
+    }
+
+    #[tokio::test]
+    async fn resolve_recovers_accepted_proposal_when_bot_creation_was_interrupted() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let main_bot = host.bot(&BotId::new("goat")).expect("main bot");
+        let caller = Caller {
+            thread_id: main_bot.session_thread_id.clone(),
+            run_id: goat2_contracts::RunId::new("run-proposal-recovery"),
+            process_generation: 1,
+            kind: ThreadKind::Bot,
+        };
+        let proposed = propose(
+            &host,
+            &caller,
+            BotProposeArgs {
+                name: "Recovery Bot".into(),
+                purpose: "Verify crash recovery after save".into(),
+                reason: "Needed for resilience".into(),
+                client_request_id: "req-recovery-1".into(),
+                face: None,
+                instructions: Some("Be helpful.".into()),
+            },
+        )
+        .await;
+        let SurfaceResult::Ok { value, .. } = proposed else {
+            panic!("expected SurfaceResult::Ok, got {proposed:?}");
+        };
+        let proposal_id = value["proposalId"].as_str().unwrap().to_owned();
+
+        // Simulate a crash right after `save()` persisted `status = Accepted`, `bot_id`, and
+        // `bot_creation_pending = true` but before `create_accepted()` created the bot profile.
+        let mut entries = read(&host).unwrap();
+        assert_eq!(entries.len(), 1);
+        let expected_bot_id = BotId::new(format!("bot_proposal_{proposal_id}"));
+        entries[0].proposal.status = BotProposalStatus::Accepted;
+        entries[0].proposal.bot_id = Some(expected_bot_id.clone());
+        entries[0].bot_creation_pending = true;
+        save(&host, &entries).unwrap();
+        assert!(
+            host.bot(&expected_bot_id).is_none(),
+            "bot does not exist yet before recovery"
+        );
+
+        // Retrying resolve(accept=true) MUST recover cleanly instead of returning NotFound forever.
+        let resolved = resolve(&host, &proposal_id, true)
+            .await
+            .expect("retry after interrupted accept must recover and create the bot");
+        assert_eq!(resolved.bot_id.as_ref(), Some(&expected_bot_id));
+        assert!(
+            host.bot(&expected_bot_id).is_some(),
+            "bot must now exist in registry"
+        );
+        let persisted = read(&host).unwrap();
+        assert!(
+            !persisted[0].bot_creation_pending,
+            "two-phase flag must be cleared once bot creation succeeds"
+        );
+
+        // A second idempotent retry returns the exact same bot and session thread.
+        let resolved_again = resolve(&host, &proposal_id, true).await.unwrap();
+        assert_eq!(resolved_again.bot_id, resolved.bot_id);
+        assert_eq!(resolved_again.thread_id, resolved.thread_id);
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn reconcile_accepted_recovers_orphaned_accepted_proposals() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let main_bot = host.bot(&BotId::new("goat")).expect("main bot");
+        let caller = Caller {
+            thread_id: main_bot.session_thread_id.clone(),
+            run_id: goat2_contracts::RunId::new("run-proposal-reconcile"),
+            process_generation: 1,
+            kind: ThreadKind::Bot,
+        };
+        let proposed = propose(
+            &host,
+            &caller,
+            BotProposeArgs {
+                name: "Sweep Bot".into(),
+                purpose: "Verify startup/periodic reconciliation".into(),
+                reason: "Ensure orphaned proposals recover automatically".into(),
+                client_request_id: "req-reconcile-1".into(),
+                face: None,
+                instructions: None,
+            },
+        )
+        .await;
+        let SurfaceResult::Ok { value, .. } = proposed else {
+            panic!("expected SurfaceResult::Ok, got {proposed:?}");
+        };
+        let proposal_id = value["proposalId"].as_str().unwrap().to_owned();
+        let expected_bot_id = BotId::new(format!("bot_proposal_{proposal_id}"));
+
+        let mut entries = read(&host).unwrap();
+        entries[0].proposal.status = BotProposalStatus::Accepted;
+        entries[0].proposal.bot_id = Some(expected_bot_id.clone());
+        entries[0].bot_creation_pending = true;
+        save(&host, &entries).unwrap();
+        assert!(host.bot(&expected_bot_id).is_none());
+
+        let recovered = reconcile_accepted(&host).await.unwrap();
+        assert_eq!(recovered, 1);
+        assert!(host.bot(&expected_bot_id).is_some());
+        let persisted = read(&host).unwrap();
+        assert!(
+            !persisted[0].bot_creation_pending,
+            "reconcile_accepted must clear bot_creation_pending after creating the bot"
+        );
+
+        // Subsequent sweep is a clean no-op.
+        let recovered_again = reconcile_accepted(&host).await.unwrap();
+        assert_eq!(recovered_again, 0);
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn deleted_accepted_bot_is_not_recreated_by_reconcile_or_resolve() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let main_bot = host.bot(&BotId::new("goat")).expect("main bot");
+        let caller = Caller {
+            thread_id: main_bot.session_thread_id.clone(),
+            run_id: goat2_contracts::RunId::new("run-proposal-deleted"),
+            process_generation: 1,
+            kind: ThreadKind::Bot,
+        };
+        let proposed = propose(
+            &host,
+            &caller,
+            BotProposeArgs {
+                name: "Delete Me".into(),
+                purpose: "Verify intentional delete is respected".into(),
+                reason: "Deleted bots must never be resurrected".into(),
+                client_request_id: "req-deleted-1".into(),
+                face: None,
+                instructions: None,
+            },
+        )
+        .await;
+        let SurfaceResult::Ok { value, .. } = proposed else {
+            panic!("expected SurfaceResult::Ok, got {proposed:?}");
+        };
+        let proposal_id = value["proposalId"].as_str().unwrap().to_owned();
+
+        let resolved = resolve(&host, &proposal_id, true).await.unwrap();
+        let bot_id = resolved.bot_id.expect("accepted bot_id");
+        assert!(host.bot(&bot_id).is_some());
+        let persisted = read(&host).unwrap();
+        assert!(
+            !persisted[0].bot_creation_pending,
+            "completed resolve must persist bot_creation_pending = false"
+        );
+
+        // Simulate intentional archive + deletion of the created bot.
+        super::super::commands::archive_bot(&host, &bot_id)
+            .await
+            .unwrap();
+        super::super::commands::delete_bot(&host, &bot_id)
+            .await
+            .unwrap();
+        assert!(host.bot(&bot_id).is_none());
+
+        // Reconciliation MUST ignore it and NOT recreate the deleted bot.
+        let recovered = reconcile_accepted(&host).await.unwrap();
+        assert_eq!(recovered, 0);
+        assert!(host.bot(&bot_id).is_none());
+
+        // Retrying resolve(accept=true) MUST return NotFound and NOT recreate the deleted bot.
+        let err = resolve(&host, &proposal_id, true)
+            .await
+            .expect_err("deleted accepted bot must not be recreated");
+        assert_eq!(err.code, ErrorCode::NotFound);
+        assert_eq!(err.reason, "not_found");
+        assert!(host.bot(&bot_id).is_none());
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn legacy_accepted_entry_without_pending_flag_is_not_recreated() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let main_bot = host.bot(&BotId::new("goat")).expect("main bot");
+        let caller = Caller {
+            thread_id: main_bot.session_thread_id.clone(),
+            run_id: goat2_contracts::RunId::new("run-proposal-legacy"),
+            process_generation: 1,
+            kind: ThreadKind::Bot,
+        };
+        let proposed = propose(
+            &host,
+            &caller,
+            BotProposeArgs {
+                name: "Legacy Deleted Bot".into(),
+                purpose: "Verify legacy store entries default pending to false".into(),
+                reason: "Backwards compatibility with existing store.json".into(),
+                client_request_id: "req-legacy-1".into(),
+                face: None,
+                instructions: None,
+            },
+        )
+        .await;
+        let SurfaceResult::Ok { value, .. } = proposed else {
+            panic!("expected SurfaceResult::Ok, got {proposed:?}");
+        };
+        let proposal_id = value["proposalId"].as_str().unwrap().to_owned();
+        let bot_id = BotId::new(format!("bot_proposal_{proposal_id}"));
+
+        // Persist an Accepted entry with bot_creation_pending = false (omitted in JSON, matching
+        // pre-existing/legacy store.json records whose bot was created and later deleted).
+        let mut entries = read(&host).unwrap();
+        entries[0].proposal.status = BotProposalStatus::Accepted;
+        entries[0].proposal.bot_id = Some(bot_id.clone());
+        entries[0].bot_creation_pending = false;
+        save(&host, &entries).unwrap();
+        let raw_json = std::fs::read_to_string(path(&host)).unwrap();
+        assert!(
+            !raw_json.contains("botCreationPending"),
+            "false pending flag should be omitted from serialized JSON"
+        );
+
+        let reloaded = read(&host).unwrap();
+        assert!(!reloaded[0].bot_creation_pending);
+        assert_eq!(reconcile_accepted(&host).await.unwrap(), 0);
+        let err = resolve(&host, &proposal_id, true)
+            .await
+            .expect_err("legacy accepted entry with missing bot must return NotFound");
+        assert_eq!(err.code, ErrorCode::NotFound);
+        assert_eq!(err.reason, "not_found");
+        assert!(host.bot(&bot_id).is_none());
+
+        host.shutdown().await;
+    }
 }
