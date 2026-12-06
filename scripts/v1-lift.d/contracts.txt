@@ -179,7 +179,7 @@ packages/contracts/src/hubProxy.ts
 packages/contracts/src/hubSettings.ts
 packages/contracts/src/humanStepResult.ts
 packages/contracts/src/index.ts
-adapted:packages/contracts/src/ipc.ts 14c0e47bdeb866682427e71c6c7590848baf4317a4f33a4740b17bd318342ea4  # GOAT 2 browser2150 + perf1800 + verdict92: idle close IPC, responsiveness, downloading and slow-loading states
+adapted:packages/contracts/src/ipc.ts 4c712f2cb449e963e332131fc0c706fd6f41575451db4385421ef424d20fb901  # GOAT 2 browser2150 + perf1800 + verdict92: idle close IPC, responsiveness, downloading and slow-loading states
 adapted:packages/contracts/src/keybindings.ts 24419e2b2a781e47684d388d5c31544046fb1737feb4696a07b6de6e364880c3  # GOAT 2 shortcut commands and labels
 packages/contracts/src/legacyT3Names.ts
 packages/contracts/src/mcpApps.ts
