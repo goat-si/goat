@@ -474,6 +474,7 @@ export function V1PullRequestDetailSurface({
                       lineBreaks
                       headingLevelOffset={3}
                       className="text-xs leading-relaxed"
+                      visualScopeKey={`pr:${actionScopeKey}`}
                     />
                   </div>
                 ) : (

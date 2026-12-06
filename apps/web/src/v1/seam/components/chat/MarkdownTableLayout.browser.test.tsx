@@ -181,5 +181,3 @@ describe("Markdown in a 320px right panel", () => {
     expect(Number.parseFloat(getComputedStyle(prHeading).fontSize)).toBeLessThan(20);
   });
 });
-
-

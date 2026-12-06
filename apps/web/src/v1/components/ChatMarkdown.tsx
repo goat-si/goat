@@ -178,6 +178,7 @@ import {
 } from "./chat/LiveVisualFrame";
 import { ChartJsonCard } from "./chat/ChartJsonCard";
 import { parseLiveHtmlFenceMeta } from "../seam/components/chat/liveVisualShell";
+import { ChatMarkdownVisualScopeContext } from "../seam/components/chat/chatMarkdownVisualScope";
 import { MarkdownTable } from "./chat/MarkdownTable";
 import { MarkdownDetails } from "./chat/MarkdownDetails";
 import {
@@ -254,6 +255,8 @@ interface ChatMarkdownProps {
   headingLevelOffset?: number | undefined;
   /** Off for text with no workspace behind it, so file links never open or reveal a host path. */
   fileActions?: boolean | undefined;
+  /** GOAT 2: names this document for its live-html visuals when it has no streamingId (chatMarkdownVisualScope.ts). */
+  visualScopeKey?: string | undefined;
 }
 export interface ChatMarkdownContextReference {
   kind: string;
@@ -277,18 +280,14 @@ const CHAT_MARKDOWN_LITERAL_HTML_REHYPE_PLUGINS = [
 ] satisfies NonNullable<ReactMarkdownOptions["rehypePlugins"]>;
 
 // GOAT 2: a live-html visual's id keys its height slot in the shared WidgetViewportLru. Timeline rows key it by their
-// message (streamingId). Previews without one (a file preview beside a plan card, two open files) used to share
-// `live-html:<threadId>:<block>:<offset>` and overwrote each other's slot. They key it by their document instead: the
-// same document gives the same id after a virtualized remount, and different documents give different ids. Bounded
-// slices keep the cost constant for any document size (32-bit FNV-1a, no state, no effect).
-function liveVisualDocumentKey(threadId: string | undefined, text: string, code: string): string {
-  const sample = `${text.length}:${text.slice(0, 128)}:${code.length}:${code.slice(0, 256)}:${code.slice(-256)}`;
-  let hash = 0x811c9dc5;
-  for (let index = 0; index < sample.length; index += 1) {
-    hash ^= sample.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return `${threadId ?? "inline"}:${(hash >>> 0).toString(36)}`;
+// message (streamingId). A document with a visual scope (ChatMarkdownVisualScopeContext: a file preview, a PR
+// description) keys it by that scope and the fence's ordinal among live-html fences, so edits to the prose or to the
+// visual keep its id (and its iframe) while the same text in another pane gets another id. Every fence opening counts,
+// so a later fence's ordinal is always larger than an earlier one's.
+const LIVE_HTML_FENCE_OPENING = /(?:`{3,}|~{3,})[ \t]*live-html(?![\w-])/g;
+
+function liveHtmlFenceOrdinal(text: string, offset: number): number {
+  return text.slice(0, offset).match(LIVE_HTML_FENCE_OPENING)?.length ?? 0;
 }
 
 function markdownUrlTransform(href: string) {
@@ -1506,7 +1505,13 @@ const CHAT_MARKDOWN_COMPONENTS = {
       const { mode, title, compact } = parseLiveHtmlFenceMeta(fenceMeta);
       const isFinal = !isStreaming || isClosedCodeFence(node, text, codeBlock.code);
       const offset = node?.position?.start.offset ?? 0;
-      const visualId = `live-html:${streamingId ?? liveVisualDocumentKey(threadRef?.threadId, text, codeBlock.code)}:${blockIndex}:${offset}`;
+      const visualScope = streamingId === undefined ? use(ChatMarkdownVisualScopeContext) : undefined;
+      const visualId =
+        streamingId !== undefined
+          ? `live-html:${streamingId}:${blockIndex}:${offset}`
+          : visualScope !== undefined
+            ? `live-html:${visualScope}:${blockIndex}:f${liveHtmlFenceOrdinal(text, offset)}`
+            : `live-html:${threadRef?.threadId ?? "inline"}:${blockIndex}:${offset}`;
       return (
         <RenderErrorBoundary
           resetKeys={[visualId, isFinal]}
@@ -1617,6 +1622,7 @@ function ChatMarkdown({
   parseRawHtml = true,
   extraRemarkPlugins = EMPTY_REMARK_PLUGINS,
   renderInsights = false,
+  visualScopeKey,
   ...props
 }: ChatMarkdownProps) {
   const { componentState, handleCopy, markdownRef, localMediaPreview, closeLocalMediaPreview } =
@@ -1662,6 +1668,29 @@ function ChatMarkdown({
         extraRemarkPlugins,
       );
   const blocks = streamingBlocks ?? [text];
+  const content = (
+    <ChatMarkdownRendererContext value={componentState}>
+      <MarkdownEnvironmentContext value={componentState.environmentId}>
+        {blocks.map((source, index) => (
+          // oxlint-disable-next-line react/no-array-index-key -- streamed blocks only change at the end
+          <ChatMarkdownBlockIndexContext key={index} value={index}>
+            <MarkdownSource
+              text={source}
+              remarkPlugins={remarkPlugins}
+              rehypePlugins={
+                parseRawHtml
+                  ? CHAT_MARKDOWN_RENDER_REHYPE_PLUGINS
+                  : CHAT_MARKDOWN_LITERAL_HTML_REHYPE_PLUGINS
+              }
+              shared={!uncachedPlugins}
+              // Every block before the last is finished, so its parse can be reused.
+              cache={!props.isStreaming || index < blocks.length - 1}
+            />
+          </ChatMarkdownBlockIndexContext>
+        ))}
+      </MarkdownEnvironmentContext>
+    </ChatMarkdownRendererContext>
+  );
   return (
     <Root
       ref={bindMarkdownRef}
@@ -1674,27 +1703,11 @@ function ChatMarkdown({
       data-streaming={componentState.isStreaming && shouldFadeStreaming ? "" : undefined}
       onCopy={handleCopy}
     >
-      <ChatMarkdownRendererContext value={componentState}>
-        <MarkdownEnvironmentContext value={componentState.environmentId}>
-          {blocks.map((source, index) => (
-            // oxlint-disable-next-line react/no-array-index-key -- streamed blocks only change at the end
-            <ChatMarkdownBlockIndexContext key={index} value={index}>
-              <MarkdownSource
-                text={source}
-                remarkPlugins={remarkPlugins}
-                rehypePlugins={
-                  parseRawHtml
-                    ? CHAT_MARKDOWN_RENDER_REHYPE_PLUGINS
-                    : CHAT_MARKDOWN_LITERAL_HTML_REHYPE_PLUGINS
-                }
-                shared={!uncachedPlugins}
-                // Every block before the last is finished, so its parse can be reused.
-                cache={!props.isStreaming || index < blocks.length - 1}
-              />
-            </ChatMarkdownBlockIndexContext>
-          ))}
-        </MarkdownEnvironmentContext>
-      </ChatMarkdownRendererContext>
+      {visualScopeKey === undefined ? (
+        content
+      ) : (
+        <ChatMarkdownVisualScopeContext value={visualScopeKey}>{content}</ChatMarkdownVisualScopeContext>
+      )}
       {localMediaPreview ? (
         <ExpandedImageDialog preview={localMediaPreview} onClose={closeLocalMediaPreview} />
       ) : null}
