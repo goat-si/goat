@@ -77,6 +77,7 @@ pub struct PreviewFrameCursor {
 /// One live preview update on a `subscribe_preview_frames` subscription.
 /// Matches v1 `PreviewSessionFrameEvent` (`packages/contracts/src/previewSession.ts:159-186`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[allow(clippy::large_enum_variant)] // Frame carries optional AgentCursorSnapshot; keep flat wire/Rust API.
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum PreviewFrameEvent {
     #[serde(rename_all = "camelCase")]
