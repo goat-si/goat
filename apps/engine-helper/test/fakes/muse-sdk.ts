@@ -9,7 +9,10 @@ export function failDecide(value: boolean) { decideFails = value; }
 /** Replaces approval/decide: may emit notifications, resolve later, or throw. */
 export let decideHook: ((params: any, emit: (method: string, params: any) => void) => Promise<void>) | undefined;
 export function onDecide(hook: typeof decideHook) { decideHook = hook; }
-export function reset() { calls.length = 0; launches.length = 0; closes = 0; decideFails = false; decideHook = undefined; }
+/** Replaces turn/steer: may emit notifications, resolve later, or return a custom response. */
+export let steerHook: ((params: any, emit: (method: string, params: any) => void) => Promise<any>) | undefined;
+export function onSteer(hook: typeof steerHook) { steerHook = hook; }
+export function reset() { calls.length = 0; launches.length = 0; closes = 0; decideFails = false; decideHook = undefined; steerHook = undefined; }
 export function spawnMspConnection(options: any) {
   launches.push(options);
   calls.push(options);
@@ -98,7 +101,10 @@ export function spawnMspConnection(options: any) {
         }
         return { turnId };
       }
-      if (method === "turn/steer") return { turnId: params.expectedTurnId };
+      if (method === "turn/steer") {
+        if (steerHook) return steerHook(params, emit);
+        return { turnId: params.expectedTurnId };
+      }
       if (method === "turn/interrupt") { emit("turn/completed", { sessionId: params.sessionId, turnId: params.turnId, terminal: "cancelled" }); active = undefined; return {}; }
       if (method === "approval/decide" && decideHook) { await decideHook(params, emit); return {}; }
       if (method === "approval/decide") { emit("approval/resolved", { sessionId: params.sessionId, turnId: active?.turnId, approvalId: params.approvalId }); if (decideFails) throw new Error("decide reply lost"); setImmediate(complete); return {}; }

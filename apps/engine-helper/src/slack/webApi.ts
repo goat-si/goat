@@ -161,86 +161,133 @@ export const defaultWebSocketFactory: SlackWebSocketFactory = (
   };
 };
 
+const DEFAULT_SOCKET_URL_TIMEOUT_MS = 15_000;
+
+export function createTimedAbortScope(
+  parent: AbortSignal,
+  clock: { setTimeout(cb: () => void, ms: number): unknown; clearTimeout(handle: unknown): void },
+  timeoutMs = DEFAULT_SOCKET_URL_TIMEOUT_MS,
+): { readonly signal: AbortSignal; dispose(): void } {
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort(parent.reason);
+  if (parent.aborted) {
+    onParentAbort();
+  } else {
+    parent.addEventListener("abort", onParentAbort, { once: true });
+  }
+  const timer = clock.setTimeout(() => controller.abort("timeout"), timeoutMs);
+  return {
+    signal: controller.signal,
+    dispose: () => {
+      clock.clearTimeout(timer);
+      parent.removeEventListener("abort", onParentAbort);
+    },
+  };
+}
+
 export async function requestSlackSocketUrl(
   fetchImpl: SlackHttpFetch,
   apiBaseUrl: string,
   appToken: string,
+  signal?: AbortSignal,
 ): Promise<string> {
   const endpoint = `${apiBaseUrl}/apps.connections.open`;
-  let response: SlackHttpResponse;
-  try {
-    response = await fetchImpl(endpoint, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${appToken}`,
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-      body: "",
-    });
-  } catch (error: unknown) {
-    const safe = redactSlackError(error);
-    throw new SlackApiError("apps.connections.open", "network_error", safe);
-  }
-
-  if (response.status === 429) {
-    const retryAfter = response.headers.get("retry-after");
-    throw new SlackHttp429Error({
-      message: "apps.connections.open rate limited",
-      retryAfterHeader: retryAfter,
-    });
-  }
-
-  if (!response.ok) {
-    let bodyText = "";
-    try {
-      bodyText = await response.text();
-    } catch {
-      bodyText = "";
+  let timeoutController: AbortController | undefined;
+  let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
+  if (signal === undefined) {
+    timeoutController = new AbortController();
+    timer = globalThis.setTimeout(() => timeoutController?.abort(), DEFAULT_SOCKET_URL_TIMEOUT_MS);
+    if (
+      typeof timer === "object" &&
+      timer !== null &&
+      "unref" in timer &&
+      typeof timer.unref === "function"
+    ) {
+      timer.unref();
     }
-    throw new SlackApiError(
-      "apps.connections.open",
-      `http_${response.status}`,
-      `apps.connections.open failed with HTTP ${response.status}${bodyText ? `: ${bodyText}` : ""}`,
-      response.status,
-    );
   }
-
-  let payload: unknown;
+  const effectiveSignal = signal ?? timeoutController?.signal;
   try {
-    payload = await response.json();
-  } catch (error: unknown) {
-    throw new SlackApiError(
-      "apps.connections.open",
-      "invalid_json",
-      `apps.connections.open returned invalid JSON: ${redactSlackError(error)}`,
-    );
-  }
+    let response: SlackHttpResponse;
+    try {
+      response = await fetchImpl(endpoint, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${appToken}`,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: "",
+        ...(effectiveSignal !== undefined ? { signal: effectiveSignal } : {}),
+      });
+    } catch (error: unknown) {
+      const safe = redactSlackError(error);
+      throw new SlackApiError("apps.connections.open", "network_error", safe);
+    }
 
-  const record = asRecord(payload);
-  if (record === undefined || record.ok !== true) {
-    const slackError = typeof record?.error === "string" ? record.error : "unknown_error";
-    if (slackError === "ratelimited") {
+    if (response.status === 429) {
+      const retryAfter = response.headers.get("retry-after");
       throw new SlackHttp429Error({
-        message: "apps.connections.open returned ratelimited",
-        retryAfterHeader: response.headers.get("retry-after"),
+        message: "apps.connections.open rate limited",
+        retryAfterHeader: retryAfter,
       });
     }
-    throw new SlackApiError(
-      "apps.connections.open",
-      slackError,
-      `apps.connections.open rejected: ${slackError}`,
-    );
-  }
 
-  const wssUrl = typeof record.url === "string" ? record.url : "";
-  if (!isValidSlackSocketUrl(wssUrl)) {
-    throw new SlackApiError(
-      "apps.connections.open",
-      "invalid_socket_url",
-      `apps.connections.open returned disallowed Socket Mode URL: ${redactSlackTokens(wssUrl)}`,
-    );
+    if (!response.ok) {
+      let bodyText = "";
+      try {
+        bodyText = await response.text();
+      } catch {
+        bodyText = "";
+      }
+      throw new SlackApiError(
+        "apps.connections.open",
+        `http_${response.status}`,
+        `apps.connections.open failed with HTTP ${response.status}${bodyText ? `: ${bodyText}` : ""}`,
+        response.status,
+      );
+    }
+
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch (error: unknown) {
+      throw new SlackApiError(
+        "apps.connections.open",
+        "invalid_json",
+        `apps.connections.open returned invalid JSON: ${redactSlackError(error)}`,
+      );
+    }
+
+    const record = asRecord(payload);
+    if (record === undefined || record.ok !== true) {
+      const slackError = typeof record?.error === "string" ? record.error : "unknown_error";
+      if (slackError === "ratelimited") {
+        throw new SlackHttp429Error({
+          message: "apps.connections.open returned ratelimited",
+          retryAfterHeader: response.headers.get("retry-after"),
+        });
+      }
+      throw new SlackApiError(
+        "apps.connections.open",
+        slackError,
+        `apps.connections.open rejected: ${slackError}`,
+      );
+    }
+
+    const wssUrl = typeof record.url === "string" ? record.url : "";
+    if (!isValidSlackSocketUrl(wssUrl)) {
+      throw new SlackApiError(
+        "apps.connections.open",
+        "invalid_socket_url",
+        `apps.connections.open returned disallowed Socket Mode URL: ${redactSlackTokens(wssUrl)}`,
+      );
+    }
+    return wssUrl;
+  } finally {
+    if (timer !== undefined) {
+      globalThis.clearTimeout(timer);
+    }
   }
-  return wssUrl;
 }
 
 export async function callSlackAuthTest(

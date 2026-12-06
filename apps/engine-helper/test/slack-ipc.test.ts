@@ -269,3 +269,63 @@ describe("engine-helper entry routes slack/* to the Slack IPC", () => {
   });
 });
 
+describe("P2-6: Slack auth_test propagates AbortSignal to apps.connections.open", () => {
+  test("auth_test aborts a hanging apps.connections.open when its 10s timeout fires", async () => {
+    let nowMs = 1_700_000_000_000;
+    let nextTimerId = 1;
+    const timers = new Map<number, { dueAt: number; cb: () => void }>();
+    const clock = {
+      now: () => nowMs,
+      setTimeout: (cb: () => void, delayMs: number) => {
+        const id = nextTimerId++;
+        timers.set(id, { dueAt: nowMs + delayMs, cb });
+        return id;
+      },
+      clearTimeout: (handle: unknown) => {
+        if (typeof handle === "number") timers.delete(handle);
+      },
+    };
+    let openSignal: AbortSignal | undefined;
+    const frames: Array<Record<string, unknown>> = [];
+    const ipc = createSlackIpc({
+      write: (frame) => frames.push(frame),
+      clock,
+      fetchImpl: async (url, init) => {
+        if (url.endsWith("/auth.test")) {
+          return json({ ok: true, team_id: "T01TEAM", user_id: "U01BOT", team: "Acme", bot_id: "B01" });
+        }
+        if (url.endsWith("/apps.connections.open")) {
+          openSignal = init.signal;
+          return new Promise<SlackHttpResponse>((_, reject) => {
+            init.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+          });
+        }
+        throw new Error(`unexpected url ${url}`);
+      },
+    });
+
+    assert.equal(
+      ipc.handleLine(JSON.stringify({ id: 1, method: "slack/auth_test", params: { appToken: APP_TOKEN, botToken: BOT_TOKEN } })),
+      true,
+    );
+    await settle();
+    assert.ok(openSignal !== undefined, "apps.connections.open must receive an AbortSignal");
+    assert.equal(openSignal.aborted, false);
+
+    // Advance virtual clock past AUTH_TEST_TIMEOUT_MS (10_000ms)
+    nowMs += 10_000;
+    for (const [id, entry] of [...timers.entries()]) {
+      if (entry.dueAt <= nowMs) {
+        timers.delete(id);
+        entry.cb();
+      }
+    }
+    await settle();
+
+    assert.equal(openSignal.aborted, true, "apps.connections.open signal must abort on auth_test timeout");
+    const reply = frames.find((f) => f["id"] === 1);
+    assert.ok(reply !== undefined && "error" in reply, `expected timeout error reply, got ${JSON.stringify(frames)}`);
+    await ipc.close();
+  });
+});
+

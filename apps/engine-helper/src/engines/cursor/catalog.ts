@@ -2,6 +2,10 @@ import type { SDKModel, SDKUser } from "@cursor/sdk";
 import type { ServerProviderModel, ProviderOptionDescriptor } from "@goat2/contracts-rs";
 
 import { cursorVerificationUrl } from "./backend.ts";
+import { readBoundedJson } from "../../usageLimitsCommon.ts";
+
+/** Hard ceiling (4 MiB) on Cursor catalog HTTP response bodies (both 2xx and error payloads). */
+export const MAX_CURSOR_CATALOG_BODY_BYTES = 4 * 1024 * 1024;
 
 export class CursorCatalogError extends Error {
   readonly authenticationFailure: boolean;
@@ -97,7 +101,7 @@ export async function fetchCursorCatalog(
     if (!response.ok) {
       let code: string | undefined;
       try {
-        code = parseErrorCode(await response.json());
+        code = parseErrorCode(await readBoundedJson(response, MAX_CURSOR_CATALOG_BODY_BYTES));
       } catch {
         code = undefined;
       }
@@ -107,12 +111,8 @@ export async function fetchCursorCatalog(
         ...(code === undefined ? {} : { code }),
       });
     }
-    const length = Number(response.headers.get("content-length") ?? 0);
-    if (length > 4 * 1024 * 1024) throw new CursorCatalogError({ authenticationFailure: false });
-    const body = await response.text();
-    if (Buffer.byteLength(body) > 4 * 1024 * 1024) throw new CursorCatalogError({ authenticationFailure: false });
     try {
-      return JSON.parse(body) as unknown;
+      return await readBoundedJson(response, MAX_CURSOR_CATALOG_BODY_BYTES);
     } catch {
       throw new CursorCatalogError({ authenticationFailure: false });
     }

@@ -19,15 +19,20 @@ export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 /** Per-turn total image byte limit (matching v1 chatAttachment.ts:16). */
 export const MAX_TOTAL_IMAGE_BYTES = 80 * 1024 * 1024;
 
-class ImageReadError extends Error {
+export class ImageReadError extends Error {
   readonly reason: string;
-  constructor(reason: string) {
+  readonly code: "too_large" | "unreadable";
+  constructor(reason: string, code: "too_large" | "unreadable" = "unreadable") {
     super(reason);
     this.reason = reason;
+    this.code = code;
   }
 }
 
-async function readRegularImageFile(path: string, maxBytes: number): Promise<Uint8Array> {
+export async function readRegularImageFile(path: string, maxBytes: number): Promise<Uint8Array> {
+  if (maxBytes <= 0) {
+    throw new ImageReadError("Muse image attachment is too large", "too_large");
+  }
   const flags =
     fsConstants.O_RDONLY |
     (fsConstants.O_NOFOLLOW ?? 0) |
@@ -36,10 +41,10 @@ async function readRegularImageFile(path: string, maxBytes: number): Promise<Uin
   try {
     const stat = await handle.stat();
     if (!stat.isFile() || stat.size <= 0) {
-      throw new ImageReadError("Cannot read Muse image");
+      throw new ImageReadError("Cannot read Muse image", "unreadable");
     }
     if (stat.size > maxBytes) {
-      throw new ImageReadError("Muse image attachment is too large");
+      throw new ImageReadError("Muse image attachment is too large", "too_large");
     }
     const chunks: Buffer[] = [];
     let total = 0;
@@ -49,12 +54,12 @@ async function readRegularImageFile(path: string, maxBytes: number): Promise<Uin
       if (bytesRead === 0) break;
       total += bytesRead;
       if (total > maxBytes) {
-        throw new ImageReadError("Muse image attachment is too large");
+        throw new ImageReadError("Muse image attachment is too large", "too_large");
       }
       chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
     }
     if (total === 0) {
-      throw new ImageReadError("Cannot read Muse image");
+      throw new ImageReadError("Cannot read Muse image", "unreadable");
     }
     return Buffer.concat(chunks, total);
   } finally {

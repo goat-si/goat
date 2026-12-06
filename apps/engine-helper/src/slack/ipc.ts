@@ -465,7 +465,7 @@ export class SlackIpc {
         () => false,
         () => undefined,
       );
-      await requestSlackSocketUrl(this.fetchImpl, this.apiBaseUrl, appToken);
+      await requestSlackSocketUrl(this.fetchImpl, this.apiBaseUrl, appToken, controller.signal);
       return {
         teamId: info.teamId,
         botUserId: info.botUserId,

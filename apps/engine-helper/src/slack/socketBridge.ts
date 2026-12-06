@@ -45,6 +45,7 @@ import {
 import {
   asRecord,
   callSlackAuthTest,
+  createTimedAbortScope,
   decodeWsMessageData,
   defaultFetchImpl,
   defaultWebSocketFactory,
@@ -159,6 +160,7 @@ export class SlackSocketSidecar {
   private lastError: string | undefined = undefined;
   private disconnectedReason: string | undefined = undefined;
   private connectInFlight: Promise<void> | null = null;
+  private readonly lifecycleAbort = new AbortController();
   private readonly emitAgentEvents: boolean;
 
   constructor(options: SlackSocketSidecarOptions) {
@@ -308,6 +310,7 @@ export class SlackSocketSidecar {
     this.handoffGate.cancelAll();
     this.state = "lease_lost";
     this.disconnectedReason = safeReason;
+    this.lifecycleAbort.abort("lease_lost");
     this.rateLimiter.abortAll(`lease_lost:${safeReason}`);
     this.closeActiveSocket(1000, "lease_lost");
     this.emit({
@@ -465,6 +468,7 @@ export class SlackSocketSidecar {
     this.clearReconnectTimer();
     this.clearLeaseExpiryTimer();
     this.handoffGate.cancelAll();
+    this.lifecycleAbort.abort(safeReason);
     this.rateLimiter.abortAll(safeReason);
     this.closeActiveSocket(1000, safeReason);
     if (this.state !== "lease_lost" && this.state !== "stopped") {
@@ -541,7 +545,10 @@ export class SlackSocketSidecar {
       this.emitStatus();
     }
 
-    const wssUrl = await requestSlackSocketUrl(this.fetchImpl, this.apiBaseUrl, this.appToken);
+    const openScope = createTimedAbortScope(this.lifecycleAbort.signal, this.clock);
+    let wssUrl: string;
+    try { wssUrl = await requestSlackSocketUrl(this.fetchImpl, this.apiBaseUrl, this.appToken, openScope.signal); }
+    finally { openScope.dispose(); }
     if (!this.canContinueConnecting()) return;
 
     const socket = await this.webSocketFactory(wssUrl);
