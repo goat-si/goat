@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { it } from "node:test";
 import {
   handleTrayStopComputerUse,
@@ -49,21 +50,24 @@ it("resolves host emergency-stop target from live supervisor state or host.json 
   );
 });
 
-it("sends stop_computer_use directly to goat2-host over WebSocket with zero open renderer windows", async () => {
-  const urls: string[] = [];
+it("sends stop_computer_use directly to goat2-host over WebSocket with Authorization header (never ?token=) and zero open renderer windows", async () => {
+  const calls: Array<{ url: string; headers: Record<string, string> | undefined }> = [];
   const socket = new FakeStopSocket();
   let idSeq = 0;
   const pending = stopComputerUseOnHost({
-    target: { wsUrl: "ws://127.0.0.1:3873/ws", token: "secret-ui-token" },
+    target: { wsUrl: "ws://127.0.0.1:3873/ws?token=stale-query-tok", token: "secret-ui-token" },
     makeId: () => `id-${++idSeq}`,
-    connect: (url) => {
-      urls.push(url);
+    connect: (url, options?: { readonly headers?: Record<string, string> }) => {
+      calls.push({ url, headers: options?.headers });
       return socket;
     },
   });
 
-  assert.equal(urls.length, 1);
-  assert.equal(urls[0], "ws://127.0.0.1:3873/ws?token=secret-ui-token");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.url, "ws://127.0.0.1:3873/ws");
+  assert.equal(new URL(calls[0]!.url).searchParams.get("token"), null);
+  assert.equal(calls[0]!.url.includes("secret-ui-token"), false);
+  assert.equal(calls[0]!.headers?.["Authorization"], "Bearer secret-ui-token");
 
   socket.onopen?.({});
   assert.equal(socket.sent.length, 1);
@@ -81,8 +85,38 @@ it("sends stop_computer_use directly to goat2-host over WebSocket with zero open
   });
 
   const outcome = await pending;
-  assert.deepEqual(outcome, { ok: true });
+  assert.equal(outcome.ok, true);
   assert.equal(socket.closed, true);
+});
+
+it("default Node WebSocket transport sends Authorization Bearer header on upgrade and omits token from request URL", async () => {
+  let receivedUrl: string | undefined;
+  let receivedAuth: string | undefined;
+  const server = createServer();
+  server.on("upgrade", (req, sock) => {
+    receivedUrl = req.url;
+    receivedAuth = req.headers.authorization;
+    sock.destroy();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+
+  try {
+    const outcome = await stopComputerUseOnHost({
+      target: {
+        wsUrl: `ws://127.0.0.1:${address.port}/ws`,
+        token: "wire-secret-token",
+      },
+      timeoutMs: 2_000,
+    });
+    assert.equal(outcome.ok, false);
+    assert.equal(receivedUrl, "/ws");
+    assert.equal(receivedUrl?.includes("token"), false);
+    assert.equal(receivedAuth, "Bearer wire-secret-token");
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });
 
 it("fails closed without throwing when host is unavailable, refuses, disconnects, or times out", async () => {

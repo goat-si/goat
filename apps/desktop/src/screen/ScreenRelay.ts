@@ -91,6 +91,19 @@ export interface RelaySocket {
   onerror: ((event: unknown) => void) | null;
 }
 
+/** Optional upgrade options passed to Node's WebSocket constructor (e.g. Authorization header). */
+export interface RelayConnectOptions {
+  readonly headers?: Record<string, string>;
+}
+
+type NodeWebSocketCtor = new (url: string, options?: RelayConnectOptions) => RelaySocket;
+
+/** Default Electron-main/Node WebSocket connector forwarding upgrade headers without URL query tokens. */
+export function connectRelayWebSocket(url: string, options?: RelayConnectOptions): RelaySocket {
+  const NodeWebSocket = WebSocket as unknown as NodeWebSocketCtor;
+  return options ? new NodeWebSocket(url, options) : new NodeWebSocket(url);
+}
+
 /** Where to attach: the host's WebSocket URL and UI token, and the relay credential from its host.json. */
 export interface ScreenRelayTarget {
   readonly wsUrl: string;
@@ -102,7 +115,7 @@ export interface ScreenRelayDeps {
   readonly permissionGuideAvailable?: boolean;
   readonly guide?: { showPermissionGuide(id: string, permission: "accessibility" | "screen-recording", source: "host", options: { target: { bundlePath: string; name: string }; expired: () => boolean }): Promise<GuideResult>; closePermissionGuide(id: string): void };
   readonly automation: { readonly epoch: string; portFor(threadKey: string): AutomationPort };
-  readonly connect: (url: string) => RelaySocket;
+  readonly connect: (url: string, options?: RelayConnectOptions) => RelaySocket;
   /** A display label for this machine (attach.machine). */
   readonly machine: string;
   /** Status lines only: never a frame, a URL, page content or the credential. */
@@ -662,14 +675,18 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
     let url: URL;
     try {
       url = new URL(current.wsUrl);
-      url.searchParams.set("token", current.token);
+      url.searchParams.delete("token");
     } catch {
       deps.log("screen relay: the host address is not a URL");
       return;
     }
+    const connectOptions: RelayConnectOptions | undefined =
+      current.token.length > 0
+        ? { headers: { Authorization: `Bearer ${current.token}` } }
+        : undefined;
     let own: RelaySocket;
     try {
-      own = deps.connect(url.toString());
+      own = deps.connect(url.toString(), connectOptions);
     } catch {
       schedule(backoff);
       backoff = Math.min(backoff * 2, retry.max);

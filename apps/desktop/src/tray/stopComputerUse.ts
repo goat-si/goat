@@ -28,11 +28,15 @@ export interface StopComputerUseSocket {
   onerror: ((event: unknown) => void) | null;
 }
 
+export interface StopComputerUseConnectOptions {
+  readonly headers?: Record<string, string>;
+}
+
 export interface StopComputerUseOptions {
   readonly target: HostEmergencyStopTarget | null;
   readonly reason?: string;
   readonly timeoutMs?: number;
-  readonly connect?: (url: string) => StopComputerUseSocket;
+  readonly connect?: (url: string, options?: StopComputerUseConnectOptions) => StopComputerUseSocket;
   readonly makeId?: () => string;
   readonly log?: (message: string) => void;
 }
@@ -73,24 +77,30 @@ export function stopComputerUseOnHost(options: StopComputerUseOptions): Promise<
     return Promise.resolve({ ok: false, reason: "host_unavailable" });
   }
 
-  let authenticatedUrl: string;
+  let sanitizedUrl: string;
   try {
     const parsed = new URL(target.wsUrl);
-    parsed.searchParams.set("token", target.token);
-    authenticatedUrl = parsed.toString();
+    parsed.searchParams.delete("token");
+    sanitizedUrl = parsed.toString();
   } catch {
     log?.("tray stop_computer_use: host address is not a valid URL");
     return Promise.resolve({ ok: false, reason: "invalid_url" });
   }
 
+  const connectOptions: StopComputerUseConnectOptions = {
+    headers: { Authorization: `Bearer ${target.token}` },
+  };
   const makeId = options.makeId ?? (() => randomUUID());
   const reqId = makeId();
   const clientRequestId = makeId();
   const reason = options.reason?.trim() || TRAY_STOP_COMPUTER_USE_REASON;
   const timeoutMs = Math.max(50, options.timeoutMs ?? DEFAULT_STOP_TIMEOUT_MS);
+  type NodeWebSocketCtor = new (url: string, init?: StopComputerUseConnectOptions) => StopComputerUseSocket;
+  const NodeWebSocket = WebSocket as unknown as NodeWebSocketCtor;
   const connect =
     options.connect ??
-    ((url: string) => new WebSocket(url) as unknown as StopComputerUseSocket);
+    ((url: string, init?: StopComputerUseConnectOptions) =>
+      init ? new NodeWebSocket(url, init) : new NodeWebSocket(url));
 
   return new Promise<StopComputerUseOutcome>((resolve) => {
     let settled = false;
@@ -123,7 +133,7 @@ export function stopComputerUseOnHost(options: StopComputerUseOptions): Promise<
     };
 
     try {
-      socket = connect(authenticatedUrl);
+      socket = connect(sanitizedUrl, connectOptions);
     } catch {
       finish({ ok: false, reason: "connect_failed" });
       return;

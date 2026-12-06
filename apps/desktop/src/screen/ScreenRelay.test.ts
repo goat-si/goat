@@ -1,8 +1,9 @@
 // Tests for the desktop half of the tab relay (ScreenRelay.ts) with a fake socket, a fake automation port and a manual clock.
 import { strict as assert } from "node:assert";
+import { createServer } from "node:http";
 import { test } from "node:test";
 import type { AgentTabRef, AutomationEvent, AutomationPort, AutomationReceipt } from "../preview/automation/AutomationPort.ts";
-import { createScreenRelay, eventFrame, serveRequest, type RelaySocket, type ScreenRelayDeps } from "./ScreenRelay.ts";
+import { connectRelayWebSocket, createScreenRelay, eventFrame, serveRequest, type RelaySocket, type ScreenRelayDeps } from "./ScreenRelay.ts";
 import { packagedGuideAvailable } from "../permissions/guideController.ts";
 
 const EPOCH = "0123456789abcdef0123456789abcdef";
@@ -18,8 +19,10 @@ class FakeSocket implements RelaySocket {
   onclose: ((event: unknown) => void) | null = null;
   onerror: ((event: unknown) => void) | null = null;
   readonly url: string;
-  constructor(url: string) {
+  readonly headers: Record<string, string> | undefined;
+  constructor(url: string, headers?: Record<string, string>) {
     this.url = url;
+    this.headers = headers;
   }
   send(text: string): void {
     this.sent.push(JSON.parse(text) as Record<string, unknown>);
@@ -99,8 +102,8 @@ function harness(port = fakePort(), guide?: ScreenRelayDeps["guide"], permission
         return port.port;
       },
     },
-    connect: (url) => {
-      const socket = new FakeSocket(url);
+    connect: (url, options?: { readonly headers?: Record<string, string> }) => {
+      const socket = new FakeSocket(url, options?.headers);
       sockets.push(socket);
       return socket;
     },
@@ -172,11 +175,57 @@ test("guide frames map outcomes, deadlines, repeats and close", async () => {
   h.relay.stop();
 });
 
-test("attaches with the credential, epoch and version over the UI token, and answers pings", () => {
+test("connectRelayWebSocket sends Authorization Bearer header on upgrade without ?token= on the wire", async () => {
+  let receivedUrl: string | undefined;
+  let receivedAuth: string | undefined;
+  const server = createServer();
+  const upgraded = new Promise<void>((resolve) => {
+    server.on("upgrade", (req, sock) => {
+      receivedUrl = req.url;
+      receivedAuth = req.headers.authorization;
+      sock.destroy();
+      resolve();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+
+  const port = fakePort();
+  const relay = createScreenRelay({
+    permissionGuideAvailable: false,
+    automation: { epoch: EPOCH, portFor: () => port.port },
+    connect: connectRelayWebSocket,
+    machine: "mac",
+    log: () => undefined,
+    retryMs: { min: 60_000, max: 60_000 },
+  });
+
+  try {
+    relay.update({
+      wsUrl: `ws://127.0.0.1:${address.port}/ws?token=must-be-stripped`,
+      token: "relay-wire-token",
+      credential: CREDENTIAL,
+    });
+    await upgraded;
+    assert.equal(receivedUrl, "/ws");
+    assert.equal(receivedUrl?.includes("token"), false);
+    assert.equal(receivedAuth, "Bearer relay-wire-token");
+  } finally {
+    relay.stop();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("attaches with the credential, epoch and version over the UI token header (never ?token=), and answers pings", () => {
   const h = harness();
-  h.relay.update({ wsUrl: "ws://127.0.0.1:3873/ws", token: "ui-token", credential: CREDENTIAL });
+  h.relay.update({ wsUrl: "ws://127.0.0.1:3873/ws?token=stale-query-tok", token: "ui-token", credential: CREDENTIAL });
   const socket = h.sockets[0]!;
-  assert.equal(new URL(socket.url).searchParams.get("token"), "ui-token");
+  const parsed = new URL(socket.url);
+  assert.equal(parsed.searchParams.get("token"), null);
+  assert.equal(socket.url.includes("ui-token"), false);
+  assert.equal(socket.url.includes("stale-query-tok"), false);
+  assert.equal(socket.headers?.["Authorization"], "Bearer ui-token");
   socket.onopen?.({});
   assert.deepEqual(socket.sent[0], { type: "subscribe_host_status", subId: "screen-relay-status" }, "the credential waits for the host's capability");
   socket.receive({ type: "host_status", subId: "screen-relay-status", screenRelay: true });

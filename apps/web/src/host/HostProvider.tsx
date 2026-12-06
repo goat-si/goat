@@ -6,6 +6,7 @@ import { createContext, useContext, useEffect, useLayoutEffect, useRef, useSyncE
 import type { MachineRef } from "@goat2/contracts-rs";
 import { desktopWakeups } from "./desktopWakeups.ts";
 import { HostClient, localStorageCache, type HostSnapshot, type MachineOpenState } from "./client.ts";
+import { captureLocationAuthToken } from "./hostHttpBase.ts";
 import { localStorageOutbox, memoryStorage } from "./outbox.ts";
 import { OfflineTransport, WebSocketTransport, type Transport } from "./transport.ts";
 import { FakeHost } from "./fakeHost.ts";
@@ -31,6 +32,7 @@ export function getActiveHostClient(): HostClient | null {
 export function createHostFromLocation(loc: Location = window.location): HostContextValue {
   const params = new URLSearchParams(loc.search);
   const injected = window.goat2Host;
+  const urlToken = captureLocationAuthToken(loc);
   const hostParam = params.get("host");
   if (injected && !injected.wsUrl) {
     // Desktop before the host printed its start line: the shell reloads the window once it has a URL.
@@ -39,7 +41,7 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
   }
   if (injected || hostParam) {
     const url = injected?.wsUrl ?? hostParam!;
-    const token = injected?.token ?? params.get("token") ?? "";
+    const token = injected ? injected.token : (urlToken ?? "");
     const transport = new WebSocketTransport(url, token);
     const client = new HostClient(transport, { outbox: localStorageOutbox(), cache: localStorageCache(), demo: null });
     return { client, transport, rawTransport: transport, now: () => new Date(), desktop: injected !== undefined, build: injected?.build ?? null };
