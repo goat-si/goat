@@ -38,8 +38,10 @@ vi.mock("../../../browser/HostedBrowserWebview", () => ({
 
 const { Goat2BrowserHost, goat2RuntimeTabId } = await import("./Goat2BrowserHost.tsx");
 const { useAgentBrowserSessions, isAgentBrowserTabClosed } = await import("../preview-sessions/agentBrowserSessions.ts");
+const { usePreviewSessionStack } = await import("../preview-sessions/previewSessionStackStore.ts");
 const { useRightPanelStore } = await import("../../../rightPanelStore.ts");
 const { GOAT2_ENVIRONMENT_ID } = await import("../environment.ts");
+const { getClientSettings, updateClientSettings } = await import("../../hooks/useSettings.ts");
 const {
   noteExplicitBrowserTakeover,
   reloadPersonHoldsForTests,
@@ -52,6 +54,7 @@ const { emptyState, emptyThread } = await import("../../../../host/store.ts");
 
 afterEach(() => {
   useAgentBrowserSessions.setState({ sessions: {}, closedTabs: {} });
+  usePreviewSessionStack.setState({ shown: {}, hidden: {}, expanded: {}, pinned: {}, narrow: false });
   useRightPanelStore.setState({ byThreadKey: {}, closeRevisionByThreadKey: {} });
   reloadPersonHoldsForTests();
 });
@@ -166,5 +169,46 @@ it("clears explicitTakeovers and desktop human-takeover latch when a thread is e
     await act(async () => root.unmount());
     container.remove();
     window.goat2Desktop = prevDesktop;
+  }
+});
+
+it("honors browserAutoShowFloatingPreview=false on agent tab open unless the user explicitly enabled shown (FA-P1-2)", async () => {
+  const prevSetting = getClientSettings().browserAutoShowFloatingPreview;
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const tHidden = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("t-no-auto"));
+  const tExplicit = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("t-explicit-show"));
+  try {
+    updateClientSettings({ browserAutoShowFloatingPreview: false });
+    usePreviewSessionStack.getState().setShown("t-explicit-show", true);
+
+    await act(async () => {
+      root.render(<Goat2BrowserHost />);
+    });
+
+    await act(async () => {
+      for (const listener of listeners.agentTabs) {
+        listener({
+          action: "open",
+          threadKey: `${tHidden.environmentId}:${tHidden.threadId}`,
+          tabId: "tab-1",
+          url: "https://example.test/",
+        });
+        listener({
+          action: "open",
+          threadKey: `${tExplicit.environmentId}:${tExplicit.threadId}`,
+          tabId: "tab-2",
+          url: "https://example.test/explicit",
+        });
+      }
+    });
+
+    expect(usePreviewSessionStack.getState().shown["t-no-auto"]).toBe(false);
+    expect(usePreviewSessionStack.getState().shown["t-explicit-show"]).toBe(true);
+  } finally {
+    updateClientSettings({ browserAutoShowFloatingPreview: prevSetting });
+    await act(async () => root.unmount());
+    container.remove();
   }
 });

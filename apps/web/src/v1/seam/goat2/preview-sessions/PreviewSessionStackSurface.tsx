@@ -78,7 +78,7 @@ export function PreviewSessionStackSurface({
       const contentWidth = readChatContentWidthPx(column, paneWidth);
       const nextNarrow = paneWidth > 0 && !agentCardFits(paneWidth, contentWidth);
       applyNarrow(nextNarrow);
-      const obstacles = [...document.querySelectorAll<HTMLElement>("[data-thread-details-card], [data-preview-mini-player]")].map((element) => element.getBoundingClientRect()).filter((box) => box.width > 0 && box.height > 0);
+      const obstacles = [...document.querySelectorAll<HTMLElement>("[data-thread-details-card]")].map((element) => element.getBoundingClientRect()).filter((box) => box.width > 0 && box.height > 0);
       const next = layoutAgentScreen({ pane: { left: rect.left, right: rect.right, top: rect.bottom, bottom: window.innerHeight }, viewport: { width: window.innerWidth, height: window.innerHeight }, obstacles, browser: true }).card;
       setPosition((old) => old?.top === next.top && old.right === next.right && old.maxHeight === next.maxHeight ? old : next);
     };
@@ -86,7 +86,7 @@ export function PreviewSessionStackSurface({
     let lastTargets: Element[] = [];
     const moves = new MutationObserver(measure);
     const refresh = () => {
-      const obstacles = [...document.querySelectorAll("[data-thread-details-card], [data-preview-mini-player]")];
+      const obstacles = [...document.querySelectorAll("[data-thread-details-card]")];
       const targetSet = new Set<Element>([column, ...column.querySelectorAll("[data-chat-header]")]);
       for (const obstacle of obstacles) {
         targetSet.add(obstacle);

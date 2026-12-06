@@ -9,6 +9,10 @@ import type { ConnectionState, Transport } from "../../../../host/transport.ts";
 import { HostProvider, type HostContextValue } from "../../../../host/HostProvider.tsx";
 import { PreviewSessionPicture } from "./PreviewSessionPicture.tsx";
 import type { PreviewCard } from "./PreviewSessionStack.tsx";
+import {
+  buildDevicePreviewScreenshotRequest,
+  resetLiveDeviceFramesForTests,
+} from "./livePictureSource.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -40,6 +44,7 @@ let cleanup: (() => void) | null = null;
 afterEach(() => {
   cleanup?.();
   cleanup = null;
+  resetLiveDeviceFramesForTests();
   vi.restoreAllMocks();
 });
 
@@ -272,12 +277,12 @@ describe("Interactive Live View & Browser Live Frames (X-P0-2)", () => {
       toJSON: () => ({}),
     });
 
-    // Non-passive wheel event cancels default and sends scaled live_view_input wheel event.
+    // Non-passive wheel event cancels default, clamps oversized deltas to [-32768, 32768], and sends scaled coords.
     const wheel = new WheelEvent("wheel", {
       clientX: 250,
       clientY: 125,
-      deltaX: 0,
-      deltaY: 40,
+      deltaX: -99999,
+      deltaY: 99999,
       bubbles: true,
       cancelable: true,
     });
@@ -292,9 +297,34 @@ describe("Interactive Live View & Browser Live Frames (X-P0-2)", () => {
       type: "wheel",
       x: 500,
       y: 250,
-      deltaX: 0,
-      deltaY: 40,
+      deltaX: -32768,
+      deltaY: 32768,
       modifiers: 0,
+    });
+
+    // Pointer down clamps 5-button mouse bitmask (buttons & 7) and rapid clicks (<= 10).
+    const pointerDown = new MouseEvent("pointerdown", {
+      clientX: 100,
+      clientY: 50,
+      button: 0,
+      buttons: 31,
+      detail: 15,
+      bubbles: true,
+    });
+    act(() => {
+      interactiveSurface.dispatchEvent(pointerDown);
+    });
+    const mouseFrame = transport.sent.find(
+      (f) => f.type === "live_view_input" && f.event.type === "mouse",
+    ) as Extract<ClientFrame, { type: "live_view_input" }> | undefined;
+    expect(mouseFrame?.event).toMatchObject({
+      type: "mouse",
+      action: "down",
+      x: 200,
+      y: 100,
+      button: "left",
+      buttons: 7,
+      clickCount: 10,
     });
 
     // Click Give back -> sends live_view_release_control.
@@ -311,5 +341,109 @@ describe("Interactive Live View & Browser Live Frames (X-P0-2)", () => {
       surface: "browser",
       tabId: "tab-1",
     });
+  });
+
+  it("streams portrait live device frames for physical iOS and simulator/Android cards and revokes blob URLs on unmount (C-F06)", async () => {
+    expect(
+      buildDevicePreviewScreenshotRequest("http://127.0.0.1:49201", {
+        deviceId: "00008130-IOS",
+        platform: "ios",
+        physical: true,
+      }),
+    ).toEqual({
+      url: "http://127.0.0.1:49201/api/device/physical-ios/00008130-IOS/screenshot",
+      method: "GET",
+    });
+    expect(
+      buildDevicePreviewScreenshotRequest("http://127.0.0.1:49201", {
+        deviceId: "emulator-5554",
+        platform: "android",
+        physical: false,
+      }),
+    ).toEqual({
+      url: "http://127.0.0.1:49201/api/device-hub/vendor/serve-emu/api/screenshot?device=emulator-5554",
+      method: "POST",
+    });
+    expect(
+      buildDevicePreviewScreenshotRequest("http://127.0.0.1:49201", {
+        deviceId: "SIM-1",
+        platform: "ios",
+        physical: false,
+      }),
+    ).toEqual({
+      url: "http://127.0.0.1:49201/api/device-hub/vendor/serve-sim/api/screenshot?device=SIM-1",
+      method: "POST",
+    });
+
+    const prevHost = window.goat2Host;
+    const prevFetch = globalThis.fetch;
+    const prevCreateObjectURL = URL.createObjectURL;
+    const prevRevokeObjectURL = URL.revokeObjectURL;
+    window.goat2Host = { wsUrl: "ws://127.0.0.1:49201/ws", token: "secret-tok" };
+
+    const seenRequests: Array<{ url: string; method: string; auth: string | null }> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      seenRequests.push({
+        url: String(input),
+        method: init?.method ?? "GET",
+        auth: headers.get("Authorization"),
+      });
+      return new Response(new Uint8Array([137, 80, 78, 71]), {
+        status: 200,
+        headers: { "content-type": "image/png" },
+      });
+    }) as typeof fetch;
+
+    const createObjectURL = vi.fn(() => "blob:device-frame-1");
+    const revokeObjectURL = vi.fn();
+    URL.createObjectURL = createObjectURL;
+    URL.revokeObjectURL = revokeObjectURL;
+
+    const deviceCard: PreviewCard = {
+      id: "dev-live-1",
+      threadId: "t-phone",
+      target: "Jun iPhone",
+      thread: "Mobile flow",
+      status: "working",
+      kind: "device",
+      deviceId: "00008130-IOS",
+      deviceHostId: "local",
+      devicePlatform: "ios",
+      devicePhysical: true,
+    };
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+      window.goat2Host = prevHost;
+      globalThis.fetch = prevFetch;
+      URL.createObjectURL = prevCreateObjectURL;
+      URL.revokeObjectURL = prevRevokeObjectURL;
+    };
+
+    await act(async () => {
+      root.render(<PreviewSessionPicture card={deviceCard} />);
+    });
+
+    await vi.waitFor(() => {
+      const img = container.querySelector<HTMLImageElement>('img[data-device-live-frame="true"]');
+      expect(img).not.toBeNull();
+      expect(img?.getAttribute("src")).toBe("blob:device-frame-1");
+    });
+
+    expect(seenRequests[0]).toEqual({
+      url: "http://127.0.0.1:49201/api/device/physical-ios/00008130-IOS/screenshot",
+      method: "GET",
+      auth: "Bearer secret-tok",
+    });
+
+    // Unmounting stops polling and revokes the blob URL (0 leaked object URLs).
+    cleanup();
+    cleanup = null;
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:device-frame-1");
   });
 });

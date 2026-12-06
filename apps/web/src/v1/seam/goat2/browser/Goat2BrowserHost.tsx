@@ -24,7 +24,7 @@ import { HostedBrowserWebview } from "../../../browser/HostedBrowserWebview";
 import { forgetHibernatedTabDefaults } from "../../../browser/desktopTabLifetime";
 import { forgetWebviewDocumentScroll } from "../../../browser/webviewScrollRestore";
 import { readActiveBrowserRecordingTabIds, useActiveBrowserRecordingTabIds } from "../../../browser/browserRecording";
-import { useBrowserDefaults } from "../../../browser/browserDefaults";
+import { getBrowserDefaults, useBrowserDefaults } from "../../../browser/browserDefaults";
 import { useBrowserSurfaceStore } from "../../../browser/browserSurfaceStore";
 import { type Goat2AgentTabRequest, previewBridge } from "../../../components/preview/previewBridge";
 import { createCaptureActivity, projectDesktopState } from "../../../components/preview/usePreviewBridge";
@@ -62,6 +62,7 @@ import {
 import { BROWSER_REQUEST_GRACE_MS, DEFAULT_BROWSER_IDLE_TTL_MS, DEFAULT_BROWSER_WARM_SOFT_CAP, selectWarmBrowserTabIds } from "./browserWarmSet";
 import { goat2RuntimeTabId } from "./browserRuntimeTabId";
 import { useAgentBrowserSessions } from "../preview-sessions/agentBrowserSessions";
+import { usePreviewSessionStack } from "../preview-sessions/previewSessionStackStore";
 import { closeWithoutReopenRecord, rememberClosedBrowserTabs } from "../rightPanel/reopenClosedTab";
 import { useClosedViewStore } from "../../../closedViewStore";
 import { getResolvedKeybindings, subscribeResolvedKeybindings } from "../keybindingsStore";
@@ -215,6 +216,10 @@ function handleAgentTab(request: Goat2AgentTabRequest): void {
   openGoat2BrowserTab(panelRef, request.tabId, request.url, runtimeTabId);
   if (!existing) setGoat2BrowserTabViewport(panelRef, request.tabId, { _tag: "freeform", width: 1280, height: 800 });
   agentOwnedTabs.add(runtimeTabId);
+  const stackState = usePreviewSessionStack.getState();
+  if (!getBrowserDefaults().autoShowFloatingPreview && stackState.shown[rawRef.threadId] === undefined) {
+    stackState.setShown(rawRef.threadId, false);
+  }
   useAgentBrowserSessions.getState().open({
     environmentId: rawRef.environmentId,
     threadId: rawRef.threadId,

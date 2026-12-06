@@ -31,6 +31,7 @@ import {
   useDocumentVisible,
   useHostConnectionEpoch,
   useLiveDesktopFrame,
+  useLiveDeviceFrame,
   useLiveViewControl,
   wasPreviewCardDisconnected,
   wasPreviewCardPrivate,
@@ -115,6 +116,14 @@ export function Placeholder({ icon, text, dimmed }: { readonly icon: keyof typeo
   );
 }
 
+const MAX_LIVE_CLICK_COUNT = 10;
+const MAX_LIVE_WHEEL_DELTA = 32_768;
+
+function clampLiveWheelDelta(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(-MAX_LIVE_WHEEL_DELTA, Math.min(MAX_LIVE_WHEEL_DELTA, Math.round(value)));
+}
+
 function mouseButtonFromIndex(button: number): LiveViewMouseButton {
   if (button === 1) return "middle";
   if (button === 2) return "right";
@@ -188,6 +197,17 @@ export function PreviewSessionPicture({
       }
     : null;
   const event = useLiveDesktopFrame(client, liveTarget, watching);
+  const watchingDevice = card.kind === "device" && Boolean(card.deviceId) && visible && !isStopped;
+  const deviceTarget =
+    card.kind === "device" && card.deviceId
+      ? {
+          deviceId: card.deviceId,
+          hostId: card.deviceHostId,
+          platform: card.devicePlatform,
+          physical: card.devicePhysical,
+        }
+      : null;
+  const liveDeviceFrame = useLiveDeviceFrame(deviceTarget, watchingDevice);
   const liveControlTarget =
     interactiveLiveView && surface !== null && card.threadId
       ? {
@@ -351,8 +371,8 @@ export function PreviewSessionPicture({
         x,
         y,
         button: mouseButtonFromIndex(pointerEvent.button),
-        buttons: pointerEvent.buttons,
-        clickCount: action === "down" ? Math.max(1, pointerEvent.detail) : 0,
+        buttons: pointerEvent.buttons & 7,
+        clickCount: action === "down" ? Math.min(MAX_LIVE_CLICK_COUNT, Math.max(1, pointerEvent.detail)) : 0,
         modifiers: modifiersBitmask(pointerEvent),
       });
     };
@@ -383,8 +403,8 @@ export function PreviewSessionPicture({
           type: "wheel",
           x,
           y,
-          deltaX: Math.round(wheelEvent.deltaX),
-          deltaY: Math.round(wheelEvent.deltaY),
+          deltaX: clampLiveWheelDelta(wheelEvent.deltaX),
+          deltaY: clampLiveWheelDelta(wheelEvent.deltaY),
           modifiers: modifiersBitmask(wheelEvent),
         });
       };
@@ -469,6 +489,23 @@ export function PreviewSessionPicture({
             {t("previewSessions.notUpdating")}
           </span>
         ) : null}
+      </div>
+    );
+  }
+
+  if (card.kind === "device" && liveDeviceFrame) {
+    return (
+      <div className="relative size-full">
+        <FittedScreen aspect={9 / 16}>
+          <img
+            src={liveDeviceFrame.src}
+            alt={card.target}
+            data-live-frame="true"
+            data-device-live-frame="true"
+            draggable={false}
+            className={`size-full select-none object-contain ${isStopped ? "opacity-50 grayscale" : ""}`}
+          />
+        </FittedScreen>
       </div>
     );
   }

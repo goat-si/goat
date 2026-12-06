@@ -11,6 +11,7 @@ import {
 } from "@goat2/contracts-rs";
 import type { PreviewSessionFrameEvent } from "@goat/contracts";
 import type { HostClient } from "../../../../host/client.ts";
+import { hostAuthToken, hostHttpBase } from "../../../../host/hostHttpBase.ts";
 
 const MAX_PRIVATE_CARDS = 256;
 /** Remembers cards that received a `private` refusal across stack unmount/remount cycles. */
@@ -424,4 +425,221 @@ export function useLiveViewControl(
     },
     () => null,
   );
+}
+
+export interface LiveDevicePreviewTarget {
+  readonly deviceId: string;
+  readonly hostId?: string | undefined;
+  readonly platform?: "ios" | "android" | undefined;
+  readonly physical?: boolean | undefined;
+}
+
+export interface LiveDeviceFrame {
+  readonly src: string;
+  readonly capturedAt: number;
+}
+
+const DEVICE_PREVIEW_INTERVAL_MS = 1_500;
+const DEVICE_PREVIEW_MAX_FAILURES = 3;
+
+interface DeviceFrameBucket {
+  readonly key: string;
+  readonly target: LiveDevicePreviewTarget;
+  readonly listeners: Set<() => void>;
+  readonly subscribe: (listener: () => void) => () => void;
+  frame: LiveDeviceFrame | null;
+  timer: ReturnType<typeof setTimeout> | null;
+  abort: AbortController | null;
+  running: boolean;
+  consecutiveFailures: number;
+  generation: number;
+}
+
+const deviceFrameBuckets = new Map<string, DeviceFrameBucket>();
+
+function revokeObjectUrl(url: string | null | undefined): void {
+  if (url && url.startsWith("blob:") && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function deviceFrameKey(target: LiveDevicePreviewTarget): string {
+  return `${target.hostId ?? "local"}\0${target.platform ?? "ios"}\0${target.physical ? "1" : "0"}\0${target.deviceId}`;
+}
+
+export function buildDevicePreviewScreenshotRequest(
+  httpBase: string,
+  target: LiveDevicePreviewTarget,
+): { readonly url: string; readonly method: "GET" | "POST" } {
+  const base = httpBase.replace(/\/+$/u, "");
+  if (target.physical && (target.platform ?? "ios") === "ios") {
+    return {
+      url: `${base}/api/device/physical-ios/${encodeURIComponent(target.deviceId)}/screenshot`,
+      method: "GET",
+    };
+  }
+  const vendor = (target.platform ?? "ios") === "ios" ? "serve-sim" : "serve-emu";
+  return {
+    url: `${base}/api/device-hub/vendor/${vendor}/api/screenshot?device=${encodeURIComponent(target.deviceId)}`,
+    method: "POST",
+  };
+}
+
+function notifyDeviceBucket(bucket: DeviceFrameBucket): void {
+  for (const listener of bucket.listeners) listener();
+}
+
+function stopDeviceBucket(bucket: DeviceFrameBucket): void {
+  bucket.generation += 1;
+  bucket.running = false;
+  if (bucket.timer !== null) {
+    clearTimeout(bucket.timer);
+    bucket.timer = null;
+  }
+  if (bucket.abort !== null) {
+    bucket.abort.abort();
+    bucket.abort = null;
+  }
+  if (bucket.frame !== null) {
+    revokeObjectUrl(bucket.frame.src);
+    bucket.frame = null;
+  }
+  bucket.consecutiveFailures = 0;
+}
+
+function scheduleDevicePoll(bucket: DeviceFrameBucket, gen: number): void {
+  if (!bucket.running || bucket.generation !== gen || bucket.listeners.size === 0) return;
+  bucket.timer = setTimeout(() => {
+    bucket.timer = null;
+    void pollDeviceOnce(bucket, gen);
+  }, DEVICE_PREVIEW_INTERVAL_MS);
+}
+
+async function pollDeviceOnce(bucket: DeviceFrameBucket, gen: number): Promise<void> {
+  if (!bucket.running || bucket.generation !== gen || bucket.listeners.size === 0) return;
+  const httpBase = hostHttpBase();
+  if (!httpBase || typeof fetch !== "function") {
+    scheduleDevicePoll(bucket, gen);
+    return;
+  }
+  const token = hostAuthToken();
+  const req = buildDevicePreviewScreenshotRequest(httpBase, bucket.target);
+  const abort = typeof AbortController === "function" ? new AbortController() : null;
+  bucket.abort = abort;
+  try {
+    const response = await fetch(req.url, {
+      method: req.method,
+      ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+      ...(abort ? { signal: abort.signal } : {}),
+    });
+    if (!bucket.running || bucket.generation !== gen) return;
+    if (!response.ok) {
+      bucket.consecutiveFailures += 1;
+      if (bucket.consecutiveFailures >= DEVICE_PREVIEW_MAX_FAILURES && bucket.frame !== null) {
+        revokeObjectUrl(bucket.frame.src);
+        bucket.frame = null;
+        notifyDeviceBucket(bucket);
+      }
+      scheduleDevicePoll(bucket, gen);
+      return;
+    }
+    const contentType = response.headers.get("content-type") ?? "image/png";
+    const bytes = await response.arrayBuffer();
+    if (!bucket.running || bucket.generation !== gen) return;
+    if (bytes.byteLength === 0) {
+      scheduleDevicePoll(bucket, gen);
+      return;
+    }
+    const blob = new Blob([bytes], { type: contentType.startsWith("image/") ? contentType : "image/png" });
+    const nextUrl = typeof URL !== "undefined" && typeof URL.createObjectURL === "function"
+      ? URL.createObjectURL(blob)
+      : null;
+    if (!nextUrl) {
+      scheduleDevicePoll(bucket, gen);
+      return;
+    }
+    const prevUrl = bucket.frame?.src;
+    bucket.consecutiveFailures = 0;
+    bucket.frame = { src: nextUrl, capturedAt: Date.now() };
+    revokeObjectUrl(prevUrl);
+    notifyDeviceBucket(bucket);
+  } catch {
+    if (!bucket.running || bucket.generation !== gen) return;
+    bucket.consecutiveFailures += 1;
+    if (bucket.consecutiveFailures >= DEVICE_PREVIEW_MAX_FAILURES && bucket.frame !== null) {
+      revokeObjectUrl(bucket.frame.src);
+      bucket.frame = null;
+      notifyDeviceBucket(bucket);
+    }
+  } finally {
+    if (bucket.abort === abort) bucket.abort = null;
+  }
+  scheduleDevicePoll(bucket, gen);
+}
+
+function getDeviceFrameBucket(target: LiveDevicePreviewTarget): DeviceFrameBucket {
+  const key = deviceFrameKey(target);
+  let bucket = deviceFrameBuckets.get(key);
+  if (!bucket) {
+    const created: DeviceFrameBucket = {
+      key,
+      target,
+      listeners: new Set(),
+      frame: null,
+      timer: null,
+      abort: null,
+      running: false,
+      consecutiveFailures: 0,
+      generation: 0,
+      subscribe: (listener) => {
+        created.listeners.add(listener);
+        if (!created.running) {
+          created.running = true;
+          const gen = ++created.generation;
+          void pollDeviceOnce(created, gen);
+        }
+        return () => {
+          created.listeners.delete(listener);
+          if (created.listeners.size === 0) {
+            stopDeviceBucket(created);
+            deviceFrameBuckets.delete(key);
+          }
+        };
+      },
+    };
+    deviceFrameBuckets.set(key, created);
+    bucket = created;
+  }
+  return bucket;
+}
+
+/**
+ * Streams live portrait device screenshots for a visible local device preview card via
+ * `useSyncExternalStore` (0 useEffect hooks; aborts and revokes blob URLs on unmount/hide).
+ */
+export function useLiveDeviceFrame(
+  target: LiveDevicePreviewTarget | null,
+  watching: boolean,
+): LiveDeviceFrame | null {
+  const activeTarget =
+    watching &&
+    target &&
+    target.deviceId.length > 0 &&
+    (target.hostId === undefined || target.hostId === "local")
+      ? target
+      : null;
+  const bucket = activeTarget ? getDeviceFrameBucket(activeTarget) : null;
+  return useSyncExternalStore(
+    bucket ? bucket.subscribe : noopSubscribe,
+    () => (bucket ? bucket.frame : null),
+    () => null,
+  );
+}
+
+/** Reset module-level live device preview buckets between unit tests. */
+export function resetLiveDeviceFramesForTests(): void {
+  for (const bucket of deviceFrameBuckets.values()) {
+    stopDeviceBucket(bucket);
+  }
+  deviceFrameBuckets.clear();
 }
