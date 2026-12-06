@@ -1,6 +1,8 @@
 import { act, type ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 // S5c-C2: the bot model policy dock reads the session's goat2 methods; GoatBotScreen.modelDock.test covers it.
+// The box's $ / @ / / suggestions read live machine state; this screen test does not need them.
+vi.mock("./useGoatBotTriggerSources", () => ({ useGoatBotTriggerSources: () => null }));
 vi.mock("./useGoatBotScreenModelPolicy", () => ({ useGoatBotScreenModelPolicy: () => ({ dock: null, holdsDraft: false, replacesBanner: false, captions: new Map(), locale: "en" }) }));
 vi.mock("./GoatBotHeroFace", () => ({ GoatBotHeroFace: () => null }));
 // The model sheet hook needs the workspace's settings route provider; useGoatBotSettingsSheet.test covers it.

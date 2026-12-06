@@ -7,6 +7,7 @@ import type { DraftComposerAttachment } from "../../lib/composerImages";
 import type { ComposerEditorProps } from "../../native/GoatComposerEditor";
 import type { GoatBotAttachmentPickTarget } from "./GoatBotComposerAttachments";
 import type { MobileBotLiveStatus } from "./mobileBotLiveStatus";
+import type { GoatBotTriggerSources } from "./goatBotComposerTriggers";
 
 // The GoatBotScreen DOM harness: native modules, the session, the list and the composer, mocked
 // once for the screen's appearance and unread suites.
@@ -375,6 +376,8 @@ vi.mock("../../native/GoatComposerEditor", async () => {
           value={props.value}
           readOnly={props.readOnly === true || props.editable === false}
           onChange={(event) => props.onChangeText(event.currentTarget.value)}
+          onFocus={props.onFocus}
+          onBlur={props.onBlur}
         />
       );
     },
@@ -734,6 +737,9 @@ vi.mock("./useGoatBotScreenModelPolicy", async (importOriginal) =>
     ? await importOriginal()
     : { useGoatBotScreenModelPolicy: () => ({ dock: null, holdsDraft: false, replacesBanner: false, captions: new Map(), locale: "en" }) },
 );
+// What the box suggests for $ / @ / /: none unless a test sets triggers.sources.
+const triggers = vi.hoisted(() => ({ sources: null as GoatBotTriggerSources | null }));
+vi.mock("./useGoatBotTriggerSources", () => ({ useGoatBotTriggerSources: () => triggers.sources }));
 vi.mock("./useMobileGoatBotHomeSettings", () => ({
   useMobileGoatBotHomeSettings: () => ({
     moveTarget: screenSession.moveTarget,
@@ -861,6 +867,7 @@ export async function render(element: ReactNode) {
 
 export {
   a11y,
+  triggers,
   appearance,
   botEditing,
   chatFiles,

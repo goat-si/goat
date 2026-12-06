@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { replaceTextSelection } from "@goat/client-runtime/text-paste";
 import type { EnvironmentId } from "@goat/contracts";
 import { AsyncResult } from "effect/reactivity";
-import type { ComponentProps, ReactNode, RefObject } from "react";
+import { useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
 import { Platform, View } from "react-native";
 import Animated, { FadeOut } from "react-native-reanimated";
 
@@ -26,6 +26,15 @@ import {
 } from "../voice-input/ComposerDictationControl";
 import { GoatBotAttachmentStrip, discardGoatBotPaste } from "./GoatBotComposerAttachments";
 import { GoatBotModelPill } from "./GoatBotModelPill";
+import { GoatBotSuggestTray } from "./GoatBotSuggestTray";
+import {
+  applyGoatBotSuggestion,
+  detectGoatBotTrigger,
+  goatBotCaretAfterEdit,
+  goatBotSuggestions,
+  type GoatBotSuggestion,
+  type GoatBotTriggerSources,
+} from "./goatBotComposerTriggers";
 import type { GoatBotModelPillMenu } from "./goatBotModelPillMenu";
 import { useGoatBotDictation, type GoatBotVoiceTarget } from "./useGoatBotDictation";
 
@@ -57,10 +66,15 @@ export function GoatBotComposer(props: {
   readonly onPasteImages?: ((uris: ReadonlyArray<string>) => void) | undefined;
   /** Its bottom padding, which follows the keyboard. */
   readonly paddingStyle: ComponentProps<typeof Animated.View>["style"];
+  /**
+   * What `$` (skills), `@` (threads, machines) and `/` (commands) suggest while typing; absent where
+   * the box offers no suggestions.
+   */
+  readonly triggerSources?: GoatBotTriggerSources | null | undefined;
   /** The cards above the surface: live status, approvals, naming, model notice, question chip. */
   readonly children?: ReactNode;
 }) {
-  const { inputRef, onPasteImages } = props;
+  const { inputRef, onPasteImages, onChangeText } = props;
   const composerPanel = useAppearancePreferences().themeVariables["--color-composer-panel"];
   const foreground = useAppearancePreferences().themeVariables["--color-foreground"];
   const bodyText = useComposerTextRole();
@@ -82,6 +96,65 @@ export function GoatBotComposer(props: {
   const enterBehavior = AsyncResult.isSuccess(preferences)
     ? preferences.value.composerEnterBehavior
     : undefined;
+  // The selection, with the text it was measured in: an edit or a selection change moves it, and
+  // text replaced from outside (sent, drafted, dictated) puts the caret back at the end.
+  const [caret, setCaret] = useState<{
+    readonly text: string;
+    readonly start: number;
+    readonly end: number;
+  } | null>(null);
+  // The text this box last emitted, for a selection event that arrives before it has rendered.
+  const latestText = useRef<string | null>(null);
+  const [focused, setFocused] = useState(false);
+  const selection =
+    caret !== null && caret.text === props.text
+      ? caret
+      : { start: props.text.length, end: props.text.length };
+  // A selected range is not typing, as in the coding composer: no suggestions for it.
+  const trigger =
+    props.triggerSources &&
+    focused &&
+    props.editable &&
+    !presented &&
+    !voice.freezesEditor &&
+    selection.start === selection.end
+      ? detectGoatBotTrigger(props.text, selection.end)
+      : null;
+  const suggestions =
+    trigger && props.triggerSources
+      ? goatBotSuggestions(trigger, props.triggerSources, {
+          canOpenModel: props.modelMenu !== null && props.onOpenModelSettings !== undefined,
+        })
+      : [];
+  const changeText = (next: string) => {
+    const at = goatBotCaretAfterEdit(latestText.current ?? props.text, next);
+    setCaret({ text: next, start: at, end: at });
+    latestText.current = next;
+    onChangeText(next);
+  };
+  const changeSelection = (next: { readonly start: number; readonly end: number }) => {
+    // Measured in the text just emitted while it has not rendered yet; otherwise in the box's text,
+    // which may have been replaced from outside since this box last emitted.
+    const emitted = latestText.current;
+    const basis = emitted !== null && caret?.text !== emitted ? emitted : props.text;
+    setCaret({ text: basis, start: next.start, end: next.end });
+    dictation.onSelectionChange(next);
+  };
+  const pickSuggestion = (item: GoatBotSuggestion) => {
+    if (trigger === null) return;
+    const result = applyGoatBotSuggestion(props.text, trigger, item);
+    const placed = { start: result.cursor, end: result.cursor };
+    latestText.current = result.text;
+    setCaret({ text: result.text, ...placed });
+    onChangeText(result.text);
+    dictation.onSelectionChange(placed);
+    if (item.action === "model") {
+      props.onOpenModelSettings?.();
+      return;
+    }
+    // The native editor takes the caret once the new text has committed.
+    requestAnimationFrame(() => inputRef.current?.setSelection(placed));
+  };
   return (
     <Animated.View
       className="gap-2 px-[12px]"
@@ -104,6 +177,7 @@ export function GoatBotComposer(props: {
         pointerEvents="none"
       />
       {props.children}
+      <GoatBotSuggestTray items={suggestions} onSelect={pickSuggestion} />
       <ComposerSurface
         animateLayout={false}
         style={{
@@ -154,8 +228,10 @@ export function GoatBotComposer(props: {
                 editable={props.editable}
                 // Dictation locks typing but keeps focus and the keyboard, as in ThreadComposer.
                 readOnly={voice.freezesEditor}
-                onChangeText={props.onChangeText}
-                onSelectionChange={dictation.onSelectionChange}
+                onChangeText={changeText}
+                onSelectionChange={changeSelection}
+                onFocus={() => setFocused(true)}
+                onBlur={() => setFocused(false)}
                 // Pasted images join the message as a pick's files do, while the box takes input;
                 // the native editor has already copied them, so a refused paste deletes the copies.
                 onPasteImages={(uris) => {
@@ -169,8 +245,8 @@ export function GoatBotComposer(props: {
                 onPasteContext={(paste) => {
                   if (!props.editable || voice.freezesEditor) return;
                   const insertion = replaceTextSelection(paste);
-                  props.onChangeText(insertion.value);
-                  dictation.onSelectionChange({ start: insertion.cursor, end: insertion.cursor });
+                  changeText(insertion.value);
+                  changeSelection({ start: insertion.cursor, end: insertion.cursor });
                 }}
                 enterBehavior={enterBehavior}
                 onSubmit={canSubmit ? () => props.onSend() : undefined}

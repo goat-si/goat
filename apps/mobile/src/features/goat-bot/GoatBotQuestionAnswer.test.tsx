@@ -17,6 +17,8 @@ import {
 } from "../../testing/memoryNativeHarness";
 
 const appearance = vi.hoisted(() => ({ mode: "light" as "light" | "dark", baseFontSize: 16 }));
+// The box's $ / @ / / suggestions read live machine state; this screen test does not need them.
+vi.mock("./useGoatBotTriggerSources", () => ({ useGoatBotTriggerSources: () => null }));
 vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
 vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
 

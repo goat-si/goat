@@ -79,6 +79,7 @@ import { GoatBotEmptyChat } from "./GoatBotEmptyChat";
 import { GOAT_BOT_NEW_ROUTINE_DRAFT } from "./goatBotDraftRequests";
 import { useGoatBotDraftAttachments } from "./useGoatBotDraftAttachments";
 import { useGoatBotDraftOwner } from "./useGoatBotDraftOwner";
+import { useGoatBotTriggerSources } from "./useGoatBotTriggerSources";
 import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import {
   startOpeningDetail,
@@ -771,6 +772,13 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     onPromptChange: setText,
     runtimeMode: session.chatShell?.runtimeMode ?? null,
   });
+  // `$` skills, `@` threads and machines, `/` commands of the machine the message goes to.
+  const triggerSources = useGoatBotTriggerSources({
+    environmentId: session.sendEnvironmentId ?? session.historyEnvironmentId,
+    chatThreadId: session.threadId,
+    providerInstanceId: session.chatShell?.modelSelection?.instanceId ?? null,
+    text,
+  });
   const chatTasks = useMemo(
     () =>
       taskId === undefined && homeListsTasks
@@ -1145,6 +1153,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           attachments={attachments}
           environmentId={session.historyEnvironmentId}
           onRemoveAttachment={files.remove}
+          triggerSources={triggerSources}
           // A pasted image joins the message like a picked photo, where the chat takes files.
           onPasteImages={
             support ? goatBotAttachmentPaste(files.target(support.maxUploadBytes)) : undefined

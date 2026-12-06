@@ -146,6 +146,7 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
 }));
 vi.mock("../settings/appearance/useScaledTextRole", () => ({
   useComposerTextRole: () => ({ fontSize: 16, lineHeight: 22 }),
+  useScaledTextRole: () => ({ fontSize: 14, lineHeight: 19 }),
 }));
 vi.mock("../../lib/mobileTheme", () => ({ themeColorWithAlpha: () => "#000" }));
 vi.mock("./GoatBotComposerAttachments", () => ({
@@ -197,6 +198,7 @@ vi.mock("../voice-input/useVoiceInputController", () => ({
 }));
 
 import { GoatBotComposer } from "./GoatBotComposer";
+import type { GoatBotTriggerSources } from "./goatBotComposerTriggers";
 import type { GoatBotVoiceTarget } from "./useGoatBotDictation";
 
 const target: GoatBotVoiceTarget = {
@@ -248,6 +250,8 @@ async function draw(
     editable?: boolean;
     inputRef?: RefObject<ComposerEditorHandle | null>;
     onPasteImages?: (uris: ReadonlyArray<string>) => void;
+    triggerSources?: GoatBotTriggerSources | null;
+    onOpenModelSettings?: () => void;
   } = {},
 ) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -277,6 +281,8 @@ async function draw(
         onRemoveAttachment={() => {}}
         onPasteImages={options.onPasteImages}
         paddingStyle={undefined}
+        triggerSources={options.triggerSources}
+        onOpenModelSettings={options.onOpenModelSettings}
       />
     );
   }
@@ -504,4 +510,176 @@ it("hands images pasted into the box to the chat's files while the box takes inp
   await act(async () => editor.props?.onPasteImages?.(["file:///paste/four.png"]));
   expect(editor.discarded).toHaveBeenLastCalledWith(["file:///paste/four.png"]);
   expect(pasted).toHaveBeenCalledTimes(1);
+});
+
+
+// Bot chat triggers: `$` skills, `@` threads and machines, `/` commands, as in a coding thread's box.
+const skill = (name: string, description: string, extra: Record<string, unknown> = {}) => ({
+  name,
+  description,
+  path: `/skills/${name}/SKILL.md`,
+  enabled: true,
+  ...extra,
+});
+const triggerSources: GoatBotTriggerSources = {
+  skills: [
+    skill("dev-design", "UI design and frontend work"),
+    skill("aside-jun", "Use Aside's signed-in browser"),
+    skill("loop", "PABCD completion loops"),
+    skill("agent-only", "Hidden from people", { userInvocable: false }),
+  ] as GoatBotTriggerSources["skills"],
+  threads: [
+    {
+      environmentId: EnvironmentId.make("goat2-mbp"),
+      threadId: ThreadId.make("thr-main"),
+      title: "고트2 메인스레드",
+      updatedAt: "2026-12-05T10:00:00.000Z",
+      machine: null,
+    },
+    {
+      environmentId: EnvironmentId.make("mac-studio"),
+      threadId: ThreadId.make("thr-review"),
+      title: "Review lane",
+      updatedAt: "2026-12-06T09:00:00.000Z",
+      machine: "Mac Studio",
+    },
+  ],
+  machines: [{ environmentId: EnvironmentId.make("mac-studio"), label: "Mac Studio" }],
+  providerCommands: [
+    { name: "review", description: "Review the current changes" },
+    { name: "compact", description: "Compact the conversation" },
+    { name: "status", description: "Show status" },
+  ],
+};
+const tray = (container: HTMLElement) =>
+  container.querySelector('[data-testid="goat-bot-suggest-tray"]');
+const trayRows = (container: HTMLElement) =>
+  [...(tray(container)?.querySelectorAll("button") ?? [])].map((node) =>
+    node.getAttribute("aria-label"),
+  );
+async function typeIntoBox(value: string) {
+  await act(async () => editor.props?.onFocus?.());
+  await act(async () => editor.props?.onChangeText(value));
+}
+
+it("keeps the idle box a single clean row: no suggestion tray until a trigger is typed", async () => {
+  const chat = await draw({ triggerSources, onOpenModelSettings: () => {} });
+  await act(async () => editor.props?.onFocus?.());
+  expect(tray(chat.container)).toBeNull();
+  expect(chat.controls()).toEqual([
+    "Add to message",
+    "Message GOAT Bot",
+    menu.accessibilityLabel,
+    "Start dictation",
+    "Send message",
+  ]);
+  await typeIntoBox("Check the disks on the studio");
+  expect(tray(chat.container)).toBeNull();
+  // A price is not a skill.
+  await typeIntoBox("It costs $5");
+  expect(tray(chat.container)).toBeNull();
+});
+
+it("opens the skills tray on $ and inserts $<skill> with one tap", async () => {
+  const inputRef: RefObject<ComposerEditorHandle | null> = { current: null };
+  const chat = await draw({ triggerSources, inputRef });
+  await typeIntoBox("$");
+  expect(trayRows(chat.container)).toEqual([
+    "Insert $dev-design",
+    "Insert $aside-jun",
+    "Insert $loop",
+  ]);
+  await typeIntoBox("Please $de");
+  expect(trayRows(chat.container)[0]).toBe("Insert $dev-design");
+  await act(async () => chat.button("Insert $dev-design")?.click());
+  expect(chat.box()?.value).toBe("Please $dev-design ");
+  expect(tray(chat.container)).toBeNull();
+  await act(async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+  expect(editor.handle.setSelection).toHaveBeenLastCalledWith({ start: 19, end: 19 });
+  // The skill goes to the bot as the words typed.
+  await act(async () => chat.button("Send message")?.click());
+  expect(chat.sent).toHaveBeenCalledTimes(1);
+});
+
+it("opens the mention tray on @ with machines and threads first, inserting a reference the bot can read", async () => {
+  const chat = await draw({ triggerSources });
+  await typeIntoBox("Ask @");
+  expect(trayRows(chat.container)).toEqual([
+    "Mention machine Mac Studio",
+    "Mention thread Review lane",
+    "Mention thread 고트2 메인스레드",
+  ]);
+  await typeIntoBox("Ask @고트");
+  expect(trayRows(chat.container)).toEqual(["Mention thread 고트2 메인스레드"]);
+  await act(async () => chat.button("Mention thread 고트2 메인스레드")?.click());
+  expect(chat.box()?.value).toBe("Ask [고트2 메인스레드](goat-thread://v1/thr-main) ");
+  expect(tray(chat.container)).toBeNull();
+
+  // Another machine's thread says where it lives; a machine goes in as @name.
+  await typeIntoBox("Ask @rev");
+  await act(async () => chat.button("Mention thread Review lane")?.click());
+  expect(chat.box()?.value).toBe("Ask [Review lane](goat-thread://v1/thr-review) (on Mac Studio) ");
+  await typeIntoBox("Run it on @mac");
+  await act(async () => chat.button("Mention machine Mac Studio")?.click());
+  expect(chat.box()?.value).toBe("Run it on @Mac-Studio ");
+});
+
+it("lists bot commands on /, leaves coding-only ones out, and sends an unknown /command as plain text", async () => {
+  const openModel = vi.fn();
+  const chat = await draw({ triggerSources, onOpenModelSettings: openModel });
+  await typeIntoBox("/");
+  expect(trayRows(chat.container)).toEqual([
+    "/model, Switch the bot's model",
+    "Insert /review",
+  ]);
+  // /model opens the bot's model picker and leaves no text behind.
+  await act(async () => chat.button("/model, Switch the bot's model")?.click());
+  expect(openModel).toHaveBeenCalledTimes(1);
+  expect(chat.box()?.value).toBe("");
+
+  // A command the tray does not know closes it, and the message still sends as written.
+  await typeIntoBox("/foo");
+  expect(tray(chat.container)).toBeNull();
+  expect(chat.button("Send message")?.disabled).toBe(false);
+  await act(async () => editor.props?.onSubmit?.(false));
+  expect(chat.sent).toHaveBeenCalledTimes(1);
+  expect(chat.box()?.value).toBe("/foo");
+});
+
+it("shows no tray while the box is not focused, not editable, or no suggestions are offered", async () => {
+  const chat = await draw({ triggerSources });
+  await act(async () => editor.props?.onChangeText("$"));
+  expect(tray(chat.container)).toBeNull();
+  await act(async () => editor.props?.onFocus?.());
+  expect(tray(chat.container)).not.toBeNull();
+  await act(async () => editor.props?.onBlur?.());
+  expect(tray(chat.container)).toBeNull();
+  await unmount?.();
+  const closed = await draw({ triggerSources, editable: false, initial: "$" });
+  await act(async () => editor.props?.onFocus?.());
+  expect(tray(closed.container)).toBeNull();
+  await unmount?.();
+  const plain = await draw({ initial: "$" });
+  await act(async () => editor.props?.onFocus?.());
+  expect(tray(plain.container)).toBeNull();
+});
+
+
+it("offers no suggestions for a selected range, and measures a selection in text replaced from outside", async () => {
+  const chat = await draw({ triggerSources });
+  await typeIntoBox("$");
+  expect(tray(chat.container)).not.toBeNull();
+  // Selecting the `$` is not typing a trigger.
+  await act(async () => editor.props?.onSelectionChange?.({ start: 0, end: 1 }));
+  expect(tray(chat.container)).toBeNull();
+  await act(async () => editor.props?.onSelectionChange?.({ start: 1, end: 1 }));
+  expect(tray(chat.container)).not.toBeNull();
+
+  // Dictation replaces the box's text; a caret placed after `$lo` in it opens the skills.
+  await act(async () => voice.input?.onChangeDraftMessage("Hey $lo there"));
+  expect(tray(chat.container)).toBeNull();
+  await act(async () => editor.props?.onSelectionChange?.({ start: 7, end: 7 }));
+  expect(trayRows(chat.container)).toEqual(["Insert $loop"]);
+  await act(async () => chat.button("Insert $loop")?.click());
+  expect(chat.box()?.value).toBe("Hey $loop there");
 });

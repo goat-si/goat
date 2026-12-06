@@ -14,6 +14,7 @@ import {
   render,
   screenSession,
   setupComposer,
+  triggers,
   typeInto,
 } from "./goatBotScreenTestHarness";
 import { GoatBotScreen } from "./GoatBotScreen";
@@ -236,6 +237,49 @@ it("waits for a pasted image still being read before it sends the message", asyn
       expect.objectContaining({ type: "image" }),
     ]);
   } finally {
+    await chat.view.unmount();
+  }
+});
+
+it("suggests skills on $ in the bot chat, and sends $skill, a thread link and an unknown /command as the text typed", async () => {
+  triggers.sources = {
+    skills: [
+      { name: "dev-design", description: "UI design", path: "/s/dev-design", enabled: true },
+      { name: "loop", description: "Completion loops", path: "/s/loop", enabled: true },
+    ],
+    threads: [],
+    machines: [],
+    providerCommands: [],
+  } as unknown as NonNullable<typeof triggers.sources>;
+  const chat = await open(<GoatBotScreen visible />);
+  const tray = () => chat.view.container.querySelector('[data-testid="goat-bot-suggest-tray"]');
+  try {
+    // The idle box has no tray.
+    expect(tray()).toBeNull();
+    await act(async () => chat.box()?.focus());
+    await typeInto(chat.view.container, "$de");
+    const pick = chat.view.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Insert $dev-design"]',
+    );
+    expect(pick).not.toBeNull();
+    await act(async () => pick?.click());
+    expect(chat.box()?.value).toBe("$dev-design ");
+    expect(tray()).toBeNull();
+
+    const message = "$dev-design check [Main](goat-thread://v1/thr-main) then /foo bar";
+    await typeInto(chat.view.container, message);
+    expect(chat.send()?.disabled).toBe(false);
+    await act(async () => chat.send()?.click());
+    expect(screenSession.send).toHaveBeenCalledWith(message, []);
+    expect(chat.box()?.value).toBe("");
+
+    // An unknown command alone sends too: nothing on the phone refuses it.
+    await typeInto(chat.view.container, "/foo");
+    expect(tray()).toBeNull();
+    await act(async () => chat.send()?.click());
+    expect(screenSession.send).toHaveBeenLastCalledWith("/foo", []);
+  } finally {
+    triggers.sources = null;
     await chat.view.unmount();
   }
 });
