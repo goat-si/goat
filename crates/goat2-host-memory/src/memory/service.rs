@@ -3192,6 +3192,7 @@ mod tests {
 
         // Dreaming consolidation via MemoryService facade.
         let threads = vec![DreamThreadInput {
+            source_kind: Default::default(),
             thread_id: "thread-dream-facade".into(),
             project_key: Some("alpha".into()),
             scope: MemoryScope::Project,

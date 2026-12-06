@@ -9979,6 +9979,11 @@ impl Actor {
                         .map(|rt| rt.last_answer)
                         .unwrap_or_default();
                     let digest = crate::memory::TurnDigest {
+                        source_kind: if card.kind == ThreadKind::Worker {
+                            crate::memory::boilerplate::TurnOriginKind::SubagentWorker
+                        } else {
+                            Default::default()
+                        },
                         thread_id: self.id.as_str().to_owned(),
                         run_id: run.run_id.as_str().to_owned(),
                         project_key: card.project_id.as_ref().map(|p| p.as_str().to_owned()),
