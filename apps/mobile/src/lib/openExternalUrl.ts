@@ -41,10 +41,58 @@ function externalUrlMetadata(url: string): { readonly scheme: string; readonly h
   }
 }
 
+export interface OpenExternalUrlOptions {
+  readonly allowMailto?: boolean;
+}
+
+function hasControlChar(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/**
+ * Fail-closed external URL allowlist for `Linking.openURL`.
+ * Allows only `https:` and `http:` by default (and `mailto:` only when explicitly opted in).
+ * Rejects `javascript:`, `file:`, `data:`, `tel:`, `sms:`, `itms-services:`, `intent:`,
+ * arbitrary custom OS URI schemes, embedded credentials, control characters, and relative URLs.
+ */
+export function isAllowedExternalUrl(url: string, options?: OpenExternalUrlOptions): boolean {
+  if (typeof url !== "string" || url.length === 0 || url.trim() !== url || hasControlChar(url)) {
+    return false;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+    return (
+      /^https?:\/\//i.test(url) &&
+      parsed.hostname.length > 0 &&
+      parsed.username === "" &&
+      parsed.password === ""
+    );
+  }
+  if (options?.allowMailto === true && parsed.protocol === "mailto:") {
+    return (
+      /^mailto:/i.test(url) && (parsed.pathname.trim().length > 0 || parsed.search.length > 1)
+    );
+  }
+  return false;
+}
+
 export async function tryOpenExternalUrl(
   url: string,
   target: ExternalUrlTarget = "external-link",
+  options?: OpenExternalUrlOptions,
 ): Promise<boolean> {
+  if (!isAllowedExternalUrl(url, options)) {
+    return false;
+  }
   try {
     await Linking.openURL(url);
     return true;
@@ -62,12 +110,11 @@ export async function tryOpenExternalUrl(
 }
 
 /**
- * For a link in rendered text, such as a pull request body: opens web, mail and phone links
- * only.
+ * For a link in rendered text, such as a pull request body: opens web and mail links only.
  */
 export async function tryOpenWebLink(
   url: string,
   target: ExternalUrlTarget = "external-link",
 ): Promise<boolean> {
-  return /^(?:https?|mailto|tel):/i.test(url) && (await tryOpenExternalUrl(url, target));
+  return tryOpenExternalUrl(url, target, { allowMailto: true });
 }

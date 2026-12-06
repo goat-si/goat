@@ -42,7 +42,7 @@ import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { AppText as Text } from "../../components/ui/AppText";
 import { shareGeneratedAttachment } from "../../lib/attachmentDownload";
 import { mobileHtmlRenderTheme } from "../../lib/htmlRenderTheme";
-import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
+import { isAllowedExternalUrl, tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { uuidv4 } from "../../lib/uuid";
 import { useAssetUrlState } from "../../state/assets";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -67,6 +67,79 @@ import {
 } from "./widgetWebViewLru";
 
 const ROW_BOTTOM_MARGIN = 8;
+const HTTPS_FRAME_DOMAIN_PATTERN =
+  /^https:\/\/(\*\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)*)(?::(\d{1,5}))?$/i;
+
+const withoutFragment = (url: string): string => url.split("#", 1)[0] ?? "";
+
+function hasControlChar(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function parseHttpUrl(raw: string): URL | null {
+  if (raw.length === 0 || hasControlChar(raw)) return null;
+  try {
+    const parsed = new URL(raw);
+    return (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      parsed.hostname.length > 0 &&
+      parsed.username === "" &&
+      parsed.password === ""
+      ? parsed
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function matchesHttpsFrameDomain(target: URL, frameDomains?: ReadonlyArray<string>): boolean {
+  if (target.protocol !== "https:" || frameDomains === undefined || frameDomains.length === 0) {
+    return false;
+  }
+  const targetHost = target.hostname.toLowerCase();
+  const targetPort = target.port || "443";
+  for (const domain of frameDomains) {
+    const match = HTTPS_FRAME_DOMAIN_PATTERN.exec(domain);
+    if (!match) continue;
+    const wildcard = match[1] !== undefined;
+    const host = match[2]!.toLowerCase();
+    const port = match[3] ?? "443";
+    if (targetPort !== port) continue;
+    if (wildcard ? targetHost.endsWith(`.${host}`) : targetHost === host) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function shouldAllowMcpAppNavigation(
+  request: { readonly url: string; readonly isTopFrame?: boolean | undefined },
+  appUri: string,
+  frameDomains?: ReadonlyArray<string>,
+  platformOs: string = Platform.OS,
+): boolean {
+  if (typeof request.url !== "string" || request.url.length === 0) return false;
+  if (withoutFragment(request.url) === "about:blank") return true;
+  const initial = parseHttpUrl(appUri);
+  const target = parseHttpUrl(request.url);
+  if (initial === null || target === null) return false;
+  // Exact minted MCP app URL (the outer document loads this into its sandboxed iframe).
+  // Android reports nested iframe loads with isTopFrame !== false, so match the exact URL.
+  if (withoutFragment(target.href) === withoutFragment(initial.href)) {
+    return true;
+  }
+  // Allow only CSP-declared https: frameDomains for subframes (and Android iframe loads).
+  if (
+    (request.isTopFrame === false || platformOs === "android") &&
+    matchesHttpsFrameDomain(target, frameDomains)
+  ) {
+    return true;
+  }
+  return false;
+}
 
 // Android exposes `ReactNativeWebView` to every frame, so a frame nested in the
 // app could post to React Native directly. The outer page therefore wraps what
@@ -440,6 +513,9 @@ export function ThreadMcpApp(props: {
           return result.value;
         },
         openLink: async (url) => {
+          if (!isAllowedExternalUrl(url)) {
+            throw new McpAppHostRefusal("The link could not be opened.");
+          }
           // WebViews cannot prove user activation; confirm links to prevent timer-driven navigation out of GOAT.
           if (!(await confirm(`Open a link from ${app.server}?`, url, "Open"))) {
             throw new McpAppHostRefusal("Declined by the user.");
@@ -649,12 +725,18 @@ export function ThreadMcpApp(props: {
           accessibilityLabel={`${app.server} app`}
           style={{ flex: 1, backgroundColor: "transparent" }}
           nestedScrollEnabled
+          // react-native-webview@14.0.1 WebViewShared.tsx::createOnShouldStartLoadWithRequest uses
+          // originWhitelist as a Linking.openURL escape hatch (not a deny policy): any non-matching
+          // URL skips onShouldStartLoadWithRequest and calls Linking.openURL directly. Keep ["*"]
+          // so 100% of navigations pass through our fail-closed onShouldStartLoadWithRequest gate.
           originWhitelist={["*"]}
-          // Android misreports nested frames as top-level; rely on iframe sandboxing there and gate navigation elsewhere.
+          allowFileAccess={false}
+          allowFileAccessFromFileURLs={false}
+          allowUniversalAccessFromFileURLs={false}
+          mixedContentMode="never"
+          javaScriptCanOpenWindowsAutomatically={false}
           onShouldStartLoadWithRequest={(request) =>
-            Platform.OS === "android" ||
-            request.isTopFrame === false ||
-            request.url === "about:blank"
+            shouldAllowMcpAppNavigation(request, uri, app.csp?.frameDomains, Platform.OS)
           }
           setSupportMultipleWindows={false}
           onLoadEnd={() => setLoaded(true)}

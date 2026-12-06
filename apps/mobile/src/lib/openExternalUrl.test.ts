@@ -33,15 +33,91 @@ describe("tryOpenExternalUrl", () => {
     expect(diagnostics).not.toContain("private-challenge");
     expect(diagnostics).not.toContain("43123");
   });
+
+  it("opens legitimate https and http URLs unchanged", async () => {
+    openURL.mockResolvedValue(undefined);
+    const allowed = [
+      "https://github.com/owner/repo/pull/42",
+      "HTTP://127.0.0.1:43123/api/assets/tok/index.html",
+      "http://localhost:8080/callback",
+    ];
+    for (const url of allowed) {
+      await expect(tryOpenExternalUrl(url, "pull-request")).resolves.toBe(true);
+      expect(openURL).toHaveBeenLastCalledWith(url);
+    }
+    expect(openURL).toHaveBeenCalledTimes(allowed.length);
+  });
+
+  it("blocks disallowed schemes, custom OS URIs, mailto by default, and malformed URLs fail-closed", async () => {
+    openURL.mockResolvedValue(undefined);
+    const blocked = [
+      "javascript:alert(1)",
+      "JAVASCRIPT:void(0)",
+      "file:///etc/passwd",
+      "data:text/html,<script>alert(1)</script>",
+      "tel:+15551234567",
+      "sms:+15551234567",
+      "itms-services://?action=download-manifest&url=https://evil.example/app.plist",
+      "intent://scan/#Intent;scheme=zxing;package=com.example;end",
+      "shortcuts://run-shortcut?name=exfil",
+      "facetime:victim@example.com",
+      "goat2://settings/usage",
+      "mailto:user@example.com",
+      "ftp://example.com/file",
+      "blob:https://example.com/123",
+      "http:example.com",
+      "https://user:pass@example.com/secret",
+      "https://example.com/\r\nX-Injected: 1",
+      " https://example.com/leading-space",
+      "/relative/path",
+      "",
+    ];
+    for (const url of blocked) {
+      await expect(tryOpenExternalUrl(url, "markdown-link")).resolves.toBe(false);
+    }
+    expect(openURL).not.toHaveBeenCalled();
+  });
+
+  it("allows mailto only when explicitly opted in by the caller", async () => {
+    openURL.mockResolvedValue(undefined);
+    await expect(tryOpenExternalUrl("mailto:support@example.com", "external-link")).resolves.toBe(
+      false,
+    );
+    expect(openURL).not.toHaveBeenCalled();
+
+    await expect(
+      tryOpenExternalUrl("mailto:support@example.com", "external-link", { allowMailto: true }),
+    ).resolves.toBe(true);
+    expect(openURL).toHaveBeenCalledWith("mailto:support@example.com");
+
+    await expect(
+      tryOpenExternalUrl("mailto:", "external-link", { allowMailto: true }),
+    ).resolves.toBe(false);
+    await expect(
+      tryOpenExternalUrl("tel:+15551234567", "external-link", { allowMailto: true }),
+    ).resolves.toBe(false);
+    expect(openURL).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("tryOpenWebLink", () => {
-  it("opens web, mail and phone links only", async () => {
+  it("opens https, http, and mailto links only and rejects tel and custom schemes", async () => {
     openURL.mockResolvedValue(undefined);
     for (const url of ["https://example.com/a", "HTTP://example.com", "mailto:a@example.com"]) {
       await expect(tryOpenWebLink(url, "pull-request")).resolves.toBe(true);
     }
-    for (const url of ["otherapp://open", "intent://x#Intent;end", "/owner/repo", ""]) {
+    for (const url of [
+      "tel:+15551234567",
+      "sms:+15551234567",
+      "javascript:alert(1)",
+      "file:///etc/passwd",
+      "data:text/html,hi",
+      "itms-services://?action=download-manifest",
+      "otherapp://open",
+      "intent://x#Intent;end",
+      "/owner/repo",
+      "",
+    ]) {
       await expect(tryOpenWebLink(url, "pull-request")).resolves.toBe(false);
     }
     expect(openURL).toHaveBeenCalledTimes(3);
