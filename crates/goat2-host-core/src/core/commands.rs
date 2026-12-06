@@ -4504,7 +4504,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SendInput { .. }
         | Command::StopAgents { .. }
         | Command::StopThread { .. }
-        | Command::StopHeldTurn { .. } => 3,
+        | Command::StopHeldTurn { .. }
+        | Command::GoalControl { .. } => 3,
         Command::ArchiveThread { .. }
         | Command::DeleteThread { .. }
         | Command::ListDeleteReceipts { .. }
@@ -6872,6 +6873,15 @@ async fn execute_3(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             let outcome = host.stop_held_turn(&thread_id, &native_turn_id).await?;
             Ok(CommandValue {
                 stop_held_turn_outcome: Some(outcome),
+                ..thread_value(&thread_id)
+            })
+        }
+        Command::GoalControl {
+            thread_id, action, ..
+        } => {
+            let outcome = host.goal_control(&thread_id, action).await?;
+            Ok(CommandValue {
+                goal_control: Some(outcome),
                 ..thread_value(&thread_id)
             })
         }

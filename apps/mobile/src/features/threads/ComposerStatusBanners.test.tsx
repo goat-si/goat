@@ -1228,4 +1228,73 @@ describe("mobile composer status banners", () => {
     await act(async () => forceBtn!.click());
     expect(onForceStop).toHaveBeenCalledOnce();
   });
+
+  it("renders 1-click Pause, Resume, and Clear actions wired to onGoalControl without chat injection", async () => {
+    const onGoalControl = vi.fn();
+    const onSendGoalCommand = vi.fn();
+
+    await using activeView = await renderIntoDom(
+      <ComposerStatusBanners
+        tasks={null}
+        goal={{ objective: "Ship 1-click goal control", status: "active" }}
+        activeThreadBusy={true}
+        canOperateThread={true}
+        pendingBackgroundTasks={[]}
+        backgroundStopPending={false}
+        onOpenBackgroundWork={vi.fn()}
+        onStopBackgroundWork={vi.fn()}
+        onGoalControl={onGoalControl}
+        onSendGoalCommand={onSendGoalCommand}
+      />,
+    );
+    const pauseBtn = activeView.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Pause goal"]',
+    );
+    const clearBtnActive = activeView.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Clear goal"]',
+    );
+    expect(pauseBtn).not.toBeNull();
+    expect(clearBtnActive).not.toBeNull();
+    expect(
+      activeView.container.querySelector<HTMLButtonElement>('button[aria-label="Resume goal"]'),
+    ).toBeNull();
+
+    await act(async () => pauseBtn!.click());
+    expect(onGoalControl).toHaveBeenCalledWith("pause", "Failed to pause goal.");
+    expect(onSendGoalCommand).not.toHaveBeenCalled();
+
+    await using pausedView = await renderIntoDom(
+      <ComposerStatusBanners
+        tasks={null}
+        goal={{ objective: "Ship 1-click goal control", status: "paused" }}
+        activeThreadBusy={false}
+        canOperateThread={true}
+        pendingBackgroundTasks={[]}
+        backgroundStopPending={false}
+        onOpenBackgroundWork={vi.fn()}
+        onStopBackgroundWork={vi.fn()}
+        onGoalControl={onGoalControl}
+        onSendGoalCommand={onSendGoalCommand}
+      />,
+    );
+    expect(
+      pausedView.container.querySelector<HTMLButtonElement>('button[aria-label="Pause goal"]'),
+    ).toBeNull();
+    const resumeBtn = pausedView.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Resume goal"]',
+    );
+    const clearBtnPaused = pausedView.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Clear goal"]',
+    );
+    expect(resumeBtn).not.toBeNull();
+    expect(clearBtnPaused).not.toBeNull();
+
+    await act(async () => {
+      resumeBtn!.click();
+      clearBtnPaused!.click();
+    });
+    expect(onGoalControl).toHaveBeenCalledWith("resume", "Failed to resume goal.");
+    expect(onGoalControl).toHaveBeenCalledWith("clear", "Failed to clear goal.");
+    expect(onSendGoalCommand).not.toHaveBeenCalled();
+  });
 });

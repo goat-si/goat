@@ -139,9 +139,54 @@ const loadEarlierHistory = createEnvironmentCommand(connectionAtomRuntime, {
     return yield* Effect.failCause(result.cause);
   }),
 });
+export type MobileGoalControlAction = "resume" | "pause" | "clear";
+export interface MobileGoalControlInput {
+  readonly threadId: ThreadId;
+  readonly action: MobileGoalControlAction;
+}
+export interface MobileGoalControlResult {
+  readonly goal?: unknown;
+  readonly cleared: boolean;
+}
+const goalControl = createEnvironmentCommand(connectionAtomRuntime, {
+  label: "thread.goalControl",
+  concurrency: {
+    mode: "serial",
+    key: ({
+      environmentId,
+      input,
+    }: {
+      readonly environmentId: EnvironmentId;
+      readonly input: MobileGoalControlInput;
+    }) => `goal:${JSON.stringify([environmentId, input.threadId])}`,
+  },
+  execute: Effect.fn("MobileThreads.goalControl")(function* (input: MobileGoalControlInput) {
+    const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+    const session = yield* SubscriptionRef.get(supervisor.session);
+    if (Option.isNone(session)) {
+      return yield* Effect.fail(new Error("Environment is not connected."));
+    }
+    const controlMethod = (
+      session.value.client as unknown as Record<
+        string,
+        ((payload: unknown) => Effect.Effect<MobileGoalControlResult, unknown>) | undefined
+      >
+    )["goat2.goalControl"];
+    if (typeof controlMethod !== "function") {
+      return yield* Effect.fail(new Error("Goal control is unavailable on this connection."));
+    }
+    return yield* controlMethod({
+      threadId: input.threadId,
+      action: input.action,
+    }).pipe(
+      Effect.mapError((error) => (error instanceof Error ? error : new Error(String(error)))),
+    );
+  }),
+});
 export const threadEnvironment = {
   ...baseThreadEnvironment,
   loadEarlierHistory,
+  goalControl,
 };
 export const environmentThreads = createEnvironmentThreadStateAtoms(
   connectionAtomRuntime,

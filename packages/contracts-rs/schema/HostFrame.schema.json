@@ -2218,6 +2218,10 @@
           ],
           "description": "Result of `rescan_global_skills` and `remove_global_skill` (W4-3)."
         },
+        "goalControl": {
+          "$ref": "#/$defs/GoalControlResult",
+          "description": "Result of `goal_control`: updated native thread goal and clear flag."
+        },
         "identity": {
           "$ref": "#/$defs/MachineIdentity",
           "description": "Result of `identity_read` and `identity_set`."
@@ -6742,6 +6746,21 @@
       "required": [
         "globalSkillsDir",
         "skills"
+      ],
+      "type": "object"
+    },
+    "GoalControlResult": {
+      "description": "Result of `goal_control`: the updated native thread goal (when still present) and whether a\nclear removed an existing goal.",
+      "properties": {
+        "cleared": {
+          "type": "boolean"
+        },
+        "goal": {
+          "$ref": "#/$defs/ProviderGoal"
+        }
+      },
+      "required": [
+        "cleared"
       ],
       "type": "object"
     },
