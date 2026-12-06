@@ -633,6 +633,9 @@ func (c *directConn) SetQueueLimit(n int) { c.in.setLimit(n) }
 // Relay is DirectLabel: this session came in on the direct listener.
 func (c *directConn) Relay() string { return DirectLabel }
 
+// PeerKey is the client's address key (IPv4 address or IPv6 /64) for per-source admission bounds.
+func (c *directConn) PeerKey() string { return c.key }
+
 func (c *directConn) stopTimers() {
 	if t := c.idle.Load(); t != nil {
 		t.Stop()

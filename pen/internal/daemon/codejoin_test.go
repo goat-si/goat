@@ -2,7 +2,13 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -46,7 +52,9 @@ func TestCodeJoinEndToEnd(t *testing.T) {
 			if _, err := mesh.Found(bst, bid, "joiner", 1); err != nil {
 				t.Fatal(err)
 			}
-			b := start(t, ctx, rs, bst, nil)
+			b := startWithDaemon(t, ctx, rs, bst, func(*Options) {}, func(d *Daemon) {
+				d.allowLoopbackCodeJoin = true
+			})
 			watch, err := Dial(a.st)
 			if err != nil {
 				t.Fatal(err)
@@ -157,6 +165,19 @@ func TestCodeJoinAdmission(t *testing.T) {
 	if _, err := open(a.id, true); relay.CodeOf(err) != wire.CodeNotAdmitted {
 		t.Fatalf("member: %v", err)
 	}
+	watch, err := Dial(a.st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer watch.Close()
+	watch.SetDeadline(time.Now().Add(15 * time.Second))
+	if err := watch.Send(Request{Op: "join.code.watch"}); err != nil {
+		t.Fatal(err)
+	}
+	var w codeWatch
+	if err := watch.Next(&w); err != nil {
+		t.Fatal(err)
+	}
 	var held []*session.Secure
 	for i := 0; i < 4; i++ {
 		id, _ := ident.Generate(nil)
@@ -167,6 +188,11 @@ func TestCodeJoinAdmission(t *testing.T) {
 		held = append(held, sec)
 		if err = (&mesh.Lines{L: sec}).Write(mesh.Msg{T: "hello", SignPub: ident.B64.EncodeToString(id.SignPub)}); err != nil {
 			t.Fatal(err)
+		}
+		for len(w.Requests) != i+1 {
+			if err := watch.Next(&w); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	defer func() {
@@ -198,6 +224,7 @@ func TestCodeJoinWithoutRelays(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		d.allowLoopbackCodeJoin = true
 		n := &node{st: st, id: id, d: d, done: make(chan error, 1)}
 		go func() { n.done <- d.Run(ctx) }()
 		<-ready
@@ -273,7 +300,9 @@ func TestCodeJoinBlocksAdmissionsWhileWaiting(t *testing.T) {
 	if _, err := mesh.Found(bst, bid, "joiner", 1); err != nil {
 		t.Fatal(err)
 	}
-	b := start(t, ctx, rs, bst, nil)
+	b := startWithDaemon(t, ctx, rs, bst, func(*Options) {}, func(d *Daemon) {
+		d.allowLoopbackCodeJoin = true
+	})
 	join, err := Dial(b.st)
 	if err != nil {
 		t.Fatal(err)
@@ -350,12 +379,16 @@ func TestCodeJoinRefusesAnEarlierRequestOnceTheNodeJoinsOut(t *testing.T) {
 			t.Fatal(err)
 		}
 		if direct {
-			return startWith(t, ctx, rs, st, func(o *Options) {
+			return startWithDaemon(t, ctx, rs, st, func(o *Options) {
 				o.DirectListen = "127.0.0.1:0"
 				o.InterfaceAddrs = noInterfaces
+			}, func(d *Daemon) {
+				d.allowLoopbackCodeJoin = true
 			})
 		}
-		return start(t, ctx, rs, st, nil)
+		return startWithDaemon(t, ctx, rs, st, func(*Options) {}, func(d *Daemon) {
+			d.allowLoopbackCodeJoin = true
+		})
 	}
 	a, b, c := solo("a", true), solo("b", true), solo("c", false)
 	waitRequest := func(n *node) codeWatch {
@@ -444,7 +477,9 @@ func TestCodeJoinRefusesBindAndAdoptWhileWaiting(t *testing.T) {
 	if _, err := mesh.Found(bst, bid, "joiner", 1); err != nil {
 		t.Fatal(err)
 	}
-	b := start(t, ctx, rs, bst, nil)
+	b := startWithDaemon(t, ctx, rs, bst, func(*Options) {}, func(d *Daemon) {
+		d.allowLoopbackCodeJoin = true
+	})
 	join, err := Dial(b.st)
 	if err != nil {
 		t.Fatal(err)
@@ -542,12 +577,16 @@ func TestInviteJoinRefusesAnEarlierCodeJoinRequest(t *testing.T) {
 			t.Fatal(err)
 		}
 		if direct {
-			return startWith(t, ctx, rs, st, func(o *Options) {
+			return startWithDaemon(t, ctx, rs, st, func(o *Options) {
 				o.DirectListen = "127.0.0.1:0"
 				o.InterfaceAddrs = noInterfaces
+			}, func(d *Daemon) {
+				d.allowLoopbackCodeJoin = true
 			})
 		}
-		return start(t, ctx, rs, st, nil)
+		return startWithDaemon(t, ctx, rs, st, func(*Options) {}, func(d *Daemon) {
+			d.allowLoopbackCodeJoin = true
+		})
 	}
 	a, b, c := solo("a", false), solo("b", true), solo("c", false)
 	cj, err := Dial(c.st)
@@ -592,4 +631,407 @@ func TestInviteJoinRefusesAnEarlierCodeJoinRequest(t *testing.T) {
 		}
 	}
 	consistent(t, a, b, c)
+}
+
+func TestCodeJoinPreHelloStarvationBlocked(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	a := directFounder(t, ctx, rs, "a")
+
+	watch, err := Dial(a.st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer watch.Close()
+	watch.SetDeadline(time.Now().Add(15 * time.Second))
+	if err := watch.Send(Request{Op: "join.code.watch"}); err != nil {
+		t.Fatal(err)
+	}
+	var w codeWatch
+	if err := watch.Next(&w); err != nil {
+		t.Fatal(err)
+	}
+
+	open := func(id *ident.Identity, name string) (*session.Secure, error) {
+		conn, err := relay.DialDirect(ctx, directURL(a), a.d.NodeID())
+		if err != nil {
+			return nil, err
+		}
+		return session.Initiate(ctx, conn, session.KindSession, a.d.NodeID(), a.id.NoisePub, id, nil, session.Payload{V: 1, Stream: "join-code", Name: name})
+	}
+
+	// Open 4 silent pre-hello connections that never send "hello".
+	var silent []*session.Secure
+	defer func() {
+		for _, s := range silent {
+			s.Close(wire.CodeNormal)
+		}
+	}()
+	for i := 0; i < 4; i++ {
+		id, _ := ident.Generate(nil)
+		sec, err := open(id, "silent")
+		if err != nil {
+			t.Fatalf("silent[%d]: %v", i, err)
+		}
+		silent = append(silent, sec)
+	}
+
+	// A legitimate joiner must not be starved by silent pre-hello slots.
+	legitID, _ := ident.Generate(nil)
+	legit, err := open(legitID, "legit")
+	if err != nil {
+		t.Fatalf("legitimate joiner starved by silent pre-hello connections: %v", err)
+	}
+	defer legit.Close(wire.CodeNormal)
+	if err := (&mesh.Lines{L: legit}).Write(mesh.Msg{T: "hello", SignPub: ident.B64.EncodeToString(legitID.SignPub)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := watch.Next(&w); err != nil {
+		t.Fatal(err)
+	}
+	if len(w.Requests) != 1 || w.Requests[0].Name != "legit" {
+		t.Fatalf("watch = %+v, want 1 visible request named legit", w.Requests)
+	}
+}
+
+func TestCodeJoinSSRFBlocksLoopbackHTTP(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	b := founder(t, ctx, rs, "joiner", nil)
+
+	var hit atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hit.Store(true)
+		http.Error(w, "should not be contacted", http.StatusTeapot)
+	}))
+	defer srv.Close()
+
+	var reply struct{ T string }
+	err := Call(b.st, Request{Op: "join.code", Address: srv.Listener.Addr().String(), Name: "joiner"}, &reply)
+	if err == nil {
+		t.Fatal("expected loopback code-join target to be rejected")
+	}
+	if hit.Load() {
+		t.Fatalf("SSRF: controlJoinCode contacted loopback HTTP server %s (err=%v)", srv.Listener.Addr(), err)
+	}
+}
+
+func TestCodeJoinSilentPreHelloTimesOut(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "member")
+	if _, err := mesh.Found(st, id, "member", 1); err != nil {
+		t.Fatal(err)
+	}
+	a := startWith(t, ctx, rs, st, func(o *Options) {
+		o.DirectListen = "127.0.0.1:0"
+		o.InterfaceAddrs = noInterfaces
+		o.CodeJoinTTL = 10 * time.Minute
+		o.CodeJoinHelloTimeout = 150 * time.Millisecond
+	})
+
+	peerID, _ := ident.Generate(nil)
+	conn, err := relay.DialDirect(ctx, directURL(a), a.d.NodeID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sec, err := session.Initiate(ctx, conn, session.KindSession, a.d.NodeID(), a.id.NoisePub, peerID, nil, session.Payload{V: 1, Stream: "join-code", Name: "silent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sec.Close(wire.CodeNormal)
+
+	rctx, rcancel := context.WithTimeout(ctx, 5*time.Second)
+	defer rcancel()
+	if _, err := sec.Recv(rctx); relay.CodeOf(err) != wire.CodeTimeout {
+		t.Fatalf("silent pre-hello session: got %v, want close %d (timeout)", err, wire.CodeTimeout)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		a.d.codeJoins.mu.Lock()
+		n := len(a.d.codeJoins.pending)
+		a.d.codeJoins.mu.Unlock()
+		if n == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed-out pre-hello slot was not cleaned up (%d pending)", n)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+type fakeCodeJoinConn struct {
+	peerKey string
+	mu      sync.Mutex
+	closed  uint16
+}
+
+func (f *fakeCodeJoinConn) Send([]byte) error                    { return nil }
+func (f *fakeCodeJoinConn) Recv(context.Context) ([]byte, error) { return nil, relay.ErrClosed }
+func (f *fakeCodeJoinConn) Close(code uint16) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.closed == 0 {
+		f.closed = code
+	}
+	return nil
+}
+func (f *fakeCodeJoinConn) Relay() string   { return relay.DirectLabel }
+func (f *fakeCodeJoinConn) PeerKey() string { return f.peerKey }
+func (f *fakeCodeJoinConn) closedCode() uint16 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.closed
+}
+
+func TestCodeJoinPreHelloPerSourceAndGlobalLRUEviction(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	a := directFounder(t, ctx, rs, "a")
+
+	reserve := func(peerKey, name string) (*codeJoinRequest, *fakeCodeJoinConn, error) {
+		id, _ := ident.Generate(nil)
+		fc := &fakeCodeJoinConn{peerKey: peerKey}
+		r, err := a.d.reserveCodeJoin(id.NoisePub, name, fc)
+		return r, fc, err
+	}
+
+	// Fill all 4 pre-hello slots from 4 distinct source IPs.
+	r1, c1, err := reserve("10.0.0.1", "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, c2, err := reserve("10.0.0.2", "p2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r3, c3, err := reserve("10.0.0.3", "p3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r4, c4, err := reserve("10.0.0.4", "p4")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A 5th distinct source evicts the oldest pre-hello (c1) via LRU with CodeCaps.
+	r5, c5, err := reserve("10.0.0.5", "p5")
+	if err != nil {
+		t.Fatalf("5th distinct source should evict oldest pre-hello: %v", err)
+	}
+	if got := c1.closedCode(); got != wire.CodeCaps {
+		t.Fatalf("oldest pre-hello close code = %d, want %d", got, wire.CodeCaps)
+	}
+	if c2.closedCode() != 0 || c3.closedCode() != 0 || c4.closedCode() != 0 || c5.closedCode() != 0 {
+		t.Fatalf("unexpected eviction of newer pre-hello slots")
+	}
+
+	// A second pre-hello from the same source (10.0.0.2) evicts its own prior slot (c2), leaving c3/c4/c5 intact.
+	r2b, c2b, err := reserve("10.0.0.2", "p2b")
+	if err != nil {
+		t.Fatalf("same-source replacement failed: %v", err)
+	}
+	if got := c2.closedCode(); got != wire.CodeCaps {
+		t.Fatalf("same-source prior pre-hello close code = %d, want %d", got, wire.CodeCaps)
+	}
+	if c3.closedCode() != 0 || c4.closedCode() != 0 || c5.closedCode() != 0 || c2b.closedCode() != 0 {
+		t.Fatalf("same-source cap should not evict other sources")
+	}
+
+	// Mark the 4 active entries ready (UI-visible). A 5th reservation must fail with CodeCaps and evict none.
+	a.d.codeJoins.mu.Lock()
+	for _, r := range []*codeJoinRequest{r3, r4, r5, r2b} {
+		r.ready = true
+	}
+	a.d.codeJoins.mu.Unlock()
+
+	if _, _, err := reserve("10.0.0.6", "p6"); relay.CodeOf(err) != wire.CodeCaps {
+		t.Fatalf("5th when 4 ready: got %v, want %d", err, wire.CodeCaps)
+	}
+	if c3.closedCode() != 0 || c4.closedCode() != 0 || c5.closedCode() != 0 || c2b.closedCode() != 0 {
+		t.Fatalf("ready UI-visible slots must never be evicted")
+	}
+
+	// Removing already-evicted slots is a safe no-op.
+	a.d.removeCodeJoin(r1)
+	a.d.removeCodeJoin(r2)
+	for _, r := range []*codeJoinRequest{r3, r4, r5, r2b} {
+		a.d.removeCodeJoin(r)
+	}
+}
+
+func TestValidateCodeJoinAddress(t *testing.T) {
+	allowed := []string{
+		"100.64.0.1:47021",
+		"100.100.1.2:47021",
+		"100.127.255.254:47021",
+		"10.0.0.1:47021",
+		"10.255.255.254:47022",
+		"172.16.0.1:47021",
+		"172.31.255.254:47021",
+		"192.168.1.20:47021",
+		"[fc00::1]:47021",
+		"[fd7a:115c:a1e0::1]:47021",
+	}
+	for _, addr := range allowed {
+		got, err := validateCodeJoinAddress(addr, false)
+		if err != nil {
+			t.Errorf("validateCodeJoinAddress(%q, false) unexpected error: %v", addr, err)
+		}
+		if got != addr {
+			t.Errorf("validateCodeJoinAddress(%q, false) = %q, want %q", addr, got, addr)
+		}
+	}
+
+	blocked := []string{
+		// Loopback
+		"127.0.0.1:47021",
+		"127.1.2.3:80",
+		"[::1]:47021",
+		// Unspecified & RFC 1122 0/8
+		"0.0.0.0:47021",
+		"0.1.2.3:80",
+		"[::]:47021",
+		// Link-local & cloud metadata (IMDS)
+		"169.254.169.254:80",
+		"169.254.0.1:47021",
+		"169.254.170.2:80",
+		"[fe80::1]:47021",
+		"[fe80::1%en0]:47021",
+		// Multicast & broadcast
+		"224.0.0.1:47021",
+		"239.255.255.250:1900",
+		"[ff02::1]:47021",
+		"[ff01::1]:47021",
+		"255.255.255.255:47021",
+		// Public routed & boundary IPs outside CGNAT/RFC1918
+		"8.8.8.8:80",
+		"1.1.1.1:47021",
+		"93.184.216.34:47021",
+		"100.63.255.254:47021",
+		"100.128.0.1:47021",
+		"172.15.255.254:47021",
+		"172.32.0.1:47021",
+		"[2001:4860:4860::8888]:47021",
+		// IPv4-mapped IPv6 & zoned ULA
+		"[::ffff:127.0.0.1]:80",
+		"[::ffff:169.254.169.254]:80",
+		"[::ffff:10.0.0.1]:47021",
+		"[::ffff:8.8.8.8]:80",
+		"[fd00::1%en0]:47021",
+		// Invalid ports, hostnames, URL syntax
+		"10.0.0.1:0",
+		"10.0.0.1",
+		"localhost:47021",
+		"example.com:47021",
+		"10.0.0.1:47021/path",
+		"user@10.0.0.1:47021",
+	}
+	for _, addr := range blocked {
+		if got, err := validateCodeJoinAddress(addr, false); err == nil {
+			t.Errorf("validateCodeJoinAddress(%q, false) = %q, want error", addr, got)
+		}
+	}
+
+	// Test-only loopback override admits loopback only and still rejects IMDS/link-local/unspecified/public/mapped IPs.
+	for _, addr := range []string{"127.0.0.1:47021", "[::1]:47021"} {
+		if _, err := validateCodeJoinAddress(addr, true); err != nil {
+			t.Errorf("validateCodeJoinAddress(%q, true) unexpected error: %v", addr, err)
+		}
+	}
+	for _, addr := range []string{"169.254.169.254:80", "[fe80::1]:47021", "0.0.0.0:47021", "8.8.8.8:80", "[::ffff:127.0.0.1]:80"} {
+		if got, err := validateCodeJoinAddress(addr, true); err == nil {
+			t.Errorf("validateCodeJoinAddress(%q, true) = %q, want error", addr, got)
+		}
+	}
+}
+
+func TestCodeJoinSSRFBlockedAndAllowedDialTargets(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+
+	var dialedMu sync.Mutex
+	var dialed []string
+	errSentinel := errors.New("test-dial-intercepted")
+
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "joiner")
+	if _, err := mesh.Found(st, id, "joiner", 1); err != nil {
+		t.Fatal(err)
+	}
+	b := startWithDaemon(t, ctx, rs, st, func(*Options) {}, func(d *Daemon) {
+		d.codeJoinDial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			dialedMu.Lock()
+			dialed = append(dialed, addr)
+			dialedMu.Unlock()
+			return nil, errSentinel
+		}
+	})
+
+	blockedTargets := []string{
+		"127.0.0.1:47021",
+		"[::1]:47021",
+		"169.254.169.254:80",
+		"[fe80::1]:47021",
+		"0.0.0.0:47021",
+		"[::]:47021",
+		"224.0.0.1:47021",
+		"8.8.8.8:80",
+		"[2001:4860:4860::8888]:47021",
+		"[::ffff:127.0.0.1]:80",
+		"[::ffff:169.254.169.254]:80",
+	}
+	for _, target := range blockedTargets {
+		var reply struct{ T string }
+		err := Call(b.st, Request{Op: "join.code", Address: target, Name: "joiner"}, &reply)
+		if err == nil {
+			t.Fatalf("blocked target %q unexpectedly succeeded", target)
+		}
+		if strings.Contains(err.Error(), errSentinel.Error()) {
+			t.Fatalf("blocked target %q reached dialer!", target)
+		}
+	}
+	dialedMu.Lock()
+	if len(dialed) != 0 {
+		t.Fatalf("blocked targets invoked dialer: %v", dialed)
+	}
+	dialedMu.Unlock()
+
+	allowedTargets := []string{
+		"100.64.1.2:47021",
+		"10.0.0.5:47021",
+		"172.16.0.9:47021",
+		"192.168.1.20:47021",
+		"[fd7a:115c:a1e0::1]:47021",
+	}
+	for _, target := range allowedTargets {
+		var reply struct{ T string }
+		err := Call(b.st, Request{Op: "join.code", Address: target, Name: "joiner"}, &reply)
+		if err == nil || !strings.Contains(err.Error(), errSentinel.Error()) {
+			t.Fatalf("allowed target %q: got err=%v, want sentinel dial error", target, err)
+		}
+	}
+	dialedMu.Lock()
+	defer dialedMu.Unlock()
+	if len(dialed) != len(allowedTargets) {
+		t.Fatalf("dialed %v, want %v", dialed, allowedTargets)
+	}
+	for i, want := range allowedTargets {
+		if dialed[i] != want {
+			t.Fatalf("dialed[%d] = %q, want %q", i, dialed[i], want)
+		}
+	}
 }
