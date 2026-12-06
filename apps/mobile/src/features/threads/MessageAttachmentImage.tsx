@@ -18,6 +18,12 @@ import { ThreadMediaVisibleContext } from "./threadMediaVisibleContext";
 const MIN_LONE_ASPECT_RATIO = 0.6;
 const MAX_LONE_ASPECT_RATIO = 2.0;
 const DEFAULT_LONE_ASPECT_RATIO = 4 / 3;
+/**
+ * Backoff before each automatic retry of a transient failure (about 5 s in total). Pen over a
+ * cellular link often fails the first mint or download and succeeds a moment later, so the
+ * error and its Retry button only appear once these are spent.
+ */
+export const IMAGE_AUTO_RETRY_DELAYS_MS = [600, 1_500, 3_000] as const;
 
 export function clampImageAspectRatio(ratio: number | undefined): number {
   if (ratio === undefined || !Number.isFinite(ratio) || ratio <= 0) {
@@ -79,7 +85,12 @@ export function MessageAttachmentImage(props: {
     };
   }, [sourceIdentifier]);
 
-  const [autoRetriedId, setAutoRetriedId] = useState<string | null>(null);
+  const [autoRetry, setAutoRetry] = useState<{
+    readonly id: string;
+    /** Automatic retries started for this identity; capped by IMAGE_AUTO_RETRY_DELAYS_MS. */
+    readonly used: number;
+    readonly inFlight: boolean;
+  }>({ id: sourceIdentifier, used: 0, inFlight: false });
   const [retryState, setRetryState] = useState<{
     readonly id: string;
     readonly retrying: boolean;
@@ -101,7 +112,10 @@ export function MessageAttachmentImage(props: {
   const isRetrying = retryState.id === sourceIdentifier && retryState.retrying;
   const retryRevision = retryState.id === sourceIdentifier ? retryState.revision : 0;
   const overrideUri = retryState.id === sourceIdentifier ? retryState.overrideUri : null;
+  const autoRetryUsed = autoRetry.id === sourceIdentifier ? autoRetry.used : 0;
+  const autoRetryInFlight = autoRetry.id === sourceIdentifier && autoRetry.inFlight;
   const uri = assetState._tag === "Success" ? assetState.url : null;
+  const assetFailureReason = assetState._tag === "Failure" ? assetState.reason : null;
   const activeUri = overrideUri ?? uri ?? props.handoff?.uri ?? null;
   const mintFailed =
     assetState._tag === "Failure" && overrideUri === null && props.handoff === undefined;
@@ -111,7 +125,54 @@ export function MessageAttachmentImage(props: {
     decodeFailure.uri === activeUri &&
     decodeFailure.revision === retryRevision &&
     decodeFailure.failed;
-  const isFailed = mintFailed || decodeFailed;
+  // Only "failed" can be transient; disconnected, missing access and unavailable tool images are final.
+  const retryableFailure =
+    !isRetrying &&
+    ((mintFailed && assetFailureReason === "failed") ||
+      (decodeFailed && (assetFailureReason === null || assetFailureReason === "failed")));
+  const autoRetrying =
+    retryableFailure && (autoRetryInFlight || autoRetryUsed < IMAGE_AUTO_RETRY_DELAYS_MS.length);
+  const isFailed = (mintFailed || decodeFailed) && !autoRetrying;
+  const autoRetryDelay =
+    retryableFailure && !autoRetryInFlight
+      ? (IMAGE_AUTO_RETRY_DELAYS_MS[autoRetryUsed] ?? null)
+      : null;
+  const autoRetryContextRef = useRef({ refreshAssetUrl, retryRevision });
+  useEffect(() => {
+    autoRetryContextRef.current = { refreshAssetUrl, retryRevision };
+  });
+  useEffect(() => {
+    if (autoRetryDelay === null) return;
+    const requestId = sourceIdentifier;
+    const attempt = autoRetryUsed + 1;
+    const timer = setTimeout(() => {
+      if (activeIdentityRef.current !== requestId) return;
+      const context = autoRetryContextRef.current;
+      setAutoRetry({ id: requestId, used: attempt, inFlight: true });
+      const settleWithoutUrl = () => {
+        if (activeIdentityRef.current !== requestId) return;
+        setAutoRetry({ id: requestId, used: attempt, inFlight: false });
+      };
+      void context.refreshAssetUrl().then((renewed) => {
+        if (renewed === null) {
+          settleWithoutUrl();
+          return;
+        }
+        if (activeIdentityRef.current !== requestId) return;
+        const nextRevision = context.retryRevision + 1;
+        const nextUri = buildRetryImageUri(renewed, nextRevision);
+        setDecodeFailure({ id: requestId, uri: nextUri, revision: nextRevision, failed: false });
+        setRetryState({
+          id: requestId,
+          retrying: false,
+          revision: nextRevision,
+          overrideUri: nextUri,
+        });
+        setAutoRetry({ id: requestId, used: attempt, inFlight: false });
+      }, settleWithoutUrl);
+    }, autoRetryDelay);
+    return () => clearTimeout(timer);
+  }, [autoRetryDelay, autoRetryUsed, sourceIdentifier]);
   const naturalRatio = props.naturalAspectRatio
     ? clampImageAspectRatio(
         measuredRatio?.id === sourceIdentifier ? measuredRatio.ratio : props.handoff?.aspectRatio,
@@ -140,7 +201,8 @@ export function MessageAttachmentImage(props: {
         if (renewed !== null) {
           const nextRevision = currentRevision + 1;
           const nextUri = buildRetryImageUri(renewed, nextRevision);
-          setAutoRetriedId(requestId);
+          // A successful manual retry earns a fresh automatic retry budget.
+          setAutoRetry({ id: requestId, used: 0, inFlight: false });
           setDecodeFailure({ id: requestId, uri: nextUri, revision: nextRevision, failed: false });
           setRetryState({
             id: requestId,
@@ -210,14 +272,23 @@ export function MessageAttachmentImage(props: {
     );
   }
 
-  if (activeUri === null) {
+  if (activeUri === null || autoRetrying) {
     return (
       <View
         className={`${props.className} items-center justify-center`}
         style={ratioStyle}
         accessibilityLabel={`Loading ${props.name}`}
       >
-        <AppActivityIndicator />
+        {props.handoff ? (
+          <ExpoImage
+            source={{ uri: props.handoff.uri }}
+            cachePolicy="memory"
+            style={ratioStyle ? [imageStyle, ratioStyle] : imageStyle}
+            contentFit="cover"
+          />
+        ) : (
+          <AppActivityIndicator />
+        )}
       </View>
     );
   }
@@ -262,7 +333,6 @@ export function MessageAttachmentImage(props: {
           style={ratioStyle ? [imageStyle, ratioStyle] : imageStyle}
           contentFit="cover"
           onLoad={(event) => {
-            setAutoRetriedId(null);
             setDecodeFailure({
               id: sourceIdentifier,
               uri: activeUri,
@@ -284,48 +354,11 @@ export function MessageAttachmentImage(props: {
             }
           }}
           onError={() => {
-            const requestId = sourceIdentifier;
-            const failedUri = activeUri;
-            const failedRevision = retryRevision;
-            if (autoRetriedId !== requestId) {
-              setAutoRetriedId(requestId);
-              void refreshAssetUrl().then(
-                (renewed) => {
-                  if (activeIdentityRef.current !== requestId) return;
-                  if (renewed !== null) {
-                    const nextRevision = failedRevision + 1;
-                    const nextUri = buildRetryImageUri(renewed, nextRevision);
-                    setRetryState({
-                      id: requestId,
-                      retrying: false,
-                      revision: nextRevision,
-                      overrideUri: nextUri,
-                    });
-                    return;
-                  }
-                  setDecodeFailure({
-                    id: requestId,
-                    uri: failedUri,
-                    revision: failedRevision,
-                    failed: true,
-                  });
-                },
-                () => {
-                  if (activeIdentityRef.current !== requestId) return;
-                  setDecodeFailure({
-                    id: requestId,
-                    uri: failedUri,
-                    revision: failedRevision,
-                    failed: true,
-                  });
-                },
-              );
-              return;
-            }
+            // The backoff effect above retries retryable decode failures before showing the error.
             setDecodeFailure({
-              id: requestId,
-              uri: failedUri,
-              revision: failedRevision,
+              id: sourceIdentifier,
+              uri: activeUri,
+              revision: retryRevision,
               failed: true,
             });
           }}
