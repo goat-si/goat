@@ -745,7 +745,7 @@ mod unix {
                     });
                 }
             }
-            return found;
+            found
         }
         #[cfg(not(target_os = "linux"))]
         {
