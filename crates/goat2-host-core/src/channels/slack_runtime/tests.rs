@@ -546,6 +546,63 @@ async fn sota7a_unlinked_slack_never_sends_main_bot_notes_to_engine() {
             .all(|servers| servers.is_empty()),
         "unlinked Slack received the owner's configured external MCP servers"
     );
+    // A linked local-owner surface still receives its bot-local context and configured tools.
+    rt.manager()
+        .auth()
+        .link_user(DEFAULT_CONNECTION_ID, "T0123", "U0ALICE", "owner", 1)
+        .unwrap();
+    let linked_ts = "1700000200.001000";
+    h.emit(SlackBridgeEvent::Inbound {
+        connection_id: DEFAULT_CONNECTION_ID.into(),
+        handoff_id: "h-linked-control".into(),
+        envelope: mention("EvLinkedControl", linked_ts, "U0ALICE", lease_seq),
+    });
+    wait_for(|| {
+        h.calls("slack/inbound_result")
+            .into_iter()
+            .find(|p| p["handoffId"] == "h-linked-control")
+    })
+    .await;
+    let linked = rt
+        .conversations()
+        .by_key(
+            DEFAULT_CONNECTION_ID,
+            &format!("T0123:C0123456789:{linked_ts}"),
+        )
+        .unwrap()
+        .unwrap();
+    let linked_thread = goat2_contracts::ThreadId::new(linked.thread_id);
+    wait_for(|| h.engine.active_turn(&linked_thread)).await;
+    assert!(crate::bot::capabilities::personal_memory_access(
+        &h.host,
+        &linked_thread
+    ));
+    let start_index = h
+        .engine
+        .calls()
+        .iter()
+        .filter_map(|call| match call {
+            crate::engine::fake::FakeCall::Start { thread_id, .. } => {
+                Some(thread_id == &linked_thread)
+            }
+            _ => None,
+        })
+        .position(|matches| matches)
+        .unwrap();
+    let instructions = h.engine.start_instructions();
+    let linked_text = format!(
+        "{:?} {:?}",
+        instructions[start_index],
+        h.engine.turn_inputs(&linked_thread)
+    );
+    assert!(
+        linked_text.contains("SLACK_PRIVATE_NOTE_SENTINEL"),
+        "linked bot-local notes should remain available"
+    );
+    assert!(
+        !h.engine.start_external_mcp_servers()[start_index].is_empty(),
+        "linked owner tools should remain available"
+    );
     h.host.shutdown().await;
 }
 

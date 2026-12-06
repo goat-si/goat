@@ -14313,6 +14313,17 @@ mod mcp3b_contract_tests {
             "the sender log leaked the pending message body"
         );
         assert!(serialized.contains("Message SHA-256"));
+        assert!(serialized.contains("Message length:"));
+        resolve_escalation(&host, &sender, &request, "decline", "privacy-decline")
+            .await
+            .unwrap();
+        let declined_log = host.inner.store.read_after(&sender, 0).unwrap();
+        assert!(
+            !serde_json::to_string(&declined_log)
+                .unwrap()
+                .contains("approval message"),
+            "the declined request left message text in the log"
+        );
         host.shutdown().await;
     }
 
