@@ -4,6 +4,7 @@ import type { ThreadCard } from "@goat2/contracts-rs";
 import { encodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
 import {
   getGoat2ChildCards,
+  recordGoat2EnvironmentId,
   recordGoat2ThreadCard,
   removeGoat2ThreadCard,
   selectGoat2ChildCards,
@@ -79,6 +80,57 @@ describe("GOAT 2 child cards", () => {
     recordGoat2ThreadCard(wire, card("thr_t", { status: "idle" }));
     expect(calls).toBe(1);
     expect(getGoat2ChildCards(wire, laneKey)).toEqual([]);
+    off();
+  });
+
+  it("P1-14: notifies a remote launcher's child list readers when a local delegated card's launcher arrives or becomes ambiguous", () => {
+    const wire = { hostNodeId: "uuid-mbp" } as Parameters<typeof recordGoat2ThreadCard>[0];
+    const lidge = { nodeId: "uuid-lidge", name: "lidge" };
+    const laneKey = encodeRemoteMachineThreadId("uuid-lidge", "thr_lidge_lane");
+    // Local delegated child (!card.machine) referencing a remote launcher by its Pen 2 node id.
+    recordGoat2ThreadCard(
+      wire,
+      card("thr_local_task", { launchedBy: delegated("thr_lidge_lane", "lidge-pen-base32-id") }),
+    );
+    let calls = 0;
+    const off = onGoat2ChildCardsChange(wire, laneKey, () => void (calls += 1));
+    expect(getGoat2ChildCards(wire, laneKey)).toEqual([]);
+    recordGoat2ThreadCard(wire, card("thr_lidge_lane", { machine: lidge }));
+    expect(calls).toBe(1);
+    expect(getGoat2ChildCards(wire, laneKey).map((c) => c.id)).toEqual(["thr_local_task"]);
+    // Colliding local thread with the same id makes ownership ambiguous.
+    recordGoat2ThreadCard(wire, card("thr_lidge_lane", { status: "idle" }));
+    expect(calls).toBe(2);
+    expect(getGoat2ChildCards(wire, laneKey)).toEqual([]);
+    off();
+  });
+
+  it("P2-10: resolves local launcher ownership via environmentId when environmentId !== hostNodeId with a colliding remote threadId", () => {
+    const lidge = { nodeId: "uuid-lidge", name: "lidge" };
+    const cc05 = { nodeId: "uuid-cc05", name: "cc-05" };
+    const localParent = card("thr_same", { status: "idle" });
+    const remoteColliding = card("thr_same", { machine: lidge });
+    const child = card("thr_task", { machine: cc05, launchedBy: delegated("thr_same", "env-uuid-mbp") });
+    const cards = new Map<string, ThreadCard>([
+      ["thr_same", localParent],
+      ["uuid-lidge\0thr_same", remoteColliding],
+      ["uuid-cc05\0thr_task", child],
+    ]);
+
+    expect(selectGoat2ChildCards(cards, "thr_same", "uuid-mbp", "env-uuid-mbp").map((c) => c.id)).toEqual(["thr_task"]);
+    expect(
+      selectGoat2ChildCards(cards, encodeRemoteMachineThreadId("uuid-lidge", "thr_same"), "uuid-mbp", "env-uuid-mbp"),
+    ).toEqual([]);
+
+    const wire = { hostNodeId: "uuid-mbp" } as Parameters<typeof recordGoat2ThreadCard>[0];
+    recordGoat2EnvironmentId(wire, "env-uuid-mbp");
+    recordGoat2ThreadCard(wire, localParent);
+    recordGoat2ThreadCard(wire, remoteColliding);
+    let calls = 0;
+    const off = onGoat2ChildCardsChange(wire, "thr_same", () => void (calls += 1));
+    recordGoat2ThreadCard(wire, child);
+    expect(calls).toBe(1);
+    expect(getGoat2ChildCards(wire, "thr_same").map((c) => c.id)).toEqual(["thr_task"]);
     off();
   });
 });

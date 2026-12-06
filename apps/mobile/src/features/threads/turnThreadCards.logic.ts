@@ -134,7 +134,7 @@ export function lookupMobileTurnThread(
   contextNodeId: string | null,
 ): MobileTurnThreadLookup {
   const byNode = (nodeId: string): MachineRef =>
-    known.machines.find((machine) => machine.nodeId === nodeId) ?? { nodeId, name: place.host ?? nodeId };
+    known.machines.find((machine) => machine.nodeId === nodeId) ?? { nodeId, name: place.host?.trim() || nodeId };
   const on = (machine: MachineRef | null): MobileTurnThreadLookup =>
     machine === null || machine.nodeId === known.localNodeId
       ? { threadId: place.threadId, machine: null, ambiguous: false, unknownHost: null }
@@ -144,7 +144,7 @@ export function lookupMobileTurnThread(
           ambiguous: false,
           unknownHost: null,
         };
-  const wanted = place.host?.trim().toLowerCase() ?? null;
+  const wanted = place.host?.trim().toLowerCase() || null;
   const named =
     wanted === null ? [] : known.machines.filter((machine) => machine.name.trim().toLowerCase() === wanted);
   const ambiguous: MobileTurnThreadLookup = {

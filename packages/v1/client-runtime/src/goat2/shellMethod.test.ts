@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "@effect/vitest";
 import type { ThreadCard } from "@goat2/contracts-rs";
-import { projectShellSnapshot } from "./shellProjection.ts";
+import { projectShellSnapshot, projectThreadShell } from "./shellProjection.ts";
 import { isThreadWoke } from "../state/threadListPriority.ts";
 import { threadWokeAt } from "../state/threadSettled.ts";
 
@@ -51,7 +51,7 @@ import {
   type Goat2ShellBaseline,
 } from "./shellMethod.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
-import { getGoat2ThreadFollowUpMode } from "./threadRegistry.ts";
+import { getGoat2ChildCards, getGoat2ThreadFollowUpMode } from "./threadRegistry.ts";
 import { wireThread } from "./remoteThreadIdentity.ts";
 
 const at = "2026-11-01T00:00:00Z";
@@ -1743,5 +1743,250 @@ describe("GOAT 2 shell stream", () => {
         }),
       ),
     );
+  });
+
+  it("P1-13: clears ghost pendingBackgroundTasks on local and other-peer launchers on live machine cards_reset", async () => {
+    const cc05 = { nodeId: "uuid-cc05", name: "cc-05" };
+    const lidge = { nodeId: "uuid-lidge", name: "lidge" };
+    const localChild: ThreadCard = {
+      ...card("thr_child_local"),
+      machine: cc05,
+      status: "running",
+      launchedBy: { kind: "launch", threadId: "thr_parent", environmentId: "mbp-pen-base32-id", environmentLabel: null, threadTitle: null, via: "delegate_task" },
+    } as ThreadCard;
+    const lidgeChild: ThreadCard = {
+      ...card("thr_child_lidge"),
+      machine: cc05,
+      status: "running",
+      launchedBy: { kind: "launch", threadId: "thr_lidge_lane", environmentId: "lidge-pen-base32-id", environmentLabel: null, threadTitle: null, via: "delegate_task" },
+    } as ThreadCard;
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_cards: [
+          { type: "card_changed", card: card("thr_parent") },
+          { type: "card_changed", card: { ...card("thr_lidge_lane"), machine: lidge } },
+          { type: "card_changed", card: localChild },
+          { type: "card_changed", card: lidgeChild },
+          { type: "cards_caught_up", cursor: { epoch: "e", cardSeq: 1 } },
+        ],
+        subscribe_projects: [{ type: "projects", projects: [] }],
+        subscribe_inbox: [{ type: "inbox", items: [] }],
+      },
+    });
+    const laneKey = encodeRemoteMachineThreadId("uuid-lidge", "thr_lidge_lane");
+    const tasksOf = (thread: { readonly pendingBackgroundTasks?: ReadonlyArray<{ readonly taskId: string }> | undefined } | undefined) =>
+      (thread?.pendingBackgroundTasks ?? []).map((t) => t.taskId);
+
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket, { hostNodeId: "uuid-mbp" });
+      const items = yield* Queue.unbounded<import("@goat/contracts").OrchestrationV2ShellStreamItem>();
+      const fiber = yield* Effect.forkChild(
+        Stream.runForEach(subscribeGoat2Shell(wire, {}, { includeRemote: true, cardUpdateBatchMs: 0 }), (item) => Queue.offer(items, item)),
+      );
+      const initial = yield* Queue.take(items);
+      yield* Queue.take(items); // synchronized
+      const sub = host.sent.find((f) => f.type === "subscribe_cards");
+      if (!sub || sub.type !== "subscribe_cards") throw new Error("missing cards subscription");
+      host.push({ type: "cards_reset", subId: sub.subId, machine: cc05, epoch: "e2", reason: "epoch_changed" });
+      let localAfter: ReadonlyArray<string> | undefined;
+      let laneAfter: ReadonlyArray<string> | undefined;
+      while (localAfter === undefined || laneAfter === undefined) {
+        const item = yield* Queue.take(items);
+        if (item.kind === "thread.updated" && item.thread.id === "thr_parent") localAfter = tasksOf(item.thread);
+        if (item.kind === "thread.updated" && item.thread.id === laneKey) laneAfter = tasksOf(item.thread);
+      }
+      yield* Fiber.interrupt(fiber);
+      const threads = initial.kind === "snapshot" ? initial.snapshot.threads : [];
+      return {
+        localBefore: tasksOf(threads.find((t) => t.id === "thr_parent")),
+        laneBefore: tasksOf(threads.find((t) => t.id === laneKey)),
+        localAfter,
+        laneAfter,
+      };
+    })).pipe(Effect.timeout("1 second")));
+
+    expect(result.localBefore).toEqual([encodeRemoteMachineThreadId("uuid-cc05", "thr_child_local")]);
+    expect(result.laneBefore).toEqual([encodeRemoteMachineThreadId("uuid-cc05", "thr_child_lidge")]);
+    expect(result.localAfter).toEqual([]);
+    expect(result.laneAfter).toEqual([]);
+  });
+
+  it("P1-13: clears ghost pendingBackgroundTasks on exactResume machine cards_reset", async () => {
+    const cc05 = { nodeId: "uuid-cc05", name: "cc-05" };
+    const parentCard = card("thr_parent");
+    const childCard: ThreadCard = {
+      ...card("thr_child_local"),
+      machine: cc05,
+      status: "running",
+      launchedBy: { kind: "launch", threadId: "thr_parent", environmentId: "mbp-pen-base32-id", environmentLabel: null, threadTitle: null, via: "delegate_task" },
+    } as ThreadCard;
+    const cursorStore = createGoat2ShellCursorStore();
+    cursorStore.set("machine", {
+      cursor: { epoch: "e", cardSeq: 1, remotes: [{ nodeId: "uuid-cc05", epoch: "rc1", cardSeq: 1 }] },
+      cards: new Map<string, ThreadCard>([
+        ["thr_parent", parentCard],
+        ["uuid-cc05\0thr_child_local", childCard],
+      ]),
+      realProjects: new Map(),
+      inbox: [],
+      lastSequence: 5,
+    });
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_cards: [
+          { type: "cards_reset", machine: cc05, epoch: "rc2", reason: "epoch_changed" },
+          { type: "cards_caught_up", delta: true, cursor: { epoch: "e", cardSeq: 1 } },
+        ],
+        subscribe_projects: [{ type: "projects", projects: [] }],
+        subscribe_inbox: [{ type: "inbox", items: [] }],
+      },
+    });
+    const emitted = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket, { hostNodeId: "uuid-mbp" });
+      const items = yield* Queue.unbounded<import("@goat/contracts").OrchestrationV2ShellStreamItem>();
+      const fiber = yield* Effect.forkChild(
+        Stream.runForEach(
+          subscribeGoat2Shell(wire, { afterSequence: 5 }, { cursorStore, includeRemote: true, cardUpdateBatchMs: 0 }),
+          (item) => Queue.offer(items, item),
+        ),
+      );
+      const collected: Array<import("@goat/contracts").OrchestrationV2ShellStreamItem> = [];
+      for (;;) {
+        const item = yield* Queue.take(items);
+        collected.push(item);
+        if (item.kind === "synchronized") break;
+      }
+      yield* Fiber.interrupt(fiber);
+      return collected;
+    })).pipe(Effect.timeout("1 second")));
+
+    const parentUpdate = emitted.find(
+      (item): item is Extract<typeof item, { kind: "thread.updated" }> =>
+        item.kind === "thread.updated" && item.thread.id === "thr_parent",
+    );
+    expect(parentUpdate).toBeDefined();
+    expect(parentUpdate?.thread.pendingBackgroundTasks).toEqual([]);
+  });
+
+  it("P1-14: refreshes a remote launcher when a local delegated child's launcher id becomes ambiguous", async () => {
+    const lidge = { nodeId: "uuid-lidge", name: "lidge" };
+    const localDelegated: ThreadCard = {
+      ...card("thr_local_task"),
+      status: "running",
+      launchedBy: { kind: "launch", threadId: "thr_lidge_lane", environmentId: "lidge-pen-base32-id", environmentLabel: null, threadTitle: null, via: "delegate_task" },
+    } as ThreadCard;
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_cards: [
+          { type: "card_changed", card: { ...card("thr_lidge_lane"), machine: lidge } },
+          { type: "card_changed", card: localDelegated },
+          { type: "cards_caught_up", cursor: { epoch: "e", cardSeq: 1 } },
+        ],
+        subscribe_projects: [{ type: "projects", projects: [] }],
+        subscribe_inbox: [{ type: "inbox", items: [] }],
+      },
+    });
+    const laneKey = encodeRemoteMachineThreadId("uuid-lidge", "thr_lidge_lane");
+    const tasksOf = (thread: { readonly pendingBackgroundTasks?: ReadonlyArray<{ readonly taskId: string }> | undefined } | undefined) =>
+      (thread?.pendingBackgroundTasks ?? []).map((t) => t.taskId);
+
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket, { hostNodeId: "uuid-mbp" });
+      const items = yield* Queue.unbounded<import("@goat/contracts").OrchestrationV2ShellStreamItem>();
+      const fiber = yield* Effect.forkChild(
+        Stream.runForEach(subscribeGoat2Shell(wire, {}, { includeRemote: true, cardUpdateBatchMs: 0 }), (item) => Queue.offer(items, item)),
+      );
+      const initial = yield* Queue.take(items);
+      yield* Queue.take(items); // synchronized
+      const sub = host.sent.find((f) => f.type === "subscribe_cards");
+      if (!sub || sub.type !== "subscribe_cards") throw new Error("missing cards subscription");
+      // Local thread with colliding id arrives -> localDelegated's launcher is now ambiguous, lidge lane must drop it.
+      host.push({ type: "card_changed", subId: sub.subId, card: { ...card("thr_lidge_lane"), cardSeq: 2 } });
+      for (;;) {
+        const item = yield* Queue.take(items);
+        if (item.kind === "thread.updated" && item.thread.id === laneKey) {
+          yield* Fiber.interrupt(fiber);
+          const threads = initial.kind === "snapshot" ? initial.snapshot.threads : [];
+          return {
+            before: tasksOf(threads.find((t) => t.id === laneKey)),
+            after: tasksOf(item.thread),
+          };
+        }
+      }
+    })).pipe(Effect.timeout("1 second")));
+
+    expect(result.before).toEqual(["thr_local_task"]);
+    expect(result.after).toEqual([]);
+  });
+
+  it("P2-10: resolves launchedBy.environmentId === environmentId !== hostNodeId consistently in shellProjection and threadRegistry", async () => {
+    const lidge = { nodeId: "uuid-lidge", name: "lidge" };
+    const cc05 = { nodeId: "uuid-cc05", name: "cc-05" };
+    const localParent = card("thr_same");
+    const remoteColliding: ThreadCard = { ...card("thr_same"), machine: lidge } as ThreadCard;
+    const delegatedChild: ThreadCard = {
+      ...card("thr_task"),
+      machine: cc05,
+      status: "running",
+      launchedBy: { kind: "launch", threadId: "thr_same", environmentId: "env-uuid-mbp", environmentLabel: null, threadTitle: null, via: "delegate_task" },
+    } as ThreadCard;
+
+    // shellProjection.projectShellSnapshot must pass environmentId to makeLauncherOwnerIndex.
+    const snap = projectShellSnapshot(
+      [localParent, remoteColliding, delegatedChild],
+      [],
+      "env-uuid-mbp",
+      [],
+      "uuid-mbp",
+    );
+    expect(snap.threads.find((t) => t.id === "thr_same")?.pendingBackgroundTasks?.map((t) => t.taskId)).toEqual([
+      encodeRemoteMachineThreadId("uuid-cc05", "thr_task"),
+    ]);
+
+    // Direct projectThreadShell fallback (without pre-indexed activeChildrenByParent) must also honor environmentId.
+    const byId = new Map<string, ThreadCard>([
+      ["thr_same", localParent],
+      ["uuid-lidge\0thr_same", remoteColliding],
+      ["uuid-cc05\0thr_task", delegatedChild],
+    ]);
+    const directShell = projectThreadShell(localParent, byId, [], undefined, "uuid-mbp", [], "env-uuid-mbp");
+    expect(directShell?.pendingBackgroundTasks?.map((t) => t.taskId)).toEqual([
+      encodeRemoteMachineThreadId("uuid-cc05", "thr_task"),
+    ]);
+
+    // subscribeGoat2Shell must record environmentId on threadRegistry so getGoat2ChildCards agrees with shellProjection.
+    const host = makeHostDouble({
+      hello: {
+        type: "phone_hello",
+        hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: [], hostVersion: "test" },
+        environmentId: "env-uuid-mbp",
+        label: "Machine",
+        phoneId: "abcdefghijklmnopqrstuvwxyz",
+      },
+      subscriptions: {
+        subscribe_cards: [
+          { type: "card_changed", card: localParent },
+          { type: "card_changed", card: remoteColliding },
+          { type: "card_changed", card: delegatedChild },
+          { type: "cards_caught_up", cursor: { epoch: "e", cardSeq: 1 } },
+        ],
+        subscribe_projects: [{ type: "projects", projects: [] }],
+        subscribe_inbox: [{ type: "inbox", items: [] }],
+      },
+    });
+    const childIds = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket, { hostNodeId: "uuid-mbp" });
+      const items = yield* Queue.unbounded<import("@goat/contracts").OrchestrationV2ShellStreamItem>();
+      const fiber = yield* Effect.forkChild(
+        Stream.runForEach(subscribeGoat2Shell(wire, {}, { includeRemote: true, cardUpdateBatchMs: 0 }), (item) => Queue.offer(items, item)),
+      );
+      yield* Queue.take(items); // snapshot
+      yield* Queue.take(items); // synchronized
+      const ids = getGoat2ChildCards(wire, "thr_same").map((c) => c.id);
+      yield* Fiber.interrupt(fiber);
+      return ids;
+    })).pipe(Effect.timeout("1 second")));
+
+    expect(childIds).toEqual(["thr_task"]);
   });
 });

@@ -19,6 +19,7 @@ import { deriveMessagesTimelineRows, type MessagesTimelineRow } from "../../comp
 import type { TurnThreadTarget } from "../../components/chat/turnThreadTargets.ts";
 import { deriveTimelineEntriesFromVisibleTurnItems } from "../../session-logic.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment.ts";
+import { lookupTurnThreadCard } from "./turnThreadCardPlace.ts";
 import { projectGoat2Thread } from "../goat2/timeline/projectThread.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -324,6 +325,90 @@ describe("turn thread cards for a thread on another machine", () => {
     const frames = interestFrames(sent);
     expect(frames.some((frame) => frame.includes("peer-b") && frame.includes("visible"))).toBe(true);
     expect(frames.some((frame) => frame.includes("summary"))).toBe(false);
+  });
+
+  it("P2-11: resolves a remote thread's delegation back to this local host when fleet identifies the local machine, with zero self-interest", async () => {
+    const localChild = card("t-local-child", "Local Child Task", { status: "running" });
+    const studioParent = card("t-studio-parent", "Studio Parent", { machine: STUDIO });
+    const { container, onOpenThread, sent, emit } = renderCards(
+      [localChild, studioParent],
+      [
+        // Studio delegated back to this local MacBook Pro, naming it by Pen 2 node id + host label.
+        { threadId: "t-local-child", title: "Local Child", via: "launch", host: "MacBook Pro", nodeId: "pen-local-base32" },
+      ],
+      STUDIO.nodeId,
+    );
+    const fleetSub = sent.find((frame): frame is Extract<ClientFrame, { type: "subscribe_fleet" }> => frame.type === "subscribe_fleet");
+    expect(fleetSub).toBeDefined();
+    await act(async () => {
+      emit({
+        type: "fleet",
+        subId: fleetSub!.subId,
+        snapshot: {
+          localNodeId: "node-local",
+          machines: [
+            { status: { machine: { nodeId: "node-local", name: "MacBook Pro" }, state: "online" } },
+            { status: { machine: STUDIO, state: "online" } },
+          ],
+        },
+      } as unknown as HostFrame);
+    });
+    const button = container.querySelector<HTMLButtonElement>("button");
+    expect(button?.textContent).toContain("Local Child Task");
+    expect(button?.textContent).toContain("Working");
+    expect(container.textContent).not.toContain("can't reach it from here right now");
+    act(() => button!.click());
+    expect(onOpenThread.mock.calls).toEqual([["t-local-child"]]);
+    expect(interestFrames(sent).some((frame) => frame.includes("node-local"))).toBe(false);
+  });
+
+  it("P2-11: ignores whitespace-only host labels so blank-named machines are never matched", () => {
+    const blankMachine = { nodeId: "peer-blank", name: "   " };
+    const cards = {
+      [threadKey("t-ws", blankMachine)]: card("t-ws", "Blank Machine Card", { machine: blankMachine }),
+    };
+    expect(lookupTurnThreadCard(cards, { threadId: "t-ws", host: "   ", nodeId: null })).toEqual({
+      key: null,
+      machine: null,
+      ambiguous: false,
+    });
+    expect(lookupTurnThreadCard(cards, { threadId: "t-ws", host: "   ", nodeId: "pen-other" })).toEqual({
+      key: null,
+      machine: { nodeId: "pen-other", name: "pen-other" },
+      ambiguous: false,
+    });
+  });
+
+  it("P2-11: lookupTurnThreadCard handles local host nodeId, name, and local-vs-remote name ambiguity", () => {
+    const localMachine = { nodeId: "node-local", name: "MacBook Pro" };
+    const cards = {
+      "t-here": card("t-here", "Here"),
+      [threadKey("t-here", STUDIO)]: card("t-here", "On Studio", { machine: STUDIO }),
+    };
+    const known = { localNodeId: "node-local", machines: [localMachine, STUDIO] };
+    expect(lookupTurnThreadCard(cards, { threadId: "t-here", host: "MacBook Pro", nodeId: "node-local" }, STUDIO.nodeId, known)).toEqual({
+      key: "t-here",
+      machine: null,
+      ambiguous: false,
+    });
+    expect(lookupTurnThreadCard(cards, { threadId: "t-here", host: "macbook pro", nodeId: null }, STUDIO.nodeId, known)).toEqual({
+      key: "t-here",
+      machine: null,
+      ambiguous: false,
+    });
+    // Fail closed when local host and a remote peer share the same display name.
+    const twinRemote = { nodeId: "peer-mbp", name: "macbook pro" };
+    const ambiguousKnown = { localNodeId: "node-local", machines: [localMachine, twinRemote] };
+    expect(lookupTurnThreadCard(cards, { threadId: "t-here", host: "MacBook Pro", nodeId: "pen-unknown" }, STUDIO.nodeId, ambiguousKnown)).toEqual({
+      key: null,
+      machine: null,
+      ambiguous: true,
+    });
+    expect(lookupTurnThreadCard(cards, { threadId: "t-here", host: "MacBook Pro", nodeId: null }, STUDIO.nodeId, ambiguousKnown)).toEqual({
+      key: null,
+      machine: null,
+      ambiguous: true,
+    });
   });
 });
 

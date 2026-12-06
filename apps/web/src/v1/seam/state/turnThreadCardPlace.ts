@@ -3,9 +3,10 @@
 // resolves a host argument (extra_dispatch.rs select_ssh_host_match): an exact node id, else one machine by name in any
 // case; a name two machines share resolves to none.
 import { useSyncExternalStore } from "react";
-import type { MachineRef, ThreadCard } from "@goat2/contracts-rs";
+import type { FleetSnapshot, MachineRef, ThreadCard } from "@goat2/contracts-rs";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { EnvironmentId, type ScopedThreadRef, ThreadId } from "@goat/contracts";
+import { findLocalFleetMachine } from "../../../fleet/localMachine.ts";
 import { findThreadCard, machineForNode, resolveThreadOpenKey, threadKey } from "../../../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment.ts";
 import { useMachineInterest, useOptionalHostClient } from "../../../host/HostProvider.tsx";
@@ -27,33 +28,57 @@ export interface TurnThreadCardLookup {
 
 type Cards = Readonly<Record<string, ThreadCard>>;
 
+/** Known machines from the fleet, including this host's local node id (matching mobile turnThreadCards.logic.ts). */
+export interface KnownMachines {
+  readonly localNodeId: string | null;
+  readonly machines: ReadonlyArray<MachineRef>;
+}
+
 const NONE: TurnThreadCardLookup = { key: null, machine: null, ambiguous: false };
 
-/** The machine a place names, as the cards this app holds know it. */
-function placeMachine(cards: Cards, place: TurnThreadPlace): MachineRef | "ambiguous" | null {
+/** The machine a place names, as the fleet and cards this app holds know it (`"local"` when it names this host). */
+function placeMachine(
+  cards: Cards,
+  place: TurnThreadPlace,
+  known?: KnownMachines,
+): MachineRef | "local" | "ambiguous" | null {
   const byNode = new Map<string, MachineRef>();
+  if (known !== undefined) {
+    for (const machine of known.machines) {
+      if (!byNode.has(machine.nodeId)) byNode.set(machine.nodeId, machine);
+    }
+  }
   for (const key in cards) {
     const machine = cards[key]?.machine;
     if (machine && !byNode.has(machine.nodeId)) byNode.set(machine.nodeId, machine);
   }
-  const wanted = place.host?.trim().toLowerCase() ?? null;
+  const classify = (machine: MachineRef): MachineRef | "local" =>
+    known?.localNodeId != null && machine.nodeId === known.localNodeId ? "local" : machine;
+  const wanted = place.host?.trim().toLowerCase() || null;
   const named = wanted === null ? [] : [...byNode.values()].filter((machine) => machine.name.trim().toLowerCase() === wanted);
   if (place.nodeId !== null) {
+    if (known?.localNodeId != null && place.nodeId === known.localNodeId) return "local";
     const exactNode = byNode.get(place.nodeId);
-    if (exactNode) return exactNode;
+    if (exactNode) return classify(exactNode);
     // A launch names its peer by Pen 2 node id; cards may hold that machine under another id. The host label then
     // names it, if exactly one machine has that name (field P0, 2026-12-06).
-    if (named.length === 1) return named[0]!;
+    if (named.length === 1) return classify(named[0]!);
     if (named.length > 1) return "ambiguous";
-    return { nodeId: place.nodeId, name: place.host ?? place.nodeId };
+    return { nodeId: place.nodeId, name: place.host?.trim() || place.nodeId };
   }
   if (place.host === null) return null;
+  if (known?.localNodeId != null && place.host === known.localNodeId) return "local";
   const exact = byNode.get(place.host);
-  if (exact) return exact;
-  return named.length === 1 ? named[0]! : named.length > 1 ? "ambiguous" : null;
+  if (exact) return classify(exact);
+  return named.length === 1 ? classify(named[0]!) : named.length > 1 ? "ambiguous" : null;
 }
 
-export function lookupTurnThreadCard(cards: Cards, place: TurnThreadPlace, contextNodeId: string | null = null): TurnThreadCardLookup {
+export function lookupTurnThreadCard(
+  cards: Cards,
+  place: TurnThreadPlace,
+  contextNodeId: string | null = null,
+  known?: KnownMachines,
+): TurnThreadCardLookup {
   if (place.host === null && place.nodeId === null) {
     if (contextNodeId === null) {
       const card = findThreadCard(cards, place.threadId);
@@ -68,15 +93,64 @@ export function lookupTurnThreadCard(cards: Cards, place: TurnThreadPlace, conte
     const machine = card ? card.machine ?? null : machineForNode(cards, contextNodeId);
     return { key: resolved.held ? resolved.key : null, machine, ambiguous: false };
   }
-  // A place on another machine resolves on that machine only: never to a same-id card here.
-  const machine = placeMachine(cards, place);
+  // A place on another machine resolves on that machine only: never to a same-id card here,
+  // unless the place itself resolves to this local host.
+  const machine = placeMachine(cards, place, known);
   if (machine === "ambiguous") return { key: null, machine: null, ambiguous: true };
+  if (machine === "local") {
+    const key = place.threadId;
+    return { key: cards[key] ? key : null, machine: null, ambiguous: false };
+  }
   if (machine === null) return NONE;
   const key = threadKey(place.threadId, machine);
   return { key: cards[key] ? key : null, machine, ambiguous: false };
 }
 
 const NO_SUBSCRIBE = () => () => {};
+
+type FleetWatchable = {
+  readonly watchFleet?: (cb: (feed: { readonly snapshot: FleetSnapshot | null }) => void) => () => void;
+};
+const fleetSnapshots = new WeakMap<object, FleetSnapshot | null>();
+const fleetSubscriptions = new WeakMap<object, (notify: () => void) => () => void>();
+
+function watchFleetSnapshot(client: FleetWatchable): (notify: () => void) => () => void {
+  let sub = fleetSubscriptions.get(client);
+  if (!sub) {
+    const listeners = new Set<() => void>();
+    let stop: (() => void) | null = null;
+    sub = (notify) => {
+      listeners.add(notify);
+      if (stop === null && typeof client.watchFleet === "function") {
+        stop = client.watchFleet((feed) => {
+          const next = feed.snapshot ?? null;
+          if (fleetSnapshots.get(client) === next) return;
+          fleetSnapshots.set(client, next);
+          for (const listener of listeners) listener();
+        });
+      }
+      return () => {
+        listeners.delete(notify);
+        if (listeners.size === 0 && stop !== null) {
+          stop();
+          stop = null;
+          fleetSnapshots.delete(client);
+        }
+      };
+    };
+    fleetSubscriptions.set(client, sub);
+  }
+  return sub;
+}
+
+function knownMachinesOfFleet(snapshot: FleetSnapshot | null): KnownMachines | undefined {
+  if (snapshot === null) return undefined;
+  const local = findLocalFleetMachine(snapshot);
+  return {
+    localNodeId: local?.status.machine.nodeId ?? null,
+    machines: snapshot.machines.map((machine) => machine.status.machine),
+  };
+}
 
 export interface TurnThreadCardPlace extends TurnThreadCardLookup {
   /** The ref useQuietThreadShell reads, or null when this app holds no card for the thread. */
@@ -92,10 +166,17 @@ export function useTurnThreadCardPlace(place: TurnThreadPlace | null, localEnvir
   const present = place !== null;
   // The timeline's own environment: a thread on another machine when it is not this one.
   const contextNodeId = localEnvironmentId === GOAT2_ENVIRONMENT_ID ? null : String(localEnvironmentId);
+  const needsFleet = present && (host !== null || nodeId !== null) && client !== null && typeof client.watchFleet === "function";
+  const fleetSnapshot = useSyncExternalStore(
+    needsFleet ? watchFleetSnapshot(client) : NO_SUBSCRIBE,
+    () => (needsFleet ? (fleetSnapshots.get(client) ?? null) : null),
+    () => null,
+  );
+  const known = knownMachinesOfFleet(fleetSnapshot);
   // A primitive snapshot: the card re-renders when its key or machine changes, not on every card frame.
   const token = useSyncExternalStore(
     client?.subscribe ?? NO_SUBSCRIBE,
-    () => (client && present ? JSON.stringify(lookupTurnThreadCard(client.getSnapshot().state.cards, { threadId, host, nodeId }, contextNodeId)) : null),
+    () => (client && present ? JSON.stringify(lookupTurnThreadCard(client.getSnapshot().state.cards, { threadId, host, nodeId }, contextNodeId, known)) : null),
     () => null,
   );
   // Fresh objects each render are fine: useQuietThreadShell and useMachineInterest compare by value.
@@ -106,6 +187,6 @@ export function useTurnThreadCardPlace(place: TurnThreadPlace | null, localEnvir
   const ref =
     lookup.key === null
       ? null
-      : scopeThreadRef(lookup.machine !== null ? EnvironmentId.make(lookup.machine.nodeId) : localEnvironmentId, ThreadId.make(threadId));
+      : scopeThreadRef(lookup.machine !== null ? EnvironmentId.make(lookup.machine.nodeId) : GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
   return { ...lookup, ref };
 }

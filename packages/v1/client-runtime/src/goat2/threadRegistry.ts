@@ -39,6 +39,8 @@ interface WireRegistry {
   readonly ownCardListeners: Map<string, Set<() => void>>;
   /** Where launchers live, over the cards held (launcherOwner.ts); kept current as cards arrive and leave. */
   launchers: LauncherOwnerIndex | null;
+  /** The host's environment id from phone_hello, matching shellMethod.ts launcher ownership resolution. */
+  environmentId: string | undefined;
 }
 
 const wireRegistries = new WeakMap<Goat2Wire, WireRegistry>();
@@ -54,10 +56,19 @@ function registryFor(wire: Goat2Wire): WireRegistry {
       childCardListeners: new Map(),
       ownCardListeners: new Map(),
       launchers: null,
+      environmentId: undefined,
     };
     wireRegistries.set(wire, reg);
   }
   return reg;
+}
+
+export function recordGoat2EnvironmentId(wire: Goat2Wire, environmentId: string | undefined): void {
+  const reg = registryFor(wire);
+  const normalized = environmentId?.trim() || undefined;
+  if (reg.environmentId === normalized) return;
+  reg.environmentId = normalized;
+  reg.launchers = null;
 }
 
 const cardRegistryKey = (threadId: string, machine?: MachineRef | null): string =>
@@ -103,7 +114,10 @@ function delegatedLauncherOwner(card: ThreadCard, owners: LauncherOwnerIndex): s
 }
 
 function launcherOwnersOf(wire: Goat2Wire, reg: WireRegistry): LauncherOwnerIndex {
-  return (reg.launchers ??= makeLauncherOwnerIndex(reg.cards.values(), { hostNodeId: wire.hostNodeId }));
+  return (reg.launchers ??= makeLauncherOwnerIndex(reg.cards.values(), {
+    hostNodeId: wire.hostNodeId,
+    environmentId: reg.environmentId,
+  }));
 }
 
 /**
@@ -318,7 +332,7 @@ export function onGoat2ThreadCardChange(
 export function getGoat2ChildCards(wire: Goat2Wire, parentThreadId: string): ReadonlyArray<ThreadCard> {
   const reg = wireRegistries.get(wire);
   if (!reg || reg.cards.size === 0) return [];
-  return selectGoat2ChildCards(reg.cards, parentThreadId, wire.hostNodeId);
+  return selectGoat2ChildCards(reg.cards, parentThreadId, wire.hostNodeId, reg.environmentId);
 }
 
 /** `getGoat2ChildCards` over any card map, such as one a single read collected. */
@@ -326,11 +340,12 @@ export function selectGoat2ChildCards(
   cards: Goat2CardMap,
   parentThreadId: string,
   hostNodeId: string | undefined,
+  environmentId?: string,
 ): ReadonlyArray<ThreadCard> {
   const remote = decodeRemoteMachineThreadId(parentThreadId);
   const rawParentId = remote ? remote.threadId : parentThreadId;
   const parentNodeId = remote ? remote.nodeId : null;
-  const owners = makeLauncherOwnerIndex(cards.values(), { hostNodeId });
+  const owners = makeLauncherOwnerIndex(cards.values(), { hostNodeId, environmentId });
   const result: Array<ThreadCard> = [];
   for (const card of cards.values()) {
     if (card.parent?.threadId === rawParentId && (card.machine?.nodeId ?? null) === parentNodeId) {
