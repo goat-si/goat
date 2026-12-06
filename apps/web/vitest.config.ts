@@ -4,6 +4,12 @@ import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 import { v1Aliases } from "./vite-plugin-v1.ts";
 
+// Vitest 5 applies process.env.VITEST_MAX_WORKERS after fileParallelism=false in resolveConfig(),
+// clobbering serial perf suites on CI runners that set VITEST_MAX_WORKERS=6 globally.
+if (process.argv.includes("--no-file-parallelism")) {
+  delete process.env.VITEST_MAX_WORKERS;
+}
+
 const ghostty = "src/v1/terminal/ghostty";
 const localChromium = process.env.GOAT2_PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
 const playwrightProvider = playwright(
