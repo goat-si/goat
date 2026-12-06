@@ -8228,3 +8228,129 @@ async fn stopping_active_goal_turn_bounds_pause_to_500ms_then_sends_turn_interru
     );
     finish(h).await;
 }
+
+#[tokio::test]
+async fn direct_goal_control_resume_preserves_drained_non_active_goal_without_wedging_run() {
+    // 1) Codex answers thread/goal/set {status:"active"} while a newer thread/goal/updated
+    //    {status:"paused"} is already queued (and no turn/started ever arrives). The session must
+    //    NOT force goal_active=true or return resumed_turn_id=Some(...) (which would wedge the
+    //    host actor in Phase::Running with no TurnFinished).
+    let recording = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&recording);
+    let mut entries = entries_until(&recording, |e| method_of(e) == Some("thread/started"));
+    entries.push(expect(
+        json!({"id": 3, "method": "thread/goal/set", "params": {"threadId": thread, "origin": "user", "status": "active"}}),
+    ));
+    entries.push(goal_updated(&thread, "paused"));
+    let mut active_reply = emit(json!({"id": 3, "result": {"goal": {
+        "threadId": thread, "objective": "keep going", "status": "active",
+        "tokenBudget": null, "tokensUsed": 10, "timeUsedSeconds": 5, "createdAt": 1, "updatedAt": 2
+    }}}));
+    if let Entry::EmitInbound { after_ms, .. } = &mut active_reply {
+        *after_ms = Some(30);
+    }
+    entries.push(active_reply);
+
+    let mut h = start(
+        &synthetic("direct-goal-resume-drained-paused", entries),
+        RuntimeMode::ApprovalRequired,
+        None,
+        |_| {},
+    )
+    .await;
+    let outcome = h
+        .session
+        .goal_control(
+            goat2_contracts::GoalControlAction::Resume,
+            Some(goat2_contracts::RunId::new("run-goal-drained-paused")),
+        )
+        .await
+        .expect("direct goal resume settles");
+    assert_eq!(
+        outcome.resumed_turn_id, None,
+        "must not arm a host run when drained update already deactivated the goal without starting a turn"
+    );
+    assert_eq!(
+        outcome.goal.as_ref().map(|g| g.status.clone()),
+        Some(goat2_contracts::ProviderGoalStatus::Paused)
+    );
+    let events = until(&mut h, |e| {
+        matches!(
+            e,
+            EngineEvent::GoalUpdated { goal: Some(g) }
+                if g.status == goat2_contracts::ProviderGoalStatus::Paused
+        )
+    })
+    .await;
+    assert!(
+        !events.iter().any(|e| matches!(
+            e,
+            EngineEvent::TurnStarted { .. } | EngineEvent::TurnFinished { .. }
+        )),
+        "no synthetic TurnStarted/TurnFinished should be emitted for an unstarted hold: {events:#?}"
+    );
+    finish(h).await;
+
+    // 2) Fast-settled turn: turn/started + agent_message + goal/updated(complete) + turn/completed
+    //    all arrive BEFORE the thread/goal/set RPC response. The completed goal status must be
+    //    preserved (not overwritten back to active), and resumed_turn_id remains Some(host_turn)
+    //    because TurnStarted + TurnFinished WERE emitted in the event stream.
+    let mut fast_entries = entries_until(&recording, |e| method_of(e) == Some("thread/started"));
+    fast_entries.push(expect(
+        json!({"id": 3, "method": "thread/goal/set", "params": {"threadId": thread, "origin": "user", "status": "active"}}),
+    ));
+    fast_entries.push(goal_updated(&thread, "active"));
+    fast_entries.push(emit(json!({"method": "turn/started", "params": {"threadId": thread, "turn": {"id": "codex-fast-goal-1", "items": [], "status": "inProgress", "error": null}}})));
+    fast_entries.push(agent_message(
+        &thread,
+        "codex-fast-goal-1",
+        "msg-fast-1",
+        "Fast goal finished.",
+    ));
+    fast_entries.push(goal_updated(&thread, "complete"));
+    fast_entries.push(thread_idle(&thread));
+    fast_entries.push(turn_completed(&thread, "codex-fast-goal-1", "completed"));
+    let mut late_reply = emit(json!({"id": 3, "result": {"goal": {
+        "threadId": thread, "objective": "keep going", "status": "active",
+        "tokenBudget": null, "tokensUsed": 10, "timeUsedSeconds": 5, "createdAt": 1, "updatedAt": 2
+    }}}));
+    if let Entry::EmitInbound { after_ms, .. } = &mut late_reply {
+        *after_ms = Some(40);
+    }
+    fast_entries.push(late_reply);
+
+    let mut h = start(
+        &synthetic("direct-goal-resume-fast-settled", fast_entries),
+        RuntimeMode::ApprovalRequired,
+        None,
+        |_| {},
+    )
+    .await;
+    let run_id = goat2_contracts::RunId::new("run-goal-fast-settled");
+    let outcome = h
+        .session
+        .goal_control(
+            goat2_contracts::GoalControlAction::Resume,
+            Some(run_id.clone()),
+        )
+        .await
+        .expect("fast-settled resume");
+    assert_eq!(
+        outcome.goal.as_ref().map(|g| g.status.clone()),
+        Some(goat2_contracts::ProviderGoalStatus::Complete),
+        "drained terminal goal status must not be overwritten with stale active"
+    );
+    let host_turn = outcome
+        .resumed_turn_id
+        .expect("fast-settled turn already emitted TurnStarted+TurnFinished and must be adopted");
+    let events = until(&mut h, is_finished).await;
+    assert!(events.iter().any(|e| matches!(
+        e,
+        EngineEvent::TurnStarted { run_id: r, turn } if *r == run_id && turn.id == host_turn
+    )));
+    assert!(matches!(
+        events.last(),
+        Some(EngineEvent::TurnFinished { turn_id, outcome: TurnOutcome::Done }) if *turn_id == host_turn
+    ));
+    finish(h).await;
+}
