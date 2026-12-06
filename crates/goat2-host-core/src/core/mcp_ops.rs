@@ -14248,8 +14248,19 @@ mod mcp3b_contract_tests {
             read.error().map(|e| e.reason.as_str()),
             Some("capability_denied")
         );
-        let remote_list = host.thread_list(&caller, ThreadListArgs { host: Some("peer".into()), ..Default::default() }).await;
-        assert_eq!(remote_list.error().map(|error| error.reason.as_str()), Some("capability_denied"));
+        let remote_list = host
+            .thread_list(
+                &caller,
+                ThreadListArgs {
+                    host: Some("peer".into()),
+                    ..Default::default()
+                },
+            )
+            .await;
+        assert_eq!(
+            remote_list.error().map(|error| error.reason.as_str()),
+            Some("capability_denied")
+        );
         let replies = host
             .thread_replies_read(&caller, main.session_thread_id.clone())
             .await;

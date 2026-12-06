@@ -4246,6 +4246,7 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
 
     struct LegacyOnlyPeerDialer {
         captured_frame: Arc<Mutex<Option<String>>>,
+        supports_session_caps: bool,
     }
 
     #[async_trait]
@@ -4253,6 +4254,7 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
         async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
             let (client, server) = tokio::io::duplex(1 << 16);
             let captured = self.captured_frame.clone();
+            let supports_session_caps = self.supports_session_caps;
             tokio::spawn(async move {
                 let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
                 // Advertise ONLY `remote_dispatch/1` (no `remote_dispatch.lineage/1`).
@@ -4260,15 +4262,20 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
                     serde_json::json!({"nodeId": "peer-legacy", "name": "Legacy Mac"}),
                 )
                 .unwrap();
+                let mut capabilities = vec![
+                    "cards".into(),
+                    "host_status".into(),
+                    MESH_CAP_REMOTE_DISPATCH.into(),
+                ];
+                if supports_session_caps {
+                    capabilities
+                        .push(goat2_host::ws::peer::MESH_CAP_REMOTE_DISPATCH_SESSION_CAPS.into());
+                }
                 let hello = HostFrame::MeshHello {
                     hello: MeshHello {
                         protocol_version: 1,
                         min_protocol_version: 1,
-                        capabilities: vec![
-                            "cards".into(),
-                            "host_status".into(),
-                            MESH_CAP_REMOTE_DISPATCH.into(),
-                        ],
+                        capabilities,
                         host_version: "0.0.0-legacy".into(),
                     },
                     machine: legacy_machine,
@@ -4311,6 +4318,7 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
     let captured = Arc::new(Mutex::new(None));
     peer_a.host.set_peer_dialer(Arc::new(LegacyOnlyPeerDialer {
         captured_frame: captured.clone(),
+        supports_session_caps: false,
     }));
 
     let (_coord_id, coord_caller) = create_active_thread(
@@ -4397,6 +4405,21 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
         "Plan task must not be sent to an old peer"
     );
 
+    let narrowed: ThreadLaunchArgs = serde_json::from_value(serde_json::json!({
+        "title":"Restricted on old peer", "host":"peer-legacy",
+        "capabilities":goat2_contracts::bot::BotSessionCapabilities::INCOGNITO_CAPABILITIES
+    }))
+    .unwrap();
+    let denied = peer_a.host.thread_launch(&coord_caller, narrowed).await;
+    assert!(
+        matches!(denied, SurfaceResult::Error { ref error } if error.code == ErrorCode::PermissionDenied && error.reason == "capability_denied"),
+        "{denied:?}"
+    );
+    assert!(
+        captured.lock().unwrap().is_none(),
+        "a restricted launch must not be sent to an old peer"
+    );
+
     // A peer that cannot apply the caller's runtime mode takes no message, not even for the thread
     // the caller launched there: its launch binding may be broader than the caller is now (GOAT 1
     // SshRemoteDispatch.ts:1807-1811 @9a305e95e5b refuses every write to such a host).
@@ -4460,11 +4483,29 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
     assert_eq!(error.reason, "remote_outdated");
     assert!(error.message.contains("Update"));
 
-    // S1b: a bot's launch to a peer without remote_dispatch.bot_work_kind/1 still goes through
-    // (the strict legacy decoder above would refuse an unknown `botWorkKind`), and its card
-    // there stays unclassified.
+    // A mutable bot profile cannot be delegated to a peer that lacks session-capability
+    // enforcement, even if it is currently unrestricted.
     *captured.lock().unwrap() = None;
     let bot_caller = create_bot_thread(&peer_a.host, &peer_a.fake, "bot-legacy").await;
+    let bot_launch: ThreadLaunchArgs = serde_json::from_value(serde_json::json!({
+        "title":"Legacy Target Launch", "host":"peer-legacy", "botWorkKind":"coding"
+    }))
+    .unwrap();
+    let denied = peer_a.host.thread_launch(&bot_caller, bot_launch).await;
+    assert!(
+        matches!(denied, SurfaceResult::Error { ref error } if error.code == ErrorCode::PermissionDenied && error.reason == "capability_denied"),
+        "{denied:?}"
+    );
+    assert!(
+        captured.lock().unwrap().is_none(),
+        "bot work must not reach an incapable peer"
+    );
+    // A peer with session-capability enforcement but no bot-work-kind support still receives
+    // the strict legacy launch frame without the unsupported botWorkKind field.
+    peer_a.host.set_peer_dialer(Arc::new(LegacyOnlyPeerDialer {
+        captured_frame: captured.clone(),
+        supports_session_caps: true,
+    }));
     let res = unwrap_ok(
         peer_a
             .host
@@ -4550,6 +4591,114 @@ async fn create_bot_thread(host: &Host, fake: &FakeEngine, key: &str) -> Caller 
     .await
     .unwrap();
     wait_for_active_caller(host, fake, &tid).await
+}
+
+#[tokio::test]
+async fn restricted_bot_remote_launch_keeps_a_no_personal_surface() {
+    use goat2_contracts::bot::BotSessionCapabilities as Caps;
+    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], instant_script()).await;
+    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
+    dialer.register("peer-b", "peer-b", peer_b.streams.clone());
+    peer_a.host.set_peer_dialer(dialer);
+    let created = peer_a
+        .host
+        .command(ClientFrame::CreateBot {
+            req_id: "cap-bot".into(),
+            client_request_id: "cap-bot".into(),
+            name: "Restricted".into(),
+            purpose: "test".into(),
+            face: goat2_contracts::BotFace {
+                shape: "circle".into(),
+                color: "blue".into(),
+                goat: false,
+            },
+            model_selection: ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-6.1-terra".into(),
+                options: None,
+            },
+            approved_fallbacks: None,
+        })
+        .await
+        .unwrap();
+    let bot_id = created.bot_id.unwrap();
+    peer_a
+        .host
+        .command(ClientFrame::UpdateBot {
+            capabilities: Some(Caps::INCOGNITO_CAPABILITIES),
+            req_id: "cap-limit".into(),
+            client_request_id: "cap-limit".into(),
+            bot_id: bot_id.clone(),
+            name: None,
+            purpose: None,
+            face: None,
+            default_model_selection: None,
+            instructions: None,
+            exclude_shared_memory: None,
+            tools: None,
+            approved_fallbacks: None,
+        })
+        .await
+        .unwrap();
+    let bot_thread = peer_a
+        .host
+        .store()
+        .cards()
+        .into_iter()
+        .find(|card| card.kind == ThreadKind::Bot && card.bot_id.as_ref() == Some(&bot_id))
+        .unwrap()
+        .id;
+    peer_a
+        .host
+        .command(ClientFrame::SendInput {
+            machine: None,
+            context_records: None,
+            req_id: "cap-boot".into(),
+            client_request_id: "cap-boot".into(),
+            thread_id: bot_thread.clone(),
+            text: "boot".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+            model_override: None,
+        })
+        .await
+        .unwrap();
+    let caller = wait_for_active_caller(&peer_a.host, &peer_a.fake, &bot_thread).await;
+    let launched = unwrap_ok(
+        peer_a
+            .host
+            .thread_launch(
+                &caller,
+                ThreadLaunchArgs {
+                    capabilities: Some(Caps::PERSONAL_CAPABILITIES),
+                    interaction_mode: None,
+                    title: "restricted remote".into(),
+                    host: Some("peer-b".into()),
+                    project_id: None,
+                    cwd: Some("/tmp".into()),
+                    scratch: Some(true),
+                    generate_title: None,
+                    model_selection: None,
+                    runtime_mode: None,
+                    workspace_strategy: None,
+                    message: Some("work".into()),
+                    notify_on_completion: Some(false),
+                    report_delivery: None,
+                    client_request_id: Some("restricted-remote".into()),
+                    bot_work_kind: None,
+                },
+            )
+            .await,
+    );
+    let child = ThreadId::new(launched["threadId"].as_str().unwrap());
+    assert_eq!(
+        goat2_host::bot::capabilities::effective_thread_capabilities(&peer_b.host, &child),
+        Caps::NO_PERSONAL_CAPABILITIES
+    );
+    peer_a.host.shutdown().await;
+    peer_b.host.shutdown().await;
 }
 
 #[tokio::test]

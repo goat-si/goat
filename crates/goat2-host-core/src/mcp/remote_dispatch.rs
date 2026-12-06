@@ -50,12 +50,13 @@ use crate::remote_links::{HelloCheck, read_hello, ws_config};
 use crate::util::{new_id, now_rfc3339};
 use crate::ws::peer::{
     MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_DISPATCH_INTERACTION,
-    MESH_CAP_REMOTE_DISPATCH_LINEAGE, MESH_CAP_REMOTE_ORGANIZE, MESH_CAP_REMOTE_RESEND,
-    MESH_CAP_REMOTE_SEND_MODE, MESH_CAP_REMOTE_STOP, MESH_CAP_UI_ATTACHMENTS,
-    MESH_CAP_UI_DELETE_ARCHIVE, MESH_CAP_UI_LIST_REFS, MESH_CAP_UI_MARK_READ,
-    MESH_CAP_UI_NEW_THREAD_OPTIONS, MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_REMOTE_SETTINGS,
-    MESH_CAP_UI_START_INTERACTION, MESH_CAP_UI_START_THREAD, MESH_CAP_UI_THREAD_CONTROL,
-    PEER_RPC_PATH, Peer, PeerAccess, PeerCapability, PeerIo,
+    MESH_CAP_REMOTE_DISPATCH_LINEAGE, MESH_CAP_REMOTE_DISPATCH_SESSION_CAPS,
+    MESH_CAP_REMOTE_ORGANIZE, MESH_CAP_REMOTE_RESEND, MESH_CAP_REMOTE_SEND_MODE,
+    MESH_CAP_REMOTE_STOP, MESH_CAP_UI_ATTACHMENTS, MESH_CAP_UI_DELETE_ARCHIVE,
+    MESH_CAP_UI_LIST_REFS, MESH_CAP_UI_MARK_READ, MESH_CAP_UI_NEW_THREAD_OPTIONS,
+    MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_REMOTE_SETTINGS, MESH_CAP_UI_START_INTERACTION,
+    MESH_CAP_UI_START_THREAD, MESH_CAP_UI_THREAD_CONTROL, PEER_RPC_PATH, Peer, PeerAccess,
+    PeerCapability, PeerIo,
 };
 use goat2_contracts::BotWorkKindKnown;
 
@@ -1346,6 +1347,7 @@ pub(crate) struct PeerRpcClient {
     peer_machine: MachineRef,
     peer_name: String,
     supports_lineage: bool,
+    supports_session_caps: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND].
     supports_bot_work_kind: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE].
@@ -1627,6 +1629,11 @@ async fn open_and_handshake_peer_rpc(
         peer_machine: hello.machine,
         peer_name,
         supports_lineage,
+        supports_session_caps: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == MESH_CAP_REMOTE_DISPATCH_SESSION_CAPS),
         supports_bot_work_kind: hello
             .hello
             .capabilities
@@ -2450,6 +2457,28 @@ fn resolve_outside_client_model_selection(
 // ------------------------------------------------------------------ MCP Handlers (Caller / Local)
 
 /// `thread.launch` MCP handler (local + remote Pen 2 dispatch).
+fn requires_remote_session_capabilities(
+    host: &Host,
+    caller: Option<&ThreadCard>,
+    requested: Option<goat2_contracts::bot::BotSessionCapabilities>,
+) -> bool {
+    use goat2_contracts::bot::BotSessionCapabilities as Caps;
+    requested.is_some_and(|caps| caps != Caps::PERSONAL_CAPABILITIES)
+        || caller.is_some_and(|card| {
+            card.kind != ThreadKind::User
+                || card.parent.is_some()
+                || card.launched_by.is_some()
+                || card.side_chat_of.is_some()
+                || card.forked_from.is_some()
+                || !matches!(
+                    crate::core::actor::resolve_owning_bot_status(host, card),
+                    crate::core::actor::OwningBotResolution::NotABot
+                )
+                || crate::bot::capabilities::effective_thread_capabilities(host, &card.id)
+                    != Caps::PERSONAL_CAPABILITIES
+        })
+}
+
 pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs) -> SurfaceResult {
     if args.interaction_mode == Some(goat2_contracts::LaunchInteractionMode::Plan)
         && !host.inner.opts.plan_mode_enabled
@@ -2557,20 +2586,8 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         Ok(h) => h,
         Err(e) => return e,
     };
-    if remote_host.is_some()
-        && (args.capabilities.is_some_and(|caps| {
-            caps != goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES
-        }) || (outside_client.is_none()
-            && crate::bot::capabilities::effective_thread_capabilities(host, &caller.thread_id)
-                != goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES))
-    {
-        return SurfaceResult::err(
-            ErrorCode::PermissionDenied,
-            "capability_denied",
-            "Remote launch cannot carry this thread's restricted capability ceiling.",
-            false,
-        );
-    }
+    let requires_session_caps =
+        requires_remote_session_capabilities(host, caller_card.as_ref(), args.capabilities);
     let notify_on_completion = if outside_client.is_some() {
         false
     } else {
@@ -2638,6 +2655,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             report_delivery,
             args.client_request_id,
             bot_work_kind,
+            requires_session_caps,
         )
         .await;
     }
@@ -2974,19 +2992,6 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
     };
 
     if let Some(peer_host) = remote_host {
-        if args.capabilities.is_some_and(|caps| {
-            caps != goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES
-        }) || (crate::core::mcp_ops::outside_client_for_caller(caller).is_none()
-            && crate::bot::capabilities::effective_thread_capabilities(host, &caller.thread_id)
-                != goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES)
-        {
-            return SurfaceResult::err(
-                ErrorCode::PermissionDenied,
-                "capability_denied",
-                "Remote tasks cannot carry this thread's restricted capability ceiling.",
-                false,
-            );
-        }
         if args.continue_from.is_some() {
             return SurfaceResult::err(
                 ErrorCode::InvalidRequest,
@@ -3011,6 +3016,8 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
                 false,
             );
         };
+        let requires_session_caps =
+            requires_remote_session_capabilities(host, Some(&caller_card), args.capabilities);
         if let Some(mode) = &args.runtime_mode
             && crate::bot::routing::exceeds(&caller_card.engine.runtime_mode, mode)
         {
@@ -3181,6 +3188,7 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
             ReportDeliveryMode::Wake,
             args.client_request_id,
             bot_work_kind,
+            requires_session_caps,
         )
         .await;
     }
@@ -3398,6 +3406,7 @@ async fn launch_on_remote_peer(
     report_delivery: ReportDeliveryMode,
     client_request_id: Option<String>,
     bot_work_kind: Option<goat2_contracts::BotWorkKind>,
+    requires_session_caps: bool,
 ) -> SurfaceResult {
     // Check caller run liveness and IMMEDIATELY drop fence_lock before any network I/O (P0-1).
     if let Err(e) = verify_caller_active(host, caller).await {
@@ -3440,6 +3449,15 @@ async fn launch_on_remote_peer(
         Ok(c) => c,
         Err(err) => return err,
     };
+    if requires_session_caps && !client.supports_session_caps {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "capability_denied",
+            "The peer cannot enforce a restricted session capability surface.",
+            false,
+        );
+    }
     if matches!(
         interaction_mode,
         goat2_contracts::ProviderInteractionMode::Plan
@@ -8647,21 +8665,30 @@ async fn execute_remote_launch(
         RemoteWorkKind::Launch => LaunchLineageVia::ThreadLaunch,
         RemoteWorkKind::Task => LaunchLineageVia::DelegateTask,
     };
-    let launched_by = ProjectText::parse(caller_thread_id.as_str())
-        .ok()
-        .map(|thread_id| LaunchLineage {
-            // SECURITY: Always bind kind, thread_id, via, and environment_id/label to the
-            // RPC work_kind and Pen-authenticated peer identity; accept only title and run_id
-            // from payload metadata.
-            kind: LaunchLineageKind::Launch,
-            thread_id,
-            environment_id: Some(origin_peer_env_id),
-            environment_label: (!origin_peer_name.is_empty()).then(|| origin_peer_name.clone()),
-            thread_title: origin_thread_title.clone(),
-            via: Some(derived_via),
-            work_kind: None,
-            run_id: incoming_launched_by.as_ref().and_then(|l| l.run_id.clone()),
-        });
+    let origin_thread = match ProjectText::parse(caller_thread_id.as_str()) {
+        Ok(id) if id.as_str() == caller_thread_id.as_str() => id,
+        _ => {
+            return SurfaceResult::err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "Remote caller thread id is invalid.",
+                false,
+            );
+        }
+    };
+    let launched_by = Some(LaunchLineage {
+        // SECURITY: Always bind kind, thread_id, via, and environment_id/label to the
+        // RPC work_kind and Pen-authenticated peer identity; accept only title and run_id
+        // from payload metadata.
+        kind: LaunchLineageKind::Launch,
+        thread_id: origin_thread,
+        environment_id: Some(origin_peer_env_id),
+        environment_label: (!origin_peer_name.is_empty()).then(|| origin_peer_name.clone()),
+        thread_title: origin_thread_title.clone(),
+        via: Some(derived_via),
+        work_kind: None,
+        run_id: incoming_launched_by.as_ref().and_then(|l| l.run_id.clone()),
+    });
 
     let workspace_root = std::path::PathBuf::from(&resolved_cwd);
     // Right before the thread exists: the sender's Pool brain fence, as this machine confirmed
