@@ -161,7 +161,13 @@ pub fn scan(l: &mut WorkLedger, now_ms: i64) -> Vec<WatchdogAlert> {
         match e.state {
             // No card here to show progress, asks or a run end: only the peer's reports do.
             WorkState::Running if e.remote.is_some() => {
-                if now_ms - e.last_progress_at_ms >= cfg.remote_silence_ms {
+                // A worker waiting on a person is not silent: the longer waiting bound applies.
+                let bound = if e.remote.as_ref().is_some_and(|r| r.waiting_on_person) {
+                    cfg.remote_wait_ms
+                } else {
+                    cfg.remote_silence_ms
+                };
+                if now_ms - e.last_progress_at_ms >= bound {
                     silent_remote.push(e.seq);
                     out.push(WatchdogAlert::RemoteSilent {
                         bot_id: e.bot_id.clone(),
@@ -659,19 +665,22 @@ fn report_seen(
 }
 
 /// Open asks of the worker, as inbox item ids.
-fn open_asks(host: &Host, card: &ThreadCard) -> Vec<String> {
+/// The worker's open asks, or None when its fold could not be read: the asks the ledger holds
+/// then stay as they are (a read failure is never taken as the person's answer).
+fn open_asks(host: &Host, card: &ThreadCard) -> Option<Vec<String>> {
     if card.open_asks == 0 {
-        return Vec::new();
+        return Some(Vec::new());
     }
-    host.store()
-        .fold(&card.id)
-        .map(|f| {
-            f.open_requests
-                .iter()
-                .map(|r| super::decisions::item_id(&card.id, r))
-                .collect()
-        })
-        .unwrap_or_default()
+    let Some(f) = host.store().fold(&card.id) else {
+        tracing::warn!(thread = %card.id, "bot watchdog: worker's asks not read");
+        return None;
+    };
+    Some(
+        f.open_requests
+            .iter()
+            .map(|r| super::decisions::item_id(&card.id, r))
+            .collect(),
+    )
 }
 
 /// Apply one card of a bot's worker to the ledger. Returns whether a notice was queued.
@@ -792,7 +801,9 @@ fn observe_seen(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
                     queued |= enqueue(l, format!("bot-work:stopped-again:{thread}"), notice);
                 }
             }
-            structural |= l.sync_asks(thread, &asks, now_ms);
+            if let Some(asks) = &asks {
+                structural |= l.sync_asks(thread, asks, now_ms);
+            }
         });
         if let Some(run) = run_of(card) {
             // The run a launched worker's report must belong to (from the card, so a report

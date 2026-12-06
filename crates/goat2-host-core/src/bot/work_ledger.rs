@@ -48,6 +48,10 @@ pub const DEFAULT_FANOUT_PAUSE_MS: i64 = 30 * MINUTE_MS;
 /// see a remote worker's card, so a report is its only sign of life; a peer that never comes
 /// back must not hold a lane forever.
 pub const DEFAULT_REMOTE_SILENCE_MS: i64 = 4 * 60 * MINUTE_MS;
+/// How long remote work whose peer said it waits on a person (`needs_input`) keeps its lane
+/// with no further report: the person may answer days later (a weekend), so the 4-hour silence
+/// bound does not apply; a peer that never comes back still frees the lane after this.
+pub const DEFAULT_REMOTE_WAIT_MS: i64 = 72 * 60 * MINUTE_MS;
 /// Launch frames with no answer allowed per piece of remote work ([RemoteWatch::correlations]):
 /// a further frame is not sent until a report settles the work.
 pub const REMOTE_CORRELATIONS_MAX: usize = 8;
@@ -70,6 +74,7 @@ pub struct WorkConfig {
     pub fanout_limit: u32,
     pub fanout_pause_ms: i64,
     pub remote_silence_ms: i64,
+    pub remote_wait_ms: i64,
 }
 
 impl Default for WorkConfig {
@@ -84,6 +89,7 @@ impl Default for WorkConfig {
             fanout_limit: DEFAULT_FANOUT_LIMIT,
             fanout_pause_ms: DEFAULT_FANOUT_PAUSE_MS,
             remote_silence_ms: DEFAULT_REMOTE_SILENCE_MS,
+            remote_wait_ms: DEFAULT_REMOTE_WAIT_MS,
         }
     }
 }
@@ -185,6 +191,10 @@ pub struct RemoteWatch {
     /// a report naming one of them is this work's. Empty: no frame left yet.
     #[serde(default)]
     pub correlations: Vec<String>,
+    /// The peer's last report said the worker waits on a person (`needs_input`): the lane is held
+    /// for `remote_wait_ms` instead of `remote_silence_ms`. Any later report clears it.
+    #[serde(default)]
+    pub waiting_on_person: bool,
 }
 
 impl RemoteWatch {
@@ -195,6 +205,17 @@ impl RemoteWatch {
             self.correlations.push(correlation_id.to_owned());
         }
     }
+}
+
+/// What a peer's report about remote work said ([WorkLedger::remote_report_as]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteReport {
+    /// `progress`: alive and working.
+    Progress,
+    /// `needs_input`: the worker waits on a person.
+    NeedsInput,
+    /// `completed` or `failed`: the work's result.
+    Result,
 }
 
 /// The run a worker's report must belong to.
@@ -556,6 +577,7 @@ impl WorkLedger {
         let remote = req.remote.then(|| RemoteWatch {
             host: req.target_machine.clone().unwrap_or_default(),
             correlations: Vec::new(),
+            waiting_on_person: false,
         });
         if req.resume && req.origin == WorkOrigin::Person {
             self.stops
@@ -898,6 +920,24 @@ impl WorkLedger {
         terminal: bool,
         now_ms: i64,
     ) -> Option<RemoteSettled> {
+        let kind = if terminal {
+            RemoteReport::Result
+        } else {
+            RemoteReport::Progress
+        };
+        self.remote_report_as(correlation_id, thread, kind, now_ms)
+    }
+
+    /// [Self::remote_report] with what the report said: a result settles the work, a question
+    /// (`needs_input`) holds its lane on the waiting bound, progress on the silence bound.
+    pub fn remote_report_as(
+        &mut self,
+        correlation_id: &str,
+        thread: &ThreadId,
+        kind: RemoteReport,
+        now_ms: i64,
+    ) -> Option<RemoteSettled> {
+        let terminal = kind == RemoteReport::Result;
         let i = self.entries.iter().position(|e| {
             e.state == WorkState::Running
                 && e.remote
@@ -919,6 +959,9 @@ impl WorkLedger {
         }
         e.last_progress_at_ms = e.last_progress_at_ms.max(now_ms);
         e.stall_alerted = false;
+        if let Some(r) = e.remote.as_mut() {
+            r.waiting_on_person = kind == RemoteReport::NeedsInput;
+        }
         Some(RemoteSettled::Alive)
     }
 
@@ -2011,15 +2054,16 @@ pub(crate) fn remote_reported(
     status: crate::api::OriginReportStatus,
 ) {
     use crate::api::OriginReportStatus;
-    let terminal = matches!(
-        status,
-        OriginReportStatus::Completed | OriginReportStatus::Failed
-    );
+    let kind = match status {
+        OriginReportStatus::Completed | OriginReportStatus::Failed => RemoteReport::Result,
+        OriginReportStatus::NeedsInput => RemoteReport::NeedsInput,
+        OriginReportStatus::Progress => RemoteReport::Progress,
+    };
     let now = super::watchdog::now_ms();
     let mut book = book(host);
     match book
         .ledger
-        .remote_report(correlation_id, remote_thread, terminal, now)
+        .remote_report_as(correlation_id, remote_thread, kind, now)
     {
         None => {}
         // A sign of life: written with the next tick, as a card's progress is.

@@ -172,8 +172,11 @@ from now on.
    - A run the bot starts later on the same remote worker (`thread.send` with
      `host`) is not admitted.
    - A peer that stays offline holds one lane for at most the silence bound. A
-     worker that sends no report for longer than 4 h, including while it waits on
-     a person, gives its lane back early.
+     worker whose last report was `needs_input` waits on a person: its lane is
+     held for `remote_wait_ms` (default 72 h, `DEFAULT_REMOTE_WAIT_MS`) instead,
+     and its next report brings the 4 h bound back (`RemoteWatch.waiting_on_person`,
+     Wave 6 review R1 P1). A peer that goes offline while waiting holds the lane
+     for up to the waiting bound.
    - `thread.launch` on another machine is not admitted (the same as local
      `thread.launch`).
 
@@ -192,6 +195,9 @@ from now on.
    unless a new card version happened to arrive first. An ask still unanswered
    after 30 minutes is escalated as before (`OrphanedAsk`). Test:
    `a_worker_waiting_on_a_person_past_20_minutes_is_not_stalled_but_a_silent_one_is`.
+   A worker's fold that cannot be read keeps the asks the ledger holds; a read
+   failure is never taken as the answer. Remote workers: see item 4 (`needs_input`
+   holds the lane on the waiting bound).
 
 ### `GOAT2_BOT_PROPOSALS` (default on since Wave 6)
 
@@ -213,6 +219,17 @@ finished accept stays deleted. Tests (`crates/goat2-host/tests/bot_runtime.rs`):
 `stranded_accepted_proposal_is_finished_by_a_fresh_accept`,
 `stranded_accepted_proposal_is_finished_after_restart_without_a_retry`,
 `deleted_accepted_proposal_bot_is_not_recreated`.
+
+If the write that clears the mark fails after the bot was made, the mark stays
+set. Deleting the bot first clears the mark under the proposals lock
+(`proposals::forget_creation`, called by `delete_bot`), and the delete is
+refused if that write fails, so a later sweep never makes a deleted bot again
+(`a_deleted_proposal_bot_is_not_recreated_from_a_mark_left_set`).
+
+Known limit: a store written before the mark existed can hold an accept stranded
+by an earlier crash. On disk it looks the same as an accepted proposal whose bot
+the person deleted (deletion keeps the thread card), so it is left as it is.
+Only hosts that ran with `GOAT2_BOT_PROPOSALS=1` before Wave 6 can have one.
 
 ### `GOAT2_POOL=1` (default off)
 

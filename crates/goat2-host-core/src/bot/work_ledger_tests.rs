@@ -2805,6 +2805,68 @@ fn a_remote_launch_that_never_started_frees_its_lane_at_once() {
     assert_eq!(l.running(&b), 0);
 }
 
+/// Review R1 P1 (Wave 6): a remote worker waiting on a person (its peer reported needs_input) is
+/// not "silent": the 4-hour silence bound does not free its lane while the question is open.
+/// The answer (any later report) brings the silence bound back; a peer that never comes back
+/// still frees the lane after the longer waiting bound (DEFAULT_REMOTE_WAIT_MS).
+#[tokio::test]
+async fn a_remote_worker_waiting_on_a_person_keeps_its_lane_past_the_silence_bound() {
+    use crate::api::OriginReportStatus;
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let b = bot("b");
+    let now = watchdog::now_ms();
+    let (silence, wait) = work_ledger::with(&host, |l| {
+        for (key, request, corr, worker) in [
+            ("Asks", "r1", "corr-1", "thr_asks"),
+            ("Waits long", "r2", "corr-2", "thr_waits"),
+        ] {
+            l.request(remote_req(key, request), now);
+            l.remote_sending(&b, request, corr).unwrap();
+            l.remote_started(&b, request, corr, Some(&thread(worker)), now);
+        }
+        (l.config.remote_silence_ms, l.config.remote_wait_ms)
+    });
+    assert!(wait > silence);
+    for (corr, worker) in [("corr-1", "thr_asks"), ("corr-2", "thr_waits")] {
+        work_ledger::remote_reported(&host, corr, &thread(worker), OriginReportStatus::NeedsInput);
+    }
+    let alerts = watchdog::tick(&host, now + silence + HOUR);
+    assert!(
+        alerts.is_empty(),
+        "waiting on a person is not silence: {alerts:?}"
+    );
+    work_ledger::with(&host, |l| assert_eq!(l.running(&b), 2, "both lanes held"));
+
+    // The person answers: the worker reports progress, and silence counts again from there.
+    work_ledger::remote_reported(
+        &host,
+        "corr-1",
+        &thread("thr_asks"),
+        OriginReportStatus::Progress,
+    );
+    let heard = work_ledger::with(&host, |l| {
+        l.entry_for_thread(&thread("thr_asks"))
+            .unwrap()
+            .last_progress_at_ms
+    });
+    let alerts = watchdog::tick(&host, heard + silence);
+    assert!(
+        matches!(&alerts[..], [WatchdogAlert::RemoteSilent { thread_id: Some(t), .. }] if t == &thread("thr_asks")),
+        "{alerts:?}"
+    );
+
+    // A peer that never comes back after its question: freed after the waiting bound.
+    assert!(watchdog::tick(&host, now + wait - MIN).is_empty());
+    let alerts = watchdog::tick(&host, now + wait + MIN);
+    assert!(
+        matches!(&alerts[..], [WatchdogAlert::RemoteSilent { thread_id: Some(t), .. }] if t == &thread("thr_waits")),
+        "{alerts:?}"
+    );
+    work_ledger::with(&host, |l| assert_eq!(l.running(&b), 0));
+    host.shutdown().await;
+}
+
 /// (c) A peer that never answers again cannot hold a lane forever: after remote_silence_ms
 /// (default 4 h) with no report the lane is freed, the bot told once and the queue promoted.
 /// Any report restarts the clock; a remote worker is never called stalled (its card is not here).

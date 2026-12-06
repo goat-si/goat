@@ -134,6 +134,31 @@ fn finish_creations(host: &Host, entries: &mut [Entry]) -> Result<(), String> {
     }
     Ok(())
 }
+/// Before a bot is deleted: clear the `creating` mark of the accepted proposal that names it, so a
+/// later sweep never makes the deleted bot again ([finish_creations]). A mark left set after a
+/// finished accept (its clearing write failed) would otherwise survive the delete. Only proposal
+/// bots (`bot_proposal_*`) are looked up; a store that cannot be read or written refuses the
+/// delete rather than risk the bot coming back.
+pub(crate) async fn forget_creation(host: &Host, bot_id: &BotId) -> Result<(), String> {
+    if !bot_id.as_str().starts_with("bot_proposal_") {
+        return Ok(());
+    }
+    let _guard = host.inner.bot.proposals_lock.lock().await;
+    let mut entries = read(host)?;
+    let mut changed = false;
+    for entry in entries
+        .iter_mut()
+        .filter(|e| e.creating && e.proposal.bot_id.as_ref() == Some(bot_id))
+    {
+        entry.creating = false;
+        changed = true;
+    }
+    if changed {
+        save(host, &entries)?;
+    }
+    Ok(())
+}
+
 fn command_err(code: ErrorCode, reason: &str, message: impl Into<String>) -> CommandError {
     CommandError {
         code,

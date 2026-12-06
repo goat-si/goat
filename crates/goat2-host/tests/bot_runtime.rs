@@ -835,6 +835,58 @@ async fn stranded_accepted_proposal_is_finished_after_restart_without_a_retry() 
     );
 }
 
+/// Review R1 P2 (Wave 6): a creating mark left set after a finished accept (its clearing write
+/// failed) never brings the bot back once the person deleted it. The expiry tick is slowed so
+/// only the commands below sweep.
+#[tokio::test]
+async fn a_deleted_proposal_bot_is_not_recreated_from_a_mark_left_set() {
+    let t = setup_opts(|opts| {
+        quiet(opts);
+        opts.bot_guards.expiry_tick = Duration::from_secs(3600);
+    })
+    .await;
+    let (_, thread) = bot(&t);
+    say(&t, &thread, "mark-start", "propose").await;
+    let me = caller(&t, &thread).await;
+    let args = goat2_host::api::BotProposeArgs {
+        name: "Marked".into(),
+        face: None,
+        purpose: "Help".into(),
+        instructions: None,
+        reason: "Useful".into(),
+        client_request_id: "marked".into(),
+    };
+    let SurfaceResult::Ok { value, .. } = t.host.bot_propose(&me, args).await else {
+        panic!("proposal refused")
+    };
+    let id = value["proposalId"].as_str().unwrap().to_owned();
+    let accept = serde_json::json!({"type":"resolve_bot_proposal", "reqId":"mark-accept", "clientRequestId":"mark-accept", "proposalId":id, "accept":true});
+    let bot_id = command(&t, accept).await.unwrap().bot_id.unwrap();
+    let store = t.dir.path().join("bots/proposals/store.json");
+    let mut entries: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&store).unwrap()).unwrap();
+    let mut marked = 0;
+    for entry in entries.as_array_mut().unwrap() {
+        if entry["proposal"]["botId"] == bot_id.as_str() {
+            entry["creating"] = true.into();
+            marked += 1;
+        }
+    }
+    assert_eq!(marked, 1, "{entries}");
+    std::fs::write(&store, serde_json::to_vec(&entries).unwrap()).unwrap();
+
+    command(&t, serde_json::json!({"type":"archive_bot", "reqId":"mark-archive", "clientRequestId":"mark-archive", "botId":bot_id})).await.unwrap();
+    command(&t, serde_json::json!({"type":"delete_bot", "reqId":"mark-delete", "clientRequestId":"mark-delete", "botId":bot_id})).await.unwrap();
+    command(&t, serde_json::json!({"type":"list_bot_proposals", "reqId":"mark-list", "clientRequestId":"mark-list"})).await.unwrap();
+    assert!(
+        !t.host.bots().iter().any(|b| b.bot_id == bot_id),
+        "a sweep after the delete made the bot again"
+    );
+    let t = reopen(t).await;
+    command(&t, serde_json::json!({"type":"list_bot_proposals", "reqId":"mark-relist", "clientRequestId":"mark-relist"})).await.unwrap();
+    assert!(!t.host.bots().iter().any(|b| b.bot_id == bot_id));
+}
+
 #[tokio::test]
 async fn deleted_accepted_proposal_bot_is_not_recreated() {
     let t = setup_quiet().await;
