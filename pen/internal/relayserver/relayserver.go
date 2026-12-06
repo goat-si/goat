@@ -1503,12 +1503,17 @@ func (rm *room) toClient(c *sock, payload []byte) {
 		if !rm.mayForward(c, len(payload)) {
 			return
 		}
-		if !t.out.offerTunnelFrame(c.clientSID, c.sid, payload) {
+		var reached bool
+		if !t.out.offerTunnelFrameWith(c.clientSID, c.sid, payload, func() {
+			reached = rm.chargeForwarded(c, len(payload), false)
+		}) {
 			rm.endSession(c, wire.CodeTimeout)
 			return
 		}
 		t.sent += wireLen
-		rm.forwarded(c, len(payload), false)
+		if reached {
+			rm.finishOverCap()
+		}
 		return
 	}
 	if c.sent-c.acked+uint64(len(payload)) > SocketWindow {
@@ -1520,12 +1525,17 @@ func (rm *room) toClient(c *sock, payload []byte) {
 	}
 	// A full budget or source share ends the session whose client is not reading: its queue holds
 	// the memory.
-	if !c.out.offer(payload, 0) {
+	var reached bool
+	if !c.out.offerWith(payload, 0, func() {
+		reached = rm.chargeForwarded(c, len(payload), false)
+	}) {
 		rm.endSession(c, wire.CodeTimeout)
 		return
 	}
 	c.sent += uint64(len(payload))
-	rm.forwarded(c, len(payload), false)
+	if reached {
+		rm.finishOverCap()
+	}
 }
 
 // heavyFairShare returns the uplink window or queue fair-share limit for a session whose own
@@ -1583,15 +1593,22 @@ func (rm *room) onClientData(c *sock, payload []byte) {
 		}
 	}
 	// Data toward an uplink never ends another queue: when it does not fit, only its session ends.
-	if up.sent-up.acked+uint64(frameLen) > limit || qTotal+cost > qLimit || !up.out.offerFrame(c.sid, payload) {
+	var reached bool
+	var beforePush func()
+	if !c.pending {
+		beforePush = func() {
+			reached = rm.chargeForwarded(c, len(payload), true)
+		}
+	}
+	if up.sent-up.acked+uint64(frameLen) > limit || qTotal+cost > qLimit || !up.out.offerFrameWith(c.sid, payload, beforePush) {
 		rm.endSession(c, wire.CodeTimeout)
 		return
 	}
 	up.sent += uint64(frameLen)
 	c.upEnd = up.sent
 	c.upUnacked = mine
-	if !c.pending {
-		rm.forwarded(c, len(payload), true)
+	if reached {
+		rm.finishOverCap()
 	}
 }
 

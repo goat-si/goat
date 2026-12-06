@@ -36,6 +36,9 @@ func TestARestoredRelayKeepsTheCapAndTheControlAllowance(t *testing.T) {
 	}
 	b := snapshot(t, lv.s)
 	before := usage(t, lv.s, n)
+	if before.Used != 100 || before.ControlFree != 3000 || before.ControlOver != 0 {
+		t.Fatalf("usage before snapshot = %+v, want Used=100 ControlFree=3000 ControlOver=0", before)
+	}
 
 	next, nclk := meterLive(t, 100)
 	nclk.Add(clk.Now().Sub(nclk.Now()))

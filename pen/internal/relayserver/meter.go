@@ -461,14 +461,16 @@ func (rm *room) mayForward(c *sock, n int) bool {
 	return false
 }
 
-// forwarded counts n payload bytes the relay queued for c (toward the node when toNode). When
-// they reach the cap every metered session in the room (and sibling rooms sharing the accountId)
-// ends after them; the first time a control session runs past the allowance it is counted and,
-// for a listed node, logged. rm.mu held.
-func (rm *room) forwarded(c *sock, n int, toNode bool) {
+// chargeForwarded counts n payload bytes the relay is about to queue for c (toward the node when
+// toNode) and marks the meter dirty / logs the first control-over event. It runs strictly before
+// outq.push wakes the writer goroutine so any peer that observes the delivered message already has
+// a happens-before edge with the updated usage, tokens, and dirty mark. When it returns true, the
+// caller MUST invoke finishOverCap after outq.push so the message that reached the cap is still
+// queued ahead of CLOSE 4430. rm.mu held.
+func (rm *room) chargeForwarded(c *sock, n int, toNode bool) (reached bool) {
 	s := rm.srv
 	if rm.acct == nil || n == 0 {
-		return
+		return false
 	}
 	now := s.traffic.clock()
 	reached, over := rm.acct.charge(now, uint64(n), c.control, toNode, s.Meter)
@@ -480,10 +482,14 @@ func (rm *room) forwarded(c *sock, n int, toNode bool) {
 		c.controlOver = true
 		s.traffic.controlOver(rm.nodeID, s.TrafficNodes[rm.nodeID], now)
 	}
-	if reached {
-		rm.overCap()
-		rm.pendingOverCap = rm.acct
-	}
+	return reached
+}
+
+// finishOverCap ends every metered session in the room (and schedules sibling rooms sharing the
+// accountId) after the message that reached the cap has been queued. rm.mu held.
+func (rm *room) finishOverCap() {
+	rm.overCap()
+	rm.pendingOverCap = rm.acct
 }
 
 // overCap ends every metered session in the room wire.CodeOverCap, after what they have queued.
