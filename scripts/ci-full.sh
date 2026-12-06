@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Dispatch the full CI suite (ci.yml lane=full, or one narrower lane) on an exact goat2 commit.
 #
-# usage: scripts/ci-full.sh [<sha>|<ref>] [--lane full|rust|web|mobile|pen]
+# usage: scripts/ci-full.sh [<sha>|<ref>] [--lane full|rust|web|mobile|pen|login|mesh[,lane...]]
 #   default commit: origin/goat2 after a fetch.
 #
 # Push runs on goat2 carry only the fast checks; a release needs a green lane=full run on its exact SHA
@@ -22,7 +22,11 @@ while [ $# -gt 0 ]; do
     *) [ -z "$target" ] || { echo "ci-full: one commit only" >&2; exit 2; }; target="$1"; shift ;;
   esac
 done
-case "$lane" in full|rust|web|mobile|pen) ;; *) echo "ci-full: unknown lane '$lane' (full|rust|web|mobile|pen)" >&2; exit 2 ;; esac
+case "$lane" in ''|,*|*,|*,,*) echo "ci-full: invalid lane list '$lane'" >&2; exit 2 ;; esac
+IFS=, read -r -a lanes <<< "$lane"
+for item in "${lanes[@]}"; do
+  case "$item" in full|rust|web|mobile|pen|login|mesh) ;; *) echo "ci-full: unknown lane '$item'" >&2; exit 2 ;; esac
+done
 
 git fetch -q origin goat2
 sha="$(git rev-parse --verify "${target:-origin/goat2}^{commit}")"
@@ -42,13 +46,14 @@ repo_sha="$(gh api "repos/$REPO/git/ref/heads/$branch" --jq .object.sha 2>/dev/n
 [ "$repo_sha" = "$sha" ] || { echo "ci-full: $REPO has $branch at '${repo_sha:-nothing}', not $sha (is origin $REPO?)" >&2; exit 1; }
 
 # A commit from before the lanes existed has a ci.yml without the lane input, and that file runs every job anyway.
-lane_args=(-f "lane=$lane")
-if ! git show "$sha:.github/workflows/ci.yml" | grep '^      lane:$' >/dev/null; then
-  [ "$lane" = full ] || { echo "ci-full: $sha's ci.yml has no lanes; only --lane full applies" >&2; exit 2; }
-  lane_args=()
-fi
-
-gh workflow run ci.yml -R "$REPO" --ref "$branch" "${lane_args[@]}"
-echo "dispatched ci.yml lane=$lane on $sha (branch $branch)"
-echo "find it:   gh run list -R $REPO --workflow ci.yml --branch $branch --event workflow_dispatch -L 1"
+for item in "${lanes[@]}"; do
+  lane_args=(-f "lane=$item")
+  if ! git show "$sha:.github/workflows/ci.yml" | grep '^      lane:$' >/dev/null; then
+    [ "$item" = full ] || { echo "ci-full: $sha's ci.yml has no lanes; only --lane full applies" >&2; exit 2; }
+    lane_args=()
+  fi
+  echo "dispatching ci.yml lane=$item on $sha (branch $branch)"
+  gh workflow run ci.yml -R "$REPO" --ref "$branch" "${lane_args[@]}"
+done
+echo "find runs: gh run list -R $REPO --workflow ci.yml --branch $branch --event workflow_dispatch"
 echo "after it:  git push origin --delete $branch"
