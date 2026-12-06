@@ -1737,7 +1737,7 @@ export type ThreadComputerUseDockState =
   | "approval"
   | "permission_needed"
   | "human_paused";
-export type EmergencyStopSource = "keyboard" | "host";
+export type EmergencyStopSource = "keyboard";
 
 export interface ComputerUseStatusPillProps {
   readonly status: ComputerUseSessionStatus;
@@ -1748,15 +1748,6 @@ export interface ComputerUseStatusPillProps {
   readonly onResume?: () => void;
   readonly onStop?: () => void;
   readonly onOpenSettings?: () => void;
-  readonly locale?: CuaLocale;
-  readonly className?: string;
-}
-
-export interface ComputerUseEscStopNoticeProps {
-  readonly onResume: () => void;
-  readonly onDismiss?: () => void;
-  readonly resuming?: boolean;
-  readonly targetSummary?: string | null;
   readonly locale?: CuaLocale;
   readonly className?: string;
 }
@@ -1814,7 +1805,6 @@ export declare function hasActiveComputerUseStrip(input: {
   readonly dockState?: ThreadComputerUseDockState;
 }): boolean;
 export declare const ComputerUseStatusPill: ComponentType<ComputerUseStatusPillProps>;
-export declare const ComputerUseEscStopNotice: ComponentType<ComputerUseEscStopNoticeProps>;
 export declare const ComputerUseApprovalReceipt: ComponentType<ComputerUseApprovalReceiptProps>;
 export declare const ComputerUseEscStopHistoryLine: ComponentType<ComputerUseEscStopHistoryLineProps>;
 export declare function useEscEmergencyStop(options: UseEscEmergencyStopOptions): void;

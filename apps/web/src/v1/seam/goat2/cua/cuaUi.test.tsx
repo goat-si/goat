@@ -13,7 +13,6 @@ import {
   ComputerUseApprovalDock,
   ComputerUseApprovalReceipt,
   ComputerUseEscStopHistoryLine,
-  ComputerUseEscStopNotice,
   ComputerUsePermissionDock,
   ComputerUseResumeDock,
   ComputerUseStatusPill,
@@ -145,30 +144,24 @@ describe("ComputerUseStatusPill", () => {
   });
 });
 
-describe("Physical Esc emergency stop notice, history line, and hook", () => {
-  it("renders Esc stop notice and single-line history record with explicit-only Resume", async () => {
+describe("Physical Esc emergency stop history line and hook", () => {
+  it("renders single-line Esc stop history record with explicit-only Resume", async () => {
     const onResume = vi.fn();
     const { container, root } = await render(
-      <div>
-        <ComputerUseEscStopNotice onResume={onResume} targetSummary="Notes" locale="en" />
-        <ComputerUseEscStopHistoryLine
-          targetSummary="Notes"
-          timestampLabel="14:02"
-          onResume={onResume}
-          locale="en"
-        />
-      </div>,
+      <ComputerUseEscStopHistoryLine
+        targetSummary="Notes"
+        timestampLabel="14:02"
+        onResume={onResume}
+        locale="en"
+      />,
     );
 
-    expect(container.querySelector('[data-cua-esc-stop-headline=""]')?.textContent).toBe(
-      "Stopped computer use (Esc)",
-    );
     expect(container.querySelector('[data-cua-esc-history-line=""]')?.textContent).toContain(
       "Stopped computer use (Esc) · Notes",
     );
     expect(onResume).not.toHaveBeenCalled();
 
-    const resumeBtn = container.querySelector<HTMLButtonElement>('button[data-cua-esc-resume=""]');
+    const resumeBtn = container.querySelector<HTMLButtonElement>('button[data-cua-esc-history-resume=""]');
     expect(resumeBtn?.disabled).toBe(false);
     act(() => {
       resumeBtn!.click();
@@ -178,15 +171,21 @@ describe("Physical Esc emergency stop notice, history line, and hook", () => {
     // Resuming state disables the button and shows Resuming…
     await act(async () => {
       root.render(
-        <ComputerUseEscStopNotice onResume={onResume} resuming locale="en" />,
+        <ComputerUseEscStopHistoryLine
+          targetSummary="Notes"
+          timestampLabel="14:02"
+          onResume={onResume}
+          resuming
+          locale="en"
+        />,
       );
     });
-    const busyBtn = container.querySelector<HTMLButtonElement>('button[data-cua-esc-resume=""]');
+    const busyBtn = container.querySelector<HTMLButtonElement>('button[data-cua-esc-history-resume=""]');
     expect(busyBtn?.disabled).toBe(true);
     expect(busyBtn?.textContent).toBe("Resuming…");
   });
 
-  it("handles active-session Escape without stealing Escape from inputs/modals or when inactive", async () => {
+  it("handles active-session Escape without stealing Escape from inputs/modals or listening to dead host events", async () => {
     const onStop = vi.fn();
     function Harness({ active }: { readonly active: boolean }) {
       useEscEmergencyStop({ active, onEmergencyStop: onStop });
@@ -235,13 +234,15 @@ describe("Physical Esc emergency stop notice, history line, and hook", () => {
     act(() => {
       surfaceBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
+    expect(onStop).toHaveBeenCalledTimes(1);
     expect(onStop).toHaveBeenCalledWith("keyboard");
 
-    // Host CustomEvent triggers emergency stop immediately.
+    // Dead CUA_EMERGENCY_STOP_EVENT listener is removed: host state flows through HostSnapshot.
+    onStop.mockClear();
     act(() => {
       window.dispatchEvent(new CustomEvent(CUA_EMERGENCY_STOP_EVENT));
     });
-    expect(onStop).toHaveBeenCalledWith("host");
+    expect(onStop).not.toHaveBeenCalled();
   });
 });
 

@@ -28,7 +28,7 @@ import type { ChatAttachmentInput, ComposerContextRecord, MachineRef, RuntimeMod
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { threadProjectLabel } from "./threadProject.ts";
-import type { ThreadCard, TurnItem } from "../host/wire.ts";
+import type { CommandResult, ThreadCard, TurnItem } from "../host/wire.ts";
 import { threadScopedCardsEqual } from "./threadScopedCards.ts";
 import { SidebarCardsFlushContext, useSidebarCards } from "./useSidebarCards.ts";
 import { listCardOf, marksOf } from "./listCards.ts";
@@ -879,8 +879,43 @@ export function WorkFold({ e, nowIso }: { e: Extract<TranscriptEntry, { kind: "w
 const NO_STREAMING: Readonly<Record<string, string>> = {};
 const NO_RUNNING: Readonly<Record<string, TurnItem>> = {};
 
+type RemoteComputerUseCommand =
+  | { readonly type: "stop_computer_use"; readonly reason?: string; readonly machine: MachineRef }
+  | { readonly type: "resume_computer_use"; readonly machine: MachineRef };
+
+/**
+ * Stops or resumes Computer Use for either the local host (`machine` absent) or a remote
+ * thread's machine (`machine` forwarded on the wire frame so remote threads never stop the
+ * local gateway host).
+ */
+export function sendComputerUseControl(
+  client: Pick<HostClient, "stopComputerUse" | "resumeComputerUse" | "command">,
+  action: "stop" | "resume",
+  machine?: MachineRef | null,
+  reason?: string,
+): Promise<CommandResult> {
+  if (machine) {
+    const trimmedReason = reason !== undefined && reason.trim().length > 0 ? reason : undefined;
+    const frame: RemoteComputerUseCommand =
+      action === "stop"
+        ? {
+            type: "stop_computer_use",
+            ...(trimmedReason !== undefined ? { reason: trimmedReason } : {}),
+            machine,
+          }
+        : { type: "resume_computer_use", machine };
+    return (
+      client as unknown as {
+        command(body: RemoteComputerUseCommand): Promise<CommandResult>;
+      }
+    ).command(frame);
+  }
+  return action === "stop" ? client.stopComputerUse(reason) : client.resumeComputerUse();
+}
+
 export async function executeReturnToBotAction(args: {
   readonly cardId: string | null;
+  readonly cursorThreadKey?: string | null;
   readonly resumeComputerUsePause?: (() => void | Promise<void>) | undefined;
   readonly openHandoffRequestId: string | null;
   readonly emergencyStopped: boolean;
@@ -896,21 +931,22 @@ export async function executeReturnToBotAction(args: {
   readonly setError: (message: string | null) => void;
   readonly translate: (key: "cua.returnToBot.failed" | "cua.returnToBot.noActiveHandoff") => string;
 }): Promise<void> {
+  const cursorKey = args.cursorThreadKey !== undefined ? args.cursorThreadKey : args.cardId;
   if (args.resumeComputerUsePause) {
     await args.resumeComputerUsePause();
     return;
   }
   if (args.cardId && args.openHandoffRequestId) {
     const result = await args.resolveHandoff(args.cardId, args.openHandoffRequestId);
-    if (result.ok) {
-      args.clearThreadAgentCursor(args.cardId);
+    if (result.ok && cursorKey) {
+      args.clearThreadAgentCursor(cursorKey);
     }
     return;
   }
   if (args.emergencyStopped) {
     const result = await args.resumeComputerUse();
-    if (result.ok && args.cardId) {
-      args.clearThreadAgentCursor(args.cardId);
+    if (result.ok && cursorKey) {
+      args.clearThreadAgentCursor(cursorKey);
     } else if (!result.ok) {
       args.setError((result.error?.message ? localizeHostError(result.error.message) : null) ?? args.translate("cua.returnToBot.failed"));
     }
@@ -1079,7 +1115,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   }, [client, localBranchCwd, card?.workspace?.branch, snap.connection]);
   const currentCheckoutBranch =
     localBranchCwd !== null && checkoutBranchState?.cwd === localBranchCwd ? checkoutBranchState.branch : null;
-  const desktopCursor = useDesktopAgentCursor(client, card?.id ?? null);
+  const desktopCursor = useDesktopAgentCursor(client, viewId);
   const outbox = useMemo(
     () =>
       card
@@ -1259,6 +1295,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   const showCuaStrip = hasActiveComputerUseStrip({
     emergencyStopped: snap.computerUseState.emergencyStopped,
     cursorPhase: desktopCursor?.phase ?? null,
+    cursorTargetId: desktopCursor?.targetId ?? null,
     cursorNeedsYou: desktopCursor?.needsYou === true,
     dockState: dock.cuaState,
   });
@@ -1272,13 +1309,14 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
         : undefined;
       await executeReturnToBotAction({
         cardId: card?.id ?? null,
+        cursorThreadKey: viewId,
         resumeComputerUsePause: dock.resumeComputerUsePause,
         openHandoffRequestId: openHandoff?.requestId ?? null,
         emergencyStopped: snap.computerUseState.emergencyStopped,
         resolveHandoff: (threadId, requestId) =>
           run({ type: "resolve_request", threadId, requestId, outcome: "accept", ...(card?.machine ? { machine: card.machine } : {}) }),
-        resumeComputerUse: () => client.resumeComputerUse(),
-        clearThreadAgentCursor: (threadId) => client.clearThreadAgentCursor(threadId),
+        resumeComputerUse: () => sendComputerUseControl(client, "resume", card?.machine),
+        clearThreadAgentCursor: (threadKey) => client.clearThreadAgentCursor(threadKey),
         setError,
         translate: (key) => webT(key, undefined, locale),
       });
@@ -1857,8 +1895,8 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
                 dockState={dock.cuaState}
                 hasActiveDockDrawer={dock.active !== null}
                 botName={bot?.name ?? desktopCursor?.label ?? null}
-                onStopComputerUse={(reason) => client.stopComputerUse(reason)}
-                onResumeComputerUse={() => client.resumeComputerUse()}
+                onStopComputerUse={(reason) => sendComputerUseControl(client, "stop", card?.machine, reason)}
+                onResumeComputerUse={() => sendComputerUseControl(client, "resume", card?.machine)}
                 onReturnToBot={handleReturnToBot}
                 {...(dock.resumeComputerUsePause ? { onResumePause: dock.resumeComputerUsePause } : {})}
                 {...(onOpenComputerUseSettings ? { onOpenSettings: onOpenComputerUseSettings } : {})}

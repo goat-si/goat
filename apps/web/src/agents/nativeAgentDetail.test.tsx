@@ -31,6 +31,8 @@ vi.mock("@v1/surfaces", async () => {
     V1AgentProviderIcon: () => null,
     V1BotFaceAt: () => null,
     V1Boundary: ({ children }: { children?: unknown }) => createElement("div", null, children as never),
+    hasActiveComputerUseStrip: () => false,
+    ThreadComputerUseStrip: () => null,
     V1ThreadComposer: ({ input, picker, send, statusStrip, drawer }: {
       input?: unknown;
       picker?: unknown;

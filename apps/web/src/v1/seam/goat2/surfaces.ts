@@ -393,7 +393,6 @@ export const openThreadPullRequestsList: typeof Api.openThreadPullRequestsList =
 import {
   ComputerUseApprovalReceipt as ComputerUseApprovalReceiptComp,
   ComputerUseEscStopHistoryLine as ComputerUseEscStopHistoryLineComp,
-  ComputerUseEscStopNotice as ComputerUseEscStopNoticeComp,
   ComputerUseStatusPill as ComputerUseStatusPillComp,
   ThreadComputerUseStrip as ThreadComputerUseStripComp,
   hasActiveComputerUseStrip as hasActiveComputerUseStripFn,
@@ -402,7 +401,6 @@ import {
 export const ThreadComputerUseStrip: typeof Api.ThreadComputerUseStrip = ThreadComputerUseStripComp;
 export const hasActiveComputerUseStrip: typeof Api.hasActiveComputerUseStrip = hasActiveComputerUseStripFn;
 export const ComputerUseStatusPill: typeof Api.ComputerUseStatusPill = ComputerUseStatusPillComp;
-export const ComputerUseEscStopNotice: typeof Api.ComputerUseEscStopNotice = ComputerUseEscStopNoticeComp;
 export const ComputerUseApprovalReceipt: typeof Api.ComputerUseApprovalReceipt = ComputerUseApprovalReceiptComp;
 export const ComputerUseEscStopHistoryLine: typeof Api.ComputerUseEscStopHistoryLine = ComputerUseEscStopHistoryLineComp;
 export const useEscEmergencyStop: typeof Api.useEscEmergencyStop = useEscEmergencyStopFn;

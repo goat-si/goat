@@ -243,6 +243,34 @@ describe('desktop tray feed', () => {
     expect(menu.computerUse).toEqual({ threadCount: 1 });
   });
 
+  it('excludes remote machine cards from local-only tray active computer use counts (C-P0-1)', () => {
+    const remoteMachine = { nodeId: 'peer-studio', name: 'Mac Studio' };
+    const remoteKey = threadKey('t-remote', remoteMachine);
+    const cards = [
+      card('t-remote', { activeRunId: 'run-r', status: 'running', machine: remoteMachine }),
+      card('t-local', { activeRunId: 'run-l', status: 'running' }),
+    ];
+    const remoteItem = desktopCuaTool('t-remote', 'computer_use.click', { app: 'Safari' });
+    const localItem = desktopCuaTool('t-local', 'computer_use.click', { app: 'Notes' });
+
+    const remoteOnlyMenu = deriveTrayMenu([cards[0]!], 0, {
+      threads: {
+        [remoteKey]: viewWithRunning(remoteKey, { 'item-r': remoteItem }),
+      },
+      activeDesktopCursorThreadIds: new Set([remoteKey]),
+    });
+    expect(remoteOnlyMenu.computerUse).toBeUndefined();
+
+    const mixedMenu = deriveTrayMenu(cards, 0, {
+      threads: {
+        [remoteKey]: viewWithRunning(remoteKey, { 'item-r': remoteItem }),
+        't-local': viewWithRunning('t-local', { 'item-l': localItem }),
+      },
+      activeDesktopCursorThreadIds: new Set([remoteKey, 't-local']),
+    });
+    expect(mixedMenu.computerUse).toEqual({ threadCount: 1 });
+  });
+
   it('caps tray bots at 5 and suppresses active computer use when emergency-stopped', () => {
     const botIds = ['b1', 'b2', 'b3', 'b4', 'b5', 'b6'];
     const cards = [

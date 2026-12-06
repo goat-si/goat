@@ -121,7 +121,9 @@ export function collectActiveComputerUse(
   const apps = new Set<string>();
 
   for (const card of cards) {
-    if (card.archivedAt !== null || card.fenced != null) continue;
+    // Tray "Stop all computer use" only targets the local host; remote machine sessions are
+    // controlled from their own thread controls so local tray never mis-stops the local host.
+    if (card.archivedAt !== null || card.fenced != null || card.machine != null) continue;
     const isLive = Boolean(card.activeRunId) || card.status === 'running' || card.status === 'needs_you';
     const key = threadKey(card.id, card.machine);
     const view = threads?.[key];
@@ -285,6 +287,7 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
     const ids = new Set<string>(desktopCursorsByThread.keys());
     if (typeof client.getThreadDesktopAgentCursor === 'function') {
       for (const card of cards) {
+        if (card.machine != null) continue;
         const key = threadKey(card.id, card.machine);
         if (client.getThreadDesktopAgentCursor(key) !== null) {
           ids.add(key);

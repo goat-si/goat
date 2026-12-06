@@ -49,7 +49,7 @@ import { RailThreadsButton } from "./shell/RailThreadsButton.tsx";
 import { RailDestinationTooltip } from "./shell/RailDestinationTooltip.tsx";
 import { mergeProps } from "@base-ui/react/merge-props";
 import { FaceGallery, type RenderFace } from "@goat2/bot-face";
-import { ThreadMode, executeReturnToBotAction } from "./threads/ThreadMode.tsx";
+import { ThreadMode, executeReturnToBotAction, sendComputerUseControl } from "./threads/ThreadMode.tsx";
 import { QueuedMessages } from "./threads/QueuedMessages.tsx";
 import { PressureHoldBanner } from "./threads/PressureHoldBanner.tsx";
 import { WorkerPanel } from "./bot-home/WorkerPanel.tsx";
@@ -1165,7 +1165,8 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   });
   const locale = useWebLocale();
   const computerUseState = useHostSelector((s) => s.computerUseState ?? INITIAL_COMPUTER_USE_STATE, Object.is);
-  const desktopCursor = useDesktopAgentCursor(client, bot.threadId);
+  const botCursorThreadKey = bot.threadId ? threadKey(bot.threadId, bot.card?.machine) : null;
+  const desktopCursor = useDesktopAgentCursor(client, botCursorThreadKey);
   const openHandoffRequestId = useMemo(
     () => thread.openRequests.find((r) => r.kind === "handoff")?.requestId ?? null,
     [thread.openRequests],
@@ -1173,17 +1174,18 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   const handleReturnToBot = useCallback(async () => {
     await executeReturnToBotAction({
       cardId: bot.threadId,
+      cursorThreadKey: botCursorThreadKey,
       resumeComputerUsePause: dock.resumeComputerUsePause,
       openHandoffRequestId,
       emergencyStopped: computerUseState.emergencyStopped,
       resolveHandoff: (threadId, requestId) =>
         client.command({ type: "resolve_request", threadId, requestId, outcome: "accept", ...(bot.card?.machine ? { machine: bot.card.machine } : {}) }),
-      resumeComputerUse: () => client.resumeComputerUse(),
-      clearThreadAgentCursor: (threadId) => client.clearThreadAgentCursor(threadId),
+      resumeComputerUse: () => sendComputerUseControl(client, "resume", bot.card?.machine),
+      clearThreadAgentCursor: (key) => client.clearThreadAgentCursor(key),
       setError,
       translate: (key) => webTForLocale(key, undefined, locale),
     });
-  }, [bot.card?.machine, bot.threadId, client, computerUseState.emergencyStopped, dock.resumeComputerUsePause, locale, openHandoffRequestId]);
+  }, [bot.card?.machine, bot.threadId, botCursorThreadKey, client, computerUseState.emergencyStopped, dock.resumeComputerUsePause, locale, openHandoffRequestId]);
   const showCuaStrip = hasActiveComputerUseStrip({
     emergencyStopped: computerUseState.emergencyStopped,
     cursorPhase: desktopCursor?.phase ?? null,
@@ -1751,8 +1753,8 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
                 dockState={dock.cuaState}
                 hasActiveDockDrawer={dock.active !== null}
                 botName={bot.name}
-                onStopComputerUse={(reason) => client.stopComputerUse(reason)}
-                onResumeComputerUse={() => client.resumeComputerUse()}
+                onStopComputerUse={(reason) => sendComputerUseControl(client, "stop", bot.card?.machine, reason)}
+                onResumeComputerUse={() => sendComputerUseControl(client, "resume", bot.card?.machine)}
                 onReturnToBot={handleReturnToBot}
                 {...(dock.resumeComputerUsePause ? { onResumePause: dock.resumeComputerUsePause } : {})}
                 {...(onOpenComputerUseSettings ? { onOpenSettings: onOpenComputerUseSettings } : {})}

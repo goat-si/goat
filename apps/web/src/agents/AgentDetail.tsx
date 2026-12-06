@@ -1,20 +1,26 @@
 import { agentName as agentTitleName } from './agentTitle'
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { AgentEntry } from './model'
-import type { LogLine, TurnItem, ContentStreamKind } from '../host/wire'
-import { useHostSelector, useOptionalHostClient, useThread } from '../host/HostProvider.tsx'
+import type { CommandResult, LogLine, TurnItem, ContentStreamKind } from '../host/wire'
+import { useClient, useHostSelector, useOptionalHostClient, useThread } from '../host/HostProvider.tsx'
+import { INITIAL_COMPUTER_USE_STATE } from '../host/client.ts'
+import { threadKey } from '../host/threadIdentity.ts'
+import { useDesktopAgentCursor } from '../host/useDesktopAgentCursor.ts'
 import { useComposerDock } from '../requests/useDock.tsx'
-import { useWebT } from '../i18n/index.ts'
+import { useWebLocale, useWebT, webT } from '../i18n/index.ts'
+import { useNavigate } from '../v1/seam/npm/tanstack-react-router'
 import { AgentTranscript } from './AgentTranscript'
 import { AgentAvatar } from './AgentAvatar'
 import { AgentRowStatus } from './AgentListRow'
 import {
+  hasActiveComputerUseStrip,
+  ThreadComputerUseStrip,
   V1ComposerEditor,
   V1ProviderSubagentRow,
   V1ThreadComposer,
   type V1ComposerEditorHandle,
 } from '@v1/surfaces'
-import type { ServerProviderEntry, SubagentActivity } from '@goat2/contracts-rs'
+import type { MachineRef, ServerProviderEntry, SubagentActivity } from '@goat2/contracts-rs'
 
 function ArrowLeftIcon() {
   return (
@@ -79,7 +85,12 @@ interface AgentDetailDockedComposerProps {
   readonly modelMeta: string;
   readonly canSend: boolean;
   readonly onSubmitMessage: (text: string) => Promise<void>;
+  readonly onOpenComputerUseSettings?: () => void;
 }
+
+type AgentRemoteCuaCommand =
+  | { readonly type: 'stop_computer_use'; readonly reason?: string; readonly machine: MachineRef }
+  | { readonly type: 'resume_computer_use'; readonly machine: MachineRef };
 
 function AgentDetailDockedComposer({
   agent,
@@ -94,11 +105,22 @@ function AgentDetailDockedComposer({
   modelMeta,
   canSend,
   onSubmitMessage,
+  onOpenComputerUseSettings,
 }: AgentDetailDockedComposerProps) {
   const tr = useWebT();
+  const locale = useWebLocale();
+  const navigate = useNavigate();
+  const hostClient = useClient();
   const childThread = useThread(childThreadTarget);
   const childCard = useHostSelector((s) => s.state.cards[childThreadTarget], Object.is);
+  const computerUseState = useHostSelector((s) => s.computerUseState ?? INITIAL_COMPUTER_USE_STATE, Object.is);
   const dockThreadId = childCard?.id ?? agent.childThreadId ?? childThreadTarget;
+  const cursorThreadKey = childCard ? threadKey(childCard.id, childCard.machine) : childThreadTarget;
+  const desktopCursor = useDesktopAgentCursor(hostClient, cursorThreadKey);
+  const [cuaError, setCuaError] = useState<string | null>(null);
+  const returningToBotRef = useRef(false);
+  const openComputerUseSettings =
+    onOpenComputerUseSettings ?? (() => { void navigate({ to: '/settings/computer-use' }); });
   const dock = useComposerDock({
     threadId: dockThreadId,
     ...(childCard?.machine ? { machine: childCard.machine } : {}),
@@ -109,7 +131,60 @@ function AgentDetailDockedComposer({
     draft,
     setDraft,
     botName: name,
+    onOpenComputerUseSettings: openComputerUseSettings,
+    locale,
   });
+  const sendCuaControl = (action: 'stop' | 'resume', stopReason?: string): Promise<CommandResult> => {
+    if (childCard?.machine) {
+      const trimmedReason = stopReason !== undefined && stopReason.trim().length > 0 ? stopReason : undefined;
+      const frame: AgentRemoteCuaCommand =
+        action === 'stop'
+          ? { type: 'stop_computer_use', ...(trimmedReason !== undefined ? { reason: trimmedReason } : {}), machine: childCard.machine }
+          : { type: 'resume_computer_use', machine: childCard.machine };
+      return (hostClient as unknown as { command(body: AgentRemoteCuaCommand): Promise<CommandResult> }).command(frame);
+    }
+    return action === 'stop' ? hostClient.stopComputerUse(stopReason) : hostClient.resumeComputerUse();
+  };
+  const showCuaStrip = hasActiveComputerUseStrip({
+    emergencyStopped: computerUseState.emergencyStopped,
+    cursorPhase: desktopCursor?.phase ?? null,
+    cursorTargetId: desktopCursor?.targetId ?? null,
+    cursorNeedsYou: desktopCursor?.needsYou === true,
+    dockState: dock.cuaState,
+  });
+  const handleReturnToBot = async () => {
+    if (returningToBotRef.current) return;
+    returningToBotRef.current = true;
+    setCuaError(null);
+    try {
+      if (dock.resumeComputerUsePause) {
+        await dock.resumeComputerUsePause();
+        return;
+      }
+      const openHandoff = childThread.openRequests.find((req) => req.kind === 'handoff');
+      if (hostClient && openHandoff) {
+        const result = await hostClient.command({
+          type: 'resolve_request',
+          threadId: dockThreadId,
+          requestId: openHandoff.requestId,
+          outcome: 'accept',
+          ...(childCard?.machine ? { machine: childCard.machine } : {}),
+        });
+        if (result.ok) hostClient.clearThreadAgentCursor(cursorThreadKey);
+        else setCuaError(result.error?.message ?? webT('cua.returnToBot.failed', undefined, locale));
+        return;
+      }
+      if (computerUseState.emergencyStopped) {
+        const result = await sendCuaControl('resume');
+        if (result.ok) hostClient?.clearThreadAgentCursor(cursorThreadKey);
+        else setCuaError(result.error?.message ?? webT('cua.returnToBot.failed', undefined, locale));
+        return;
+      }
+      setCuaError(webT('cua.returnToBot.noActiveHandoff', undefined, locale));
+    } finally {
+      returningToBotRef.current = false;
+    }
+  };
   const submitWithDock = async () => {
     const text = (editorRef.current?.getValue() ?? draft).trim();
     const shouldSend = await dock.beforeSend(text);
@@ -142,10 +217,33 @@ function AgentDetailDockedComposer({
       </svg>
     </button>
   );
-  const errorText = dock.error ?? sendError;
-  const statusStrip = errorText
-    ? <p role="alert" className="px-1 text-xs text-destructive">{errorText}</p>
-    : undefined;
+  const errorText = dock.error ?? cuaError ?? sendError;
+  const cuaStrip = showCuaStrip ? (
+    <ThreadComputerUseStrip
+      emergencyStopped={computerUseState.emergencyStopped}
+      emergencyReason={computerUseState.reason}
+      stoppedAt={computerUseState.stoppedAt}
+      cursorPhase={desktopCursor?.phase ?? null}
+      cursorTargetId={desktopCursor?.targetId ?? null}
+      cursorNeedsYou={desktopCursor?.needsYou === true}
+      dockState={dock.cuaState}
+      hasActiveDockDrawer={dock.active !== null}
+      botName={name || desktopCursor?.label || null}
+      onStopComputerUse={(stopReason) => sendCuaControl('stop', stopReason)}
+      onResumeComputerUse={() => sendCuaControl('resume')}
+      onReturnToBot={() => void handleReturnToBot()}
+      {...(dock.resumeComputerUsePause ? { onResumePause: dock.resumeComputerUsePause } : {})}
+      onOpenSettings={openComputerUseSettings}
+      locale={locale}
+    />
+  ) : null;
+  const statusStrip =
+    cuaStrip || errorText ? (
+      <div className="flex w-full flex-col gap-1">
+        {errorText ? <p role="alert" className="px-1 text-xs text-destructive">{errorText}</p> : null}
+        {cuaStrip}
+      </div>
+    ) : undefined;
   return (
     <V1ThreadComposer
       variant="thread"
@@ -173,8 +271,8 @@ function AgentDetailDockedComposer({
   );
 }
 
-export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, onFullView, sendMessage, nativeMain = false, provider = null, agentCount, agentIndex, onPreviousAgent, onNextAgent }: {
-  agent: AgentEntry; visible: boolean; loadDetail: LoadAgentDetail; onBack: () => void; onOpenThread: (threadId: string) => void; onFullView?: () => void; sendMessage?: (threadId: string, text: string) => Promise<void>; nativeMain?: boolean; provider?: ServerProviderEntry | null; agentCount?: number; agentIndex?: number; onPreviousAgent?: (() => void) | undefined; onNextAgent?: (() => void) | undefined
+export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, onFullView, sendMessage, onOpenComputerUseSettings, nativeMain = false, provider = null, agentCount, agentIndex, onPreviousAgent, onNextAgent }: {
+  agent: AgentEntry; visible: boolean; loadDetail: LoadAgentDetail; onBack: () => void; onOpenThread: (threadId: string) => void; onFullView?: () => void; sendMessage?: (threadId: string, text: string) => Promise<void>; onOpenComputerUseSettings?: () => void; nativeMain?: boolean; provider?: ServerProviderEntry | null; agentCount?: number; agentIndex?: number; onPreviousAgent?: (() => void) | undefined; onNextAgent?: (() => void) | undefined
 }) {
   const tr = useWebT()
   const hostClient = useOptionalHostClient()
@@ -388,6 +486,7 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
           modelMeta={modelMeta}
           canSend={canSend}
           onSubmitMessage={submitText}
+          {...(onOpenComputerUseSettings ? { onOpenComputerUseSettings } : {})}
         />
       ) : (
         <V1ThreadComposer

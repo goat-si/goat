@@ -1,0 +1,105 @@
+import { describe, expect, it, vi } from "vitest";
+import type { MachineRef } from "@goat2/contracts-rs";
+import { threadKey } from "../host/threadIdentity.ts";
+import { hasActiveComputerUseStrip } from "../v1/seam/goat2/cua/ThreadComputerUseStrip.tsx";
+import { executeReturnToBotAction, sendComputerUseControl } from "./ThreadMode.tsx";
+
+describe("ThreadMode Computer Use remote machine forwarding and viewId cursor alignment", () => {
+  it("routes local stop/resume to client helpers and remote stop/resume with machine via command (C-P0-1)", async () => {
+    const stopComputerUse = vi.fn().mockResolvedValue({ ok: true, value: {} });
+    const resumeComputerUse = vi.fn().mockResolvedValue({ ok: true, value: {} });
+    const command = vi.fn().mockResolvedValue({ ok: true, value: {} });
+    const client = { stopComputerUse, resumeComputerUse, command };
+
+    await sendComputerUseControl(client, "stop", undefined, "Stopped with Esc");
+    expect(stopComputerUse).toHaveBeenCalledWith("Stopped with Esc");
+    expect(command).not.toHaveBeenCalled();
+
+    await sendComputerUseControl(client, "resume", null);
+    expect(resumeComputerUse).toHaveBeenCalledTimes(1);
+    expect(command).not.toHaveBeenCalled();
+
+    stopComputerUse.mockClear();
+    resumeComputerUse.mockClear();
+
+    const remoteMachine: MachineRef = { nodeId: "peer-mac-studio", name: "Mac Studio" };
+    await sendComputerUseControl(client, "stop", remoteMachine, "Stopped computer use (Esc)");
+    expect(stopComputerUse).not.toHaveBeenCalled();
+    expect(command).toHaveBeenCalledWith({
+      type: "stop_computer_use",
+      reason: "Stopped computer use (Esc)",
+      machine: remoteMachine,
+    });
+
+    command.mockClear();
+    await sendComputerUseControl(client, "resume", remoteMachine);
+    expect(resumeComputerUse).not.toHaveBeenCalled();
+    expect(command).toHaveBeenCalledWith({
+      type: "resume_computer_use",
+      machine: remoteMachine,
+    });
+  });
+
+  it("clears remote agent cursor using scoped viewId while resolving handoff with raw cardId (C-P0-2)", async () => {
+    const remoteMachine: MachineRef = { nodeId: "peer-studio", name: "Mac Studio" };
+    const viewId = threadKey("thread-shared", remoteMachine);
+    const resolveHandoff = vi.fn().mockResolvedValue({ ok: true });
+    const resumeComputerUse = vi.fn().mockResolvedValue({ ok: true });
+    const clearThreadAgentCursor = vi.fn();
+    const setError = vi.fn();
+
+    await executeReturnToBotAction({
+      cardId: "thread-shared",
+      cursorThreadKey: viewId,
+      openHandoffRequestId: "handoff-42",
+      emergencyStopped: false,
+      resolveHandoff,
+      resumeComputerUse,
+      clearThreadAgentCursor,
+      setError,
+      translate: (key) => key,
+    });
+
+    expect(resolveHandoff).toHaveBeenCalledWith("thread-shared", "handoff-42");
+    expect(clearThreadAgentCursor).toHaveBeenCalledWith(viewId);
+    expect(clearThreadAgentCursor).not.toHaveBeenCalledWith("thread-shared");
+
+    clearThreadAgentCursor.mockClear();
+    await executeReturnToBotAction({
+      cardId: "thread-shared",
+      cursorThreadKey: viewId,
+      openHandoffRequestId: null,
+      emergencyStopped: true,
+      resolveHandoff,
+      resumeComputerUse,
+      clearThreadAgentCursor,
+      setError,
+      translate: (key) => key,
+    });
+
+    expect(resumeComputerUse).toHaveBeenCalledTimes(1);
+    expect(clearThreadAgentCursor).toHaveBeenCalledWith(viewId);
+  });
+
+  it("excludes browser tab cursors when cursorTargetId is supplied to hasActiveComputerUseStrip (C-P2)", () => {
+    expect(
+      hasActiveComputerUseStrip({
+        emergencyStopped: false,
+        cursorPhase: "acting",
+        cursorTargetId: "tab:1",
+        cursorNeedsYou: false,
+        dockState: "idle",
+      }),
+    ).toBe(false);
+
+    expect(
+      hasActiveComputerUseStrip({
+        emergencyStopped: false,
+        cursorPhase: "acting",
+        cursorTargetId: "desktop:Notes",
+        cursorNeedsYou: false,
+        dockState: "idle",
+      }),
+    ).toBe(true);
+  });
+});

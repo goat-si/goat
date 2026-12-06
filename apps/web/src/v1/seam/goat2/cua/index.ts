@@ -16,10 +16,8 @@ export {
 export {
   CUA_EMERGENCY_STOP_EVENT,
   ComputerUseEscStopHistoryLine,
-  ComputerUseEscStopNotice,
   useEscEmergencyStop,
   type ComputerUseEscStopHistoryLineProps,
-  type ComputerUseEscStopNoticeProps,
   type EmergencyStopSource,
   type UseEscEmergencyStopOptions,
 } from "./ComputerUseEscStopNotice.tsx";
