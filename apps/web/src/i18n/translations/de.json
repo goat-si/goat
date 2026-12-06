@@ -6931,5 +6931,7 @@
   "browser.prompt.inputPlaceholder": "Antwort eingeben...",
   "browser.prompt.ok": "OK",
   "browser.prompt.cancel": "Abbrechen",
-  "browser.prompt.respondFailed": "Antwort auf Eingabeaufforderung fehlgeschlagen"
+  "browser.prompt.respondFailed": "Antwort auf Eingabeaufforderung fehlgeschlagen",
+  "authGate.continueWithoutSignIn": "Ohne Anmeldung fortfahren",
+  "authGate.continueWithoutSignInCaption": "Lokale Funktionen funktionieren sofort. Cloud-Sync und Relay lassen sich jederzeit in Flotte oder Einstellungen > Konto aktivieren."
 }

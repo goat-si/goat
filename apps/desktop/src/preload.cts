@@ -876,6 +876,7 @@ contextBridge.exposeInMainWorld(
     revealWindow: (): Promise<void> => ipcRenderer.invoke("goat2:reveal-window"),
     setNotificationBadge: (badge: { count: number; image: string | null }): Promise<void> =>
       ipcRenderer.invoke("goat2:set-notification-badge", { count: badge.count, image: badge.image }),
+    openExternal: (url: string): Promise<boolean> => ipcRenderer.invoke("goat2:open-external", url),
     ...(info.build === null ? {} : trustedDesktopApi),
   }),
 );

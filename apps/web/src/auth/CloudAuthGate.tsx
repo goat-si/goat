@@ -13,6 +13,7 @@ import {
   cancelCloudSignIn,
   refreshCloudAccountStatus,
   signOutCloudAccount,
+  skipCloudAuthGateLocally,
   submitCloudInviteRedeem,
   useCloudAccountStore,
   type CloudAccountStoreSnapshot,
@@ -262,6 +263,7 @@ export function shouldShowCloudAuthGate(
   forceVisible: boolean,
 ): boolean {
   if (forceVisible) return true;
+  if (snap.skippedLocal === true) return false;
   if (snap.data === null) return false;
   if (!snap.data.authGateRequired) return false;
   if (!snap.data.authenticated) return true;
@@ -309,7 +311,18 @@ export function CloudAuthGate({
   const handleStart = (provider: CloudAuthProvider) => {
     if (provider === "github" && !githubEnabled) return;
     if (provider === "google" && !googleEnabled) return;
-    void beginCloudSignIn(provider).catch(() => {});
+    void beginCloudSignIn(provider)
+      .then((flow) => {
+        if (flow?.verificationUrl) {
+          openSafeExternalUrl(flow.verificationUrl, onOpenExternalUrl);
+        }
+      })
+      .catch(() => {});
+  };
+
+  const handleSkipLocal = () => {
+    skipCloudAuthGateLocally();
+    onUnlocked?.();
   };
 
   const handleCopy = async (code: string) => {
@@ -721,20 +734,64 @@ export function CloudAuthGate({
                   {snap.loginError}
                 </div>
               ) : null}
+            </div>
+          ) : null}
 
-              <footer
+          {/* Quiet local-only escape hatch (unauthenticated, device-code, and offline/error states) */}
+          {!isWaitlistState && !(snap.phase === "loading" && data === null) ? (
+            <footer
+              data-auth-gate-local-footer=""
+              style={{
+                borderTop: `1px solid ${BORDER}`,
+                paddingTop: 12,
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                gap: 6,
+              }}
+            >
+              <button
+                type="button"
+                data-auth-gate-skip-local=""
+                onClick={handleSkipLocal}
                 style={{
-                  borderTop: `1px solid ${BORDER}`,
-                  paddingTop: 12,
-                  fontFamily: MONO,
+                  ...TEXT_BTN,
+                  minHeight: 36,
+                  padding: "6px 10px",
+                  color: INK,
+                  textUnderlineOffset: "3px",
+                }}
+              >
+                {tr("authGate.continueWithoutSignIn")}
+              </button>
+              <p
+                data-auth-gate-skip-caption=""
+                style={{
+                  margin: 0,
+                  maxWidth: "40ch",
+                  fontFamily: FONT,
                   fontSize: 12,
+                  lineHeight: "17px",
                   color: MUTED,
                   textAlign: "center",
                 }}
               >
-                {loginHostLabel}
-              </footer>
-            </div>
+                {tr("authGate.continueWithoutSignInCaption")}
+              </p>
+              {snap.pendingLogin === null && data !== null && !data.authenticated ? (
+                <div
+                  style={{
+                    fontFamily: MONO,
+                    fontSize: 12,
+                    color: MUTED,
+                    textAlign: "center",
+                    marginTop: 2,
+                  }}
+                >
+                  {loginHostLabel}
+                </div>
+              ) : null}
+            </footer>
           ) : null}
         </section>
       </div>

@@ -6931,5 +6931,7 @@
   "browser.prompt.inputPlaceholder": "Digite a resposta...",
   "browser.prompt.ok": "OK",
   "browser.prompt.cancel": "Cancelar",
-  "browser.prompt.respondFailed": "Falha ao responder ao prompt"
+  "browser.prompt.respondFailed": "Falha ao responder ao prompt",
+  "authGate.continueWithoutSignIn": "Continuar sem entrar",
+  "authGate.continueWithoutSignInCaption": "Os recursos locais funcionam imediatamente. Ative a sincronizacao na nuvem quando quiser em Frota ou Configuracoes > Conta."
 }

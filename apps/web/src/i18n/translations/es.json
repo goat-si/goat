@@ -6931,5 +6931,7 @@
   "browser.prompt.inputPlaceholder": "Escribe una respuesta...",
   "browser.prompt.ok": "Aceptar",
   "browser.prompt.cancel": "Cancelar",
-  "browser.prompt.respondFailed": "No se pudo enviar la respuesta"
+  "browser.prompt.respondFailed": "No se pudo enviar la respuesta",
+  "authGate.continueWithoutSignIn": "Continuar sin iniciar sesion",
+  "authGate.continueWithoutSignInCaption": "Las funciones locales estan disponibles ahora. Puedes activar la sincronizacion en la nube cuando quieras en Flota o Ajustes > Cuenta."
 }

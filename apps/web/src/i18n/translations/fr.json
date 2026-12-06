@@ -6931,5 +6931,7 @@
   "browser.prompt.inputPlaceholder": "Saisissez une réponse...",
   "browser.prompt.ok": "OK",
   "browser.prompt.cancel": "Annuler",
-  "browser.prompt.respondFailed": "Échec de l'envoi de la réponse"
+  "browser.prompt.respondFailed": "Échec de l'envoi de la réponse",
+  "authGate.continueWithoutSignIn": "Continuer sans se connecter",
+  "authGate.continueWithoutSignInCaption": "Les fonctions locales sont disponibles tout de suite. Activez la synchronisation cloud a tout moment dans Flotte ou Parametres > Compte."
 }

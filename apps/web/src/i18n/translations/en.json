@@ -6931,5 +6931,7 @@
   "browser.prompt.inputPlaceholder": "Enter response...",
   "browser.prompt.ok": "OK",
   "browser.prompt.cancel": "Cancel",
-  "browser.prompt.respondFailed": "Prompt response failed"
+  "browser.prompt.respondFailed": "Prompt response failed",
+  "authGate.continueWithoutSignIn": "Continue without signing in",
+  "authGate.continueWithoutSignInCaption": "Local features work right away. Enable cloud sync and relay anytime in Fleet or Settings > Account."
 }

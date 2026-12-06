@@ -66,6 +66,34 @@ export interface CloudAccountStoreSnapshot {
   readonly busyAction: "google" | "github" | "redeem" | "logout" | "retry" | null;
   readonly nowMs: number;
   readonly fakeMode: AuthGateFakeScene | null;
+  readonly skippedLocal?: boolean;
+}
+
+export const CLOUD_AUTH_GATE_SKIPPED_STORAGE_KEY = "goat2.authGate.skippedLocal";
+
+function readSkippedLocalFlag(): boolean {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      return window.localStorage.getItem(CLOUD_AUTH_GATE_SKIPPED_STORAGE_KEY) === "1";
+    }
+  } catch {
+    // Ignore storage access errors in restricted sandboxes.
+  }
+  return false;
+}
+
+function writeSkippedLocalFlag(skipped: boolean): void {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      if (skipped) {
+        window.localStorage.setItem(CLOUD_AUTH_GATE_SKIPPED_STORAGE_KEY, "1");
+      } else {
+        window.localStorage.removeItem(CLOUD_AUTH_GATE_SKIPPED_STORAGE_KEY);
+      }
+    }
+  } catch {
+    // Ignore storage access errors in restricted sandboxes.
+  }
 }
 
 export type AuthGateFakeScene = "auth-gate" | "auth-gate-device" | "auth-gate-waitlist" | "fleet-unified";
@@ -329,6 +357,7 @@ export function buildFakeAccountSnapshot(scene: AuthGateFakeScene, nowMs = Date.
       busyAction: null,
       nowMs,
       fakeMode: scene,
+      skippedLocal: false,
     };
   }
   if (scene === "auth-gate-waitlist") {
@@ -365,6 +394,7 @@ export function buildFakeAccountSnapshot(scene: AuthGateFakeScene, nowMs = Date.
       busyAction: null,
       nowMs,
       fakeMode: scene,
+      skippedLocal: false,
     };
   }
   const pendingLogin: CloudLoginStartPayload | null =
@@ -396,6 +426,7 @@ export function buildFakeAccountSnapshot(scene: AuthGateFakeScene, nowMs = Date.
     busyAction: null,
     nowMs,
     fakeMode: scene,
+    skippedLocal: false,
   };
 }
 
@@ -451,24 +482,30 @@ export function toEarlyAccessSummary(info: CloudEarlyAccessInfo | null | undefin
 
 // ---------- Shared Reactive External Store (zero component useEffects) ----------
 
-const INITIAL_SNAPSHOT: CloudAccountStoreSnapshot = {
-  phase: "idle",
-  data: null,
-  error: null,
-  pendingLogin: null,
-  loginExpired: false,
-  loginError: null,
-  busyAction: null,
-  nowMs: Date.now(),
-  fakeMode: null,
-};
+function makeInitialSnapshot(): CloudAccountStoreSnapshot {
+  return {
+    phase: "idle",
+    data: null,
+    error: null,
+    pendingLogin: null,
+    loginExpired: false,
+    loginError: null,
+    busyAction: null,
+    nowMs: Date.now(),
+    fakeMode: null,
+    skippedLocal: readSkippedLocalFlag(),
+  };
+}
 
-let state: CloudAccountStoreSnapshot = INITIAL_SNAPSHOT;
+let state: CloudAccountStoreSnapshot = makeInitialSnapshot();
 const listeners = new Set<() => void>();
 let hydratedForBase: string | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
+let statusPollTimer: ReturnType<typeof setInterval> | null = null;
 let tickTimer: ReturnType<typeof setInterval> | null = null;
+let removeFocusListeners: (() => void) | null = null;
 let completeInFlight = false;
+let statusRefreshInFlight = false;
 let testConfigOverride: FleetHostHttpConfig | null | undefined;
 let testFetchOverride: FetchLike | undefined;
 
@@ -482,11 +519,20 @@ function stopLoginTimers(): void {
     clearInterval(pollTimer);
     pollTimer = null;
   }
+  if (statusPollTimer !== null) {
+    clearInterval(statusPollTimer);
+    statusPollTimer = null;
+  }
   if (tickTimer !== null) {
     clearInterval(tickTimer);
     tickTimer = null;
   }
+  if (removeFocusListeners !== null) {
+    removeFocusListeners();
+    removeFocusListeners = null;
+  }
   completeInFlight = false;
+  statusRefreshInFlight = false;
 }
 
 function activeConfig(): FleetHostHttpConfig | null {
@@ -498,12 +544,37 @@ function activeFetch(): FetchLike {
   return testFetchOverride ?? globalThis.fetch;
 }
 
+export function skipCloudAuthGateLocally(): void {
+  stopLoginTimers();
+  if (state.fakeMode === null) {
+    writeSkippedLocalFlag(true);
+  }
+  emit({
+    ...state,
+    skippedLocal: true,
+    pendingLogin: null,
+    loginExpired: false,
+    loginError: null,
+    busyAction: null,
+    nowMs: Date.now(),
+  });
+}
+
+export function clearCloudAuthGateSkip(): void {
+  if (state.fakeMode === null) {
+    writeSkippedLocalFlag(false);
+  }
+  if (state.skippedLocal) {
+    emit({ ...state, skippedLocal: false, nowMs: Date.now() });
+  }
+}
+
 export function configureCloudAccountFakeScene(scene: AuthGateFakeScene | null): void {
   stopLoginTimers();
   if (scene === null) {
     if (state.fakeMode !== null) {
       hydratedForBase = null;
-      emit(INITIAL_SNAPSHOT);
+      emit(makeInitialSnapshot());
     }
     return;
   }
@@ -512,27 +583,59 @@ export function configureCloudAccountFakeScene(scene: AuthGateFakeScene | null):
   emit(buildFakeAccountSnapshot(scene));
 }
 
-export async function refreshCloudAccountStatus(): Promise<CloudAccountStatusPayload | null> {
+export async function refreshCloudAccountStatus(opts?: {
+  readonly silent?: boolean;
+}): Promise<CloudAccountStatusPayload | null> {
   if (state.fakeMode !== null) return state.data;
   const config = activeConfig();
   if (!config) return null;
+  if (opts?.silent && statusRefreshInFlight) return state.data;
   hydratedForBase = config.baseUrl;
-  emit({ ...state, phase: state.data ? state.phase : "loading", busyAction: state.data ? "retry" : null, error: null });
-  try {
-    const data = await fetchCloudAccountStatus(config, activeFetch());
+  statusRefreshInFlight = true;
+  if (!opts?.silent) {
     emit({
       ...state,
-      phase: "ready",
-      data,
+      phase: state.data ? state.phase : "loading",
+      busyAction: state.data ? "retry" : null,
       error: null,
-      busyAction: null,
-      nowMs: Date.now(),
     });
+  }
+  try {
+    const data = await fetchCloudAccountStatus(config, activeFetch());
+    if (data.authenticated) {
+      stopLoginTimers();
+      writeSkippedLocalFlag(false);
+      emit({
+        ...state,
+        phase: "ready",
+        data,
+        error: null,
+        pendingLogin: null,
+        loginExpired: false,
+        loginError: null,
+        skippedLocal: false,
+        busyAction: null,
+        nowMs: Date.now(),
+      });
+    } else {
+      emit({
+        ...state,
+        phase: "ready",
+        data,
+        error: null,
+        busyAction: opts?.silent ? state.busyAction : null,
+        nowMs: Date.now(),
+      });
+    }
     return data;
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Could not reach host account service";
-    emit({ ...state, phase: "error", error: message, busyAction: null, nowMs: Date.now() });
+    if (!opts?.silent) {
+      const message = err instanceof Error ? err.message : "Could not reach host account service";
+      emit({ ...state, phase: "error", error: message, busyAction: null, nowMs: Date.now() });
+    }
     return null;
+  } finally {
+    statusRefreshInFlight = false;
   }
 }
 
@@ -552,7 +655,8 @@ function startLoginCompletionPolling(login: CloudLoginStartPayload): void {
   const config = activeConfig();
   if (!config) return;
   const intervalMs = Math.max(2000, login.intervalSec * 1000);
-  pollTimer = setInterval(() => {
+
+  const attemptCompleteOnce = (): void => {
     if (completeInFlight || !state.pendingLogin) return;
     if (Date.now() >= state.pendingLogin.expiresAtMs) {
       stopLoginTimers();
@@ -573,6 +677,7 @@ function startLoginCompletionPolling(login: CloudLoginStartPayload): void {
       .then((updated) => {
         if (updated.authenticated) {
           stopLoginTimers();
+          writeSkippedLocalFlag(false);
           emit({
             ...state,
             phase: "ready",
@@ -581,12 +686,17 @@ function startLoginCompletionPolling(login: CloudLoginStartPayload): void {
             pendingLogin: null,
             loginExpired: false,
             loginError: null,
+            skippedLocal: false,
             busyAction: null,
             nowMs: Date.now(),
           });
         }
       })
-      .catch((err: unknown) => {
+      .catch(async (err: unknown) => {
+        // Always double-check live /api/account/status before surfacing an error: the host/Pen may
+        // already be authenticated (e.g. code consumed on another call or race on return from browser).
+        const latest = await refreshCloudAccountStatus({ silent: true });
+        if (latest?.authenticated || !state.pendingLogin) return;
         const msg = err instanceof Error ? err.message : "";
         // Pending / slow_down errors are expected while user completes browser sign-in.
         if (!/pending|slow_down|authorization_pending|428/i.test(msg) && msg.length > 0) {
@@ -596,7 +706,41 @@ function startLoginCompletionPolling(login: CloudLoginStartPayload): void {
       .finally(() => {
         completeInFlight = false;
       });
-  }, intervalMs);
+  };
+
+  // Fire login completion immediately (0ms) instead of waiting 5s for the first tick.
+  attemptCompleteOnce();
+  pollTimer = setInterval(attemptCompleteOnce, intervalMs);
+
+  // Simultaneously poll GET /api/account/status every 2000ms for instant unlock even while
+  // completeCloudAccountLogin is long-polling or blocked in Pen.
+  statusPollTimer = setInterval(() => {
+    if (!state.pendingLogin) return;
+    void refreshCloudAccountStatus({ silent: true });
+  }, 2000);
+
+  // Immediately refresh when the user returns from the OS browser back to GOAT 2.
+  if (typeof window !== "undefined") {
+    const onFocus = (): void => {
+      if (!state.pendingLogin) return;
+      void refreshCloudAccountStatus({ silent: true });
+    };
+    const onVisibility = (): void => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible" && state.pendingLogin) {
+        void refreshCloudAccountStatus({ silent: true });
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+    removeFocusListeners = () => {
+      window.removeEventListener("focus", onFocus);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
+    };
+  }
 }
 
 export async function beginCloudSignIn(provider: CloudAuthProvider): Promise<AccountSignInFlow | void> {
@@ -610,7 +754,7 @@ export async function beginCloudSignIn(provider: CloudAuthProvider): Promise<Acc
       expiresAtMs: now + 9 * 60 * 1000,
       intervalSec: 5,
     };
-    emit({ ...state, pendingLogin: fakeLogin, loginExpired: false, loginError: null, nowMs: now });
+    emit({ ...state, pendingLogin: fakeLogin, loginExpired: false, loginError: null, skippedLocal: false, nowMs: now });
     startLoginCompletionPolling(fakeLogin);
     return {
       mode: "device_code",
@@ -731,7 +875,8 @@ export async function signOutCloudAccount(): Promise<void> {
   }
   const config = activeConfig();
   if (!config) return;
-  emit({ ...state, busyAction: "logout" });
+  writeSkippedLocalFlag(false);
+  emit({ ...state, busyAction: "logout", skippedLocal: false });
   try {
     const data = await logoutCloudAccount(config, activeFetch());
     emit({
@@ -742,6 +887,7 @@ export async function signOutCloudAccount(): Promise<void> {
       pendingLogin: null,
       loginExpired: false,
       loginError: null,
+      skippedLocal: false,
       busyAction: null,
       nowMs: Date.now(),
     });
@@ -757,7 +903,7 @@ function subscribe(listener: () => void): () => void {
   if (state.fakeMode === null) {
     const config = activeConfig();
     if (config && hydratedForBase !== config.baseUrl) {
-      void refreshCloudAccountStatus();
+      void refreshCloudAccountStatus({ silent: state.data !== null });
     }
   }
   return () => {
@@ -788,5 +934,5 @@ export function __resetCloudAccountStoreForTests(opts?: {
   hydratedForBase = null;
   testConfigOverride = opts?.config;
   testFetchOverride = opts?.fetchImpl;
-  emit(opts?.snapshot ?? INITIAL_SNAPSHOT);
+  emit(opts?.snapshot ?? makeInitialSnapshot());
 }

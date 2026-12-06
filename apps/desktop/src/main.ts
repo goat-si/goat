@@ -15,6 +15,7 @@ import {
   openSystemSettings,
 } from "./permissions/systemSettings.ts";
 import { IPC_CHANNELS } from "./ipcChannels.ts";
+import { openExternalUrlSafe } from "./shell/openExternal.ts";
 // GOAT 2 Electron shell (docs/structure/10_processes.md): main owns windows only. It attaches to this
 // machine's running goat2-host (host.json, one server per machine: PRD /lifecycle) or starts one as
 // a separate process group, restarts it on crash, and ends it with its whole group on quit when the
@@ -624,14 +625,9 @@ function updateTitles(state: HostState): void {
 const isAppUrl = (url: string | undefined) =>
   url !== undefined && isSameOriginRendererNavigation({ applicationUrl, navigationUrl: url });
 
-// v1 ElectronShell.parseSafeExternalUrl: only web links leave the app (editor links: no editor here yet).
-const SAFE_WEB_PROTOCOLS = new Set(["http:", "https:"]);
-function openExternalIfSafe(url: string): void {
-  try {
-    if (SAFE_WEB_PROTOCOLS.has(new URL(url).protocol)) void shell.openExternal(url);
-  } catch {
-    // Not a URL.
-  }
+// v1 ElectronShell.parseSafeExternalUrl: only web links leave the app into the OS default browser.
+function openExternalIfSafe(url: unknown): Promise<boolean> {
+  return openExternalUrlSafe(url, (safeUrl) => shell.openExternal(safeUrl));
 }
 
 // The page loads once the host is ready (so the preload can hand over wsUrl and token), or after a
@@ -902,7 +898,7 @@ function createWindow(): BrowserWindow {
 
   win.on("page-title-updated", (event) => event.preventDefault());
   win.webContents.setWindowOpenHandler(({ url }) => {
-    openExternalIfSafe(url);
+    void openExternalIfSafe(url);
     return { action: "deny" };
   });
   // v1 DesktopWindow will-navigate guard; will-redirect added in GOAT 2 (review r1-4): only the app's
@@ -910,7 +906,7 @@ function createWindow(): BrowserWindow {
   const guard = (event: Electron.Event, url: string) => {
     if (isAppUrl(url)) return;
     event.preventDefault();
-    openExternalIfSafe(url);
+    void openExternalIfSafe(url);
   };
   win.webContents.on("will-navigate", guard);
   win.webContents.on("will-redirect", guard);
@@ -1465,6 +1461,11 @@ ipcMain.on(IPC_CHANNELS.OPEN_FILE_READY, (event) => {
 ipcMain.handle(IPC_CHANNELS.GET_AVAILABLE_EDITORS, async (event) => {
   if (!trustedInvoke(event)) throw new Error("Untrusted IPC sender.");
   return externalLauncher.getAvailableEditors();
+});
+
+ipcMain.handle(IPC_CHANNELS.OPEN_EXTERNAL, async (event, url: unknown): Promise<boolean> => {
+  if (!trustedInvoke(event)) return false;
+  return openExternalIfSafe(url);
 });
 
 ipcMain.handle(IPC_CHANNELS.OPEN_IN_EDITOR, async (event, payload: unknown) => {

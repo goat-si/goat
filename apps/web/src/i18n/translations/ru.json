@@ -6931,5 +6931,7 @@
   "browser.prompt.inputPlaceholder": "Введите ответ...",
   "browser.prompt.ok": "OK",
   "browser.prompt.cancel": "Отмена",
-  "browser.prompt.respondFailed": "Не удалось отправить ответ"
+  "browser.prompt.respondFailed": "Не удалось отправить ответ",
+  "authGate.continueWithoutSignIn": "Продолжить без входа",
+  "authGate.continueWithoutSignInCaption": "Локальные функции доступны сразу. Облачную синхронизацию и релей можно включить в любой момент в разделе Парк или Настройки > Аккаунт."
 }

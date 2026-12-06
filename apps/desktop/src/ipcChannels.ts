@@ -15,6 +15,7 @@ export const IPC_CHANNELS = Object.freeze({
   SNAPSHOT_UPDATE_SETTINGS: "goat2:snapshot-update-settings",
   OPEN_PERMISSION_GUIDE: "goat2:open-permission-guide",
   OPEN_SYSTEM_SETTINGS: "goat2:open-system-settings",
+  OPEN_EXTERNAL: "goat2:open-external",
   OPEN_FILE: "goat2:open-file",
   OPEN_FILE_READY: "goat2:open-file-ready",
   OPEN_IN_EDITOR: "goat2:open-in-editor",

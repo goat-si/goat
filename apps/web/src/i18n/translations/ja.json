@@ -6931,5 +6931,7 @@
   "browser.prompt.inputPlaceholder": "入力してください...",
   "browser.prompt.ok": "OK",
   "browser.prompt.cancel": "キャンセル",
-  "browser.prompt.respondFailed": "プロンプトの応答に失敗しました"
+  "browser.prompt.respondFailed": "プロンプトの応答に失敗しました",
+  "authGate.continueWithoutSignIn": "サインインせずにローカルで続ける",
+  "authGate.continueWithoutSignInCaption": "ローカル機能はすぐに使えます。クラウド同期とリレーはフリートまたは設定 > アカウントからいつでも有効にできます。"
 }

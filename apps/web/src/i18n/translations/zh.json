@@ -6931,5 +6931,7 @@
   "browser.prompt.inputPlaceholder": "请输入内容...",
   "browser.prompt.ok": "确定",
   "browser.prompt.cancel": "取消",
-  "browser.prompt.respondFailed": "提示响应失败"
+  "browser.prompt.respondFailed": "提示响应失败",
+  "authGate.continueWithoutSignIn": "不登录，继续本地使用",
+  "authGate.continueWithoutSignInCaption": "本地功能可立即使用。你随时可以在集群或设置 > 账号中开启云端同步与中继。"
 }

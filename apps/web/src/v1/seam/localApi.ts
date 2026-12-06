@@ -35,6 +35,15 @@ const api: Goat2LocalApi = {
     openExternal: async (url) => {
       const safeUrl = safeHttpUrl(url);
       if (!safeUrl) throw new Error("Unable to open link.");
+      const bridge = readGoat2DesktopBridge();
+      if (bridge?.openExternal) {
+        try {
+          const opened = await bridge.openExternal(safeUrl);
+          if (opened) return;
+        } catch {
+          // Fall back to window.open if IPC bridge is unavailable.
+        }
+      }
       window.open(safeUrl, "_blank", "noopener,noreferrer");
     },
     openInEditor: async (input) => {

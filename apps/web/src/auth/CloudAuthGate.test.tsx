@@ -2,10 +2,12 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { openExternalUrl } from "@v1/surfaces";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import {
   __resetCloudAccountStoreForTests,
   buildFakeAccountSnapshot,
+  CLOUD_AUTH_GATE_SKIPPED_STORAGE_KEY,
   completeCloudAccountLogin,
   fetchCloudAccountStatus,
   isAuthGateFakeScene,
@@ -24,12 +26,15 @@ import { CloudAuthGate, type CloudAuthGateProps } from "./CloudAuthGate.tsx";
 const cleanups: Array<() => void> = [];
 
 beforeEach(() => {
+  window.localStorage.removeItem(CLOUD_AUTH_GATE_SKIPPED_STORAGE_KEY);
   __resetCloudAccountStoreForTests();
   setWebLocaleForTest("en");
 });
 
 afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+  window.localStorage.removeItem(CLOUD_AUTH_GATE_SKIPPED_STORAGE_KEY);
+  delete (window as { goat2Desktop?: unknown }).goat2Desktop;
   __resetCloudAccountStoreForTests();
   document.body.innerHTML = "";
   document.documentElement.lang = "en";
@@ -431,5 +436,212 @@ describe("CloudAuthGate component", () => {
       );
     });
     expect(document.activeElement).toBe(last);
+  });
+
+  it("routes openExternalUrl through window.goat2Desktop.openExternal before window.open fallback", async () => {
+    const bridgeOpen = vi.fn(async () => true);
+    const windowOpen = vi.spyOn(window, "open").mockImplementation(() => null);
+    (window as { goat2Desktop?: unknown }).goat2Desktop = { openExternal: bridgeOpen };
+
+    await openExternalUrl("https://auth.trygoat.ai/device?code=8HZE-9X0V");
+    expect(bridgeOpen).toHaveBeenCalledWith("https://auth.trygoat.ai/device?code=8HZE-9X0V");
+    expect(windowOpen).not.toHaveBeenCalled();
+
+    delete (window as { goat2Desktop?: unknown }).goat2Desktop;
+    await openExternalUrl("https://auth.trygoat.ai/device?code=8HZE-9X0V");
+    expect(windowOpen).toHaveBeenCalledWith(
+      "https://auth.trygoat.ai/device?code=8HZE-9X0V",
+      "_blank",
+      "noopener,noreferrer",
+    );
+  });
+
+  it("auto-opens the default browser on Google click, fires login/complete immediately at 0ms, and auto-unlocks on window focus without refresh", async () => {
+    let signedIn = false;
+    const calledPaths: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const pathname = new URL(url).pathname;
+      calledPaths.push(pathname);
+      if (pathname === "/api/account/login") {
+        return jsonResponse({
+          provider: "google",
+          deviceCode: "dev_instant_1",
+          userCode: "AUTO-9999",
+          verificationUri: "https://auth.trygoat.ai/device?code=AUTO-9999",
+          expiresAtMs: Date.now() + 600_000,
+          intervalSec: 5,
+        });
+      }
+      if (pathname === "/api/account/login/complete") {
+        return jsonResponse({ error: "authorization_pending" }, 428);
+      }
+      if (pathname === "/api/account/status") {
+        if (signedIn) {
+          return jsonResponse({
+            authenticated: true,
+            authGateRequired: false,
+            status: "signed_in",
+            loginUrl: "https://auth.trygoat.ai",
+            providers: { google: "enabled", github: "disabled" },
+            account: {
+              accountId: "acct_owner_1",
+              email: "jun@lidgeai.com",
+              displayName: "Jun",
+              provider: "google",
+            },
+            earlyAccess: {
+              status: "earlyAccess",
+              relayAllowed: true,
+              tier: "ultra",
+              hostsUsed: 1,
+              maxHosts: 100,
+              phonesUsed: 0,
+              maxPhones: null,
+              allowProxy: false,
+              monthlyCapBytes: null,
+            },
+          });
+        }
+        return jsonResponse({
+          authenticated: false,
+          authGateRequired: true,
+          status: "anonymous",
+          loginUrl: "https://auth.trygoat.ai",
+          providers: { google: "enabled", github: "disabled" },
+          account: null,
+          earlyAccess: null,
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const unauthSnap: CloudAccountStoreSnapshot = {
+      ...buildFakeAccountSnapshot("auth-gate"),
+      fakeMode: null,
+    };
+    __resetCloudAccountStoreForTests({
+      snapshot: unauthSnap,
+      config: { baseUrl: "http://127.0.0.1:4193", token: "tok" },
+      fetchImpl: fetchMock,
+    });
+
+    const openedUrls: string[] = [];
+    const { container } = mountGate({ onOpenExternalUrl: (u) => openedUrls.push(u) });
+
+    const googleBtn = container.querySelector<HTMLButtonElement>("[data-auth-gate-google]");
+    expect(googleBtn).not.toBeNull();
+
+    await act(async () => {
+      googleBtn?.click();
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    // Browser auto-opened with pre-filled verification URI & login/complete fired immediately (0ms).
+    expect(openedUrls).toEqual(["https://auth.trygoat.ai/device?code=AUTO-9999"]);
+    expect(calledPaths).toContain("/api/account/login/complete");
+    expect(container.querySelector("[data-auth-gate-user-code]")?.textContent).toBe("AUTO-9999");
+
+    // User finishes OAuth in default browser and switches back to GOAT 2 -> window focus unlocks immediately!
+    signedIn = true;
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    expect(container.querySelector("[data-cloud-auth-gate]")).toBeNull();
+  });
+
+  it("recovers cleanly without showing an error if login/complete fails after host is already authenticated", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const pathname = new URL(url).pathname;
+      if (pathname === "/api/account/login") {
+        return jsonResponse({
+          provider: "google",
+          deviceCode: "dev_consumed",
+          userCode: "USED-1111",
+          verificationUri: "https://auth.trygoat.ai/device?code=USED-1111",
+          expiresAtMs: Date.now() + 600_000,
+          intervalSec: 5,
+        });
+      }
+      if (pathname === "/api/account/login/complete") {
+        return jsonResponse({ error: "device code already used" }, 400);
+      }
+      return jsonResponse({
+        authenticated: true,
+        authGateRequired: false,
+        status: "signed_in",
+        loginUrl: "https://auth.trygoat.ai",
+        providers: { google: "enabled", github: "disabled" },
+        account: {
+          accountId: "acct_owner_1",
+          email: "jun@lidgeai.com",
+          displayName: "Jun",
+          provider: "google",
+        },
+        earlyAccess: {
+          status: "earlyAccess",
+          relayAllowed: true,
+          tier: "ultra",
+          hostsUsed: 1,
+          maxHosts: 100,
+          phonesUsed: 0,
+          maxPhones: null,
+          allowProxy: false,
+          monthlyCapBytes: null,
+        },
+      });
+    });
+
+    __resetCloudAccountStoreForTests({
+      snapshot: { ...buildFakeAccountSnapshot("auth-gate"), fakeMode: null },
+      config: { baseUrl: "http://127.0.0.1:4193", token: "tok" },
+      fetchImpl: fetchMock,
+    });
+
+    const { container } = mountGate({ onOpenExternalUrl: () => undefined });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>("[data-auth-gate-google]")?.click();
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    expect(container.querySelector("[data-cloud-auth-gate]")).toBeNull();
+  });
+
+  it("supports Continue without signing in escape hatch with localStorage persistence and preserves forceVisible fake scenes", () => {
+    const unauthLive: CloudAccountStoreSnapshot = {
+      ...buildFakeAccountSnapshot("auth-gate"),
+      fakeMode: null,
+      skippedLocal: false,
+    };
+    __resetCloudAccountStoreForTests({ snapshot: unauthLive, config: null });
+    const onUnlocked = vi.fn();
+    const { container, rerender } = mountGate({ onUnlocked });
+
+    const skipBtn = container.querySelector<HTMLButtonElement>("[data-auth-gate-skip-local]");
+    expect(skipBtn).not.toBeNull();
+    expect(skipBtn?.textContent).toBe("Continue without signing in");
+    expect(container.querySelector("[data-auth-gate-skip-caption]")?.textContent).toContain("Local features");
+
+    act(() => {
+      skipBtn?.click();
+    });
+    expect(onUnlocked).toHaveBeenCalledTimes(1);
+    expect(window.localStorage.getItem(CLOUD_AUTH_GATE_SKIPPED_STORAGE_KEY)).toBe("1");
+    expect(container.querySelector("[data-cloud-auth-gate]")).toBeNull();
+
+    // Persistence check: fresh store reads skippedLocal from localStorage and stays dismissed.
+    __resetCloudAccountStoreForTests({ config: null });
+    rerender({});
+    expect(container.querySelector("[data-cloud-auth-gate]")).toBeNull();
+
+    // Preview scene (?fake=auth-gate, forceVisible=true) ignores localStorage skip!
+    setWebLocaleForTest("ko");
+    rerender({ snapshotOverride: buildFakeAccountSnapshot("auth-gate"), forceVisible: true });
+    expect(container.querySelector("[data-cloud-auth-gate]")).not.toBeNull();
+    expect(container.querySelector("[data-auth-gate-skip-local]")?.textContent).toBe("로그인 없이 로컬로 계속");
+    expect(container.textContent).not.toMatch(/[—–]/);
   });
 });

@@ -6931,5 +6931,7 @@
   "browser.prompt.inputPlaceholder": "내용을 입력하세요...",
   "browser.prompt.ok": "확인",
   "browser.prompt.cancel": "취소",
-  "browser.prompt.respondFailed": "입력 응답 실패"
+  "browser.prompt.respondFailed": "입력 응답 실패",
+  "authGate.continueWithoutSignIn": "로그인 없이 로컬로 계속",
+  "authGate.continueWithoutSignInCaption": "로컬 기능은 바로 사용할 수 있습니다. 클라우드 동기화와 릴레이는 플릿 또는 설정 > 계정에서 언제든 켤 수 있습니다."
 }
