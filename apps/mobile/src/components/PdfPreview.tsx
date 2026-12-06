@@ -24,20 +24,6 @@ function parsePreviewUrl(raw: string): URL | null {
   }
 }
 
-export function pdfPreviewOriginWhitelist(uri: string): string[] {
-  const origins = ["about:blank"];
-  const parsed = parsePreviewUrl(uri);
-  if (parsed !== null) {
-    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-      origins.push(parsed.origin);
-    } else if (parsed.protocol === "file:") {
-      origins.push("file://");
-    }
-  }
-  origins.push("https://*");
-  return origins;
-}
-
 export type PdfPreviewNavigationDecision =
   | { readonly action: "allow" }
   | { readonly action: "open-external"; readonly url: string }
@@ -78,13 +64,16 @@ export function evaluatePdfPreviewNavigation(
 
 export function PdfPreview(props: { readonly uri: string }) {
   const [error, setError] = useState<string | null>(null);
-  const originWhitelist = pdfPreviewOriginWhitelist(props.uri);
   return (
     <View className="flex-1 bg-card">
       {error ? <FilePreviewNotice title="Could not load PDF">{error}</FilePreviewNotice> : null}
       <WebView
         source={{ uri: props.uri }}
-        originWhitelist={originWhitelist}
+        // react-native-webview@14.0.1 WebViewShared.tsx::createOnShouldStartLoadWithRequest uses
+        // originWhitelist as a Linking.openURL escape hatch (not a deny policy): any non-matching
+        // URL skips onShouldStartLoadWithRequest and calls Linking.openURL directly. Keep ["*"]
+        // so 100% of navigations pass through our fail-closed onShouldStartLoadWithRequest gate.
+        originWhitelist={["*"]}
         allowFileAccess={false}
         allowFileAccessFromFileURLs={false}
         allowUniversalAccessFromFileURLs={false}

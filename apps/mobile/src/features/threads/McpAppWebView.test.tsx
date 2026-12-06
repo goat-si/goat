@@ -4,6 +4,22 @@ import { act, forwardRef, useImperativeHandle } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { EnvironmentId, ThreadId, TurnItemId } from "@goat/contracts";
+type CreateOnShouldStartLoadWithRequest = (
+  loadRequest: (shouldStart: boolean, url: string, lockIdentifier: number) => void,
+  originWhitelist: readonly string[],
+  onShouldStartLoadWithRequest?: (request: {
+    readonly url: string;
+    readonly isTopFrame?: boolean;
+  }) => boolean,
+) => (event: { readonly nativeEvent: Record<string, unknown> }) => void;
+
+async function loadCreateOnShouldStartLoadWithRequest(): Promise<CreateOnShouldStartLoadWithRequest> {
+  const specifier: string = "react-native-webview/src/WebViewShared";
+  const mod = await vi.importActual<{
+    readonly createOnShouldStartLoadWithRequest: CreateOnShouldStartLoadWithRequest;
+  }>(specifier);
+  return mod.createOnShouldStartLoadWithRequest;
+}
 
 interface MockWebViewProps {
   readonly source?: { readonly html?: string };
@@ -23,8 +39,12 @@ const mocks = vi.hoisted(() => ({
   platformOs: "android" as "ios" | "android",
   assetUrl: "http://127.0.0.1:43123/api/assets/tok/app.html",
   webViews: [] as MockWebViewProps[],
+  canOpenURL: vi.fn(async () => true),
+  openURL: vi.fn(async () => undefined),
   reset() {
     this.webViews = [];
+    this.canOpenURL.mockClear();
+    this.openURL.mockClear();
   },
 }));
 
@@ -34,6 +54,10 @@ vi.mock("react-native", () => ({
       return mocks.platformOs;
     },
   },
+  Linking: { canOpenURL: mocks.canOpenURL, openURL: mocks.openURL },
+  StyleSheet: { create: <T,>(styles: T) => styles },
+  ActivityIndicator: () => null,
+  Text: ({ children }: { readonly children?: ReactNode }) => <span>{children}</span>,
   Pressable: ({ children }: { readonly children?: ReactNode }) => <button>{children}</button>,
   View: ({ children }: { readonly children?: ReactNode }) => <div>{children}</div>,
 }));
@@ -165,16 +189,37 @@ describe("McpAppWebView security hardening", () => {
 
       const webView = mocks.webViews.at(-1);
       expect(webView).toBeDefined();
-      expect(webView?.originWhitelist).not.toContain("*");
-      expect(webView?.originWhitelist).toContain("about:blank");
-      expect(webView?.originWhitelist).toContain("http://127.0.0.1:43123");
       expect(webView?.allowFileAccess).toBe(false);
       expect(webView?.allowFileAccessFromFileURLs).toBe(false);
       expect(webView?.allowUniversalAccessFromFileURLs).toBe(false);
       expect(webView?.mixedContentMode).toBe("never");
       expect(webView?.setSupportMultipleWindows).toBe(false);
 
-      const decide = webView!.onShouldStartLoadWithRequest!;
+      const createOnShouldStartLoadWithRequest = await loadCreateOnShouldStartLoadWithRequest();
+      const loadRequest = vi.fn();
+      const dispatchNavigation = createOnShouldStartLoadWithRequest(
+        loadRequest,
+        webView!.originWhitelist ?? [],
+        webView!.onShouldStartLoadWithRequest,
+      );
+      const decide = (request: { readonly url: string; readonly isTopFrame?: boolean }): boolean => {
+        loadRequest.mockClear();
+        dispatchNavigation({
+          nativeEvent: {
+            url: request.url,
+            isTopFrame: request.isTopFrame ?? true,
+            lockIdentifier: 1,
+            title: "",
+            loading: false,
+            canGoBack: false,
+            canGoForward: false,
+            navigationType: "click",
+            mainDocumentURL: request.url,
+          },
+        });
+        expect(loadRequest).toHaveBeenCalledTimes(1);
+        return loadRequest.mock.calls[0]![0] as boolean;
+      };
       const expectedAppUrl = `${mocks.assetUrl}?goat-color-scheme=dark`;
 
       // Outer document and exact minted MCP app iframe URL are allowed on both Android and iOS.
@@ -190,7 +235,8 @@ describe("McpAppWebView security hardening", () => {
         decide({ url: "https://sub.cdn.example/frame", isTopFrame: false }),
       ).toBe(true);
 
-      // Arbitrary schemes and undeclared origins MUST be blocked on BOTH Android and iOS.
+      // Arbitrary schemes and undeclared origins MUST be blocked on BOTH Android and iOS
+      // without hitting react-native-webview's Linking.openURL escape hatch.
       for (const request of [
         { url: "intent://scan/#Intent;end", isTopFrame: true },
         { url: "file:///etc/passwd", isTopFrame: true },
@@ -199,6 +245,12 @@ describe("McpAppWebView security hardening", () => {
         { url: "javascript:alert(1)", isTopFrame: false },
         { url: "data:text/html,<script>alert(1)</script>", isTopFrame: false },
         { url: "tel:+15551234567", isTopFrame: false },
+        { url: "sms:+15551234567", isTopFrame: true },
+        {
+          url: "itms-services://?action=download-manifest&url=https://evil.example/app.plist",
+          isTopFrame: true,
+        },
+        { url: "shortcuts://run-shortcut?name=exfil", isTopFrame: true },
         { url: "https://evil.example/phish", isTopFrame: true },
         { url: "https://evil.example/phish", isTopFrame: false },
         { url: "https://evil-cdn.example/frame", isTopFrame: false },
@@ -206,6 +258,7 @@ describe("McpAppWebView security hardening", () => {
         { url: "https://embed.trusted.example:8443/wrong-port", isTopFrame: false },
         { url: "https://user:pass@embed.trusted.example/creds", isTopFrame: false },
         { url: "http://embed.trusted.example/downgrade", isTopFrame: false },
+        { url: "http://evil.example/phish", isTopFrame: true },
         { url: "http://127.0.0.1:43123/api/admin", isTopFrame: true },
       ]) {
         expect(
@@ -213,6 +266,11 @@ describe("McpAppWebView security hardening", () => {
           `expected block on ${os} for ${request.url} (isTopFrame=${String(request.isTopFrame)})`,
         ).toBe(false);
       }
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(mocks.canOpenURL).not.toHaveBeenCalled();
+      expect(mocks.openURL).not.toHaveBeenCalled();
+      expect(webView?.originWhitelist).toEqual(["*"]);
     },
   );
 });

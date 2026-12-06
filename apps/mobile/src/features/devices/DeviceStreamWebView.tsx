@@ -42,23 +42,6 @@ function loadDeviceStreamScript(): string {
   return "";
 }
 
-export function deviceStreamOriginWhitelist(baseUrl: string): string[] {
-  const origins = ["about:blank"];
-  if (baseUrl === "file:///") {
-    origins.push("file://");
-    return origins;
-  }
-  try {
-    const parsed = new URL(baseUrl);
-    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-      origins.push(parsed.origin);
-    }
-  } catch {
-    // Stay fail-closed to about:blank.
-  }
-  return origins;
-}
-
 export function shouldAllowDeviceStreamNavigation(
   request: { readonly url: string; readonly isTopFrame?: boolean | undefined },
   baseUrl: string,
@@ -176,7 +159,6 @@ function DeviceStreamDocumentView({
     html: deviceStreamDocument(configuration, streamScript ?? loadDeviceStreamScript()),
     baseUrl,
   };
-  const originWhitelist = deviceStreamOriginWhitelist(source.baseUrl);
   const command = (button: keyof DeviceStreamRef) => {
     webView.current?.injectJavaScript(
       `window.GoatDeviceStream?.command(${JSON.stringify(button)}); true;`,
@@ -198,7 +180,11 @@ function DeviceStreamDocumentView({
       <WebView<object>
         ref={webView}
         source={source}
-        originWhitelist={originWhitelist}
+        // react-native-webview@14.0.1 WebViewShared.tsx::createOnShouldStartLoadWithRequest uses
+        // originWhitelist as a Linking.openURL escape hatch (not a deny policy): any non-matching
+        // URL skips onShouldStartLoadWithRequest and calls Linking.openURL directly. Keep ["*"]
+        // so 100% of navigations pass through our fail-closed onShouldStartLoadWithRequest gate.
+        originWhitelist={["*"]}
         scrollEnabled={false}
         bounces={false}
         allowFileAccess={false}

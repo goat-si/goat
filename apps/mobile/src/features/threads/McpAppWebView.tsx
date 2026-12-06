@@ -115,23 +115,6 @@ function matchesHttpsFrameDomain(target: URL, frameDomains?: ReadonlyArray<strin
   return false;
 }
 
-export function mcpAppOriginWhitelist(
-  uri: string | null,
-  frameDomains?: ReadonlyArray<string>,
-): string[] {
-  const origins = ["about:blank"];
-  if (uri !== null) {
-    const parsed = parseHttpUrl(uri);
-    if (parsed !== null) origins.push(parsed.origin);
-  }
-  for (const domain of frameDomains ?? []) {
-    if (HTTPS_FRAME_DOMAIN_PATTERN.test(domain) && !origins.includes(domain)) {
-      origins.push(domain);
-    }
-  }
-  return origins;
-}
-
 export function shouldAllowMcpAppNavigation(
   request: { readonly url: string; readonly isTopFrame?: boolean | undefined },
   appUri: string,
@@ -742,7 +725,11 @@ export function ThreadMcpApp(props: {
           accessibilityLabel={`${app.server} app`}
           style={{ flex: 1, backgroundColor: "transparent" }}
           nestedScrollEnabled
-          originWhitelist={mcpAppOriginWhitelist(uri, app.csp?.frameDomains)}
+          // react-native-webview@14.0.1 WebViewShared.tsx::createOnShouldStartLoadWithRequest uses
+          // originWhitelist as a Linking.openURL escape hatch (not a deny policy): any non-matching
+          // URL skips onShouldStartLoadWithRequest and calls Linking.openURL directly. Keep ["*"]
+          // so 100% of navigations pass through our fail-closed onShouldStartLoadWithRequest gate.
+          originWhitelist={["*"]}
           allowFileAccess={false}
           allowFileAccessFromFileURLs={false}
           allowUniversalAccessFromFileURLs={false}

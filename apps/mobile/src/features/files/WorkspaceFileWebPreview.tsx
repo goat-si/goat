@@ -39,16 +39,6 @@ function parseHttpUrl(raw: string): URL | null {
   }
 }
 
-export function workspaceFileOriginWhitelist(uri: string): string[] {
-  const origins = ["about:blank"];
-  const parsed = parseHttpUrl(uri);
-  if (parsed !== null) {
-    origins.push(parsed.origin);
-  }
-  origins.push("https://*");
-  return origins;
-}
-
 export type WorkspaceFileNavigationDecision =
   | { readonly action: "allow" }
   | { readonly action: "open-pdf"; readonly url: string }
@@ -145,7 +135,11 @@ function DocumentWebPreview(props: { readonly uri: string }) {
         <WebView
           source={{ uri: props.uri }}
           contentInsetAdjustmentBehavior="automatic"
-          originWhitelist={workspaceFileOriginWhitelist(props.uri)}
+          // react-native-webview@14.0.1 WebViewShared.tsx::createOnShouldStartLoadWithRequest uses
+          // originWhitelist as a Linking.openURL escape hatch (not a deny policy): any non-matching
+          // URL skips onShouldStartLoadWithRequest and calls Linking.openURL directly. Keep ["*"]
+          // so 100% of navigations pass through our fail-closed onShouldStartLoadWithRequest gate.
+          originWhitelist={["*"]}
           allowFileAccess={false}
           allowFileAccessFromFileURLs={false}
           allowUniversalAccessFromFileURLs={false}

@@ -4,6 +4,23 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+type CreateOnShouldStartLoadWithRequest = (
+  loadRequest: (shouldStart: boolean, url: string, lockIdentifier: number) => void,
+  originWhitelist: readonly string[],
+  onShouldStartLoadWithRequest?: (request: {
+    readonly url: string;
+    readonly isTopFrame?: boolean;
+  }) => boolean,
+) => (event: { readonly nativeEvent: Record<string, unknown> }) => void;
+
+async function loadCreateOnShouldStartLoadWithRequest(): Promise<CreateOnShouldStartLoadWithRequest> {
+  const specifier: string = "react-native-webview/src/WebViewShared";
+  const mod = await vi.importActual<{
+    readonly createOnShouldStartLoadWithRequest: CreateOnShouldStartLoadWithRequest;
+  }>(specifier);
+  return mod.createOnShouldStartLoadWithRequest;
+}
+
 interface MockWebViewProps {
   readonly source?: { readonly uri?: string };
   readonly originWhitelist?: ReadonlyArray<string>;
@@ -22,15 +39,23 @@ const mocks = vi.hoisted(() => ({
   webViews: [] as MockWebViewProps[],
   pdfUris: [] as string[],
   tryOpenExternalUrl: vi.fn(async () => true),
+  canOpenURL: vi.fn(async () => true),
+  openURL: vi.fn(async () => undefined),
   reset() {
     this.webViews = [];
     this.pdfUris = [];
     this.tryOpenExternalUrl.mockClear();
+    this.canOpenURL.mockClear();
+    this.openURL.mockClear();
   },
 }));
 
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
+  Linking: { canOpenURL: mocks.canOpenURL, openURL: mocks.openURL },
+  StyleSheet: { create: <T,>(styles: T) => styles },
+  ActivityIndicator: () => null,
+  Text: ({ children }: { readonly children?: ReactNode }) => <span>{children}</span>,
   View: ({ children }: { readonly children?: ReactNode }) => <div>{children}</div>,
 }));
 
@@ -100,16 +125,37 @@ describe("WorkspaceFileWebPreview security hardening", () => {
 
     const webView = mocks.webViews.at(-1);
     expect(webView).toBeDefined();
-    expect(webView?.originWhitelist).not.toContain("*");
-    expect(webView?.originWhitelist).toContain("about:blank");
-    expect(webView?.originWhitelist).toContain("http://127.0.0.1:43123");
     expect(webView?.allowFileAccess).toBe(false);
     expect(webView?.allowFileAccessFromFileURLs).toBe(false);
     expect(webView?.allowUniversalAccessFromFileURLs).toBe(false);
     expect(webView?.mixedContentMode).toBe("never");
     expect(webView?.setSupportMultipleWindows).toBe(false);
 
-    const decide = webView!.onShouldStartLoadWithRequest!;
+    const createOnShouldStartLoadWithRequest = await loadCreateOnShouldStartLoadWithRequest();
+    const loadRequest = vi.fn();
+    const dispatchNavigation = createOnShouldStartLoadWithRequest(
+      loadRequest,
+      webView!.originWhitelist ?? [],
+      webView!.onShouldStartLoadWithRequest,
+    );
+    const decide = (request: { readonly url: string; readonly isTopFrame?: boolean }): boolean => {
+      loadRequest.mockClear();
+      dispatchNavigation({
+        nativeEvent: {
+          url: request.url,
+          isTopFrame: request.isTopFrame ?? true,
+          lockIdentifier: 1,
+          title: "",
+          loading: false,
+          canGoBack: false,
+          canGoForward: false,
+          navigationType: "click",
+          mainDocumentURL: request.url,
+        },
+      });
+      expect(loadRequest).toHaveBeenCalledTimes(1);
+      return loadRequest.mock.calls[0]![0] as boolean;
+    };
 
     // Legitimate initial preview + same-origin /api/assets/ navigations stay allowed.
     expect(decide({ url: initialUri, isTopFrame: true })).toBe(true);
@@ -119,7 +165,8 @@ describe("WorkspaceFileWebPreview security hardening", () => {
     ).toBe(true);
     expect(decide({ url: "about:blank", isTopFrame: true })).toBe(true);
 
-    // Malicious schemes & non-asset host endpoints must be blocked without opening external URLs or PdfPreview.
+    // Malicious schemes & non-asset host endpoints must be blocked via onShouldStartLoadWithRequest
+    // WITHOUT hitting react-native-webview's Linking.openURL escape hatch.
     for (const url of [
       "javascript:alert(1)",
       "file:///etc/passwd",
@@ -127,7 +174,10 @@ describe("WorkspaceFileWebPreview security hardening", () => {
       "data:text/html,<script>alert(1)</script>",
       "intent://evil#Intent;end",
       "tel:+15551234567",
+      "sms:+15551234567",
+      "itms-services://?action=download-manifest&url=https://evil.example/app.plist",
       "shortcuts://run",
+      "goat2://settings/usage",
       "http://evil.example/phish",
       "http://127.0.0.1:43123/api/admin/secrets",
       "https://evil.example/subframe",
@@ -135,6 +185,11 @@ describe("WorkspaceFileWebPreview security hardening", () => {
       const isTopFrame = url !== "https://evil.example/subframe";
       expect(decide({ url, isTopFrame }), `expected block for ${url}`).toBe(false);
     }
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mocks.canOpenURL).not.toHaveBeenCalled();
+    expect(mocks.openURL).not.toHaveBeenCalled();
+    expect(webView?.originWhitelist).toEqual(["*"]);
     expect(mocks.tryOpenExternalUrl).not.toHaveBeenCalled();
     expect(mocks.pdfUris).toEqual([]);
 
