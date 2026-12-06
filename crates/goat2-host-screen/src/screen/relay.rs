@@ -320,6 +320,8 @@ impl TabOwner {
             owner,
             sequence,
             closed,
+            title: None,
+            url: None,
             controller: None,
         }
     }

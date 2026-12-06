@@ -32,6 +32,7 @@ import type { InputModeKnown } from "./InputModeKnown.ts";
 import type { ItemId } from "./ItemId.ts";
 import type { KeybindingEntry } from "./KeybindingEntry.ts";
 import type { KnownProjectIcon } from "./KnownProjectIcon.ts";
+import type { LiveViewInputEvent } from "./LiveViewInputEvent.ts";
 import type { MachineInterest } from "./MachineInterest.ts";
 import type { MachineRef } from "./MachineRef.ts";
 import type { McpAppRequestBody } from "./McpAppRequestBody.ts";
@@ -42,6 +43,7 @@ import type { MemoryScope } from "./MemoryScope.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
 import type { NativeAppIconRef } from "./NativeAppIconRef.ts";
 import type { PermissionGuideOutcome } from "./PermissionGuideOutcome.ts";
+import type { PreviewFrameSurface } from "./PreviewFrameSurface.ts";
 import type { ProjectId } from "./ProjectId.ts";
 import type { ProjectScript } from "./ProjectScript.ts";
 import type { ProjectSearchContentsInput } from "./ProjectSearchContentsInput.ts";
@@ -83,6 +85,7 @@ import type { ScreenRelayCredential } from "./ScreenRelayCredential.ts";
 import type { ScreenRelayEpoch } from "./ScreenRelayEpoch.ts";
 import type { ScreenRelayMachine } from "./ScreenRelayMachine.ts";
 import type { ScreenRelayRequestId } from "./ScreenRelayRequestId.ts";
+import type { ScreenRelayTabId } from "./ScreenRelayTabId.ts";
 import type { ScreenRelayThreadKey } from "./ScreenRelayThreadKey.ts";
 import type { ScreenTabController } from "./ScreenTabController.ts";
 import type { ScreenTabEventKind } from "./ScreenTabEventKind.ts";
@@ -159,7 +162,15 @@ machine?: MachineRef, } | { "type": "subscribe_usage", subId: string, } | { "typ
  * its frames (host status `remotePreview`), latest-only, with that machine's Pause,
  * Private and Stop applied before any queued picture. A host before it refuses the field.
  */
-machine?: MachineRef, bundleId?: string, target?: string, maxWidth?: number, frameIntervalMs?: number, } | { "type": "query_usage", reqId: string, refresh?: boolean, } | { "type": "client_settings_get", reqId: string, clientRequestId: string, } | { "type": "client_settings_update", reqId: string, clientRequestId: string, patch: ClientPreferencesPatch, } | { "type": "keybindings_get", reqId: string, clientRequestId: string, } | { "type": "measure_storage", reqId: string, clientRequestId: string, } | { "type": "keybindings_save", reqId: string, clientRequestId: string, rules: Array<KeybindingEntry>, ifAbsent?: boolean, } | { "type": "subscribe_projects", subId: string, } | { "type": "subscribe_project_clones", subId: string, } | { "type": "clone_project", reqId: string, clientRequestId: string, remoteUrl: string, destinationPath: string, title?: string, protocol?: SourceControlCloneProtocol, } | { "type": "cancel_project_clone", reqId: string, clientRequestId: string, cloneId: string, } | { "type": "create_project", reqId: string, clientRequestId: string, title: string, workspaceRoot?: string, createWorkspaceRootIfMissing?: boolean,
+machine?: MachineRef,
+/**
+ * Which live surface to watch (`desktop` or `browser`); absent defaults to `desktop`.
+ */
+surface?: PreviewFrameSurface,
+/**
+ * Optional browser tab id when `surface == browser`; absent watches the thread's active tab.
+ */
+tabId?: ScreenRelayTabId, bundleId?: string, target?: string, maxWidth?: number, frameIntervalMs?: number, } | { "type": "live_view_take_control", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, surface: PreviewFrameSurface, tabId?: ScreenRelayTabId, } | { "type": "live_view_release_control", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, surface: PreviewFrameSurface, tabId?: ScreenRelayTabId, } | { "type": "live_view_input", reqId: string, threadId: ThreadId, machine?: MachineRef, surface: PreviewFrameSurface, tabId?: ScreenRelayTabId, event: LiveViewInputEvent, } | { "type": "query_usage", reqId: string, refresh?: boolean, } | { "type": "client_settings_get", reqId: string, clientRequestId: string, } | { "type": "client_settings_update", reqId: string, clientRequestId: string, patch: ClientPreferencesPatch, } | { "type": "keybindings_get", reqId: string, clientRequestId: string, } | { "type": "measure_storage", reqId: string, clientRequestId: string, } | { "type": "keybindings_save", reqId: string, clientRequestId: string, rules: Array<KeybindingEntry>, ifAbsent?: boolean, } | { "type": "subscribe_projects", subId: string, } | { "type": "subscribe_project_clones", subId: string, } | { "type": "clone_project", reqId: string, clientRequestId: string, remoteUrl: string, destinationPath: string, title?: string, protocol?: SourceControlCloneProtocol, } | { "type": "cancel_project_clone", reqId: string, clientRequestId: string, cloneId: string, } | { "type": "create_project", reqId: string, clientRequestId: string, title: string, workspaceRoot?: string, createWorkspaceRootIfMissing?: boolean,
 /**
  * Absent or null: no default model.
  */
