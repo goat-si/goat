@@ -501,6 +501,50 @@ async fn the_bot_default_model_follows_the_live_catalog() {
 }
 
 #[tokio::test]
+async fn a_bot_registers_lists_and_cancels_a_wait_through_mcp() {
+    use goat2_host::api::{BotCancelWaitArgs, BotListWaitsArgs, BotWaitUntilArgs, WaitCondition};
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "wait-start", "watch a file").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let path = t.dir.path().join("not-yet-created");
+    let args = BotWaitUntilArgs {
+        condition: WaitCondition::FileExists {
+            path: path.to_string_lossy().into_owned(),
+        },
+        ttl_seconds: None,
+        label: None,
+        client_request_id: Some("wait-runtime-1".into()),
+    };
+    let result = t.host.bot_wait_until(&me, args.clone()).await;
+    let SurfaceResult::Ok { value, .. } = result else {
+        panic!("{result:?}")
+    };
+    assert_eq!(value["state"], "watching");
+    let wait_id = value["waitId"].as_str().unwrap().to_owned();
+    let result = t.host.bot_list_waits(&me, BotListWaitsArgs {}).await;
+    assert!(
+        matches!(result, SurfaceResult::Ok { value, .. } if value["waits"][0]["waitId"] == wait_id)
+    );
+    let result = t
+        .host
+        .bot_cancel_wait(
+            &me,
+            BotCancelWaitArgs {
+                wait_id: wait_id.clone(),
+                client_request_id: None,
+            },
+        )
+        .await;
+    assert!(matches!(result, SurfaceResult::Ok { value, .. } if value["cancelled"] == true));
+    let result = t.host.bot_wait_until(&me, args).await;
+    assert!(
+        matches!(result, SurfaceResult::Ok { value, .. } if value["state"] == "watching" && value["waitId"] != wait_id)
+    );
+}
+
+#[tokio::test]
 async fn a_bot_reads_and_changes_its_notes_through_mcp() {
     let t = setup().await;
     let (b, id) = bot(&t);

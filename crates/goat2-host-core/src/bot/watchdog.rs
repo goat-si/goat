@@ -542,7 +542,7 @@ pub fn now_ms() -> i64 {
 }
 
 /// The bot that started this worker and the thread it reports to.
-fn worker_bot(host: &Host, card: &ThreadCard) -> Option<(BotId, ThreadId)> {
+pub(crate) fn worker_bot(host: &Host, card: &ThreadCard) -> Option<(BotId, ThreadId)> {
     if card.kind == ThreadKind::Bot || super::registry::is_bot_thread(host, &card.id) {
         return None;
     }

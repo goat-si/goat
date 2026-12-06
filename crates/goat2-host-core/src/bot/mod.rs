@@ -23,6 +23,8 @@ pub mod proposals;
 pub mod registry;
 pub mod routing;
 pub mod tools;
+pub(crate) mod waits;
+pub mod waits_ssrf;
 pub mod watchdog;
 pub mod work_ledger;
 #[cfg(test)]
@@ -41,6 +43,11 @@ use crate::engine::EngineInput;
 /// Bot state the host keeps in memory.
 #[derive(Debug)]
 pub struct BotState {
+    pub(crate) waits: Mutex<waits::WaitsState>,
+    pub(crate) waits_tick: tokio::sync::Mutex<()>,
+    pub(crate) waits_fs: std::sync::Arc<tokio::sync::Semaphore>,
+    pub(crate) wait_wake_fences:
+        Mutex<std::collections::HashMap<(ThreadId, String), waits::WakeFence>>,
     pub(crate) proposals_lock: tokio::sync::Mutex<()>,
     pub(crate) briefed: Mutex<brief::Briefed>,
     pub(crate) guards: Mutex<guards::Guards>,
@@ -80,6 +87,10 @@ pub struct BotState {
 impl Default for BotState {
     fn default() -> Self {
         Self {
+            waits: Mutex::default(),
+            waits_tick: tokio::sync::Mutex::new(()),
+            waits_fs: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
+            wait_wake_fences: Mutex::default(),
             proposals_lock: tokio::sync::Mutex::new(()),
             briefed: Mutex::default(),
             guards: Mutex::default(),
@@ -114,8 +125,18 @@ impl BotState {
     }
 }
 
+#[allow(dead_code)] // Used by the watcher integration in the next slice.
+pub(crate) fn has_active_wait(host: &Host, bot: &goat2_contracts::BotId) -> bool {
+    active_wait_count(host, bot) != 0
+}
+
+pub(crate) fn active_wait_count(host: &Host, bot: &goat2_contracts::BotId) -> usize {
+    waits::active_wait_count(host, bot)
+}
+
 /// Hook (host shutdown): queued attention events and read marks reach the disk.
 pub(crate) fn shutdown(host: &Host) {
+    waits::flush(host);
     alerts::settle_for_shutdown(host);
     alerts::flush(host);
     if let Err(err) = attention::flush(host) {
@@ -126,6 +147,7 @@ pub(crate) fn shutdown(host: &Host) {
 
 /// Hook (host start): background work of the bot module.
 pub(crate) fn start(host: &Host) {
+    waits::start(host);
     alerts::preload(host);
     attention::start(host);
     proposals::start(host);

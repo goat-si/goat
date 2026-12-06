@@ -9291,6 +9291,36 @@ impl McpHost for Host {
         crate::bot::mcp::notes_read(self, caller, args).await
     }
 
+    async fn bot_wait_until(
+        &self,
+        caller: &Caller,
+        args: crate::api::BotWaitUntilArgs,
+    ) -> SurfaceResult {
+        let _fenced = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        crate::bot::waits::wait_until(self, caller, args).await
+    }
+    async fn bot_list_waits(
+        &self,
+        caller: &Caller,
+        args: crate::api::BotListWaitsArgs,
+    ) -> SurfaceResult {
+        crate::bot::waits::list_waits(self, caller, args)
+    }
+    async fn bot_cancel_wait(
+        &self,
+        caller: &Caller,
+        args: crate::api::BotCancelWaitArgs,
+    ) -> SurfaceResult {
+        let _fenced = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        crate::bot::waits::cancel_wait(self, caller, args)
+    }
+
     async fn bot_proposals(
         &self,
         caller: &Caller,

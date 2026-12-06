@@ -1164,6 +1164,33 @@ pub trait McpHost: Send + Sync + 'static {
             false,
         )
     }
+    async fn bot_wait_until(&self, caller: &Caller, args: BotWaitUntilArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "no bot waits here",
+            false,
+        )
+    }
+    async fn bot_list_waits(&self, caller: &Caller, args: BotListWaitsArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "no bot waits here",
+            false,
+        )
+    }
+    async fn bot_cancel_wait(&self, caller: &Caller, args: BotCancelWaitArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "no bot waits here",
+            false,
+        )
+    }
     /// A bot reads pending proposals.
     async fn bot_proposals(&self, caller: &Caller, args: BotProposalsArgs) -> SurfaceResult {
         let _ = (caller, args);

@@ -147,6 +147,7 @@ async fn plan_mode_blocks_mcp_dispatch_writes_terminal_screen_and_child_escalati
     // 1) Common MCP dispatch (`Service::call`) refuses terminal, screen.run (screen.tab()),
     //    workspace/worktree writes, thread.send, thread.merge_back, html.render,
     //    bot.notes_change, pull_request.link, and computer_use.request in Plan+FullAccess.
+    let wait_args = json!({"condition":{"kind":"process_gone","pid":1}});
     let blocked_calls: Vec<(&str, serde_json::Value)> = vec![
         (
             "terminal.open",
@@ -208,6 +209,8 @@ async fn plan_mode_blocks_mcp_dispatch_writes_terminal_screen_and_child_escalati
                 "clientRequestId": "plan-notes-1"
             }),
         ),
+        ("bot.wait_until", wait_args),
+        ("bot.cancel_wait", json!({ "waitId": "wait-1" })),
         (
             "pull_request.link",
             json!({ "url": "https://github.com/org/repo/pull/1" }),

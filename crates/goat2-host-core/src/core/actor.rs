@@ -3243,9 +3243,85 @@ impl Actor {
         Box::pin(async move {
             match msg {
                 Msg::Input(input, reply) | Msg::TracedInput(input, reply, _) => {
-                    let result = match self.check_tui_free().await {
-                        Ok(()) => self.accept(input).await,
-                        Err(refusal) => Err(refusal),
+                    let wait_wake = matches!(input.from, InputSource::System)
+                        && input.client_request_id.starts_with("bot-wait:");
+                    let _wake_fence = if wait_wake {
+                        match crate::bot::waits::claim_wake_fence(
+                            &self.host,
+                            &self.id,
+                            &input.client_request_id,
+                        ) {
+                            Some(guard) => Some(guard),
+                            None => {
+                                let _ = reply.send(Err(Refusal::new(
+                                    Reason::NotAvailable,
+                                    "wait wake fence expired",
+                                )));
+                                return;
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    // The wait outbox may replay after acceptance but before its removal is durable.
+                    // This check runs in the actor, serialized with input acceptance.
+                    let prior = if wait_wake {
+                        let store = self.host.store().clone();
+                        let thread = self.id.clone();
+                        let request = input.client_request_id.clone();
+                        tokio::task::spawn_blocking(move || {
+                            store.read_after(&thread, 0).map(|lines| {
+                                lines.into_iter().find_map(|line| match line.event {
+                                    LogEvent::InputAccepted(accepted)
+                                        if accepted.client_request_id == request
+                                            && matches!(accepted.from, InputSource::System) =>
+                                    {
+                                        Some(InputAck {
+                                            input_id: accepted.input_id,
+                                            run_id: None,
+                                        })
+                                    }
+                                    _ => None,
+                                })
+                            })
+                        })
+                        .await
+                        .map_err(|_| Refusal::new(Reason::Internal, "failed to check wait wake"))
+                        .and_then(|result| {
+                            result.map_err(|_| {
+                                Refusal::new(Reason::Internal, "failed to read wait wake")
+                            })
+                        })
+                    } else {
+                        Ok(None)
+                    };
+                    let result = if wait_wake
+                        && !crate::bot::waits::wake_fence_valid(&self.host, &self.id)
+                    {
+                        Err(Refusal::new(
+                            Reason::NotAvailable,
+                            "wait wake brain fence expired",
+                        ))
+                    } else {
+                        match prior {
+                            Ok(Some(ack)) => Ok(ack),
+                            Ok(None) => match self.check_tui_free().await {
+                                Ok(())
+                                    if wait_wake
+                                        && !crate::bot::waits::wake_fence_valid(
+                                            &self.host, &self.id,
+                                        ) =>
+                                {
+                                    Err(Refusal::new(
+                                        Reason::NotAvailable,
+                                        "wait wake brain fence expired",
+                                    ))
+                                }
+                                Ok(()) => self.accept(input).await,
+                                Err(refusal) => Err(refusal),
+                            },
+                            Err(refusal) => Err(refusal),
+                        }
                     };
                     let _ = reply.send(result);
                 }
@@ -4594,6 +4670,15 @@ impl Actor {
             } else {
                 OnRefused::Fence
             };
+            if matches!(accepted.from, InputSource::System)
+                && accepted.client_request_id.starts_with("bot-wait:")
+                && !crate::bot::waits::wake_fence_valid(&self.host, &self.id)
+            {
+                return Err(Refusal::new(
+                    Reason::NotAvailable,
+                    "wait wake brain fence expired",
+                ));
+            }
             self.write_accepted(
                 &pre,
                 &accepted,

@@ -1789,6 +1789,265 @@
     "parameters": {"clientRequestId": "The original proposal request key."}
   },
   {
+    "path": "bot.wait_until",
+    "name": "goat_bot_wait_until",
+    "summary": "Watch a condition",
+    "description": "Register a durable wait for a bot or its worker.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Registers a wait for the calling bot or worker.",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "condition": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "url_contains"
+                },
+                "url": {
+                  "type": "string",
+                  "maxLength": 2048
+                },
+                "text": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                }
+              },
+              "required": [
+                "kind",
+                "url",
+                "text"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "url_missing"
+                },
+                "url": {
+                  "type": "string",
+                  "maxLength": 2048
+                },
+                "text": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                }
+              },
+              "required": [
+                "kind",
+                "url",
+                "text"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "file_exists"
+                },
+                "path": {
+                  "type": "string",
+                  "maxLength": 4096
+                }
+              },
+              "required": [
+                "kind",
+                "path"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "file_missing"
+                },
+                "path": {
+                  "type": "string",
+                  "maxLength": 4096
+                }
+              },
+              "required": [
+                "kind",
+                "path"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "file_changed"
+                },
+                "path": {
+                  "type": "string",
+                  "maxLength": 4096
+                }
+              },
+              "required": [
+                "kind",
+                "path"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "process_gone"
+                },
+                "pid": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                }
+              },
+              "required": [
+                "kind",
+                "pid"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "thread_idle"
+                },
+                "threadId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "threadId"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "ttlSeconds": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 604800
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "clientRequestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "condition"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Wait for a file",
+        "args": {
+          "condition": {
+            "kind": "file_exists",
+            "path": "/tmp/report-ready"
+          },
+          "clientRequestId": "wait-1"
+        }
+      }
+    ],
+    "guide": "Limits: 10 waits per bot, 50 per host, and one per worker. TTL is 60 seconds to 7 days, default 24 hours. URL polling starts at 60 seconds and backs off to 15 minutes. Private, loopback and metadata URLs are refused. An already-satisfied condition returns state already.",
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "parameters": {
+      "condition": "The tagged condition to watch.",
+      "ttlSeconds": "Lifetime in seconds.",
+      "label": "Optional short label.",
+      "clientRequestId": "Returns the same active wait on retry."
+    },
+    "idempotency": "key",
+    "reconcile": "bot.list_waits"
+  },
+  {
+    "path": "bot.list_waits",
+    "name": "goat_bot_list_waits",
+    "summary": "List bot waits",
+    "description": "List active waits and pending wake details for the calling bot or worker; pendingWakes remains the count.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "List waits",
+        "args": {}
+      }
+    ],
+    "guide": "Limits: 10 waits per bot, 50 per host, and one per worker. TTL is 60 seconds to 7 days, default 24 hours. URL polling starts at 60 seconds and backs off to 15 minutes. Private, loopback and metadata URLs are refused. An already-satisfied condition returns state already. pendingWakes is the count; pendingWakeDetails lists each pending wait ID, kind, reason, label, redacted target, firedAt, and attempts.",
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "parameters": {}
+  },
+  {
+    "path": "bot.cancel_wait",
+    "name": "goat_bot_cancel_wait",
+    "summary": "Cancel a bot wait",
+    "description": "Cancel an active wait belonging to the calling bot or worker.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Cancels only the calling bot or worker wait.",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "waitId": {
+          "type": "string"
+        },
+        "clientRequestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "waitId"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Cancel a wait",
+        "args": {
+          "waitId": "wait-1"
+        }
+      }
+    ],
+    "guide": "Limits: 10 waits per bot, 50 per host, and one per worker. TTL is 60 seconds to 7 days, default 24 hours. URL polling starts at 60 seconds and backs off to 15 minutes. Private, loopback and metadata URLs are refused. An already-satisfied condition returns state already. An unknown wait returns not_found.",
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "parameters": {
+      "waitId": "The active wait ID.",
+      "clientRequestId": "Optional request identifier."
+    },
+    "idempotencyReason": "A retry after cancellation returns not_found; reconcile with bot.list_waits."
+  },
+  {
     "path": "bot.notes_read",
     "name": "goat_bot_notes_read",
     "summary": "Read your bot notes",

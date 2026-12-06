@@ -205,6 +205,7 @@ mod tests {
         let required = [
             "appearance.theme_read",
             "bot.list",
+            "bot.list_waits",
             "bot.notes_read",
             "bot.read",
             "channel.list",
@@ -212,6 +213,7 @@ mod tests {
             "environment.settings_schema",
             "goat_appearance_theme_read",
             "goat_bot_list",
+            "goat_bot_list_waits",
             "goat_bot_notes_read",
             "goat_bot_read",
             "goat_channel_list",
@@ -248,6 +250,10 @@ mod tests {
         }
 
         let forbidden = [
+            "bot.wait_until",
+            "bot.cancel_wait",
+            "goat_bot_wait_until",
+            "goat_bot_cancel_wait",
             "bot.create",
             "goat_bot_create",
             "bot.update",

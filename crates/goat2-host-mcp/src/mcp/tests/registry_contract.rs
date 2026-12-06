@@ -278,13 +278,14 @@ fn validate(entries: &[Value]) -> Result<(), String> {
             "schedule.create" | "schedule.update" | "schedule.run"
                 if mode == Some("key") && e.get("keyRequired").is_none() => {}
             // GOAT 1 parity schedule.delete is idempotent by state (no key).
-            "schedule.delete" if mode.is_none() => {}
+            "schedule.delete" | "bot.cancel_wait" if mode.is_none() => {}
             "surface.call" | "thread.stop" | "thread.report_result" | "user.send"
                 if mode.is_none() => {}
             // Optional-key writes from lanes outside P5-M; the required-key rule applies to the
             // Part 5 coding entries this lane adds.
             "html.render"
             | "bot.notes_change"
+            | "bot.wait_until"
             | "decision.request"
             | "pull_request.link"
             | "pull_request.watch"

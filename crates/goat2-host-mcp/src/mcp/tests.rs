@@ -1112,6 +1112,18 @@ impl McpHost for Fake {
         self.routes.lock().unwrap().push("bot.notes_read");
         SurfaceResult::ok(json!({}))
     }
+    async fn bot_wait_until(&self, _: &api::Caller, _: api::BotWaitUntilArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("bot.wait_until");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn bot_list_waits(&self, _: &api::Caller, _: api::BotListWaitsArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("bot.list_waits");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn bot_cancel_wait(&self, _: &api::Caller, _: api::BotCancelWaitArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("bot.cancel_wait");
+        SurfaceResult::ok(json!({}))
+    }
     async fn bot_proposals(&self, _: &api::Caller, _: api::BotProposalsArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("bot.proposals");
         SurfaceResult::ok(json!({"botProposals": []}))
@@ -2096,6 +2108,11 @@ fn registry_examples_decode() {
                     serde_json::from_value::<goat2_contracts::DecisionEscalateInput>(a).map(|_| ())
                 }
                 "bot.notes_read" => serde_json::from_value::<api::BotNotesReadArgs>(a).map(|_| ()),
+                "bot.wait_until" => serde_json::from_value::<api::BotWaitUntilArgs>(a).map(|_| ()),
+                "bot.list_waits" => serde_json::from_value::<api::BotListWaitsArgs>(a).map(|_| ()),
+                "bot.cancel_wait" => {
+                    serde_json::from_value::<api::BotCancelWaitArgs>(a).map(|_| ())
+                }
                 "bot.propose" => serde_json::from_value::<api::BotProposeArgs>(a).map(|_| ()),
                 "bot.proposals" => serde_json::from_value::<api::BotProposalsArgs>(a).map(|_| ()),
                 "bot.notes_change" => {
@@ -2718,6 +2735,9 @@ fn registry_schema_fields_match_structs() {
                 assert_eq!(actual, expected, "handoff.create");
             }
             "bot.notes_read" => fields::<api::BotNotesReadArgs>(e),
+            "bot.wait_until" => fields::<api::BotWaitUntilArgs>(e),
+            "bot.list_waits" => fields::<api::BotListWaitsArgs>(e),
+            "bot.cancel_wait" => fields::<api::BotCancelWaitArgs>(e),
             "bot.propose" => fields::<api::BotProposeArgs>(e),
             "bot.notes_change" => fields::<api::BotNotesChangeArgs>(e),
             "memory.search" => fields::<api::MemorySearchArgs>(e),
@@ -3066,6 +3086,9 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "user.send"
                 | "request.ask"
                 | "bot.notes_read"
+                | "bot.wait_until"
+                | "bot.list_waits"
+                | "bot.cancel_wait"
                 | "bot.notes_change"
                 | "host.status"
                 | "host.diagnostics"
@@ -4870,6 +4893,9 @@ async fn control_plane_paths_are_discoverable_via_describe() {
             vec![
                 "bot.propose",
                 "bot.proposals",
+                "bot.wait_until",
+                "bot.list_waits",
+                "bot.cancel_wait",
                 "bot.notes_read",
                 "bot.notes_change",
                 "bot.list",
@@ -6328,6 +6354,62 @@ async fn external_mailbox_policy_and_http_guards_405_403_401() {
     assert_eq!(r_get_405.status(), reqwest::StatusCode::METHOD_NOT_ALLOWED);
 
     srv.abort();
+}
+
+#[test]
+fn bot_wait_condition_schema_matches_all_seven_argument_variants() {
+    let entry = goat2_host_mcp_catalog::registry()
+        .iter()
+        .find(|e| e["path"] == "bot.wait_until")
+        .unwrap();
+    let schema = jsonschema::validator_for(&entry["inputSchema"]).unwrap();
+    for condition in [
+        json!({"kind":"url_contains","url":"https://example.com/","text":"ready"}),
+        json!({"kind":"url_missing","url":"https://example.com/","text":"ready"}),
+        json!({"kind":"file_exists","path":"/tmp/ready"}),
+        json!({"kind":"file_missing","path":"/tmp/ready"}),
+        json!({"kind":"file_changed","path":"/tmp/ready"}),
+        json!({"kind":"process_gone","pid":42}),
+        json!({"kind":"thread_idle","threadId":"thread-1"}),
+    ] {
+        let value = json!({"condition":condition});
+        assert!(schema.is_valid(&value), "{value}");
+        assert!(serde_json::from_value::<api::BotWaitUntilArgs>(value).is_ok());
+    }
+    assert!(
+        !schema.is_valid(&json!({"condition":{"kind":"file_exists","path":"/tmp/x","extra":true}}))
+    );
+    assert!(!schema.is_valid(&json!({"condition":{"kind":"process_gone","pid":4294967296u64}})));
+    assert!(
+        !schema
+            .is_valid(&json!({"condition":{"kind":"file_exists","path":"/tmp/x"},"ttlSeconds":59}))
+    );
+}
+
+#[tokio::test]
+async fn bot_wait_keys_are_reconciled_by_the_wait_store_not_router_receipts() {
+    let (url, host) = serve().await;
+    let args =
+        json!({"condition":{"kind":"file_exists","path":"/tmp/ready"},"clientRequestId":"same"});
+    for _ in 0..2 {
+        let result = call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path":"bot.wait_until", "args":args.clone()}),
+        )
+        .await;
+        assert_eq!(result["status"], "ok", "{result}");
+    }
+    assert_eq!(
+        host.routes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|&&path| path == "bot.wait_until")
+            .count(),
+        2
+    );
 }
 
 async fn next_sse_json(
