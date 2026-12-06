@@ -1,0 +1,245 @@
+//! Signals that release waits when a person queues a new bot input.
+
+use std::collections::HashMap;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+use goat2_contracts::{InputId, RunId, ThreadId};
+use tokio::sync::oneshot;
+
+use super::Host;
+
+#[derive(Clone, Debug)]
+pub(crate) enum PromotionReason {
+    QueuedFollowUp,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PromotionSignal {
+    pub reason: PromotionReason,
+    pub trigger_input_id: InputId,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum InflightWaitKind {
+    Child,
+    RunEnd,
+    Reply,
+    RemoteReply,
+    StartWait,
+}
+
+struct RegisteredWait {
+    id: u64,
+    run_id: RunId,
+    _kind: InflightWaitKind,
+    child: Option<ThreadId>,
+    detached: Arc<AtomicBool>,
+    tx: oneshot::Sender<PromotionSignal>,
+}
+
+#[derive(Default)]
+pub(crate) struct WaitPromotionHub {
+    next_id: u64,
+    by_caller: HashMap<ThreadId, Vec<RegisteredWait>>,
+    background_tasks: Vec<tokio::task::JoinHandle<()>>,
+    background_stopping: bool,
+}
+
+pub(crate) struct InflightWaitGuard {
+    host: Host,
+    caller: ThreadId,
+    id: u64,
+    detached: Arc<AtomicBool>,
+}
+
+impl InflightWaitGuard {
+    pub(crate) fn detached_flag(&self) -> Arc<AtomicBool> {
+        self.detached.clone()
+    }
+}
+
+impl Drop for InflightWaitGuard {
+    fn drop(&mut self) {
+        let mut hub = self
+            .host
+            .inner
+            .inflight_waits
+            .lock()
+            .expect("inflight_waits");
+        if let Some(waits) = hub.by_caller.get_mut(&self.caller) {
+            waits.retain(|wait| wait.id != self.id);
+            if waits.is_empty() {
+                hub.by_caller.remove(&self.caller);
+            }
+        }
+    }
+}
+
+impl Host {
+    pub(crate) fn spawn_background_wait(
+        &self,
+        future: impl std::future::Future<Output = ()> + Send + 'static,
+    ) {
+        let mut hub = self.inner.inflight_waits.lock().expect("inflight_waits");
+        if hub.background_stopping {
+            return;
+        }
+        hub.background_tasks.retain(|task| !task.is_finished());
+        hub.background_tasks.push(tokio::spawn(future));
+    }
+
+    pub(crate) async fn shutdown_background_waits(&self) {
+        let tasks = {
+            let mut hub = self.inner.inflight_waits.lock().expect("inflight_waits");
+            hub.background_stopping = true;
+            std::mem::take(&mut hub.background_tasks)
+        };
+        for task in &tasks {
+            task.abort();
+        }
+        for task in tasks {
+            let _ = task.await;
+        }
+    }
+
+    pub(crate) fn completion_wake_covered(
+        &self,
+        caller: &ThreadId,
+        target: &ThreadId,
+        peer: Option<&str>,
+    ) -> bool {
+        (peer.is_none()
+            && self
+                .inner
+                .store
+                .card(target)
+                .and_then(|card| card.parent)
+                .is_some_and(|parent| &parent.thread_id == caller))
+            || self
+                .inner
+                .remote_dispatch
+                .completion_wake_covered(caller, target, peer)
+    }
+
+    pub(crate) async fn wake_wait_completion(
+        &self,
+        caller: &ThreadId,
+        target: &ThreadId,
+        result: serde_json::Value,
+    ) {
+        let input = super::actor::NewInput {
+            caller_run: None,
+            from: goat2_contracts::InputSource::System,
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
+            text: format!("Background wait for thread {target} completed:\n{result}"),
+            attachments: Vec::new(),
+            context_records: Vec::new(),
+            mode: Some(goat2_contracts::InputMode::Followup),
+            client_request_id: format!("background-wait:{}", crate::util::new_id("wake")),
+            kind: None,
+            source: None,
+            request_hash: None,
+            target_boundary: None,
+            model_override: None,
+        };
+        // This is a host-observed result, not a write by the waiting agent. Do not attach the
+        // agent call's task-local brain deadline to the host's completion notification.
+        let (tx, rx) = oneshot::channel();
+        if !self.send(caller, super::actor::Msg::Wake(input, tx)) {
+            tracing::warn!(thread = %caller, "background wait wake target was not found");
+            return;
+        }
+        match rx.await {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(thread = %caller, reason = ?error.code, "background wait wake was refused")
+            }
+            Err(_) => tracing::warn!(thread = %caller, "background wait wake actor stopped"),
+        }
+    }
+
+    pub(crate) fn register_inflight_wait(
+        &self,
+        caller: &ThreadId,
+        run: &RunId,
+        kind: InflightWaitKind,
+        child: Option<&ThreadId>,
+    ) -> (InflightWaitGuard, oneshot::Receiver<PromotionSignal>) {
+        let (tx, rx) = oneshot::channel();
+        let detached = Arc::new(AtomicBool::new(false));
+        let mut hub = self.inner.inflight_waits.lock().expect("inflight_waits");
+        let id = hub.next_id;
+        hub.next_id = hub.next_id.checked_add(1).expect("wait id overflow");
+        hub.by_caller
+            .entry(caller.clone())
+            .or_default()
+            .push(RegisteredWait {
+                id,
+                run_id: run.clone(),
+                _kind: kind,
+                child: child.cloned(),
+                detached: detached.clone(),
+                tx,
+            });
+        (
+            InflightWaitGuard {
+                host: self.clone(),
+                caller: caller.clone(),
+                id,
+                detached,
+            },
+            rx,
+        )
+    }
+
+    pub(crate) fn promote_inflight_waits(
+        &self,
+        caller: &ThreadId,
+        run: &RunId,
+        input_id: InputId,
+    ) -> usize {
+        let mut hub = self.inner.inflight_waits.lock().expect("inflight_waits");
+        let Some(waits) = hub.by_caller.get_mut(caller) else {
+            return 0;
+        };
+        let mut promoted = 0;
+        let mut children = Vec::new();
+        waits.retain_mut(|wait| {
+            if &wait.run_id != run {
+                return true;
+            }
+            // Move the sender out without sending to waits belonging to another run.
+            let (placeholder, _) = oneshot::channel();
+            let sender = std::mem::replace(&mut wait.tx, placeholder);
+            wait.detached.store(true, Ordering::Release);
+            if sender
+                .send(PromotionSignal {
+                    reason: PromotionReason::QueuedFollowUp,
+                    trigger_input_id: input_id.clone(),
+                })
+                .is_ok()
+            {
+                promoted += 1;
+                if let Some(child) = &wait.child {
+                    children.push(child.clone());
+                }
+            } else {
+                wait.detached.store(false, Ordering::Release);
+            }
+            false
+        });
+        if waits.is_empty() {
+            hub.by_caller.remove(caller);
+        }
+        drop(hub);
+        for child in children {
+            self.detach_wait_mode_child(caller, run, &child);
+        }
+        promoted
+    }
+}

@@ -4706,6 +4706,16 @@ impl Actor {
         }
         self.starts_admitted |= starts_run;
         crate::bot::input_accepted(&self.host, &card, &input_id, &input.from);
+        if card.kind == ThreadKind::Bot
+            && input.from.is_human()
+            && accepted.created_by != Some(goat2_contracts::Actor::Agent)
+            && matches!(mode, InputMode::Steer | InputMode::Followup)
+            && let Phase::Running(run) = &self.phase
+            && !run.stopping
+        {
+            self.host
+                .promote_inflight_waits(&self.id, &run.run_id, input_id.clone());
+        }
         self.host.runtime_update(&self.id, |rt| rt.busy = true);
         let queued = QueuedInput {
             created_by: accepted.created_by.clone(),
@@ -4729,6 +4739,10 @@ impl Actor {
                     run.stopping = true;
                     let (turn, run_id) = (run.turn_id.clone(), run.run_id.clone());
                     self.host.runtime_update(&self.id, |rt| rt.stopping = true);
+                    // A person's interrupting message redirects the run; it is not Stop. Waits an
+                    // earlier follow-up promoted to the background become plain background
+                    // children here and keep running (SOTA-1); only Stop or a failed run stops them.
+                    self.host.take_promoted_waits(&run_id);
                     self.stop_wait_children(&run_id);
                     if !turn.is_empty() {
                         self.host.set_run_stop(&self.id, &run_id, false);
@@ -6669,7 +6683,7 @@ impl Actor {
                     .await;
                     return;
                 }
-                self.begin_run(permit, pending_ref).await;
+                Box::pin(self.begin_run(permit, pending_ref)).await;
                 return;
             } else {
                 // PRD providers P9: the reused session runs a program that changed since it started
@@ -7366,7 +7380,7 @@ impl Actor {
                     )
                     .await;
                 } else {
-                    self.begin_run(permit, Some(handle.engine_ref)).await;
+                    Box::pin(self.begin_run(permit, Some(handle.engine_ref))).await;
                 }
                 // P0-01.8: a memory-off or ceiling change that committed while this session was
                 // starting found no session here to withdraw from. A run on a withdrawn session
@@ -9234,8 +9248,9 @@ impl Actor {
                     steers: RunSteers::default(),
                     digest_capture: Box::default(),
                 });
-                self.finish_run(RunOutcome::KnownUnknown, Some(reason))
-                    .await;
+                // Keep finish_run's large state out of the reused-session start future: this
+                // path is nested inside the actor handler on the worker's stack.
+                Box::pin(self.finish_run(RunOutcome::KnownUnknown, Some(reason))).await;
                 if stopped_by_person {
                     self.set_held(true);
                 }
@@ -11207,11 +11222,14 @@ impl Actor {
         };
         // A wait still blocked on this child gets the result in its tool call, so no extra wake
         // input (owner 2026-11-28). Record first, then release the waiter.
-        if self.host.has_live_waiter(&outcome.child_thread_id) {
+        if self
+            .host
+            .has_live_child_waiter(&outcome.child_thread_id, &self.id)
+        {
             if self
                 .append(vec![LogEvent::ChildReported(reported.clone())])
                 .is_some()
-                && self.host.deliver_to_waiters(&outcome)
+                && self.host.deliver_to_parent_waiters(&outcome, &self.id)
             {
                 return;
             }
@@ -11227,6 +11245,8 @@ impl Actor {
                 .await;
             return;
         }
+        // Other callers can wait on this child without taking its wake from its parent.
+        self.host.deliver_to_waiters(&outcome);
         if let Some(expected_run) = self.stopped_wait_children.remove(&outcome.child_thread_id) {
             let matches_stopped_run =
                 expected_run.is_none() || expected_run == outcome.child_run_id;
@@ -11253,7 +11273,20 @@ impl Actor {
     }
 
     fn stop_wait_children_with_hold(&mut self, run_id: &RunId, hold: bool) -> Vec<ThreadId> {
-        let children = self.host.wait_mode_children(run_id);
+        let mut children = self.host.wait_mode_children(run_id);
+        // Waits a person's follow-up promoted to the background are still this run's work: Stop
+        // them too while they still run, and record their interrupted report without a wake, as
+        // a cancelled wait's. One that already finished reported normally and is left alone.
+        for child in self.host.take_promoted_waits(run_id) {
+            let Some(rt) = self.host.runtime_of(&child).filter(|rt| rt.busy) else {
+                continue;
+            };
+            if !children.contains(&child) {
+                let active_run = rt.active_run;
+                self.stopped_wait_children.insert(child.clone(), active_run);
+                children.push(child);
+            }
+        }
         for child in &children {
             if self.host.has_live_waiter(child) {
                 let active_run = self.host.runtime_of(child).and_then(|rt| rt.active_run);

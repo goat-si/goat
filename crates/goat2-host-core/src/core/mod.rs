@@ -53,6 +53,7 @@ pub mod settle;
 pub(crate) mod side_chat;
 mod stop_agents;
 pub(crate) mod tool_images;
+pub(crate) mod wait_promotion;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -760,8 +761,11 @@ pub struct ChildOutcome {
 
 /// A parent run blocked on a child (`thread.start {mode: wait}` or `thread.wait`).
 pub struct Waiter {
+    caller_thread: ThreadId,
     pub parent_run: RunId,
     pub tx: oneshot::Sender<ChildOutcome>,
+    detached: Arc<std::sync::atomic::AtomicBool>,
+    deliver_if_detached: bool,
 }
 
 /// A running engine process: (process generation, session).
@@ -1026,6 +1030,13 @@ pub struct Inner {
     /// Children started with `mode: wait` by a run, kept until the run ends: Stop or interrupt
     /// of that run stops them even after the wait call timed out (v1 task mode).
     pub wait_mode: Mutex<HashMap<RunId, HashSet<ThreadId>>>,
+    /// The caller's own children whose wait a person's follow-up promoted to the background, per
+    /// parent run. The wait call returned, but the child is still that run's work (the person
+    /// never chose to keep it running): Stop of the run (the Stop button, a parent's thread.stop)
+    /// or a failed run stops it like a wait-mode child (owner 2026-12-06). A person's interrupting
+    /// message and a normal run end forget it, and the child runs on in the background.
+    pub(crate) promoted_waits: Mutex<HashMap<RunId, HashSet<ThreadId>>>,
+    pub(crate) inflight_waits: Mutex<wait_promotion::WaitPromotionHub>,
     /// Child slots reserved by in-flight starts, per parent (atomic cap check).
     pub child_reservations: Mutex<HashMap<ThreadId, usize>>,
     /// Serializes follow-up child.started read-check-append across MCP and direct human sends.
@@ -1877,6 +1888,8 @@ impl Host {
                 ),
                 waiters: Mutex::new(HashMap::new()),
                 wait_mode: Mutex::new(HashMap::new()),
+                promoted_waits: Mutex::new(HashMap::new()),
+                inflight_waits: Mutex::new(wait_promotion::WaitPromotionHub::default()),
                 child_reservations: Mutex::new(HashMap::new()),
                 child_registrations: Mutex::new(()),
                 fences: Mutex::new(HashMap::new()),
@@ -2767,6 +2780,7 @@ impl Host {
     /// Stop every engine process (app quit).
     pub async fn shutdown(&self) {
         let _shutdown = self.inner.shutdown_lock.lock().await;
+        self.shutdown_background_waits().await;
         // A round may be mid-update; each step is bounded by its own deadline.
         if let Some(task) = self
             .inner
@@ -4771,8 +4785,11 @@ impl Host {
             .expect("waiters")
             .iter()
             .filter(|(_, ws)| {
-                ws.iter()
-                    .any(|w| &w.parent_run == parent_run && !w.tx.is_closed())
+                ws.iter().any(|w| {
+                    &w.parent_run == parent_run
+                        && !w.tx.is_closed()
+                        && !w.detached.load(std::sync::atomic::Ordering::Acquire)
+                })
             })
             .map(|(child, _)| child.clone())
             .collect();
@@ -4798,11 +4815,62 @@ impl Host {
             .insert(child.clone());
     }
 
+    /// A promoted wait: the child leaves the run's wait mode (its wait call returned), and when
+    /// it is the caller's own child (started in wait mode by this run, or a direct child it was
+    /// waiting on) it stays in the run's Stop set. Peers and remote threads are never stopped.
+    pub(crate) fn detach_wait_mode_child(
+        &self,
+        caller: &ThreadId,
+        parent_run: &RunId,
+        child: &ThreadId,
+    ) {
+        let started_in_wait_mode = self
+            .inner
+            .wait_mode
+            .lock()
+            .expect("wait_mode")
+            .get(parent_run)
+            .is_some_and(|children| children.contains(child));
+        let own_child = started_in_wait_mode
+            || self
+                .inner
+                .store
+                .card(child)
+                .and_then(|card| card.parent)
+                .is_some_and(|parent| &parent.thread_id == caller);
+        self.forget_wait_mode_children(parent_run, std::slice::from_ref(child));
+        if own_child {
+            self.inner
+                .promoted_waits
+                .lock()
+                .expect("promoted_waits")
+                .entry(parent_run.clone())
+                .or_default()
+                .insert(child.clone());
+        }
+    }
+
+    /// The run's promoted wait children (see `promoted_waits`), taken out for Stop.
+    pub(crate) fn take_promoted_waits(&self, parent_run: &RunId) -> Vec<ThreadId> {
+        self.inner
+            .promoted_waits
+            .lock()
+            .expect("promoted_waits")
+            .remove(parent_run)
+            .map(|children| children.into_iter().collect())
+            .unwrap_or_default()
+    }
+
     pub(crate) fn forget_wait_mode(&self, parent_run: &RunId) {
         self.inner
             .wait_mode
             .lock()
             .expect("wait_mode")
+            .remove(parent_run);
+        self.inner
+            .promoted_waits
+            .lock()
+            .expect("promoted_waits")
             .remove(parent_run);
     }
 
@@ -4831,7 +4899,28 @@ impl Host {
             .lock()
             .expect("waiters")
             .get(child)
-            .is_some_and(|ws| ws.iter().any(|w| !w.tx.is_closed()))
+            .is_some_and(|ws| {
+                ws.iter().any(|w| {
+                    !w.tx.is_closed()
+                        && (!w.detached.load(std::sync::atomic::Ordering::Acquire)
+                            || w.deliver_if_detached)
+                })
+            })
+    }
+
+    pub(crate) fn has_live_child_waiter(&self, child: &ThreadId, caller: &ThreadId) -> bool {
+        self.inner
+            .waiters
+            .lock()
+            .expect("waiters")
+            .get(child)
+            .is_some_and(|ws| {
+                ws.iter().any(|w| {
+                    &w.caller_thread == caller
+                        && !w.tx.is_closed()
+                        && !w.detached.load(std::sync::atomic::Ordering::Acquire)
+                })
+            })
     }
 
     /// Drop waiters whose call already returned (timeout).
@@ -4868,7 +4957,9 @@ impl Host {
     /// Release every waiter of a parent run without a result (Stop / interrupt).
     pub(crate) fn drop_waiters_of(&self, parent_run: &RunId) {
         for ws in self.inner.waiters.lock().expect("waiters").values_mut() {
-            ws.retain(|w| &w.parent_run != parent_run);
+            ws.retain(|w| {
+                &w.parent_run != parent_run || w.detached.load(std::sync::atomic::Ordering::Acquire)
+            });
         }
     }
 
@@ -4878,12 +4969,24 @@ impl Host {
         for children in self.inner.wait_mode.lock().expect("wait_mode").values_mut() {
             children.remove(child);
         }
+        for children in self
+            .inner
+            .promoted_waits
+            .lock()
+            .expect("promoted_waits")
+            .values_mut()
+        {
+            children.remove(child);
+        }
     }
 
-    pub(crate) fn add_waiter(
+    pub(crate) fn add_waiter_with_detached(
         &self,
         child: &ThreadId,
+        caller_thread: &ThreadId,
         parent_run: RunId,
+        detached: Arc<std::sync::atomic::AtomicBool>,
+        deliver_if_detached: bool,
     ) -> oneshot::Receiver<ChildOutcome> {
         let (tx, rx) = oneshot::channel();
         self.inner
@@ -4892,12 +4995,30 @@ impl Host {
             .expect("waiters")
             .entry(child.clone())
             .or_default()
-            .push(Waiter { parent_run, tx });
+            .push(Waiter {
+                caller_thread: caller_thread.clone(),
+                parent_run,
+                tx,
+                detached,
+                deliver_if_detached,
+            });
         rx
     }
 
     /// Deliver a child outcome to its waiters. True if a wait received it.
     pub(crate) fn deliver_to_waiters(&self, outcome: &ChildOutcome) -> bool {
+        self.deliver_to_waiters_for(outcome, None)
+    }
+
+    pub(crate) fn deliver_to_parent_waiters(
+        &self,
+        outcome: &ChildOutcome,
+        caller: &ThreadId,
+    ) -> bool {
+        self.deliver_to_waiters_for(outcome, Some(caller))
+    }
+
+    fn deliver_to_waiters_for(&self, outcome: &ChildOutcome, caller: Option<&ThreadId>) -> bool {
         let waiters = self
             .inner
             .waiters
@@ -4907,7 +5028,11 @@ impl Host {
             .unwrap_or_default();
         let mut delivered = false;
         for w in waiters {
-            delivered |= w.tx.send(outcome.clone()).is_ok();
+            if !w.detached.load(std::sync::atomic::Ordering::Acquire) || w.deliver_if_detached {
+                let matches = caller.is_none_or(|id| &w.caller_thread == id);
+                let sent = w.tx.send(outcome.clone()).is_ok();
+                delivered |= matches && sent;
+            }
         }
         delivered
     }

@@ -2335,7 +2335,7 @@ mod tests {
         // visuals named).
         assert_eq!(
             crate::bot::brief::rules_fingerprint(),
-            "7cc159205158f6259f6f9f392204b680d1287a7d24681befe6aa8db876a10431",
+            "55f46df2e86b82fbfa7b45adf72bbbd5d4518fe909398b73833e1b4eacd2694f",
             "bot/brief.rs SESSION_RULES fingerprint changed — would rotate all live bot sessions!"
         );
         // Worktree guidance must appear once inside orchestration (- Workspaces:), not duplicated

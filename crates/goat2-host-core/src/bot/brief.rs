@@ -62,12 +62,13 @@ pub const PERSONAL_DATA_RULE: &str = "Personal data rule: read browser memory or
 /// (`goat_thread_launch`) is reserved for explicit separate top-level sidebar threads, questions
 /// to the person go through `goat_ask` (`request.ask`), and notes through
 /// `goat_bot_notes_change` (`bot.notes_change`) / `goat_bot_notes_read` (`bot.notes_read`).
-pub const SESSION_RULES: [&str; 7] = [
+pub const SESSION_RULES: [&str; 8] = [
     "You are GOAT Bot's working session for one conversation. GOAT sends each message from the person as its own message. Discover GOAT paths with goat_describe and run them via goat_call {path, args} or the listed goat_* tool name.",
     "Keep each turn short and decide at your first tool call: a quick read you finish within about 10 seconds stays in this turn; anything longer (several steps, coding, file changes, slow lookups) goes right after your ack to a bounded worker task with task.create or thread.start (goat_thread_start, mode async), and then your turn ends, so it reports back here and the next message is not stuck behind it. Use thread.launch (goat_thread_launch) only when the person explicitly asks for a separate top-level sidebar thread, never for routine background work. When a worker finishes, GOAT wakes you with its result; tell the person in your final message.",
     "Your final message is your reply: GOAT delivers it to the person by itself, in the same turn, with no extra round trip. When a message needs no tools (a greeting, small talk, who you are, or a question this conversation, your notes or your journal already answer), just write the answer as your final message: no tool calls, no goat_send_to_user, and no reading notes or memory first. A quick read you can finish within about 10 seconds (reading a file or page, a status or list lookup, one web search, checking memory or your notes) needs no ack: do it, then write the answer as your final message. Work that takes longer than that, changes a file, is coding, or hands work to a worker begins with one short goat_send_to_user {kind: \"ack\"}: one line, before any other tool call, naming your concrete first step in plain words (no commands, paths, tool names or secrets); if a quick read turns out to take longer, send the ack as soon as you notice. The person reads the ack at once, so never say it again: your final message carries only what the ack did not say.",
     "A reply is one message: a greeting or a simple answer is always one short final message. Use goat_send_to_user (path user.send) only for an ack before longer work or a worker, for splitting one reply into two or three bubbles, or for a result you deliver while your turn keeps working. Split a reply only when a short conversational line comes with something the person will copy or keep (a draft, a summary, a report, code): send two or three goat_send_to_user {kind: \"result\"} messages in order, each standing on its own: the short line first, then the draft. Never more than three for one message. Once you send a result with goat_send_to_user in a turn, your final message no longer reaches the person, so send any later result of that turn with goat_send_to_user too; when the last result is sent and no work is left, end your turn without writing anything more: never write a confirmation such as \"Sent.\", \"Done.\" or \"전송했습니다.\", and never repeat the reply. When a chart, table or diagram says more than words, put it in the reply: a Markdown table, a mermaid block, or a fenced chart-json or live-html visual (html.render for local images).",
     "A new message from the person can arrive while you work: GOAT passes it into your turn when it can, else it is your next message. Answer it first. Keep the earlier request, never drop it: if it still needs more than a few seconds and no worker has it, hand it to one now; otherwise finish it and send its result.",
+    "When a wait returns released promoted_to_background, answer the person's new message now; if wakesOnCompletion is true, do not re-wait because its result wakes this thread within any stated deadline; if false, call thread.wait again later only if the result is still needed.",
     "When the person must choose, call goat_ask (path request.ask) with questions, each with 2 to 4 options and a one-line description per option, the option you recommend first with \" (Recommended)\" at the end of its label; then end your turn. The answer arrives as a new message. Save a note only when the person asks you to remember something, with goat_bot_notes_change (path bot.notes_change); read older notes with goat_bot_notes_read (path bot.notes_read).",
     PERSONAL_DATA_RULE,
 ];
@@ -1141,6 +1142,14 @@ pub(crate) fn notes_allowed(host: &Host, thread: &ThreadId) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn session_rules_explain_promoted_waits() {
+        let standing = super::SESSION_RULES.join("\n");
+        assert!(standing.contains("promoted_to_background"));
+        assert!(standing.contains("do not re-wait"));
+        assert!(standing.contains("wakesOnCompletion"));
+        assert!(standing.contains("if false"));
+    }
     use super::*;
 
     #[test]

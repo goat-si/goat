@@ -19,6 +19,162 @@ use crate::stall::StallRecorder;
 const T0: u64 = 1_000_000;
 
 #[tokio::test]
+async fn wait_promotion_succeeds_even_when_pool_brain_permit_expired_and_subsequent_write_fences() {
+    use crate::api::{Caller, McpHost, SurfaceResult, ThreadWaitArgs, UserSendArgs};
+    use crate::core::commands::{NewThread, create_thread};
+    use goat2_contracts::{InputMode, ThreadKind};
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host_with(
+        dir.path(),
+        crate::engine::fake::FakeScript {
+            auto_finish: false,
+            ..Default::default()
+        },
+    )
+    .await;
+    let main = host
+        .bots_snapshot()
+        .into_iter()
+        .find(|bot| bot.role == BotRole::Main)
+        .unwrap();
+    let thread = main.session_thread_id.clone();
+    let send_input = |key: &str| ClientFrame::SendInput {
+        machine: None,
+        context_records: None,
+        req_id: key.into(),
+        client_request_id: key.into(),
+        thread_id: thread.clone(),
+        text: key.into(),
+        mode: InputMode::Followup,
+        attachments: None,
+        workspace_strategy: None,
+        model_override: None,
+    };
+    host.command(send_input("start-promotion")).await.unwrap();
+    let caller = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(rt) = host.runtime_of(&thread)
+                && let Some(run_id) = rt.active_run
+            {
+                break Caller {
+                    thread_id: thread.clone(),
+                    kind: ThreadKind::Bot,
+                    run_id,
+                    process_generation: rt.process_generation,
+                };
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("bot run started");
+    let bot_card = host.inner.store.card(&thread).unwrap();
+    let target = create_thread(
+        &host,
+        None,
+        NewThread {
+            project_id: None,
+            kind: ThreadKind::User,
+            side_chat_of: None,
+            title: "watched".into(),
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            engine: bot_card.engine,
+            bot_work_kind: None,
+        },
+    )
+    .unwrap()
+    .id;
+    host.runtime_update(&target, |rt| rt.busy = true);
+    let args = ThreadWaitArgs {
+        thread_id: target,
+        timeout_ms: Some(10_000),
+        host: None,
+        run_id: None,
+        until_delegated_work_settled: None,
+        after_seq: None,
+        input_id: None,
+        return_reply: None,
+    };
+    let mut wait = Box::pin(host.thread_wait(&caller, args));
+    assert!(futures_util::poll!(&mut wait).is_pending());
+    write_journal(
+        dir.path(),
+        &JoinJournal {
+            machine: Some("m-a".into()),
+            main: Some(MainRef {
+                bot_id: main.bot_id.to_string(),
+                machine: "m-a".into(),
+            }),
+            local_main: LocalMain::Kept,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    host.inner.bot.pool_on.store(true, Ordering::Relaxed);
+    set_permit(
+        &host,
+        &thread,
+        Some(Some(BrainPermit {
+            until: Instant::now() + Duration::from_secs(60),
+            until_wall_ms: now_ms() - 1,
+            fence: 1,
+        })),
+    );
+    assert_eq!(
+        output_still_valid(&host, &thread),
+        Err(BrainRefusal::Expired)
+    );
+    let before = host
+        .user_send(
+            &caller,
+            UserSendArgs {
+                kind: NotifyKind::Ack,
+                text: "fenced before promotion".into(),
+            },
+        )
+        .await;
+    assert!(
+        matches!(before, SurfaceResult::Error { ref error } if error.reason == "brain_fenced"),
+        "{before:?}"
+    );
+    set_permit(
+        &host,
+        &thread,
+        Some(Some(BrainPermit {
+            until: Instant::now() + Duration::from_secs(60),
+            until_wall_ms: now_ms() - 1,
+            fence: 1,
+        })),
+    );
+    host.command(send_input("followup-promotion"))
+        .await
+        .unwrap();
+    let SurfaceResult::Ok { value, .. } = tokio::time::timeout(Duration::from_secs(2), &mut wait)
+        .await
+        .expect("wait promoted")
+    else {
+        panic!("wait failed")
+    };
+    assert_eq!(value["released"], "promoted_to_background");
+    let write = host
+        .user_send(
+            &caller,
+            UserSendArgs {
+                kind: NotifyKind::Ack,
+                text: "fenced".into(),
+            },
+        )
+        .await;
+    assert!(
+        matches!(write, SurfaceResult::Error { ref error } if error.reason == "brain_fenced"),
+        "{write:?}"
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn unconfirmed_brain_refuses_promise_notice_and_child_fallback() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();

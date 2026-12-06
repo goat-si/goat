@@ -1474,9 +1474,12 @@ async fn stop_holds_queue_stops_wait_children_and_keeps_async_children() {
     eventually("bot stopped", || !running(&t, &bot)).await;
     eventually("wait child stopped", || !running(&t, &wait_child)).await;
     assert!(running(&t, &async_child), "async child keeps running");
+    // The person's "queued meanwhile" follow-up promoted this wait to the background before
+    // Stop (SOTA-1), so the call already answered promoted_to_background. The promoted child is
+    // still the run's work, so Stop stopped it above (owner 2026-12-06).
     let released = wait_call.await.unwrap();
     assert!(
-        matches!(&released, SurfaceResult::Ok { value, .. } if value["released"] == "cancelled"),
+        matches!(&released, SurfaceResult::Ok { value, .. } if value["released"] == "promoted_to_background"),
         "{released:?}"
     );
     tokio::time::sleep(Duration::from_millis(250)).await;
@@ -1492,6 +1495,92 @@ async fn stop_holds_queue_stops_wait_children_and_keeps_async_children() {
         .unwrap();
     eventually("queue resumed", || turns(&t, &bot).len() == 2).await;
     assert!(turns(&t, &bot)[1].contains(&queued.to_string()));
+}
+
+/// A wait a person's follow-up promoted to the background is still the run's work: Stop of that
+/// run stops the promoted child, while a child started async on purpose keeps running (owner
+/// 2026-12-06). Here the engine can steer, and the promotion is checked before Stop.
+#[tokio::test]
+async fn stop_stops_a_promoted_wait_child_and_keeps_async_children() {
+    let t = setup(manual()).await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "p-1", "work", InputMode::Followup).await;
+    eventually("bot running", || running(&t, &bot)).await;
+    let me = caller(&t, &bot).await;
+    let async_child = child_id(
+        &t.host
+            .thread_start(
+                &me,
+                ThreadStartMcpInput {
+                    interaction_mode: None,
+                    task: "async".into(),
+                    ..thread_start_input("")
+                },
+            )
+            .await,
+    );
+    let host = t.host.clone();
+    let me2 = me.clone();
+    let wait_call = tokio::spawn(async move {
+        host.thread_start(
+            &me2,
+            ThreadStartMcpInput {
+                interaction_mode: None,
+                task: "wait".into(),
+                mode: Some(StartMode::Wait),
+                ..thread_start_input("")
+            },
+        )
+        .await
+    });
+    eventually("two children", || {
+        t.host
+            .store()
+            .cards()
+            .iter()
+            .filter(|c| c.kind == ThreadKind::Worker)
+            .count()
+            == 2
+    })
+    .await;
+    let wait_child = t
+        .host
+        .store()
+        .cards()
+        .into_iter()
+        .find(|c| c.kind == ThreadKind::Worker && c.id != async_child)
+        .unwrap()
+        .id;
+    eventually("children running", || {
+        running(&t, &async_child) && running(&t, &wait_child)
+    })
+    .await;
+    send(&t, &bot, "p-2", "a person's follow-up", InputMode::Followup).await;
+    let released = tokio::time::timeout(WAIT, wait_call)
+        .await
+        .expect("the follow-up promotes the wait")
+        .unwrap();
+    assert!(
+        matches!(&released, SurfaceResult::Ok { value, .. } if value["released"] == "promoted_to_background"),
+        "{released:?}"
+    );
+    assert!(
+        running(&t, &wait_child),
+        "promotion keeps the child running"
+    );
+    assert!(running(&t, &bot), "the run goes on after the promotion");
+    t.host
+        .command(ClientFrame::StopThread {
+            machine: None,
+            req_id: "r".into(),
+            client_request_id: "stop-promoted".into(),
+            thread_id: bot.clone(),
+        })
+        .await
+        .unwrap();
+    eventually("bot stopped", || !running(&t, &bot)).await;
+    eventually("promoted wait child stopped", || !running(&t, &wait_child)).await;
+    assert!(running(&t, &async_child), "async child keeps running");
 }
 
 #[tokio::test]

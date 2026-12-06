@@ -917,6 +917,40 @@ impl RemoteDispatchService {
             .is_some_and(|b| &b.launcher_thread_id == caller_thread_id)
     }
 
+    pub(crate) fn completion_wake_covered(
+        &self,
+        caller: &ThreadId,
+        target: &ThreadId,
+        peer: Option<&str>,
+    ) -> bool {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(peer) = peer {
+            guard.persisted.dispatched.values().any(|d| {
+                &d.origin_thread_id == caller
+                    && d.remote_thread_id.as_ref() == Some(target)
+                    && (d.remote_peer_node_id == peer
+                        || d.remote_peer_name == peer
+                        || d.remote_device_id.as_deref() == Some(peer))
+                    && d.notify_on_completion
+                    && d.report_delivery == ReportDeliveryMode::Wake
+            })
+        } else {
+            guard
+                .persisted
+                .local_launches
+                .get(target.as_str())
+                .is_some_and(|b| {
+                    &b.launcher_thread_id == caller
+                        && b.notify_on_completion
+                        && b.report_delivery == ReportDeliveryMode::Wake
+                        && guard
+                            .watchers
+                            .get(target)
+                            .is_some_and(|watcher| !watcher.is_finished())
+                })
+        }
+    }
+
     /// Threads on other machines that `origins` (threads of this host) started there, a launch
     /// still in flight (no remote thread id yet) included.
     #[cfg(test)]
@@ -1760,9 +1794,17 @@ pub(crate) async fn rpc_round_trip(
     body: PeerRpcBody,
     deadline: tokio::time::Instant,
 ) -> Result<PeerRpcResponse, SurfaceResult> {
+    rpc_round_trip_with_id(client, body, deadline, new_id("rpc")).await
+}
+
+async fn rpc_round_trip_with_id(
+    client: &mut PeerRpcClient,
+    body: PeerRpcBody,
+    deadline: tokio::time::Instant,
+    req_id: String,
+) -> Result<PeerRpcResponse, SurfaceResult> {
     // This RPC owns its socket exclusively for the duration of this mutable borrow.
     let commits_read = matches!(&body, PeerRpcBody::UiThreadPanel { frame } if matches!(frame.as_ref(), goat2_contracts::ClientFrame::VcsCommits { .. }));
-    let req_id = new_id("rpc");
     // An agent write carries the stamp its dispatch path took after the caller's write fence.
     let brain_fence = if body.is_agent_write() {
         match &client.brain {
@@ -3977,6 +4019,7 @@ pub async fn thread_wait_remote(
     let wait = args
         .timeout_ms
         .map_or(max, |ms| Duration::from_millis(ms).min(max));
+    let target = args.thread_id.clone();
     args.host = None;
     args.timeout_ms = Some(wait.as_millis() as u64);
     let body = PeerRpcBody::WaitThread {
@@ -3984,12 +4027,80 @@ pub async fn thread_wait_remote(
         args,
     };
     let deadline = tokio::time::Instant::now() + wait + REMOTE_WAIT_ANSWER_MARGIN;
+    let (_guard, promotion) = host.register_inflight_wait(
+        &caller.thread_id,
+        &caller.run_id,
+        crate::core::wait_promotion::InflightWaitKind::RemoteReply,
+        None,
+    );
     // Give up the run slot while the peer waits, as a local wait does.
     let parked = host.park_caller(caller);
-    let answer = rpc_round_trip(&mut client, body, deadline).await;
+    let covered =
+        host.completion_wake_covered(&caller.thread_id, &target, Some(&client.peer_node_id));
+    let req_id = new_id("rpc");
+    let (answer, promoted) = {
+        let rpc = rpc_round_trip_with_id(&mut client, body, deadline, req_id.clone());
+        tokio::pin!(rpc);
+        tokio::select! {
+            biased;
+            answer = &mut rpc => (Some(answer), None),
+            signal = promotion => match signal {
+                Ok(signal) => (None, Some(signal)),
+                Err(_) => (Some(rpc.await), None),
+            },
+        }
+    };
+    let mut close_answer = None;
+    if promoted.is_some() {
+        let close = async {
+            if client.socket.send(Message::Close(None)).await.is_err() {
+                return;
+            }
+            while let Some(frame) = client.socket.next().await {
+                match frame {
+                    Ok(Message::Text(text)) => {
+                        if let Ok(response) = serde_json::from_str::<PeerRpcResponse>(&text)
+                            && response.req_id == req_id
+                            && response.ok
+                        {
+                            close_answer = response.value;
+                        }
+                    }
+                    Ok(Message::Close(_)) | Err(_) => break,
+                    _ => {}
+                }
+            }
+        };
+        let _ = tokio::time::timeout(Duration::from_millis(500), close).await;
+    }
     if let Some(parked) = parked {
         parked.resume().await;
     }
+    if let Some(signal) = promoted {
+        if !covered && let Some(mut result) = close_answer {
+            let outcome = result.get("outcome").and_then(|v| v.as_str());
+            if matches!(outcome, Some("replied" | "needs_human"))
+                || (outcome == Some("failed")
+                    && result.get("runOutcome").and_then(|v| v.as_str()) == Some("failed"))
+            {
+                if let Some(obj) = result.as_object_mut() {
+                    obj.insert("host".into(), json!(client.peer_name));
+                }
+                host.wake_wait_completion(&caller.thread_id, &target, result)
+                    .await;
+            }
+        }
+        let value = json!({
+            "released": "promoted_to_background",
+            "backgroundReason": "queued_follow_up",
+            "triggerInputId": signal.trigger_input_id,
+            "threadId": target,
+            "wakesOnCompletion": covered,
+            "next": if covered { "Answer the person's new message now; its result will wake this thread when it finishes." } else { "This wait moved to the background and will not wake this thread by itself; call thread.wait again later if you still need the result." },
+        });
+        return SurfaceResult::ok(value);
+    }
+    let answer = answer.expect("promotion returned above");
     let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
     match answer {
         Ok(resp) if resp.ok => {

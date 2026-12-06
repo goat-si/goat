@@ -101,6 +101,378 @@ impl PeerDialer for Loop {
 /// The receiver knows the sender as a bound peer (as Pen binds a linked machine).
 struct Bound;
 
+struct ClosePeer {
+    seen: Arc<Mutex<Vec<PeerRpcBody>>>,
+    closed: Arc<std::sync::atomic::AtomicBool>,
+    answer_on_close: bool,
+}
+
+#[async_trait]
+impl PeerDialer for ClosePeer {
+    async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        use tokio::io::AsyncWriteExt;
+        let (client, server) = tokio::io::duplex(1 << 16);
+        let (seen, closed, answer_on_close) =
+            (self.seen.clone(), self.closed.clone(), self.answer_on_close);
+        tokio::spawn(async move {
+            let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+            let hello = HostFrame::MeshHello {
+                hello: MeshHello {
+                    protocol_version: 1,
+                    min_protocol_version: 1,
+                    capabilities: vec![
+                        MESH_CAP_REMOTE_DISPATCH.to_owned(),
+                        goat2_host_peer::peer::MESH_CAP_REMOTE_WAIT_REPLY.to_owned(),
+                    ],
+                    host_version: "test".into(),
+                },
+                machine: MachineRef {
+                    node_id: RECEIVER.into(),
+                    name: RECEIVER.into(),
+                },
+            };
+            ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                .await
+                .unwrap();
+            let mut request_id = None;
+            while let Some(frame) = ws.next().await {
+                match frame {
+                    Ok(Message::Text(text)) => {
+                        let request: PeerRpcRequest = serde_json::from_str(&text).unwrap();
+                        request_id = Some(request.req_id);
+                        seen.lock().unwrap().push(request.body);
+                    }
+                    Ok(Message::Close(_)) => {
+                        closed.store(true, std::sync::atomic::Ordering::SeqCst);
+                        if answer_on_close {
+                            // Simulate an answer already in flight when the close was sent.
+                            let answer = PeerRpcResponse::ok(
+                                request_id.take().unwrap(),
+                                json!({"threadId":"remote-thread", "outcome":"replied", "runId":"remote-run", "nextAfterSeq":1}),
+                            );
+                            let bytes = serde_json::to_vec(&answer).unwrap();
+                            let mut frame = vec![0x81];
+                            if bytes.len() < 126 {
+                                frame.push(bytes.len() as u8);
+                            } else {
+                                frame.push(126);
+                                frame.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+                            }
+                            frame.extend_from_slice(&bytes);
+                            frame.extend_from_slice(&[0x88, 0]);
+                            let _ = ws.get_mut().write_all(&frame).await;
+                        } else {
+                            let _ = ws.flush().await;
+                        }
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+        });
+        Ok(OpenedPeerStream {
+            stream: crate::ws::peer::peer_io(Vec::new(), client),
+            peer_node_id: RECEIVER.into(),
+            peer_name: RECEIVER.into(),
+            expect_device: Some(RECEIVER.into()),
+        })
+    }
+}
+
+async fn promoted_remote_close_case(covered: bool, answer_on_close: bool) {
+    let pair = pair(true).await;
+    let target = ThreadId::new("remote-thread");
+    if covered {
+        let dispatched = DispatchedThread {
+            correlation_id: "covered".into(),
+            origin_thread_id: pair.bot.thread_id.clone(),
+            remote_peer_node_id: RECEIVER.into(),
+            remote_peer_name: RECEIVER.into(),
+            remote_thread_id: Some(target.clone()),
+            remote_device_id: None,
+            work_kind: RemoteWorkKind::Task,
+            notify_on_completion: true,
+            report_delivery: ReportDeliveryMode::Wake,
+            created_at: crate::util::now_rfc3339(),
+        };
+        pair.sender
+            .inner
+            .remote_dispatch
+            .state
+            .lock()
+            .unwrap()
+            .persisted
+            .dispatched
+            .insert("covered".into(), dispatched);
+    }
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    pair.sender.set_peer_dialer(Arc::new(ClosePeer {
+        seen: seen.clone(),
+        closed: closed.clone(),
+        answer_on_close,
+    }));
+    let args = ThreadWaitArgs {
+        thread_id: target.clone(),
+        timeout_ms: Some(10_000),
+        host: Some(RECEIVER.into()),
+        run_id: None,
+        until_delegated_work_settled: None,
+        after_seq: Some(0),
+        input_id: None,
+        return_reply: Some(true),
+    };
+    let (mut live, _) = pair.sender.watch(&pair.bot.thread_id);
+    let host = pair.sender.clone();
+    let caller = pair.bot.clone();
+    let requested_peer = if covered { "renamed-peer" } else { RECEIVER };
+    let task = tokio::spawn(async move {
+        if answer_on_close {
+            let expired = goat2_host_ports::brain_deadline::BrainDeadline {
+                until: Instant::now() - Duration::from_secs(1),
+                until_wall_ms: 0,
+            };
+            goat2_host_ports::brain_deadline::CALL_BRAIN_DEADLINE
+                .scope(
+                    expired,
+                    thread_wait_remote(&host, &caller, requested_peer, args),
+                )
+                .await
+        } else {
+            thread_wait_remote(&host, &caller, requested_peer, args).await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|body| matches!(body, PeerRpcBody::WaitThread { .. }))
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("peer received wait");
+    assert_eq!(
+        pair.sender.promote_inflight_waits(
+            &pair.bot.thread_id,
+            &pair.bot.run_id,
+            goat2_contracts::InputId::new("followup")
+        ),
+        1
+    );
+    let SurfaceResult::Ok { value, .. } = tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .expect("bounded close")
+        .unwrap()
+    else {
+        panic!("remote wait failed")
+    };
+    assert_eq!(value["released"], "promoted_to_background");
+    assert_eq!(value["wakesOnCompletion"], covered);
+    assert!(closed.load(std::sync::atomic::Ordering::SeqCst));
+    if answer_on_close {
+        let wake = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Ok(crate::api::ThreadLive::Line(line)) = live.recv().await
+                    && let goat2_contracts::LogEvent::InputAccepted(input) = &line.event
+                    && matches!(input.from, goat2_contracts::InputSource::System)
+                    && input.text.contains("remote-run")
+                {
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(wake.is_ok(), "close-window answer woke caller");
+        crate::core::commands::ask(&pair.sender, &pair.bot.thread_id, |tx| {
+            crate::core::actor::Msg::CancelWatchWakes(Vec::new(), tx)
+        })
+        .await
+        .unwrap();
+        let count = pair.sender.inner.store.read_after(&pair.bot.thread_id, 0).unwrap().iter().filter(|line| matches!(&line.event, goat2_contracts::LogEvent::InputAccepted(input) if matches!(input.from, goat2_contracts::InputSource::System) && input.text.contains("remote-run"))).count();
+        assert_eq!(count, 1);
+    }
+    {
+        let calls = seen.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(matches!(calls[0], PeerRpcBody::WaitThread { .. }));
+    }
+    pair.shutdown().await;
+}
+
+#[tokio::test]
+async fn remote_promoted_close_preserves_inflight_answer() {
+    promoted_remote_close_case(false, true).await;
+}
+
+#[tokio::test]
+async fn remote_promoted_uncovered_closes_without_wake_promise() {
+    promoted_remote_close_case(false, false).await;
+}
+
+#[tokio::test]
+async fn remote_promoted_covered_closes_with_wake_promise() {
+    promoted_remote_close_case(true, false).await;
+}
+
+#[tokio::test]
+async fn promoted_local_launch_reply_uses_existing_watcher_once() {
+    use crate::core::commands::{NewThread, create_thread};
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path(), SENDER).await;
+    let parent = host
+        .bots_snapshot()
+        .into_iter()
+        .find(|b| b.role == BotRole::Main)
+        .unwrap()
+        .session_thread_id;
+    let caller = active(&host, &parent, ThreadKind::Bot);
+    let engine = host.inner.store.card(&parent).unwrap().engine;
+    let target = create_thread(
+        &host,
+        None,
+        NewThread {
+            project_id: None,
+            kind: ThreadKind::User,
+            side_chat_of: None,
+            title: "local launch".into(),
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            engine,
+            bot_work_kind: None,
+        },
+    )
+    .unwrap()
+    .id;
+    let run = RunId::new("local-launch-run");
+    host.append(
+        &target,
+        vec![goat2_contracts::LogEvent::RunStarted(
+            goat2_contracts::RunStarted {
+                run_id: run.clone(),
+                input_ids: Vec::new(),
+                generation: 1,
+                engine_ref: None,
+            },
+        )],
+    )
+    .unwrap();
+    host.runtime_update(&target, |rt| rt.busy = true);
+    {
+        let mut state = host.inner.remote_dispatch.state.lock().unwrap();
+        state.persisted.local_launches.insert(
+            target.to_string(),
+            LocalLaunchBinding {
+                thread_id: target.clone(),
+                launcher_thread_id: parent.clone(),
+                correlation_id: "test-correlation".into(),
+                notify_on_completion: true,
+                report_delivery: ReportDeliveryMode::Wake,
+                next_report_seq: 0,
+                report_receipts: Default::default(),
+                created_at: crate::util::now_rfc3339(),
+                completion_seq: None,
+            },
+        );
+    }
+    spawn_local_completion_watcher(
+        host.clone(),
+        target.clone(),
+        parent.clone(),
+        "test-correlation".into(),
+        None,
+    );
+    let (mut live, _) = host.watch(&parent);
+    let args = ThreadWaitArgs {
+        thread_id: target.clone(),
+        timeout_ms: Some(10_000),
+        host: None,
+        run_id: None,
+        until_delegated_work_settled: None,
+        after_seq: Some(0),
+        input_id: None,
+        return_reply: Some(true),
+    };
+    let mut wait = Box::pin(host.thread_wait(&caller, args));
+    assert!(futures_util::poll!(&mut wait).is_pending());
+    let args = ThreadWaitArgs {
+        thread_id: target.clone(),
+        timeout_ms: Some(10_000),
+        host: None,
+        run_id: None,
+        until_delegated_work_settled: None,
+        after_seq: None,
+        input_id: None,
+        return_reply: None,
+    };
+    let mut outcome_wait = Box::pin(host.thread_wait(&caller, args));
+    assert!(futures_util::poll!(&mut outcome_wait).is_pending());
+    assert_eq!(
+        host.promote_inflight_waits(
+            &parent,
+            &caller.run_id,
+            goat2_contracts::InputId::new("followup")
+        ),
+        2
+    );
+    let SurfaceResult::Ok { value, .. } = wait.await else {
+        panic!("wait failed")
+    };
+    assert_eq!(value["wakesOnCompletion"], true);
+    host.append(
+        &target,
+        vec![goat2_contracts::LogEvent::RunFinished(
+            goat2_contracts::RunFinished {
+                run_id: run,
+                outcome: goat2_contracts::RunOutcome::Completed,
+                reason: None,
+                stopped_by: None,
+                token_usage: None,
+                model_unavailable: None,
+            },
+        )],
+    )
+    .unwrap();
+    let next = async {
+        loop {
+            if let Ok(crate::api::ThreadLive::Line(line)) = live.recv().await
+                && let goat2_contracts::LogEvent::InputAccepted(input) = &line.event
+                && input.text.contains(target.as_str())
+            {
+                break;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(2), next)
+        .await
+        .expect("completion wake");
+    let SurfaceResult::Ok { value, .. } = outcome_wait.await else {
+        panic!("outcome wait failed")
+    };
+    assert_eq!(value["wakesOnCompletion"], true);
+    let duplicate = tokio::time::timeout(Duration::from_millis(400), async {
+        loop {
+            if let Ok(crate::api::ThreadLive::Line(line)) = live.recv().await
+                && let goat2_contracts::LogEvent::InputAccepted(input) = &line.event
+                && input.text.contains(target.as_str())
+            {
+                break;
+            }
+        }
+    })
+    .await;
+    assert!(duplicate.is_err(), "local launch woke the caller twice");
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn thread_wait_remote_promotes_without_stopping_remote_thread() {
+    promoted_remote_close_case(false, false).await;
+}
+
 #[async_trait]
 impl PeerDialer for Bound {
     async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {

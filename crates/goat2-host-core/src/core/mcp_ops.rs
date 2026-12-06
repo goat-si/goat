@@ -33,6 +33,27 @@ use crate::api::{
 use crate::mcp::outbound::MCP_LIST_PAGE_MAX_BYTES;
 use crate::util::new_id;
 
+#[cfg(test)]
+type PromotionRaceHook = (ThreadId, Box<dyn FnOnce() + Send>);
+#[cfg(test)]
+static PROMOTION_RACE_HOOK: std::sync::Mutex<Option<PromotionRaceHook>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(test)]
+fn run_promotion_race_hook(child: &ThreadId) {
+    let hook = {
+        let mut slot = PROMOTION_RACE_HOOK.lock().unwrap();
+        if slot.as_ref().is_some_and(|(id, _)| id == child) {
+            slot.take()
+        } else {
+            None
+        }
+    };
+    if let Some((_, hook)) = hook {
+        hook();
+    }
+}
+
 fn mcp_command_key(caller: &Caller, path: &str, id: &str) -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(
@@ -1039,15 +1060,29 @@ impl Host {
         let (mut live, _) = self.watch(target);
         let active = || self.inner.store.fold(target)?.active_run_id;
         let mut watch = crate::api::RunWatch::new(run.cloned().or_else(active));
-        let busy = || self.runtime_of(target).is_some_and(|rt| rt.busy);
         let mut check_log = watch.run.is_some();
+        let (_guard, promotion) = self.register_inflight_wait(
+            &caller.thread_id,
+            &caller.run_id,
+            super::wait_promotion::InflightWaitKind::RunEnd,
+            None,
+        );
+        let covered = self.completion_wake_covered(&caller.thread_id, target, None);
         // Give up the run slot before any wait: the watched thread may need it to start.
         let parked = self.park_caller(caller);
-        let ended = tokio::time::timeout(timeout, async {
+        let deadline = tokio::time::Instant::now() + timeout;
+        let watch_host = self.clone();
+        let watch_target = target.clone();
+        let mut wait = Box::pin(tokio::time::timeout(timeout, async move {
+            let busy = || {
+                watch_host
+                    .runtime_of(&watch_target)
+                    .is_some_and(|rt| rt.busy)
+            };
             loop {
                 let idle = !busy() && live.is_empty();
                 if std::mem::take(&mut check_log) || idle {
-                    let lines = self.whole_log(target).await.ok();
+                    let lines = watch_host.whole_log(&watch_target).await.ok();
                     let logged = lines.and_then(|l| watch.in_log(l));
                     if logged.is_some() || idle {
                         return logged;
@@ -1063,13 +1098,69 @@ impl Host {
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
                 }
             }
-        })
-        .await;
+        }));
+        let mut promoted = None;
+        let ended = tokio::select! {
+            biased;
+            result = &mut wait => Some(result),
+            signal = promotion => match signal {
+                Ok(signal) => {
+                    promoted = Some(signal);
+                    None
+                },
+                Err(_) => Some((&mut wait).await),
+            },
+        };
+        if promoted.is_some() && !covered {
+            let host = self.clone();
+            let caller_id = caller.thread_id.clone();
+            let target_id = target.clone();
+            self.spawn_background_wait(async move {
+                if let Ok(Some(finished)) = wait.await
+                    && matches!(
+                        finished.outcome,
+                        goat2_contracts::RunOutcome::Completed
+                            | goat2_contracts::RunOutcome::Failed
+                    )
+                {
+                    let result =
+                        crate::api::run_watch_reply(&target_id, Some(Some(finished)), None);
+                    host.wake_wait_completion(&caller_id, &target_id, result)
+                        .await;
+                }
+            });
+        }
         if let Some(parked) = parked {
             parked.resume().await;
         }
+        if let Some(signal) = promoted {
+            let mut value = json!({
+                "released": "promoted_to_background",
+                "backgroundReason": "queued_follow_up",
+                "triggerInputId": signal.trigger_input_id,
+                "threadId": target,
+                "childStillRunning": self.runtime_of(target).is_some_and(|rt| rt.busy),
+                "wakesOnCompletion": true,
+                "backgroundDeadlineMs": deadline.saturating_duration_since(tokio::time::Instant::now()).as_millis() as u64,
+                "next": "Answer the person's new message now; this thread will be woken with the result if it arrives within the original wait window.",
+            });
+            if covered {
+                value
+                    .as_object_mut()
+                    .expect("promotion object")
+                    .remove("backgroundDeadlineMs");
+                value["next"] = json!(
+                    "Answer the person's new message now; its result will wake this thread when it finishes."
+                );
+            }
+            return SurfaceResult::ok(value);
+        }
         let card = (self.inner.store.card(target)).map(|c| card_json(&self.with_fence(c)));
-        SurfaceResult::ok(crate::api::run_watch_reply(target, ended.ok(), card))
+        SurfaceResult::ok(crate::api::run_watch_reply(
+            target,
+            ended.expect("promotion returned above").ok(),
+            card,
+        ))
     }
 
     /// Lines of `thread` after `after` (a reply wait's reads; runs in spawn_blocking).
@@ -1301,13 +1392,87 @@ impl Host {
             }
             Err(e) => return *e,
         };
+        let is_child = card
+            .parent
+            .as_ref()
+            .is_some_and(|parent| parent.thread_id == caller.thread_id);
+        let covered = self.completion_wake_covered(&caller.thread_id, &card.id, None);
+        let wait_mode_child =
+            is_child || self.wait_mode_children(&caller.run_id).contains(&card.id);
         // Give up the run slot before the wait: the watched thread may need it to start.
+        let (_guard, promotion) = self.register_inflight_wait(
+            &caller.thread_id,
+            &caller.run_id,
+            super::wait_promotion::InflightWaitKind::Reply,
+            wait_mode_child.then_some(&card.id),
+        );
         let parked = self.park_caller(caller);
-        let result = self.reply_wait_on(&card, &args).await;
+        let timeout = args.timeout_ms.map_or(self.inner.opts.max_wait, |ms| {
+            Duration::from_millis(ms).min(self.inner.opts.max_wait)
+        });
+        let deadline = tokio::time::Instant::now() + timeout;
+        let watch_host = self.clone();
+        let watch_card = card.clone();
+        let watch_args = args.clone();
+        let mut wait =
+            Box::pin(async move { watch_host.reply_wait_on(&watch_card, &watch_args).await });
+        let mut promoted = None;
+        let result = tokio::select! {
+            biased;
+            result = &mut wait => Some(result),
+            signal = promotion => match signal {
+                Ok(signal) => { promoted = Some(signal); None },
+                Err(_) => Some((&mut wait).await),
+            },
+        };
+        if promoted.is_some() && !covered {
+            let host = self.clone();
+            let caller_id = caller.thread_id.clone();
+            let target_id = card.id.clone();
+            self.spawn_background_wait(async move {
+                if let SurfaceResult::Ok { value, .. } = wait.await {
+                    let outcome = value.get("outcome").and_then(|v| v.as_str());
+                    if matches!(outcome, Some("replied" | "needs_human"))
+                        || (outcome == Some("failed")
+                            && value.get("runOutcome").and_then(|v| v.as_str()) == Some("failed"))
+                    {
+                        host.wake_wait_completion(&caller_id, &target_id, value)
+                            .await;
+                    }
+                }
+            });
+        }
         if let Some(parked) = parked {
             parked.resume().await;
         }
-        result
+        if let Some(signal) = promoted {
+            let mut value = json!({
+                "released": "promoted_to_background",
+                "backgroundReason": "queued_follow_up",
+                "triggerInputId": signal.trigger_input_id,
+                "threadId": card.id,
+                "childStillRunning": self.runtime_of(&card.id).is_some_and(|rt| rt.busy),
+                "next": "A new message from the person arrived, so this wait moved to the background while the child keeps running. Answer the person's new message now; the child's result will wake this thread when it finishes.",
+            });
+            value["wakesOnCompletion"] = json!(true);
+            if !covered {
+                value["wakesOnCompletion"] = json!(true);
+                value["backgroundDeadlineMs"] = json!(
+                    deadline
+                        .saturating_duration_since(tokio::time::Instant::now())
+                        .as_millis() as u64
+                );
+                value["next"] = json!(
+                    "Answer the person's new message now; this thread will be woken with the result if it arrives within the original wait window."
+                );
+            } else {
+                value["next"] = json!(
+                    "Answer the person's new message now; its result will wake this thread when it finishes."
+                );
+            }
+            return SurfaceResult::ok(value);
+        }
+        result.expect("promotion returned above")
     }
 
     /// The reply inbox's clock: milliseconds since this host started.
@@ -2483,8 +2648,28 @@ impl Host {
     ) -> SurfaceResult {
         let max = self.inner.opts.max_wait;
         let timeout = timeout_ms.map_or(max, |ms| Duration::from_millis(ms).min(max));
+        let deadline = tokio::time::Instant::now() + timeout;
+        let is_child = self
+            .inner
+            .store
+            .card(child)
+            .and_then(|card| card.parent)
+            .is_some_and(|parent| parent.thread_id == caller.thread_id);
+        let covered = self.completion_wake_covered(&caller.thread_id, child, None);
         // Register first, then check: a child finishing in between cannot be missed.
-        let rx = self.add_waiter(child, caller.run_id.clone());
+        let (_guard, promotion) = self.register_inflight_wait(
+            &caller.thread_id,
+            &caller.run_id,
+            super::wait_promotion::InflightWaitKind::Child,
+            Some(child),
+        );
+        let mut rx = self.add_waiter_with_detached(
+            child,
+            &caller.thread_id,
+            caller.run_id.clone(),
+            _guard.detached_flag(),
+            !covered,
+        );
         if !self.runtime_of(child).is_some_and(|rt| rt.busy) {
             drop(rx);
             self.prune_waiters(child);
@@ -2494,10 +2679,97 @@ impl Host {
             );
         }
         let parked = self.park_caller(caller);
-        let waited = tokio::time::timeout(timeout, rx).await;
+        let mut promotion_signal = None;
+        let waited = tokio::select! {
+            biased;
+            signal = promotion => {
+                match signal {
+                    Ok(signal) => {
+                        if covered {
+                            // Reject a sender already removed from the waiter map before checking
+                            // for a result it may have sent. A failed send preserves the wake.
+                            rx.close();
+                            match rx.try_recv() {
+                                Ok(outcome) => Some(Ok(Ok(outcome))),
+                                Err(_) => {
+                                    #[cfg(test)]
+                                    run_promotion_race_hook(child);
+                                    drop(rx);
+                                    self.prune_waiters(child);
+                                    self.detach_wait_mode_child(&caller.thread_id, &caller.run_id, child);
+                                    promotion_signal = Some(signal);
+                                    None
+                                }
+                            }
+                        } else {
+                            match rx.try_recv() {
+                                Ok(outcome) => Some(Ok(Ok(outcome))),
+                                Err(_) => {
+                                    let host = self.clone();
+                                    let caller_id = caller.thread_id.clone();
+                                    let target_id = child.clone();
+                                    self.spawn_background_wait(async move {
+                                        if let Ok(Ok(outcome)) = tokio::time::timeout_at(deadline, rx).await
+                                            && matches!(outcome.status, goat2_contracts::ChildResultStatus::Completed | goat2_contracts::ChildResultStatus::Failed)
+                                        {
+                                            let result = json!({"released":"completed", "result":outcome_json(&outcome)});
+                                            host.wake_wait_completion(&caller_id, &target_id, result).await;
+                                        }
+                                        host.prune_waiters(&target_id);
+                                    });
+                                    promotion_signal = Some(signal);
+                                    None
+                                }
+                            }
+                        }
+                    }
+                    Err(_) => Some(tokio::time::timeout(timeout, rx).await),
+                }
+            },
+            outcome = tokio::time::timeout(timeout, &mut rx) => {
+                drop(rx);
+                if outcome.is_err() { self.prune_waiters(child); }
+                Some(outcome)
+            },
+        };
         if let Some(parked) = parked {
             parked.resume().await;
         }
+        if let Some(signal) = promotion_signal {
+            let super::wait_promotion::PromotionReason::QueuedFollowUp = signal.reason;
+            let mut value = json!({
+                "released": "promoted_to_background",
+                "backgroundReason": "queued_follow_up",
+                "triggerInputId": signal.trigger_input_id,
+                "childThreadId": child,
+                "childStillRunning": self.runtime_of(child).is_some_and(|rt| rt.busy),
+                "next": "A new message from the person arrived, so this wait moved to the background while the child keeps running. Answer the person's new message now; the child's result will wake this thread when it finishes.",
+            });
+            value["wakesOnCompletion"] = json!(true);
+            if !is_child {
+                value
+                    .as_object_mut()
+                    .expect("promotion object")
+                    .remove("childThreadId");
+                value["threadId"] = json!(child);
+            }
+            if !covered {
+                value["backgroundDeadlineMs"] = json!(
+                    deadline
+                        .saturating_duration_since(tokio::time::Instant::now())
+                        .as_millis() as u64
+                );
+                value["next"] = json!(
+                    "Answer the person's new message now; this thread will be woken with the result if it arrives within the original wait window."
+                );
+            } else {
+                value["next"] = json!(
+                    "Answer the person's new message now; its result will wake this thread when it finishes."
+                );
+            }
+            return SurfaceResult::ok(value);
+        }
+        let waited = waited.expect("promotion returned above");
         if waited.is_err() {
             self.prune_waiters(child);
         }
@@ -2514,6 +2786,66 @@ impl Host {
                 "childThreadId": child,
                 "next": "Do not poll: the child's result wakes this thread when it finishes.",
             })),
+        }
+    }
+
+    async fn wait_started_child(
+        &self,
+        caller: &Caller,
+        child: &ThreadId,
+        timeout: Duration,
+        mut rx: tokio::sync::oneshot::Receiver<ChildOutcome>,
+        promotion: tokio::sync::oneshot::Receiver<super::wait_promotion::PromotionSignal>,
+    ) -> SurfaceResult {
+        let parked = self.park_caller(caller);
+        let mut promoted = None;
+        let waited = tokio::select! {
+            biased;
+            signal = promotion => match signal {
+                Ok(signal) => {
+                    rx.close();
+                    match rx.try_recv() {
+                        Ok(outcome) => Some(Ok(Ok(outcome))),
+                        Err(_) => {
+                            #[cfg(test)]
+                            run_promotion_race_hook(child);
+                            drop(rx);
+                            self.prune_waiters(child);
+                            self.detach_wait_mode_child(&caller.thread_id, &caller.run_id, child);
+                            promoted = Some(signal);
+                            None
+                        }
+                    }
+                }
+                Err(_) => Some(tokio::time::timeout(timeout, rx).await),
+            },
+            result = tokio::time::timeout(timeout, &mut rx) => {
+                drop(rx);
+                if result.is_err() { self.prune_waiters(child); }
+                Some(result)
+            },
+        };
+        if let Some(parked) = parked {
+            parked.resume().await;
+        }
+        if let Some(signal) = promoted {
+            return SurfaceResult::ok(json!({
+                "released": "promoted_to_background", "backgroundReason": "queued_follow_up",
+                "triggerInputId": signal.trigger_input_id, "childThreadId": child,
+                "childStillRunning": self.runtime_of(child).is_some_and(|rt| rt.busy),
+                "wakesOnCompletion": true,
+                "next": "Answer the person's new message now; its result will wake this thread when it finishes.",
+            }));
+        }
+        match waited.expect("promotion returned above") {
+            Ok(Ok(outcome)) => {
+                SurfaceResult::ok(json!({"released":"completed", "result":outcome_json(&outcome)}))
+            }
+            Ok(Err(_)) => SurfaceResult::ok(json!({"released":"cancelled"})),
+            Err(_) => {
+                self.prune_waiters(child);
+                SurfaceResult::ok(json!({"released":"timeout", "waitTimedOut":true}))
+            }
         }
     }
 
@@ -2779,7 +3111,23 @@ impl Host {
         let wait = args.mode == Some(StartMode::Wait);
         let rx = wait.then(|| {
             self.record_wait_mode(&caller.run_id, &child.id);
-            self.add_waiter(&child.id, caller.run_id.clone())
+            let (guard, promotion) = self.register_inflight_wait(
+                &caller.thread_id,
+                &caller.run_id,
+                super::wait_promotion::InflightWaitKind::StartWait,
+                Some(&child.id),
+            );
+            (
+                self.add_waiter_with_detached(
+                    &child.id,
+                    &caller.thread_id,
+                    caller.run_id.clone(),
+                    guard.detached_flag(),
+                    false,
+                ),
+                guard,
+                promotion,
+            )
         });
         let input = NewInput {
             context_records: Vec::new(),
@@ -2827,7 +3175,7 @@ impl Host {
                 StartMode::Async
             }),
         );
-        let Some(rx) = rx else {
+        let Some((rx, _guard, promotion)) = rx else {
             return SurfaceResult::ok(json!({
                 "started": started,
                 "reviewRound": review_round,
@@ -2838,33 +3186,14 @@ impl Host {
         let timeout = args
             .timeout_ms
             .map_or(max, |ms| Duration::from_millis(ms.min(60_000)).min(max));
-        let parked = self.park_caller(caller);
-        let waited = tokio::time::timeout(timeout, rx).await;
-        if let Some(parked) = parked {
-            parked.resume().await;
+        let mut result = self
+            .wait_started_child(caller, &child.id, timeout, rx, promotion)
+            .await;
+        if let SurfaceResult::Ok { value, .. } = &mut result {
+            value["started"] = started;
+            value["reviewRound"] = review_round;
         }
-        if waited.is_err() {
-            self.prune_waiters(&child.id);
-        }
-        match waited {
-            Ok(Ok(outcome)) => SurfaceResult::ok(json!({
-                "started": started,
-                "reviewRound": review_round,
-                "released": "completed",
-                "result": outcome_json(&outcome),
-            })),
-            Ok(Err(_)) => SurfaceResult::ok(json!({
-                "started": started,
-                "reviewRound": review_round,
-                "released": "cancelled",
-            })),
-            Err(_) => SurfaceResult::ok(json!({
-                "started": started,
-                "reviewRound": review_round,
-                "released": "timeout",
-                "waitTimedOut": true,
-            })),
-        }
+        result
     }
 }
 
@@ -5987,7 +6316,23 @@ impl McpHost for Host {
         // wait-mode child until it ends, even if the wait times out.
         let rx = wait.then(|| {
             self.record_wait_mode(&caller.run_id, &child.id);
-            self.add_waiter(&child.id, caller.run_id.clone())
+            let (guard, promotion) = self.register_inflight_wait(
+                &caller.thread_id,
+                &caller.run_id,
+                super::wait_promotion::InflightWaitKind::StartWait,
+                Some(&child.id),
+            );
+            (
+                self.add_waiter_with_detached(
+                    &child.id,
+                    &caller.thread_id,
+                    caller.run_id.clone(),
+                    guard.detached_flag(),
+                    false,
+                ),
+                guard,
+                promotion,
+            )
         });
         let input = NewInput {
             context_records: Vec::new(),
@@ -6043,7 +6388,7 @@ impl McpHost for Host {
                 StartMode::Async
             }),
         );
-        let Some(rx) = rx else {
+        let Some((rx, _guard, promotion)) = rx else {
             return SurfaceResult::ok(json!({
                 "started": started,
                 "next": "The child's result wakes this thread when it finishes; do not poll.",
@@ -6054,23 +6399,13 @@ impl McpHost for Host {
         let timeout = args
             .timeout_ms
             .map_or(max, |ms| Duration::from_millis(ms.min(60_000)).min(max));
-        let parked = self.park_caller(caller);
-        let waited = tokio::time::timeout(timeout, rx).await;
-        if let Some(parked) = parked {
-            parked.resume().await;
+        let mut result = self
+            .wait_started_child(caller, &child.id, timeout, rx, promotion)
+            .await;
+        if let SurfaceResult::Ok { value, .. } = &mut result {
+            value["started"] = started;
         }
-        if waited.is_err() {
-            self.prune_waiters(&child.id);
-        }
-        match waited {
-            Ok(Ok(outcome)) => SurfaceResult::ok(
-                json!({ "started": started, "released": "completed", "result": outcome_json(&outcome) }),
-            ),
-            Ok(Err(_)) => SurfaceResult::ok(json!({ "started": started, "released": "cancelled" })),
-            Err(_) => SurfaceResult::ok(
-                json!({ "started": started, "released": "timeout", "waitTimedOut": true }),
-            ),
-        }
+        result
     }
 
     async fn thread_send(&self, caller: &Caller, mut args: ThreadSendArgs) -> SurfaceResult {
@@ -7490,7 +7825,9 @@ impl McpHost for Host {
                 let SurfaceResult::Ok { ref mut value, .. } = base_result else {
                     return base_result;
                 };
-                if value.get("waitTimedOut") == Some(&json!(true)) {
+                if value.get("waitTimedOut") == Some(&json!(true))
+                    || value.get("released") == Some(&json!("promoted_to_background"))
+                {
                     value["delegatedWorkSettled"] = json!(false);
                     return base_result;
                 }
@@ -14197,6 +14534,1148 @@ mod mcp3b_contract_tests {
 
     fn make_host() -> (tempfile::TempDir, Host, ThreadId, Caller) {
         make_host_with_faults(goat2_thread_store::Faults::default())
+    }
+
+    #[tokio::test]
+    async fn host_completion_wake_is_not_fenced_by_the_wait_call_deadline() {
+        use goat2_host_ports::brain_deadline::{BrainDeadline, CALL_BRAIN_DEADLINE};
+        let (_dir, host, parent, _caller) = make_host();
+        let target = ThreadId::new("completion-target");
+        let deadline = BrainDeadline {
+            until: std::time::Instant::now() - std::time::Duration::from_secs(1),
+            until_wall_ms: 0,
+        };
+        CALL_BRAIN_DEADLINE
+            .scope(
+                deadline,
+                host.wake_wait_completion(&parent, &target, json!({"outcome":"replied"})),
+            )
+            .await;
+        let lines = host.inner.store.read_after(&parent, 0).unwrap();
+        assert_eq!(lines.iter().filter(|line| matches!(&line.event, LogEvent::InputAccepted(input) if matches!(input.from, goat2_contracts::InputSource::System) && input.text.contains(target.as_str()))).count(), 1);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn promoted_child_result_wakes_once_before_wait_is_polled() {
+        let (dir, host, parent, caller) = make_host();
+        let child = make_child(&host, &dir, &parent, "early-result", None);
+        host.runtime_update(&child, |rt| rt.busy = true);
+        let (mut live, _) = host.watch(&parent);
+        let mut wait = Box::pin(host.wait_child(&caller, &child, Some(10_000)));
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        let foreign = host.add_waiter_with_detached(
+            &child,
+            &ThreadId::new("foreign-thread"),
+            RunId::new("foreign-run"),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            true,
+        );
+        assert_eq!(
+            host.promote_inflight_waits(
+                &parent,
+                &caller.run_id,
+                goat2_contracts::InputId::new("followup")
+            ),
+            1
+        );
+        let outcome = super::super::ChildOutcome {
+            child_thread_id: child.clone(),
+            child_run_id: Some(RunId::new("child-run")),
+            status: goat2_contracts::ChildResultStatus::Completed,
+            summary: "done".into(),
+            cursor: goat2_contracts::ThreadCursor {
+                epoch: goat2_contracts::Epoch::new("e"),
+                seq: 1,
+            },
+        };
+        assert!(host.send(
+            &parent,
+            crate::core::actor::Msg::ChildResult {
+                outcome,
+                delivered_in_wait: false
+            }
+        ));
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if let Ok(crate::api::ThreadLive::Line(line)) = live.recv().await
+                    && let LogEvent::InputAccepted(input) = &line.event
+                    && matches!(&input.from, goat2_contracts::InputSource::Child { thread_id } if thread_id == &child) { break; }
+            }
+        }).await.expect("child result woke caller");
+        assert!(
+            foreign.await.is_ok(),
+            "independent waiter received the result"
+        );
+        crate::core::commands::ask(&host, &parent, |tx| {
+            crate::core::actor::Msg::CancelWatchWakes(Vec::new(), tx)
+        })
+        .await
+        .unwrap();
+        let lines = host.inner.store.read_after(&parent, 0).unwrap();
+        assert_eq!(lines.iter().filter(|line| matches!(&line.event, LogEvent::ChildReported(report) if report.child_thread_id == child)).count(), 1);
+        assert_eq!(lines.iter().filter(|line| matches!(&line.event, LogEvent::InputAccepted(input) if matches!(&input.from, goat2_contracts::InputSource::Child { thread_id } if thread_id == &child))).count(), 1);
+        let SurfaceResult::Ok { value, .. } = wait.await else {
+            panic!("wait failed")
+        };
+        assert_eq!(value["released"], "promoted_to_background");
+        host.shutdown().await;
+    }
+
+    async fn promoted_foreign_wait_wakes(reply: bool, completes: bool) {
+        use std::time::Duration;
+        let (dir, host, parent, caller) = make_host();
+        let target = make_top_level(&host, &dir, "watched", None);
+        let run = RunId::new("watched-run");
+        host.append(
+            &target,
+            vec![LogEvent::RunStarted(goat2_contracts::RunStarted {
+                run_id: run.clone(),
+                input_ids: Vec::new(),
+                generation: 1,
+                engine_ref: None,
+            })],
+        )
+        .unwrap();
+        host.runtime_update(&target, |rt| rt.busy = true);
+        let args = ThreadWaitArgs {
+            thread_id: target.clone(),
+            timeout_ms: Some(if completes { 10_000 } else { 50 }),
+            host: None,
+            run_id: None,
+            until_delegated_work_settled: None,
+            after_seq: reply.then_some(0),
+            input_id: None,
+            return_reply: reply.then_some(true),
+        };
+        let (mut live, _) = host.watch(&parent);
+        let mut wait = Box::pin(host.thread_wait(&caller, args));
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        assert_eq!(
+            host.promote_inflight_waits(
+                &parent,
+                &caller.run_id,
+                goat2_contracts::InputId::new("followup")
+            ),
+            1
+        );
+        let SurfaceResult::Ok { value, .. } = wait.await else {
+            panic!("wait failed")
+        };
+        assert_eq!(value["released"], "promoted_to_background");
+        assert_eq!(value["wakesOnCompletion"], true);
+        assert!(value["backgroundDeadlineMs"].as_u64().is_some());
+        if completes {
+            host.append(
+                &target,
+                vec![LogEvent::RunFinished(goat2_contracts::RunFinished {
+                    run_id: run,
+                    outcome: goat2_contracts::RunOutcome::Completed,
+                    reason: None,
+                    stopped_by: None,
+                    token_usage: None,
+                    model_unavailable: None,
+                })],
+            )
+            .unwrap();
+        }
+        let wake = tokio::time::timeout(
+            Duration::from_millis(if completes { 2_000 } else { 300 }),
+            async {
+                loop {
+                    if let Ok(crate::api::ThreadLive::Line(line)) = live.recv().await
+                        && let LogEvent::InputAccepted(input) = &line.event
+                        && matches!(input.from, goat2_contracts::InputSource::System)
+                        && input.text.contains(target.as_str())
+                    {
+                        break input.clone();
+                    }
+                }
+            },
+        )
+        .await;
+        if completes {
+            let input = wake.expect("background completion woke caller");
+            assert!(input.text.contains("watched-run"));
+            crate::core::commands::ask(&host, &parent, |tx| {
+                crate::core::actor::Msg::CancelWatchWakes(Vec::new(), tx)
+            })
+            .await
+            .unwrap();
+            let count = host.inner.store.read_after(&parent, 0).unwrap().iter().filter(|line| matches!(&line.event, LogEvent::InputAccepted(input) if matches!(input.from, goat2_contracts::InputSource::System) && input.text.contains(target.as_str()))).count();
+            assert_eq!(count, 1);
+        } else {
+            assert!(wake.is_err(), "timeout must not wake caller");
+        }
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn promoted_foreign_run_end_wakes_on_completion() {
+        promoted_foreign_wait_wakes(false, true).await;
+    }
+
+    #[tokio::test]
+    async fn promoted_foreign_reply_wakes_on_completion() {
+        promoted_foreign_wait_wakes(true, true).await;
+    }
+
+    #[tokio::test]
+    async fn promoted_foreign_wait_timeout_does_not_wake() {
+        promoted_foreign_wait_wakes(false, false).await;
+    }
+
+    #[tokio::test]
+    async fn host_shutdown_aborts_promoted_background_watch() {
+        let (dir, host, parent, caller) = make_host();
+        let target = make_top_level(&host, &dir, "shutdown-watch", None);
+        let run = RunId::new("shutdown-watch-run");
+        host.append(
+            &target,
+            vec![LogEvent::RunStarted(goat2_contracts::RunStarted {
+                run_id: run.clone(),
+                input_ids: Vec::new(),
+                generation: 1,
+                engine_ref: None,
+            })],
+        )
+        .unwrap();
+        host.runtime_update(&target, |rt| rt.busy = true);
+        let (mut live, _) = host.watch(&parent);
+        let mut wait = Box::pin(host.wait_run_end(&caller, &target, None, Some(10_000)));
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        assert_eq!(
+            host.promote_inflight_waits(
+                &parent,
+                &caller.run_id,
+                goat2_contracts::InputId::new("followup")
+            ),
+            1
+        );
+        let SurfaceResult::Ok { value, .. } = wait.await else {
+            panic!("wait failed")
+        };
+        assert_eq!(value["wakesOnCompletion"], true);
+        let weak = Arc::downgrade(&host.inner);
+        host.shutdown().await;
+        host.append(
+            &target,
+            vec![LogEvent::RunFinished(goat2_contracts::RunFinished {
+                run_id: run,
+                outcome: goat2_contracts::RunOutcome::Completed,
+                reason: None,
+                stopped_by: None,
+                token_usage: None,
+                model_unavailable: None,
+            })],
+        )
+        .unwrap();
+        let wake = tokio::time::timeout(std::time::Duration::from_millis(300), async {
+            loop {
+                if let Ok(crate::api::ThreadLive::Line(line)) = live.recv().await
+                    && let LogEvent::InputAccepted(input) = &line.event
+                    && input.text.contains(target.as_str())
+                {
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(wake.is_err(), "shutdown must prevent a background wake");
+        drop(host);
+        assert!(
+            weak.upgrade().is_none(),
+            "background watch retained the host after shutdown"
+        );
+    }
+
+    #[tokio::test]
+    async fn promoted_nonchild_outcome_wait_wakes_on_completion() {
+        let (dir, host, parent, caller) = make_host();
+        let target = make_top_level(&host, &dir, "launched", None);
+        host.runtime_update(&target, |rt| rt.busy = true);
+        let (mut live, _) = host.watch(&parent);
+        let mut wait = Box::pin(host.wait_child(&caller, &target, Some(10_000)));
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        assert_eq!(
+            host.promote_inflight_waits(
+                &parent,
+                &caller.run_id,
+                goat2_contracts::InputId::new("followup")
+            ),
+            1
+        );
+        let SurfaceResult::Ok { value, .. } = wait.await else {
+            panic!("wait failed")
+        };
+        assert_eq!(value["wakesOnCompletion"], true);
+        assert_eq!(value["threadId"], target.as_str());
+        let outcome = super::super::ChildOutcome {
+            child_thread_id: target.clone(),
+            child_run_id: Some(RunId::new("launched-run")),
+            status: goat2_contracts::ChildResultStatus::Completed,
+            summary: "done".into(),
+            cursor: goat2_contracts::ThreadCursor {
+                epoch: goat2_contracts::Epoch::new("e"),
+                seq: 1,
+            },
+        };
+        assert!(host.deliver_to_waiters(&outcome));
+        let input = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if let Ok(crate::api::ThreadLive::Line(line)) = live.recv().await
+                    && let LogEvent::InputAccepted(input) = &line.event
+                    && matches!(input.from, goat2_contracts::InputSource::System)
+                    && input.text.contains(target.as_str())
+                {
+                    break input.clone();
+                }
+            }
+        })
+        .await
+        .expect("launched result woke caller");
+        assert!(input.text.contains("launched-run"));
+        crate::core::commands::ask(&host, &parent, |tx| {
+            crate::core::actor::Msg::CancelWatchWakes(Vec::new(), tx)
+        })
+        .await
+        .unwrap();
+        let count = host.inner.store.read_after(&parent, 0).unwrap().iter().filter(|line| matches!(&line.event, LogEvent::InputAccepted(input) if matches!(input.from, goat2_contracts::InputSource::System) && input.text.contains(target.as_str()))).count();
+        assert_eq!(count, 1);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn promotion_closes_outcome_receiver_before_late_delivery() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (dir, host, parent, caller) = make_host();
+        let child = make_child(&host, &dir, &parent, "race", None);
+        host.runtime_update(&child, |rt| rt.busy = true);
+        let mut wait = Box::pin(host.wait_child(&caller, &child, Some(10_000)));
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        let sender = host
+            .inner
+            .waiters
+            .lock()
+            .unwrap()
+            .remove(&child)
+            .unwrap()
+            .pop()
+            .unwrap()
+            .tx;
+        let outcome = super::super::ChildOutcome {
+            child_thread_id: child.clone(),
+            child_run_id: None,
+            status: goat2_contracts::ChildResultStatus::Completed,
+            summary: "done".into(),
+            cursor: goat2_contracts::ThreadCursor {
+                epoch: goat2_contracts::Epoch::new("e"),
+                seq: 1,
+            },
+        };
+        let rejected = Arc::new(AtomicBool::new(false));
+        let observed = rejected.clone();
+        *super::PROMOTION_RACE_HOOK.lock().unwrap() = Some((
+            child.clone(),
+            Box::new(move || {
+                observed.store(sender.send(outcome).is_err(), Ordering::SeqCst);
+            }),
+        ));
+        assert_eq!(
+            host.promote_inflight_waits(
+                &parent,
+                &caller.run_id,
+                goat2_contracts::InputId::new("followup")
+            ),
+            1
+        );
+        let SurfaceResult::Ok { value, .. } = wait.await else {
+            panic!("wait failed")
+        };
+        assert_eq!(value["released"], "promoted_to_background");
+        assert!(
+            rejected.load(Ordering::SeqCst),
+            "late outcome must be returned to its sender for fallback delivery"
+        );
+        // The start/continue wait owns a separately registered outcome receiver.
+        let (dir, host, parent, caller) = make_host();
+        let child = make_child(&host, &dir, &parent, "start-race", None);
+        host.runtime_update(&child, |rt| rt.busy = true);
+        let (guard, promotion) = host.register_inflight_wait(
+            &parent,
+            &caller.run_id,
+            super::super::wait_promotion::InflightWaitKind::StartWait,
+            Some(&child),
+        );
+        let rx = host.add_waiter_with_detached(
+            &child,
+            &caller.thread_id,
+            caller.run_id.clone(),
+            guard.detached_flag(),
+            false,
+        );
+        let mut wait = Box::pin(host.wait_started_child(
+            &caller,
+            &child,
+            std::time::Duration::from_secs(10),
+            rx,
+            promotion,
+        ));
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        let sender = host
+            .inner
+            .waiters
+            .lock()
+            .unwrap()
+            .remove(&child)
+            .unwrap()
+            .pop()
+            .unwrap()
+            .tx;
+        let outcome = super::super::ChildOutcome {
+            child_thread_id: child.clone(),
+            child_run_id: None,
+            status: goat2_contracts::ChildResultStatus::Completed,
+            summary: "done".into(),
+            cursor: goat2_contracts::ThreadCursor {
+                epoch: goat2_contracts::Epoch::new("e"),
+                seq: 1,
+            },
+        };
+        let rejected = Arc::new(AtomicBool::new(false));
+        let observed = rejected.clone();
+        *super::PROMOTION_RACE_HOOK.lock().unwrap() = Some((
+            child.clone(),
+            Box::new(move || {
+                observed.store(sender.send(outcome).is_err(), Ordering::SeqCst);
+            }),
+        ));
+        assert_eq!(
+            host.promote_inflight_waits(
+                &parent,
+                &caller.run_id,
+                goat2_contracts::InputId::new("followup")
+            ),
+            1
+        );
+        let SurfaceResult::Ok { value, .. } = wait.await else {
+            panic!("wait failed")
+        };
+        assert_eq!(value["released"], "promoted_to_background");
+        assert!(rejected.load(Ordering::SeqCst));
+        drop(guard);
+    }
+
+    #[tokio::test]
+    async fn wait_run_end_and_reply_wait_promote_on_human_message_but_ignore_system_or_child_input()
+    {
+        use crate::core::actor::{Msg, NewInput};
+        use crate::core::commands::ask;
+        use goat2_contracts::{InputMode, InputSource};
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+        let fake = Arc::new(FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        }));
+        let host = Host::open(
+            HostOptions::new(
+                dir.path().to_path_buf(),
+                1,
+                "test".into(),
+                dir.path().display().to_string(),
+            ),
+            store,
+            fake.clone(),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let bot = host.bots_snapshot()[0].session_thread_id.clone();
+        let input = |key: &str, from, mode| NewInput {
+            caller_run: None,
+            from,
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
+            text: key.into(),
+            attachments: Vec::new(),
+            context_records: Vec::new(),
+            mode: Some(mode),
+            client_request_id: key.into(),
+            kind: None,
+            source: None,
+            request_hash: None,
+            target_boundary: None,
+            model_override: None,
+        };
+        ask(&host, &bot, |tx| {
+            Msg::Input(input("start", InputSource::User, InputMode::Followup), tx)
+        })
+        .await
+        .unwrap();
+        let caller = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(rt) = host.runtime_of(&bot)
+                    && let Some(run_id) = rt.active_run
+                {
+                    break Caller {
+                        thread_id: bot.clone(),
+                        run_id,
+                        process_generation: rt.process_generation,
+                        kind: ThreadKind::Bot,
+                    };
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("bot started");
+        let target = make_top_level(&host, &dir, "watched", None);
+        host.runtime_update(&target, |rt| rt.busy = true);
+        let args = ThreadWaitArgs {
+            thread_id: target.clone(),
+            timeout_ms: Some(10_000),
+            host: None,
+            run_id: None,
+            until_delegated_work_settled: None,
+            after_seq: Some(0),
+            input_id: None,
+            return_reply: Some(true),
+        };
+        let mut reply = Box::pin(host.thread_wait_reply(&caller, args));
+        let mut run = Box::pin(host.wait_run_end(&caller, &target, None, Some(10_000)));
+        assert!(futures_util::poll!(&mut reply).is_pending());
+        assert!(futures_util::poll!(&mut run).is_pending());
+        ask(&host, &bot, |tx| {
+            Msg::Input(
+                input("system", InputSource::System, InputMode::Followup),
+                tx,
+            )
+        })
+        .await
+        .unwrap();
+        assert!(futures_util::poll!(&mut reply).is_pending());
+        assert!(futures_util::poll!(&mut run).is_pending());
+        ask(&host, &bot, |tx| {
+            Msg::Input(
+                input(
+                    "child",
+                    InputSource::Child {
+                        thread_id: target.clone(),
+                    },
+                    InputMode::Followup,
+                ),
+                tx,
+            )
+        })
+        .await
+        .unwrap();
+        assert!(futures_util::poll!(&mut reply).is_pending());
+        assert!(futures_util::poll!(&mut run).is_pending());
+        let mut agent = input("agent", InputSource::User, InputMode::Followup);
+        agent.created_by = Some(goat2_contracts::Actor::Agent);
+        ask(&host, &bot, |tx| Msg::Input(agent, tx)).await.unwrap();
+        assert!(futures_util::poll!(&mut reply).is_pending());
+        assert!(futures_util::poll!(&mut run).is_pending());
+        let ack = ask(&host, &bot, |tx| {
+            Msg::Input(
+                input("followup", InputSource::User, InputMode::Followup),
+                tx,
+            )
+        })
+        .await
+        .unwrap();
+        let SurfaceResult::Ok { value, .. } =
+            tokio::time::timeout(Duration::from_secs(1), &mut run)
+                .await
+                .unwrap()
+        else {
+            panic!("run wait failed")
+        };
+        assert_eq!(value["triggerInputId"], ack.input_id.as_str());
+        let SurfaceResult::Ok { value, .. } =
+            tokio::time::timeout(Duration::from_secs(1), &mut reply)
+                .await
+                .expect("reply promoted")
+        else {
+            panic!("reply wait failed")
+        };
+        assert_eq!(value["released"], "promoted_to_background");
+        assert_eq!(value["triggerInputId"], ack.input_id.as_str());
+        let args = ThreadWaitArgs {
+            thread_id: target.clone(),
+            timeout_ms: Some(10_000),
+            host: None,
+            run_id: None,
+            until_delegated_work_settled: None,
+            after_seq: Some(0),
+            input_id: None,
+            return_reply: Some(true),
+        };
+        let mut reply = Box::pin(host.thread_wait_reply(&caller, args));
+        let mut run = Box::pin(host.wait_run_end(&caller, &target, None, Some(10_000)));
+        assert!(futures_util::poll!(&mut reply).is_pending());
+        assert!(futures_util::poll!(&mut run).is_pending());
+        let ack = ask(&host, &bot, |tx| {
+            Msg::Input(input("steer", InputSource::User, InputMode::Steer), tx)
+        })
+        .await
+        .unwrap();
+        for result in [
+            tokio::time::timeout(Duration::from_secs(1), &mut run)
+                .await
+                .unwrap(),
+            tokio::time::timeout(Duration::from_secs(1), &mut reply)
+                .await
+                .unwrap(),
+        ] {
+            let SurfaceResult::Ok { value, .. } = result else {
+                panic!("wait failed")
+            };
+            assert_eq!(value["released"], "promoted_to_background");
+            assert_eq!(value["triggerInputId"], ack.input_id.as_str());
+        }
+        let args: crate::api::ThreadStartMcpInput =
+            serde_json::from_value(json!({"task":"child task", "mode":"wait"})).unwrap();
+        let mut start = Box::pin(host.thread_start(&caller, args));
+        let child = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                assert!(
+                    futures_util::poll!(&mut start).is_pending(),
+                    "start returned before promotion"
+                );
+                if let Some(child) = host.wait_mode_children(&caller.run_id).first() {
+                    break child.clone();
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("child wait registered");
+        ask(&host, &bot, |tx| {
+            Msg::Input(
+                input("start-followup", InputSource::User, InputMode::Followup),
+                tx,
+            )
+        })
+        .await
+        .unwrap();
+        let SurfaceResult::Ok { value, .. } =
+            tokio::time::timeout(Duration::from_secs(1), &mut start)
+                .await
+                .expect("start wait promoted")
+        else {
+            panic!("start wait failed")
+        };
+        assert_eq!(value["released"], "promoted_to_background");
+        assert_eq!(value["childThreadId"], child.as_str());
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.active_turn(&child).is_none() || fake.active_turn(&bot).is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("child turn started");
+        assert!(fake.finish_turn(&child, "review done"));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while host.runtime_of(&child).is_some_and(|rt| rt.busy) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("child completed");
+        let args: crate::api::ThreadStartMcpInput = serde_json::from_value(
+            json!({"task":"review again", "role":"review", "mode":"wait", "continueFrom":child}),
+        )
+        .unwrap();
+        let mut continued = Box::pin(host.thread_start(&caller, args));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                assert!(
+                    futures_util::poll!(&mut continued).is_pending(),
+                    "continuation returned early"
+                );
+                if host.waiting_on(&child) {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("continuation wait registered");
+        ask(&host, &bot, |tx| {
+            Msg::Input(
+                input("continue-followup", InputSource::User, InputMode::Followup),
+                tx,
+            )
+        })
+        .await
+        .unwrap();
+        let SurfaceResult::Ok { value, .. } =
+            tokio::time::timeout(Duration::from_secs(1), &mut continued)
+                .await
+                .expect("continuation promoted")
+        else {
+            panic!("continuation failed")
+        };
+        assert_eq!(value["released"], "promoted_to_background");
+        assert_eq!(value["childThreadId"], child.as_str());
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.active_turn(&child).is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("continued child started");
+        host.record_wait_mode(&caller.run_id, &child);
+        let mut child_wait = Box::pin(host.wait_child(&caller, &child, Some(10_000)));
+        assert!(futures_util::poll!(&mut child_wait).is_pending());
+        let control = make_child(&host, &dir, &bot, "control", None);
+        ask(&host, &control, |tx| {
+            Msg::Input(
+                input("control", InputSource::System, InputMode::Followup),
+                tx,
+            )
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.active_turn(&control).is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("control child started");
+        host.record_wait_mode(&caller.run_id, &control);
+        let reply_child = make_child(&host, &dir, &bot, "reply-child", None);
+        ask(&host, &reply_child, |tx| {
+            Msg::Input(
+                input(
+                    "reply-child-start",
+                    InputSource::System,
+                    InputMode::Followup,
+                ),
+                tx,
+            )
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.active_turn(&reply_child).is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("reply child started");
+        host.record_wait_mode(&caller.run_id, &reply_child);
+        let reply_args = ThreadWaitArgs {
+            thread_id: reply_child.clone(),
+            timeout_ms: Some(10_000),
+            host: None,
+            run_id: None,
+            until_delegated_work_settled: None,
+            after_seq: Some(0),
+            input_id: None,
+            return_reply: Some(true),
+        };
+        let mut reply_child_wait = Box::pin(host.thread_wait_reply(&caller, reply_args));
+        assert!(futures_util::poll!(&mut reply_child_wait).is_pending());
+        ask(&host, &bot, |tx| {
+            Msg::Input(
+                input(
+                    "child-followup-again",
+                    InputSource::User,
+                    InputMode::Followup,
+                ),
+                tx,
+            )
+        })
+        .await
+        .unwrap();
+        // Do not poll child_wait: the actor must detach before processing the next input.
+        let mut interrupt_wait = Box::pin(host.wait_run_end(&caller, &target, None, Some(10_000)));
+        assert!(futures_util::poll!(&mut interrupt_wait).is_pending());
+        ask(&host, &bot, |tx| {
+            Msg::Input(
+                input("interrupt", InputSource::User, InputMode::Interrupt),
+                tx,
+            )
+        })
+        .await
+        .unwrap();
+        assert!(futures_util::poll!(&mut interrupt_wait).is_pending());
+        drop(interrupt_wait);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !fake.calls().iter().any(|call| matches!(call, crate::engine::fake::FakeCall::Interrupt { thread_id, .. } if thread_id == &control)) {
+                tokio::task::yield_now().await;
+            }
+        }).await.expect("control child interrupted");
+        ask(&host, &child, |tx| Msg::CancelWatchWakes(Vec::new(), tx))
+            .await
+            .unwrap();
+        assert!(!fake.calls().iter().any(|call| matches!(call, crate::engine::fake::FakeCall::Interrupt { thread_id, .. } if thread_id == &child)));
+        assert!(host.runtime_of(&child).is_some_and(|rt| rt.busy));
+        ask(&host, &reply_child, |tx| {
+            Msg::CancelWatchWakes(Vec::new(), tx)
+        })
+        .await
+        .unwrap();
+        assert!(!fake.calls().iter().any(|call| matches!(call, crate::engine::fake::FakeCall::Interrupt { thread_id, .. } if thread_id == &reply_child)), "reply-wait child must not be interrupted");
+        assert!(host.runtime_of(&reply_child).is_some_and(|rt| rt.busy));
+        let SurfaceResult::Ok { value, .. } =
+            tokio::time::timeout(Duration::from_secs(1), &mut reply_child_wait)
+                .await
+                .expect("reply wait promoted")
+        else {
+            panic!("reply wait failed")
+        };
+        assert_eq!(value["released"], "promoted_to_background");
+        let SurfaceResult::Ok { value, .. } =
+            tokio::time::timeout(Duration::from_secs(1), &mut child_wait)
+                .await
+                .expect("child wait promoted")
+        else {
+            panic!("child wait failed")
+        };
+        assert_eq!(value["released"], "promoted_to_background");
+
+        let worker = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(rt) = host.runtime_of(&child)
+                    && let Some(run_id) = rt.active_run
+                {
+                    break Caller {
+                        thread_id: child.clone(),
+                        run_id,
+                        process_generation: rt.process_generation,
+                        kind: ThreadKind::Worker,
+                    };
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("worker started");
+        let mut worker_wait = Box::pin(host.wait_run_end(&worker, &target, None, Some(10_000)));
+        assert!(futures_util::poll!(&mut worker_wait).is_pending());
+        ask(&host, &child, |tx| {
+            Msg::Input(
+                input("worker-followup", InputSource::User, InputMode::Followup),
+                tx,
+            )
+        })
+        .await
+        .unwrap();
+        assert!(futures_util::poll!(&mut worker_wait).is_pending());
+        drop(worker_wait);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn promoted_wait_child_survives_parent_run_finish() {
+        use crate::core::actor::{Msg, NewInput};
+        use crate::core::commands::ask;
+        use goat2_contracts::{InputMode, InputSource};
+        use std::time::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+        let fake = Arc::new(FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        }));
+        let host = Host::open(
+            HostOptions::new(
+                dir.path().to_path_buf(),
+                1,
+                "test".into(),
+                dir.path().display().to_string(),
+            ),
+            store,
+            fake.clone(),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let bot = host.bots_snapshot()[0].session_thread_id.clone();
+        let input = |key: &str, from| NewInput {
+            caller_run: None,
+            from,
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
+            text: key.into(),
+            attachments: Vec::new(),
+            context_records: Vec::new(),
+            mode: Some(InputMode::Followup),
+            client_request_id: key.into(),
+            kind: None,
+            source: None,
+            request_hash: None,
+            target_boundary: None,
+            model_override: None,
+        };
+        ask(&host, &bot, |tx| {
+            Msg::Input(input("start", InputSource::User), tx)
+        })
+        .await
+        .unwrap();
+        let caller = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(rt) = host.runtime_of(&bot)
+                    && let Some(run_id) = rt.active_run
+                    && fake.active_turn(&bot).is_some()
+                {
+                    break Caller {
+                        thread_id: bot.clone(),
+                        run_id,
+                        process_generation: rt.process_generation,
+                        kind: ThreadKind::Bot,
+                    };
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("parent started");
+        let child = make_child(&host, &dir, &bot, "child", None);
+        ask(&host, &child, |tx| {
+            Msg::Input(input("child-start", InputSource::System), tx)
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.active_turn(&child).is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("child started");
+        host.record_wait_mode(&caller.run_id, &child);
+        let mut wait = Box::pin(host.wait_child(&caller, &child, Some(10_000)));
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        ask(&host, &bot, |tx| {
+            Msg::Input(input("followup", InputSource::User), tx)
+        })
+        .await
+        .unwrap();
+        let SurfaceResult::Ok { value, .. } =
+            tokio::time::timeout(Duration::from_secs(1), &mut wait)
+                .await
+                .expect("wait promoted")
+        else {
+            panic!("wait failed")
+        };
+        assert_eq!(value["released"], "promoted_to_background");
+        assert!(fake.finish_turn(&bot, "done"));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if host.inner.store.read_after(&bot, 0).unwrap().iter().any(|line| matches!(&line.event, LogEvent::RunFinished(finished) if finished.run_id == caller.run_id)) { break; }
+                tokio::task::yield_now().await;
+            }
+        }).await.expect("parent finished");
+        ask(&host, &bot, |tx| Msg::CancelWatchWakes(Vec::new(), tx))
+            .await
+            .unwrap();
+        ask(&host, &child, |tx| Msg::CancelWatchWakes(Vec::new(), tx))
+            .await
+            .unwrap();
+        assert!(!fake.calls().iter().any(|call| matches!(call, crate::engine::fake::FakeCall::Interrupt { thread_id, .. } if thread_id == &child)));
+        assert!(host.runtime_of(&child).is_some_and(|rt| rt.busy));
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn wait_run_end_promotes_a_non_child_wait() {
+        let (dir, host, parent, caller) = make_host();
+        let target = make_top_level(&host, &dir, "watched", None);
+        host.runtime_update(&target, |rt| rt.busy = true);
+        let mut wait = Box::pin(host.wait_run_end(&caller, &target, None, Some(10_000)));
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        assert_eq!(
+            host.promote_inflight_waits(
+                &parent,
+                &caller.run_id,
+                goat2_contracts::InputId::new("followup")
+            ),
+            1
+        );
+        let SurfaceResult::Ok { value, .. } = wait.await else {
+            panic!("wait failed")
+        };
+        assert_eq!(value["released"], "promoted_to_background");
+        assert_eq!(value["threadId"], target.as_str());
+    }
+
+    #[tokio::test]
+    async fn delegated_work_settlement_returns_when_child_wait_is_promoted() {
+        let (dir, host, parent, caller) = make_host();
+        let child = make_child(&host, &dir, &parent, "child", None);
+        host.runtime_update(&child, |rt| rt.busy = true);
+        let args = ThreadWaitArgs {
+            thread_id: child,
+            timeout_ms: Some(10_000),
+            host: None,
+            run_id: None,
+            until_delegated_work_settled: Some(true),
+            after_seq: None,
+            input_id: None,
+            return_reply: None,
+        };
+        let mut wait = Box::pin(host.thread_wait(&caller, args));
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        assert_eq!(
+            host.promote_inflight_waits(
+                &parent,
+                &caller.run_id,
+                goat2_contracts::InputId::new("followup")
+            ),
+            1
+        );
+        let SurfaceResult::Ok { value, .. } = wait.await else {
+            panic!("wait failed")
+        };
+        assert_eq!(value["released"], "promoted_to_background");
+        assert_eq!(value["delegatedWorkSettled"], false);
+    }
+
+    #[tokio::test]
+    async fn wait_child_promotes_to_background_on_human_followup_and_delivers_child_reported_later()
+    {
+        let (dir, host, parent, caller) = make_host();
+        let child = make_child(&host, &dir, &parent, "child", None);
+        host.runtime_update(&child, |rt| rt.busy = true);
+        let waiting = host.clone();
+        let c = caller.clone();
+        let id = child.clone();
+        let task = tokio::spawn(async move { waiting.wait_child(&c, &id, Some(10_000)).await });
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !host.waiting_on(&child) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let input = goat2_contracts::InputId::new("followup");
+        assert_eq!(
+            host.promote_inflight_waits(&parent, &RunId::new("other"), input.clone()),
+            0
+        );
+        assert_eq!(
+            host.promote_inflight_waits(&parent, &caller.run_id, input),
+            1
+        );
+        let SurfaceResult::Ok { value, .. } = task.await.unwrap() else {
+            panic!("wait failed")
+        };
+        assert_eq!(value["released"], "promoted_to_background");
+        assert_eq!(value["triggerInputId"], "followup");
+        assert_eq!(
+            host.store().card(&child).unwrap().parent.unwrap().thread_id,
+            parent
+        );
+        assert!(!host.waiting_on(&child));
+        let outcome = super::super::ChildOutcome {
+            child_thread_id: child.clone(),
+            child_run_id: None,
+            status: goat2_contracts::ChildResultStatus::Completed,
+            summary: "done".into(),
+            cursor: goat2_contracts::ThreadCursor {
+                epoch: goat2_contracts::Epoch::new("e"),
+                seq: 1,
+            },
+        };
+        assert!(host.send(
+            &parent,
+            crate::core::actor::Msg::ChildResult {
+                outcome,
+                delivered_in_wait: false
+            }
+        ));
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let lines = host.inner.store.read_after(&parent, 0).unwrap();
+                if lines.iter().any(|line| matches!(&line.event, LogEvent::ChildReported(report) if report.child_thread_id == child))
+                    && lines.iter().any(|line| matches!(&line.event, LogEvent::InputAccepted(input) if matches!(&input.from, goat2_contracts::InputSource::Child { thread_id } if thread_id == &child))) {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        }).await.expect("child report wakes parent");
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn wait_child_promotion_does_not_cascade_stop_child_when_parent_run_ends_or_interrupts() {
+        let (dir, host, parent, caller) = make_host();
+        let child = make_child(&host, &dir, &parent, "child", None);
+        host.runtime_update(&child, |rt| rt.busy = true);
+        host.record_wait_mode(&caller.run_id, &child);
+        let waiting = host.clone();
+        let c = caller.clone();
+        let id = child.clone();
+        let task = tokio::spawn(async move { waiting.wait_child(&c, &id, Some(10_000)).await });
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !host.waiting_on(&child) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        host.promote_inflight_waits(
+            &parent,
+            &caller.run_id,
+            goat2_contracts::InputId::new("followup"),
+        );
+        task.await.unwrap();
+        assert!(!host.wait_mode_children(&caller.run_id).contains(&child));
+        assert!(host.runtime_of(&child).unwrap().busy);
+    }
+
+    #[tokio::test]
+    async fn wait_child_timeout_prunes_waiter() {
+        let (dir, host, parent, caller) = make_host();
+        let child = make_child(&host, &dir, &parent, "child", None);
+        host.runtime_update(&child, |rt| rt.busy = true);
+        let SurfaceResult::Ok { value, .. } = host.wait_child(&caller, &child, Some(1)).await
+        else {
+            panic!("wait failed")
+        };
+        assert_eq!(value["released"], "timeout");
+        assert!(!host.inner.waiters.lock().unwrap().contains_key(&child));
+    }
+
+    #[tokio::test]
+    async fn wait_child_promotion_race_preserves_already_delivered_outcome() {
+        let (dir, host, parent, caller) = make_host();
+        let child = make_child(&host, &dir, &parent, "child", None);
+        host.runtime_update(&child, |rt| rt.busy = true);
+        let mut wait = Box::pin(host.wait_child(&caller, &child, Some(10_000)));
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        let outcome = super::super::ChildOutcome {
+            child_thread_id: child.clone(),
+            child_run_id: None,
+            status: goat2_contracts::ChildResultStatus::Completed,
+            summary: "done".into(),
+            cursor: goat2_contracts::ThreadCursor {
+                epoch: goat2_contracts::Epoch::new("e"),
+                seq: 1,
+            },
+        };
+        assert!(host.deliver_to_waiters(&outcome));
+        host.promote_inflight_waits(
+            &parent,
+            &caller.run_id,
+            goat2_contracts::InputId::new("followup"),
+        );
+        let SurfaceResult::Ok { value, .. } = wait.await else {
+            panic!("wait failed")
+        };
+        assert_eq!(value["released"], "completed");
     }
 
     #[tokio::test]
