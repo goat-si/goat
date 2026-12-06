@@ -22,6 +22,7 @@ puts them in task order and links the detail. Where they differ, `AGENTS.md` win
 | Task | Start | Detail |
 |---|---|---|
 | Build and test a change at the right depth | `cargo test -p <crate>`, `pnpm -r typecheck`, `pnpm check:ratchets` | [build and test](references/01_build_and_test.md) |
+| Prepare a pull request | PR template, focused checks and UI evidence | [pull requests](references/09_pull_requests.md) |
 | Land a branch | docs/TS: `scripts/lane-merge.sh`; Rust: READY to a landing desk | [landing](references/02_landing.md) |
 | Port GOAT 1 behaviour | pinned GOAT 1 commit, `docs/PROVENANCE.md`, `scripts/v1-lift.d/` | [GOAT 1 lifts](references/03_v1_lift.md) |
 | Cut a Nightly or stable release | `node scripts/goat2-release.ts --check-only` | [release](references/04_release.md) |

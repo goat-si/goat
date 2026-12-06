@@ -20,6 +20,8 @@ in this guide, open a pull request, and we will take it from there.
 
 ## CI policy (compressed / batched — maintainer decision)
 
+- Agents: follow the [pull request guide](goat2-skill/references/09_pull_requests.md).
+  Upload UI evidence with `scripts/pr-evidence-upload.sh`; never commit PR-only screenshots.
 - **Both owner and contributor PRs run fast-only by default** in [`.github/workflows/ci.yml`](./.github/workflows/ci.yml): `Repo Hygiene`, `Detect changed areas`, `PR Fast Gate`, path-filtered `Fast TypeScript checks` (`pnpm -r typecheck`, `pnpm check:ratchets`), and changed-crate-scoped `Fast Rust check` (`cargo fmt --check`, `cargo check --locked --all-targets` on affected crates + workspace reverse dependents via `scripts/ci-select-rust-crates.py`; falls back to `--workspace` when root `Cargo.toml`/`Cargo.lock`/`rust-toolchain.toml`/`.cargo/` changes).
 - **Open WIP work as a Draft PR:** Draft PRs skip expensive TS/Rust compiles (running only `Repo Hygiene`, `Detect changed areas`, and `PR Fast Gate`) so iterative pushes stay fast and avoid wasting runner minutes. When you mark the PR **Ready for review**, scoped fast checks start automatically.
 - **Fork PR runners & warm cache:** contributor fork PRs run on GitHub-hosted `ubuntu-latest` (never on self-hosted `lidge` runners) and restore the warm `shared-key: fast-check` Rust dependency cache maintained from `goat2`, while scoping `cargo check` to only the affected crates instead of all 48 crates.
