@@ -709,4 +709,11 @@ it("keeps caret tracking on repeated selection moves after external text replace
     "/model, Switch the bot's model",
     "Insert /review",
   ]);
+
+  // A selection event arriving in the same turn as onChangeText (before commit) measures in the emitted text.
+  await act(async () => {
+    editor.props?.onChangeText("Hi $dev-d and $lo");
+    editor.props?.onSelectionChange?.({ start: 9, end: 9 });
+  });
+  expect(trayRows(chat.container)).toEqual(["Insert $dev-design"]);
 });
