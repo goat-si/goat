@@ -63,6 +63,7 @@ import { useMachineProviders } from "../providers/machineProviders.ts";
 import { useRemoteMoreThreadCommands, useRemoteThreadCommands } from "../host/remoteThreadCommands.ts";
 import { followUpModeOf, followUpSendButtonLabels } from "../host/followUpMode.ts";
 import { runWithThreadConfirmation } from "./threadConfirmations.ts";
+import { useSidebarSyncStatus } from "./sidebarSyncStatus.ts";
 import { askText, draftWithInsert, NEW_THREAD_COMPOSER, publishMainComposer, useMainComposer } from "./mainComposer.ts";
 import { useAgents, useAgentsSelect } from "../agents/useAgents.ts";
 import { AgentsSurface } from "../agents/AgentsSurface.tsx";
@@ -256,7 +257,12 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // PERF-P0-05: no subscription to the whole cards map here. The open card, the thread-scoped cards (threadScopedCards.ts:
   // they change only with a card related to the open thread) and the sidebar's own subscription (ThreadSidebarCards)
   // keep another thread's card frame from re-rendering the open timeline.
-  const snap = useHostSelector((s) => ({ cardsCaughtUp: cardsSettled(s.state), fromCache: s.fromCache, connection: s.connection }));
+  const snap = useHostSelector((s) => ({ cardsCaughtUp: cardsSettled(s.state), localCardsCaughtUp: s.state.cardsCaughtUp, fromCache: s.fromCache, connection: s.connection }));
+  const sidebarSyncStatus = useSidebarSyncStatus({
+    connection: snap.connection,
+    localCardsCaughtUp: snap.localCardsCaughtUp,
+    fromCache: snap.fromCache,
+  });
   const modeLocale = useWebLocale();
   const selected = useHostSelector((s) => ui.threadId ? s.state.cards[ui.threadId] ?? null : null, Object.is);
   // A true new-thread draft has no thread relationships to resolve; the sidebar subscribes separately.
@@ -634,7 +640,6 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     <P.ThreadSidebarCol
       top={<>
         <div style={{ height: 40, flexShrink: 0 }} aria-hidden="true" />
-        {(!snap.cardsCaughtUp || snap.fromCache) && <P.UpdatingLine text={webT(snap.connection === "closed" ? "thread.opening.notConnected" : "thread.opening.updating", undefined, modeLocale)} />}
         {sidebarError && <div role="alert" data-sidebar-error="" style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, lineHeight: "16px", padding: "0 12px 6px" }}>{sidebarError}</div>}
       </>}
       search={<><V1Boundary data-thread-sidebar-header="" style={{ padding: 8 }}>
@@ -643,7 +648,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       </V1Boundary>
       {/* D5: every bot's running coding work as one collapsed line above the list (BotCodingFold.tsx). */}
       <BotCodingFold activeThreadId={ui.threadId} onOpenThread={open} /></>}
-      list={<V1Boundary data-thread-sidebar-list="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflowX: "hidden", overflowY: "auto" }}>
+      list={<><V1Boundary data-thread-sidebar-list="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflowX: "hidden", overflowY: "auto" }}>
         {/* Decisions are listed only in the rail Inbox (owner 2026-11-29), so v1's decision row is not drawn here. */}
         <ThreadSidebarCards ui={ui} manualUnread={manualUnread} showBotConversations={showBotConversations} activeThreadId={ui.threadId} providers={providers} projects={hostProjects.projects}
           sidebarView={effectiveActivityActive ? "activity" : "projects"}
@@ -687,7 +692,20 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           }}
           onError={setSidebarError}
           onMarkRead={markRead} />
-      </V1Boundary>}
+      </V1Boundary>
+      {sidebarSyncStatus !== null && (
+        <div
+          data-sidebar-sync-status={sidebarSyncStatus}
+          role="status"
+          aria-live="polite"
+          style={{
+            borderTop: "0.5px solid var(--goat2-card-border, #E2E2E2)",
+            flexShrink: 0,
+          }}
+        >
+          <P.UpdatingLine text={webT(sidebarSyncStatus === "disconnected" ? "thread.opening.notConnected" : "thread.opening.updating", undefined, modeLocale)} />
+        </div>
+      )}</>}
     />
   ) : null;
   const inlineSidebarOpen = effectiveSidebarOpen && !sidebarOverlay;

@@ -2055,3 +2055,59 @@ test("the composer's context ring sits before the model chip, as in v1 (Composer
   await expect(page.getByLabel("Message Standup")).toBeVisible();
   await ringBeforeChip(/Standup model/);
 });
+
+test("sidebar sync status ignores remote machine replays, debounces short blips, and stays at bottom with 0px top shift", async ({ page }) => {
+  await open(page, "1NEM-1");
+  const header = page.locator("[data-thread-sidebar-header]");
+  const list = page.locator("[data-thread-sidebar-list]");
+  const footer = page.locator("[data-sidebar-sync-status]");
+  const baselineTop = (await header.boundingBox())!.y;
+
+  // Remote machine cards_reset must never flash the sidebar sync footer or shift Search.
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; emit: (f: unknown) => void } }).__goat2Fake;
+    for (const subId of fake.cardSubs) {
+      fake.emit({ type: "cards_reset", subId, reason: "epoch_changed", epoch: "m2-b", machine: { nodeId: "m2", name: "Studio" } });
+    }
+  });
+  await page.waitForTimeout(950);
+  await expect(footer).toHaveCount(0);
+  expect((await header.boundingBox())!.y).toBe(baselineTop);
+
+  // A short local cards_reset -> cards_caught_up round-trip (< grace window) never flashes or shifts Search.
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { epoch: string; threads: Record<string, { card: { cardSeq: number } }> }; emit: (f: unknown) => void } }).__goat2Fake;
+    for (const subId of fake.cardSubs) {
+      fake.emit({ type: "cards_reset", subId, reason: "epoch_changed", epoch: fake.world.epoch });
+    }
+    setTimeout(() => {
+      for (const subId of fake.cardSubs) {
+        let max = 0;
+        for (const t of Object.values(fake.world.threads)) {
+          max = Math.max(max, t.card.cardSeq);
+          fake.emit({ type: "card_changed", subId, card: t.card });
+        }
+        fake.emit({ type: "cards_caught_up", subId, cursor: { epoch: fake.world.epoch, cardSeq: max } });
+      }
+    }, 150);
+  });
+  await page.waitForTimeout(950);
+  await expect(footer).toHaveCount(0);
+  expect((await header.boundingBox())!.y).toBe(baselineTop);
+
+  // A sustained local cards_reset surfaces the quiet bottom footer without shifting Search.
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { epoch: string }; emit: (f: unknown) => void } }).__goat2Fake;
+    for (const subId of fake.cardSubs) {
+      fake.emit({ type: "cards_reset", subId, reason: "epoch_changed", epoch: fake.world.epoch });
+    }
+  });
+  await expect(footer).toHaveAttribute("data-sidebar-sync-status", "updating");
+  await expect(footer).toContainText("Updating");
+
+  const headerAfter = (await header.boundingBox())!;
+  const listAfter = (await list.boundingBox())!;
+  const footerAfter = (await footer.boundingBox())!;
+  expect(headerAfter.y).toBe(baselineTop);
+  expect(footerAfter.y).toBeGreaterThanOrEqual(listAfter.y + listAfter.height - 1);
+});
