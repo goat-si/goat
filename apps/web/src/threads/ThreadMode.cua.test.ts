@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { threadKey } from "../host/threadIdentity.ts";
-import { hasActiveComputerUseStrip } from "../v1/seam/goat2/cua/ThreadComputerUseStrip.tsx";
+import {
+  deriveThreadComputerUseStatus,
+  hasActiveComputerUseStrip,
+} from "../v1/seam/goat2/cua/ThreadComputerUseStrip.tsx";
 import {
   executeReturnToBotAction,
   resolveThreadEmergencyStopState,
@@ -86,6 +89,7 @@ describe("ThreadMode Computer Use remote machine forwarding and viewId cursor al
   });
 
   it("excludes browser tab cursors when cursorTargetId is supplied to hasActiveComputerUseStrip (C-P2)", () => {
+    // Ordinary acting never mounts the strip (BD-219), while status derivation still excludes browser tabs.
     expect(
       hasActiveComputerUseStrip({
         emergencyStopped: false,
@@ -95,7 +99,6 @@ describe("ThreadMode Computer Use remote machine forwarding and viewId cursor al
         dockState: "idle",
       }),
     ).toBe(false);
-
     expect(
       hasActiveComputerUseStrip({
         emergencyStopped: false,
@@ -104,7 +107,63 @@ describe("ThreadMode Computer Use remote machine forwarding and viewId cursor al
         cursorNeedsYou: false,
         dockState: "idle",
       }),
-    ).toBe(true);
+    ).toBe(false);
+    expect(
+      deriveThreadComputerUseStatus({
+        emergencyStopped: false,
+        cursorPhase: "acting",
+        cursorTargetId: "tab:1",
+        cursorNeedsYou: false,
+        dockState: "idle",
+      }).status,
+    ).toBeNull();
+    expect(
+      deriveThreadComputerUseStatus({
+        emergencyStopped: false,
+        cursorPhase: "acting",
+        cursorTargetId: "desktop:Notes",
+        cursorNeedsYou: false,
+        dockState: "idle",
+      }).status,
+    ).toBe("agent_controlling");
+
+    // Intervention states mount the strip for desktop cursors, while still excluding browser tab cursors.
+    const runtimeTabId = JSON.stringify([
+      "goat2-local",
+      "thread-1",
+      null,
+      "12345678-1234-1234-1234-123456789abc",
+    ]);
+    for (const intervention of [
+      { cursorPhase: "yielded" as const, cursorNeedsYou: false },
+      { cursorPhase: "screen_locked" as const, cursorNeedsYou: false },
+      { cursorPhase: "acting" as const, cursorNeedsYou: true },
+    ]) {
+      expect(
+        hasActiveComputerUseStrip({
+          emergencyStopped: false,
+          ...intervention,
+          cursorTargetId: "tab:1",
+          dockState: "idle",
+        }),
+      ).toBe(false);
+      expect(
+        hasActiveComputerUseStrip({
+          emergencyStopped: false,
+          ...intervention,
+          cursorTargetId: runtimeTabId,
+          dockState: "idle",
+        }),
+      ).toBe(false);
+      expect(
+        hasActiveComputerUseStrip({
+          emergencyStopped: false,
+          ...intervention,
+          cursorTargetId: "desktop:Notes",
+          dockState: "idle",
+        }),
+      ).toBe(true);
+    }
   });
 
   it("gates local emergencyStopped off remote threads and scopes optimistic remote stops by thread/machine (R4B-P1-2)", () => {
