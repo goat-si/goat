@@ -8,7 +8,7 @@
 
 - List the exact commands you ran (for example `cargo fmt --check`, `cargo check --workspace --all-targets --locked`, `cargo test --locked -p <crate>`, `python3 scripts/check-layers.py --manifests`, `pnpm -r typecheck`, `pnpm check:ratchets`) and their results.
 - Name any checks deliberately not run and why. Never describe an unrun suite as passing.
-- If this PR changes the UI (`apps/web/`, `apps/desktop/`, `apps/mobile/`), drag a screenshot of the change into this description (do not commit screenshots to the branch).
+- UI changes require a screenshot or short video in this description: drag it here; never commit screenshots to the branch. A maintainer may add the `ui-screenshot-waived` label or comment “no UI change” (then re-run the check); authors cannot waive their own PR by comment.
 
 ## Checklist
 
