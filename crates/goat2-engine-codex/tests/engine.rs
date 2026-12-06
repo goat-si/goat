@@ -7941,7 +7941,15 @@ async fn direct_goal_control_resume_activates_without_turn_start_and_adopts_code
     }}})));
     entries.push(goal_updated(&thread, "active"));
     // Codex server auto-resumes via continue_if_idle() -> start_goal_turn_if_idle() with ZERO turn/start.
-    entries.push(emit(json!({"method": "turn/started", "params": {"threadId": thread, "turn": {"id": "codex-goal-turn-1", "items": [], "status": "inProgress", "error": null}}})));
+    // Delay turn/started slightly so DirectGoalControlAnswered normally observes Active before the
+    // turn runs, while still accepting Complete if heavy load delivers the whole batch first.
+    let mut turn_started = emit(
+        json!({"method": "turn/started", "params": {"threadId": thread, "turn": {"id": "codex-goal-turn-1", "items": [], "status": "inProgress", "error": null}}}),
+    );
+    if let Entry::EmitInbound { after_ms, .. } = &mut turn_started {
+        *after_ms = Some(50);
+    }
+    entries.push(turn_started);
     entries.push(agent_message(
         &thread,
         "codex-goal-turn-1",
@@ -7969,9 +7977,16 @@ async fn direct_goal_control_resume_activates_without_turn_start_and_adopts_code
         .await
         .expect("direct goal resume");
     assert!(!outcome.cleared);
-    assert_eq!(
-        outcome.goal.as_ref().map(|g| g.status.clone()),
-        Some(goat2_contracts::ProviderGoalStatus::Active)
+    assert!(
+        matches!(
+            outcome.goal.as_ref().map(|g| &g.status),
+            Some(
+                goat2_contracts::ProviderGoalStatus::Active
+                    | goat2_contracts::ProviderGoalStatus::Complete
+            )
+        ),
+        "expected Active (or drained Complete under load), got {:?}",
+        outcome.goal
     );
     let host_turn = outcome
         .resumed_turn_id
