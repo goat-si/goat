@@ -35,6 +35,12 @@ const FAILURE_MAX_COOLDOWN: Duration = Duration::from_secs(15 * 60);
 const MAX_CONCURRENT_STATUS_FETCHES: usize = 4;
 /// Maximum distinct `(common_dir, remote)` entries tracked in flight simultaneously.
 const MAX_PENDING_STATUS_FETCHES: usize = 64;
+/// Maximum distinct `(common_dir, remote)` failure-backoff entries retained in memory.
+const MAX_TRACKED_FAILURES: usize = 256;
+/// Grace window after `retry_at` before an unretried failure entry is pruned as stale.
+/// Preserves exponential backoff escalation for active retries while reclaiming entries
+/// for deleted or closed repositories.
+const FAILURE_STALE_TTL: Duration = Duration::from_secs(30 * 60);
 
 /// Non-interactive environment for background upstream fetches (v1 `statusRefreshEnvironment.ts:1-7`).
 pub fn status_upstream_refresh_env() -> Vec<(String, String)> {
@@ -78,6 +84,49 @@ struct FailureState {
 struct CoordinatorState {
     in_flight: HashMap<(PathBuf, String), watch::Receiver<Option<UpstreamRefreshOutcome>>>,
     failures: HashMap<(PathBuf, String), FailureState>,
+}
+
+impl CoordinatorState {
+    fn is_stale(failure: &FailureState, now: Instant) -> bool {
+        now.checked_duration_since(failure.retry_at)
+            .is_some_and(|elapsed| elapsed >= FAILURE_STALE_TTL)
+    }
+
+    fn prune_stale_failures_at(&mut self, now: Instant) {
+        self.failures.retain(|_, f| !Self::is_stale(f, now));
+    }
+
+    fn record_failure_at(&mut self, key: (PathBuf, String), now: Instant) {
+        let next_count = self
+            .failures
+            .get(&key)
+            .filter(|f| !Self::is_stale(f, now))
+            .map_or(1, |f| f.consecutive_failures.saturating_add(1));
+        self.prune_stale_failures_at(now);
+        let delay = failure_cooldown(next_count);
+        self.failures.insert(
+            key.clone(),
+            FailureState {
+                consecutive_failures: next_count,
+                retry_at: now + delay,
+            },
+        );
+        if self.failures.len() > MAX_TRACKED_FAILURES {
+            self.failures.retain(|k, f| k == &key || now < f.retry_at);
+        }
+        while self.failures.len() > MAX_TRACKED_FAILURES {
+            let Some(evict_key) = self
+                .failures
+                .iter()
+                .filter(|(k, _)| *k != &key)
+                .min_by_key(|(_, f)| f.retry_at)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            self.failures.remove(&evict_key);
+        }
+    }
 }
 
 /// Coalesces concurrent isolated upstream status fetches per `(canonical_common_dir, remote_name)`
@@ -156,12 +205,14 @@ impl UpstreamFetchCoordinator {
 
         let (mut rx, tx_opt) = {
             let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let now = Instant::now();
+            guard.prune_stale_failures_at(now);
             if let Some(existing) = guard.in_flight.get(&key) {
                 (existing.clone(), None)
             } else {
                 if !bypass_cooldown
                     && let Some(failure) = guard.failures.get(&key)
-                    && Instant::now() < failure.retry_at
+                    && now < failure.retry_at
                 {
                     return UpstreamRefreshOutcome::Skipped;
                 }
@@ -219,18 +270,7 @@ impl UpstreamFetchCoordinator {
                         guard.failures.remove(&key_owned);
                     }
                     UpstreamRefreshOutcome::Failed => {
-                        let next_count = guard
-                            .failures
-                            .get(&key_owned)
-                            .map_or(1, |f| f.consecutive_failures.saturating_add(1));
-                        let delay = failure_cooldown(next_count);
-                        guard.failures.insert(
-                            key_owned,
-                            FailureState {
-                                consecutive_failures: next_count,
-                                retry_at: Instant::now() + delay,
-                            },
-                        );
+                        guard.record_failure_at(key_owned, Instant::now());
                     }
                     UpstreamRefreshOutcome::Skipped => {}
                 }
@@ -679,5 +719,131 @@ mod tests {
             coord.refresh_for_cwd(&git, &work).await,
             UpstreamRefreshOutcome::Skipped
         );
+    }
+
+    #[tokio::test]
+    async fn coordinator_prunes_stale_and_bounds_failure_entries() {
+        let (_dir, _bare, work) = repo();
+        run(
+            &work,
+            &["remote", "set-url", "origin", "/nonexistent/goat2/bare.git"],
+        );
+        let git = Git::default();
+        let coord = UpstreamFetchCoordinator::new();
+        {
+            let mut guard = coord.state.lock().unwrap();
+            let stale_retry = Instant::now()
+                .checked_sub(Duration::from_secs(3600))
+                .unwrap_or_else(Instant::now);
+            for i in 0..300 {
+                guard.failures.insert(
+                    (
+                        PathBuf::from(format!("/deleted/repo-{i}/.git")),
+                        "origin".to_owned(),
+                    ),
+                    FailureState {
+                        consecutive_failures: 1,
+                        retry_at: stale_retry,
+                    },
+                );
+            }
+        }
+        assert_eq!(
+            coord.refresh_for_cwd(&git, &work).await,
+            UpstreamRefreshOutcome::Failed
+        );
+        let len = coord.state.lock().unwrap().failures.len();
+        assert!(
+            len <= 256,
+            "stale failure entries should be pruned and bounded, got {len}"
+        );
+        assert_eq!(
+            len, 1,
+            "all 300 stale entries should be pruned leaving only the fresh failure"
+        );
+    }
+
+    #[test]
+    fn coordinator_state_preserves_backoff_escalation_and_prunes_stale_entries() {
+        let mut state = CoordinatorState::default();
+        let key = (PathBuf::from("/repo/a/.git"), "origin".to_owned());
+        let t0 = Instant::now();
+
+        state.record_failure_at(key.clone(), t0);
+        let first = state.failures.get(&key).unwrap();
+        assert_eq!(first.consecutive_failures, 1);
+        assert_eq!(first.retry_at, t0 + Duration::from_secs(30));
+
+        // Retrying shortly after retry_at (before FAILURE_STALE_TTL) escalates exponential backoff.
+        let t1 = t0 + Duration::from_secs(31);
+        state.prune_stale_failures_at(t1);
+        assert!(state.failures.contains_key(&key));
+        state.record_failure_at(key.clone(), t1);
+        let second = state.failures.get(&key).unwrap();
+        assert_eq!(second.consecutive_failures, 2);
+        assert_eq!(second.retry_at, t1 + Duration::from_secs(60));
+
+        // Once FAILURE_STALE_TTL elapses past retry_at, the stale entry is pruned.
+        let t2 = second.retry_at + FAILURE_STALE_TTL;
+        state.prune_stale_failures_at(t2);
+        assert!(!state.failures.contains_key(&key));
+
+        // A failure after TTL expiration starts fresh at consecutive_failures = 1.
+        state.record_failure_at(key.clone(), t2);
+        assert_eq!(state.failures.get(&key).unwrap().consecutive_failures, 1);
+    }
+
+    #[test]
+    fn coordinator_state_enforces_hard_cap_evicting_expired_then_earliest_retry() {
+        let mut state = CoordinatorState::default();
+        let t0 = Instant::now();
+
+        // Fill up to MAX_TRACKED_FAILURES with staggered active entries plus 2 expired entries.
+        let expired_key = (PathBuf::from("/repo/expired/.git"), "origin".to_owned());
+        state.failures.insert(
+            expired_key.clone(),
+            FailureState {
+                consecutive_failures: 1,
+                retry_at: t0, // expired once now == t0
+            },
+        );
+        let earliest_active = (PathBuf::from("/repo/earliest/.git"), "origin".to_owned());
+        state.failures.insert(
+            earliest_active.clone(),
+            FailureState {
+                consecutive_failures: 1,
+                retry_at: t0 + Duration::from_secs(10),
+            },
+        );
+        for i in 0..(MAX_TRACKED_FAILURES - 1) {
+            state.failures.insert(
+                (
+                    PathBuf::from(format!("/repo/active-{i}/.git")),
+                    "origin".to_owned(),
+                ),
+                FailureState {
+                    consecutive_failures: 1,
+                    retry_at: t0 + Duration::from_secs(60 + i as u64),
+                },
+            );
+        }
+        assert_eq!(state.failures.len(), MAX_TRACKED_FAILURES + 1);
+
+        // Recording a new failure evicts the expired entry first, keeping active entries intact.
+        let fresh_a = (PathBuf::from("/repo/fresh-a/.git"), "origin".to_owned());
+        state.record_failure_at(fresh_a.clone(), t0);
+        assert_eq!(state.failures.len(), MAX_TRACKED_FAILURES);
+        assert!(!state.failures.contains_key(&expired_key));
+        assert!(state.failures.contains_key(&fresh_a));
+
+        // With all entries active, recording another failure evicts the earliest retry_at entry.
+        let fresh_b = (PathBuf::from("/repo/fresh-b/.git"), "origin".to_owned());
+        state.record_failure_at(fresh_b.clone(), t0);
+        assert_eq!(state.failures.len(), MAX_TRACKED_FAILURES);
+        assert!(
+            !state.failures.contains_key(&earliest_active),
+            "earliest-expiring active entry should be evicted when full"
+        );
+        assert!(state.failures.contains_key(&fresh_b));
     }
 }
