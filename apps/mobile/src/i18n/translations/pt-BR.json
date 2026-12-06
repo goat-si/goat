@@ -2264,5 +2264,8 @@
   "7f3403edf7245d2a": "Gota",
   "48d4c6292d6b4766": "Losango",
   "8827a88e42359db6": "Escudo",
-  "49566d9951d1116a": "Alto"
+  "49566d9951d1116a": "Alto",
+  "0b648faed7ce7f29": "Conectado via {via}",
+  "ce74703192803c21": "Conectado via {via} ({offline} offline)",
+  "7f598566d781f81f": "Mudar para {name}"
 }

@@ -57,10 +57,14 @@ const state = vi.hoisted(() => ({
   homeError: null as string | null,
   /** False: every machine is a GOAT 2 host, which takes no Home claims. */
   claims: true,
+  /** Other connected GOAT 2 hosts beside the home, as [environmentId, label]. */
+  goat2Peers: [] as Array<[string, string]>,
+  switchBotComputer: vi.fn(),
 }));
 
 vi.mock("./useMobileGoatBotHomeSettings", async () => {
   const { resolveGoatBotHomeSelection } = await import("@goat/client-runtime/goatBot");
+  const { pickMobileGoatBotFailoverTarget } = await import("./goatBotHomeMode");
   // A GOAT 2 host as mobileGoatBotEnvironmentInput reads it: settings loaded, no goatBotHome.
   const goat2 = (environmentId: string, label: string, connected: boolean) => ({
     environmentId,
@@ -85,14 +89,28 @@ vi.mock("./useMobileGoatBotHomeSettings", async () => {
         changeHome: state.changeHome,
         busy: false,
         error: state.homeError,
+        failoverTarget: null as null | { environmentId: string; label: string },
+        switchBotComputer: state.switchBotComputer,
       };
       if (!state.claims) {
-        const environments = [goat2("env-studio", "Mac Studio", state.homeConnected)];
+        const environments = [
+          goat2("env-studio", "Mac Studio", state.homeConnected),
+          ...state.goat2Peers.map(([id, label]) => goat2(id, label, true)),
+        ];
+        // This device's saved bot lives on the Mac Studio.
+        const botRef =
+          state.goat2Peers.length === 0
+            ? null
+            : { environmentId: "env-studio", projectId: "project", threadId: "bot" };
+        const target = pickMobileGoatBotFailoverTarget(environments as never, "env-studio" as never);
         return {
           ...common,
-          ...resolveGoatBotHomeSelection(environments as never, null),
+          ...resolveGoatBotHomeSelection(environments as never, botRef as never),
           environments,
-          botRef: null,
+          botRef,
+          pickedEnvironmentId: null,
+          failoverTarget:
+            target === null ? null : { environmentId: target.environmentId, label: target.label ?? "" },
         };
       }
       return {
@@ -444,4 +462,27 @@ it("renders monochrome SVG machine and model chips on diagnostic rows", async ()
   await render({ rows: [] });
   expect(container.querySelector('[data-testid="bot-status-icon-home"]')).not.toBeNull();
   expect(container.querySelector('[data-testid="bot-status-icon-model"]')).not.toBeNull();
+});
+
+it("offers one tap to move an offline GOAT 2 host's bot to a connected computer, and only then", async () => {
+  state.claims = false;
+  state.goat2Peers = [["env-laptop", "MacBook Pro"]];
+  state.switchBotComputer.mockClear();
+  try {
+    state.homeConnected = false;
+    await render({ rows: "unavailable" });
+    expect(container.textContent).toContain("Home machine is offline (Mac Studio)");
+    await act(async () => button("Switch to MacBook Pro")?.click());
+    expect(state.switchBotComputer).toHaveBeenCalledExactlyOnceWith("env-laptop");
+
+    // A connected home offers no switch, and nothing ever switches by itself.
+    state.switchBotComputer.mockClear();
+    state.homeConnected = true;
+    await render({ rows: [] });
+    expect(button("Switch to MacBook Pro")).toBeUndefined();
+    expect(state.switchBotComputer).not.toHaveBeenCalled();
+  } finally {
+    state.claims = true;
+    state.goat2Peers = [];
+  }
 });

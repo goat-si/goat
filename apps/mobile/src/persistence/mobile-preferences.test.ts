@@ -237,3 +237,14 @@ it.effect("does not overwrite unreadable saved-view data when another setting ch
     expect(payload).toContain('"pullRequestSavedViews":"unreadable"');
   }).pipe(Effect.provide(storeLayer)),
 );
+
+it.effect("keeps a hand-picked GOAT Bot computer across a restart and drops an unreadable one", () =>
+  Effect.gen(function* () {
+    yield* seedStoredPreferences({ goatBotEnvironmentId: "mac-studio" });
+    expect((yield* loadFresh).goatBotEnvironmentId).toBe("mac-studio");
+    for (const unreadable of ["", 7, null]) {
+      yield* seedStoredPreferences({ goatBotEnvironmentId: unreadable });
+      expect(yield* loadFresh).not.toHaveProperty("goatBotEnvironmentId");
+    }
+  }),
+);

@@ -2,8 +2,10 @@ import {
   EnvironmentRegistry,
   type ConnectionCatalogEntry,
   type NetworkStatus,
+  type SupervisorConnectionState,
 } from "@goat/client-runtime/connection";
 import type { EnvironmentId } from "@goat/contracts";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
@@ -12,6 +14,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import { mobileSocketGovernor } from "./governor-instance";
+import type { HubCandidate } from "./hubFailover";
 import type { MobileSocketGovernor, MobileSocketRole } from "./mobile-socket-governor";
 import type { MobileOneHopDemand, MobilePeerRef } from "./one-hop-demand";
 
@@ -142,14 +145,24 @@ export function releaseEvictedPeer(
   });
 }
 
-function eligibleEnvironmentIds(
+/**
+ * Enabled, supported machines in catalog order. A cloud relay machine stands by after every
+ * machine the phone reaches by itself; a hub proxy (reached through a hub) never stands by.
+ */
+export function hubCandidatesFromEntries(
   entries: ReadonlyMap<EnvironmentId, ConnectionCatalogEntry>,
-): ReadonlyArray<EnvironmentId> {
-  const ids: Array<EnvironmentId> = [];
+): ReadonlyArray<HubCandidate> {
+  const candidates: Array<HubCandidate> = [];
   for (const [environmentId, entry] of entries) {
-    if (entry.enabled && entry.unsupportedReason === undefined) ids.push(environmentId);
+    if (!entry.enabled || entry.unsupportedReason !== undefined) continue;
+    const tag = entry.target._tag;
+    candidates.push({
+      environmentId,
+      desktopClass: tag !== "HubProxyConnectionTarget" && tag !== "RelayConnectionTarget",
+      standby: tag !== "HubProxyConnectionTarget",
+    });
   }
-  return ids;
+  return candidates;
 }
 
 function penNodeId(entry: ConnectionCatalogEntry | undefined): string | null {
@@ -172,7 +185,10 @@ function resolvePeer(
  * Applies the 1-hop policy to the registry for as long as the scope lives: one entry host,
  * plus the on-demand peer when the controller asks for one. Every controller change, catalog
  * change and entry state change re-applies it serially (the latest signal wins), and an entry
- * host that stops answering while the phone is online fails over to the next candidate.
+ * host that stops answering while the phone is online fails over to the next candidate
+ * (hubFailover.ts). Failover deadlines run on Effect's clock; a failback probe of the preferred
+ * hub takes the peer slot only while no peer is wanted, so the registry never holds more than
+ * the entry host and one other machine.
  */
 export function runMobileOneHopDemand(
   demand: MobileOneHopDemand,
@@ -208,30 +224,48 @@ export function runMobileOneHopDemand(
     let lastNetwork: NetworkStatus = yield* SubscriptionRef.get(registry.networkStatus);
     yield* SubscriptionRef.changes(registry.networkStatus).pipe(
       Stream.runForEach((status) =>
-        Effect.sync(() => {
+        Effect.flatMap(Clock.currentTimeMillis, (now) =>
+          Effect.sync(() => {
           // Back online: Home and earlier failed entries get another chance at failover.
-          if (status === "online" && lastNetwork !== "online") demand.resetEntryFailures();
+          if (status === "online" && lastNetwork !== "online") demand.resetEntryFailures(now);
           lastNetwork = status;
-        }),
+          }),
+        ),
       ),
       Effect.forkScoped,
     );
 
-    let watchedEntryId: EnvironmentId | null = null;
-    let entryWatcher: Fiber.Fiber<void> | null = null;
+    const watchers = new Map<EnvironmentId, Fiber.Fiber<void>>();
+    let deadlineTimer: Fiber.Fiber<void> | null = null;
 
+    const report = (environmentId: EnvironmentId, state: SupervisorConnectionState) =>
+      Effect.flatMap(Clock.currentTimeMillis, (now) =>
+        Effect.sync(() => demand.reportEntryState(environmentId, state, now)),
+      );
+    // The current state first: a machine that never changes (an offline phone) still counts.
     const watchEntry = (environmentId: EnvironmentId) =>
-      registry.stateChanges(environmentId).pipe(
-        Stream.runForEach((state) =>
-          Effect.sync(() => demand.reportEntryState(environmentId, state)),
+      registry.state(environmentId).pipe(
+        Effect.flatMap((state) => report(environmentId, state)),
+        Effect.andThen(
+          registry
+            .stateChanges(environmentId)
+            .pipe(Stream.runForEach((state) => report(environmentId, state))),
         ),
         Effect.ignoreCause,
       );
 
     const apply = Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      demand.tick(now);
       const entries = yield* SubscriptionRef.get(registry.entries);
-      const entryId = demand.selectEntry(eligibleEnvironmentIds(entries));
-      const peer = resolvePeer(entries, demand.activePeer());
+      const entryId = demand.selectEntry(hubCandidatesFromEntries(entries), now);
+      const wantedPeer = demand.activePeer();
+      demand.setFailbackProbeAllowed(wantedPeer === null, now);
+      const probeId = demand.hubFailover().failbackProbeId;
+      const peer = resolvePeer(
+        entries,
+        wantedPeer ?? (probeId === null ? null : { environmentId: probeId, nodeId: null }),
+      );
       if (options.state !== undefined) {
         options.state.homeEnvironmentId = entryId;
         options.state.focusedEnvironmentId = peer.environmentId;
@@ -248,11 +282,25 @@ export function runMobileOneHopDemand(
         },
         { governor },
       );
-      if (entryId !== watchedEntryId) {
-        if (entryWatcher !== null) yield* Fiber.interrupt(entryWatcher);
-        watchedEntryId = entryId;
-        entryWatcher = entryId === null ? null : yield* Effect.forkScoped(watchEntry(entryId));
+      const watched = new Set(demand.watchedEntryIds());
+      for (const [environmentId, fiber] of [...watchers]) {
+        if (watched.has(environmentId)) continue;
+        watchers.delete(environmentId);
+        yield* Fiber.interrupt(fiber);
       }
+      for (const environmentId of watched) {
+        if (!watchers.has(environmentId)) {
+          watchers.set(environmentId, yield* Effect.forkScoped(watchEntry(environmentId)));
+        }
+      }
+      if (deadlineTimer !== null) yield* Fiber.interrupt(deadlineTimer);
+      const deadline = demand.nextDeadlineMs(now);
+      deadlineTimer =
+        deadline === null
+          ? null
+          : yield* Effect.forkScoped(
+              Effect.sleep(Math.max(0, deadline - now)).pipe(Effect.andThen(Effect.sync(signal))),
+            );
     });
 
     yield* apply;

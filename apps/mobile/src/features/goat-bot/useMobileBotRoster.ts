@@ -15,7 +15,7 @@ import { useComputerReadable, useKeptPerComputer } from "./useKeptPerComputer";
  */
 export function useMobileBotRoster() {
   const home = useMobileGoatBotHomeMode();
-  const selected = pickMobileGoatBotHomeEnvironment(home.environments, home.botRef);
+  const selected = pickMobileGoatBotHomeEnvironment(home.environments, home.botRef, home.pickedEnvironmentId);
   const environmentId = selected?.environmentId ?? null;
   const { presentationById } = useEnvironments();
   const capabilities =
@@ -75,7 +75,7 @@ export function useMobileBotRoster() {
  */
 export function useMobileGoatBotMember(botId: string | undefined) {
   const home = useMobileGoatBotHomeMode();
-  const selected = pickMobileGoatBotHomeEnvironment(home.environments, home.botRef);
+  const selected = pickMobileGoatBotHomeEnvironment(home.environments, home.botRef, home.pickedEnvironmentId);
   const environmentId = selected?.environmentId ?? null;
   const { presentationById } = useEnvironments();
   const capabilities =

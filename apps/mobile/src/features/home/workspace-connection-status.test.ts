@@ -3,10 +3,47 @@ import { describe, expect, it } from "vite-plus/test";
 
 import type { WorkspaceState } from "../../state/workspaceModel";
 import {
+  hubFailoverStatusPresentation,
   QUIET_RESUME_MS,
   SYNC_STATUS_DELAY_MS,
   workspaceConnectionStatusPresentation,
 } from "./workspace-connection-status";
+
+describe("hub failover status line", () => {
+  const PRO = EnvironmentId.make("macbook-pro");
+  const STUDIO = EnvironmentId.make("mac-studio");
+  const machines = (studioState: string) => [
+    { environmentId: PRO, environmentLabel: "MacBook Pro", connectionState: "available" },
+    { environmentId: STUDIO, environmentLabel: "Mac Studio ", connectionState: studioState },
+  ];
+  const failedOver = { failedOver: true, activeHubId: STUDIO, preferredHubId: PRO };
+
+  it("names the standby and the offline hub once the standby is connected", () => {
+    expect(hubFailoverStatusPresentation(failedOver, machines("connected"))).toEqual({
+      label: "Connected via Mac Studio (MacBook Pro offline)",
+      showsProgress: false,
+      kind: "failover",
+      delayMs: QUIET_RESUME_MS,
+      failover: { via: "Mac Studio", offline: "MacBook Pro" },
+    });
+  });
+
+  it("stays quiet on the preferred hub and while the standby is still dialing", () => {
+    expect(
+      hubFailoverStatusPresentation(
+        { failedOver: false, activeHubId: PRO, preferredHubId: PRO },
+        machines("connected"),
+      ),
+    ).toBeNull();
+    expect(hubFailoverStatusPresentation(failedOver, machines("connecting"))).toBeNull();
+  });
+
+  it("leaves out a preferred hub this phone no longer lists", () => {
+    expect(
+      hubFailoverStatusPresentation(failedOver, machines("connected").slice(1))?.label,
+    ).toBe("Connected via Mac Studio");
+  });
+});
 
 function workspaceState(overrides: Partial<WorkspaceState> = {}): WorkspaceState {
   return {

@@ -1,6 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { NativeStackNavigationOptions } from "@react-navigation/native-stack";
-import { createContext, use, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  createContext,
+  use,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { Animated, Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -12,11 +20,13 @@ import {
   getCompactBrandHeaderOptions,
 } from "../../components/CompactBrandTitle";
 import { readStoredHubEnvironmentIdSync } from "../../connection/catalog-store";
+import { mobileOneHopDemand } from "../../connection/one-hop-demand-instance";
 import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { focusedMachineIdAtom } from "../../state/steadyShells";
 import { useWorkspaceState } from "../../state/workspace";
 import { selectHubEnvironmentId } from "../connection/connectHubIntent";
 import {
+  hubFailoverStatusPresentation,
   QUIET_RESUME_MS,
   workspaceConnectionStatusPresentation,
   type WorkspaceConnectionStatusPresentation,
@@ -24,7 +34,16 @@ import {
 
 const FADE_IN_MS = 250;
 
-function translateConnectionStatusLabel(gt: SafeGTFn, label: string): string {
+function translateConnectionStatusLabel(
+  gt: SafeGTFn,
+  status: Pick<WorkspaceConnectionStatusPresentation, "label" | "failover">,
+): string {
+  const { label, failover } = status;
+  if (failover !== undefined) {
+    return failover.offline === null
+      ? gt("Connected via {via}", { via: failover.via })
+      : gt("Connected via {via} ({offline} offline)", failover);
+  }
   switch (label) {
     case "Offline":
       return gt("Offline");
@@ -64,15 +83,21 @@ const ConnectionStatusContext = createContext<ConnectionStatus | null>(null);
 export function WorkspaceConnectionStatusProvider(props: { readonly children: ReactNode }) {
   const { environments, state } = useWorkspaceState();
   const focusedEnvironmentId = useAtomValue(focusedMachineIdAtom);
+  const hubFailover = useSyncExternalStore(
+    mobileOneHopDemand.subscribe,
+    mobileOneHopDemand.hubFailover,
+    mobileOneHopDemand.hubFailover,
+  );
   const localEnvironments = environments.filter((environment) => !environment.isRelayManaged);
   const hubEnvironmentId = selectHubEnvironmentId(
     localEnvironments.length > 0 ? localEnvironments : environments,
     readStoredHubEnvironmentIdSync(),
   );
-  const presentation = workspaceConnectionStatusPresentation(state, {
-    hubEnvironmentId,
-    focusedEnvironmentId,
-  });
+  const presentation =
+    workspaceConnectionStatusPresentation(state, {
+      hubEnvironmentId,
+      focusedEnvironmentId,
+    }) ?? hubFailoverStatusPresentation(hubFailover, environments);
   const hasStatus = presentation !== null;
   const delayMs = presentation?.delayMs ?? QUIET_RESUME_MS;
   const kind = presentation?.kind ?? null;
@@ -92,12 +117,23 @@ export function WorkspaceConnectionStatusProvider(props: { readonly children: Re
 
   const label = presentation?.label;
   const showsProgress = presentation?.showsProgress ?? false;
+  const failoverVia = presentation?.failover?.via;
+  const failoverOffline = presentation?.failover?.offline ?? null;
   const status = useMemo(
     () =>
       label === undefined || kind === null || phase === "waiting"
         ? null
-        : { label, showsProgress, kind, delayMs, fadeIn: phase === "fading" },
-    [label, showsProgress, kind, delayMs, phase],
+        : {
+            label,
+            showsProgress,
+            kind,
+            delayMs,
+            fadeIn: phase === "fading",
+            ...(failoverVia === undefined
+              ? {}
+              : { failover: { via: failoverVia, offline: failoverOffline } }),
+          },
+    [label, showsProgress, kind, delayMs, phase, failoverVia, failoverOffline],
   );
   return <ConnectionStatusContext value={status}>{props.children}</ConnectionStatusContext>;
 }
@@ -151,7 +187,7 @@ export function WorkspaceConnectionTitle(props: {
   const status = use(ConnectionStatusContext);
   const { scale } = useAndroidControlSizing();
   const translatedLabel =
-    status !== null ? translateConnectionStatusLabel(gt, status.label) : null;
+    status !== null ? translateConnectionStatusLabel(gt, status) : null;
 
   return (
     <View

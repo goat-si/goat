@@ -1,7 +1,7 @@
 import { Atom } from "effect/reactivity";
 
 import {
-  loadedMobileGoatBotRef,
+  loadedMobileGoatBotSelection,
   pickMobileGoatBotHomeEnvironment,
 } from "../features/goat-bot/goatBotHomeMode";
 import { mobileGoatBotEnvironmentInput } from "../features/goat-bot/mobileGoatBotEnvironments";
@@ -13,9 +13,9 @@ import { environmentPresentations } from "./presentation";
  * follows Home only there; every other computer keeps the listed-work rule.
  */
 export const mobileGoatBotHomeEnvironmentIdAtom = Atom.make((get) => {
-  const botRef = loadedMobileGoatBotRef(get(mobilePreferencesAtom));
+  const selection = loadedMobileGoatBotSelection(get(mobilePreferencesAtom));
   // Until preferences load the Bots switch cannot open Home, so Home governs no computer.
-  if (botRef === undefined) return null;
+  if (selection === undefined) return null;
   const environments = [...get(environmentPresentations.presentationsAtom)].map(
     ([environmentId, presentation]) =>
       mobileGoatBotEnvironmentInput({
@@ -25,5 +25,8 @@ export const mobileGoatBotHomeEnvironmentIdAtom = Atom.make((get) => {
         serverConfig: presentation.serverConfig,
       }),
   );
-  return pickMobileGoatBotHomeEnvironment(environments, botRef)?.environmentId ?? null;
+  return (
+    pickMobileGoatBotHomeEnvironment(environments, selection.botRef, selection.pickedEnvironmentId)
+      ?.environmentId ?? null
+  );
 }).pipe(Atom.withLabel("mobile-goat-bot-home-environment"));

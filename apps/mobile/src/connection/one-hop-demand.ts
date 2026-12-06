@@ -1,6 +1,14 @@
 import type { SupervisorConnectionState } from "@goat/client-runtime/connection";
 import type { EnvironmentId } from "@goat/contracts";
 
+import {
+  createHubFailover,
+  hubHealthFromConnection,
+  type HubCandidate,
+  type HubFailoverOptions,
+  type HubFailoverState,
+} from "./hubFailover";
+
 /**
  * Mobile 1-hop connection demand (decision D6: "wake one machine, the rest when needed").
  *
@@ -10,12 +18,13 @@ import type { EnvironmentId } from "@goat/contracts";
  * or right after the user explicitly picks it. This module is the pure policy plus a small
  * controller; runtime.ts turns its answers into registry demand, and the workspace reports
  * the visible surface through setMobileConnectionSurface.
+ *
+ * The entry host fails over through hubFailover.ts: a preferred hub unreachable past the grace
+ * hands Socket #1 to the next standby machine, and the phone moves back once it is stable again.
  */
 
 /** A peer kept after its surface closed is released after this idle time. */
 export const MOBILE_PEER_IDLE_RELEASE_MS = 60_000;
-/** Consecutive failed attempts (while the phone is online) before the entry host fails over. */
-export const MOBILE_ENTRY_FAILOVER_FAILURES = 3;
 /** Persisted id of the last entry host that reached "connected". */
 export const MOBILE_LAST_ENTRY_HOST_KEY = "goat2:mobile-last-entry-host";
 
@@ -60,35 +69,6 @@ export function orderEntryCandidates(input: EntryCandidateInput): ReadonlyArray<
   add(input.fallbackHomeId);
   for (const environmentId of input.eligibleIds) add(environmentId);
   return ordered;
-}
-
-/**
- * Picks the one entry host to keep connected. A healthy current entry stays (no flapping back
- * to Home while a failover host works); a failed one moves to the next candidate that has not
- * failed. When every candidate failed, the current one stays so its own backoff keeps growing
- * instead of the phone cycling fresh dials across all machines.
- */
-export function selectEntryEnvironment(input: {
-  readonly candidates: ReadonlyArray<EnvironmentId>;
-  readonly failedIds: ReadonlySet<EnvironmentId>;
-  readonly currentEntryId: EnvironmentId | null;
-}): EnvironmentId | null {
-  const current = input.currentEntryId;
-  const currentIsCandidate = current !== null && input.candidates.includes(current);
-  if (currentIsCandidate && !input.failedIds.has(current)) return current;
-  const next = input.candidates.find((environmentId) => !input.failedIds.has(environmentId));
-  if (next !== undefined) return next;
-  if (currentIsCandidate) return current;
-  return input.candidates[0] ?? null;
-}
-
-/** True when the entry host itself is unreachable (never when the phone is offline). */
-export function isEntryUnreachable(
-  state: Pick<SupervisorConnectionState, "desired" | "network" | "phase" | "attempt">,
-): boolean {
-  if (!state.desired || state.network === "offline") return false;
-  if (state.phase === "blocked") return true;
-  return state.phase === "backoff" && state.attempt >= MOBILE_ENTRY_FAILOVER_FAILURES;
 }
 
 /** Moves the entry host's saved routes first so the registry's boot dial reaches it first. */
@@ -153,7 +133,7 @@ export interface MobileOneHopDemandSnapshot {
   readonly activePeer: MobilePeerRef | null;
   readonly releasePending: boolean;
   readonly entryId: EnvironmentId | null;
-  readonly failedEntryIds: ReadonlyArray<EnvironmentId>;
+  readonly hubFailover: HubFailoverState;
 }
 
 export interface MobileOneHopDemandOptions {
@@ -173,7 +153,13 @@ export interface MobileOneHopDemandOptions {
    * route surfaces add no peer and no idle release that could disagree with the governor.
    */
   readonly explicitPeersOnly?: boolean;
+  /** Hub failover timings (tests shorten them); defaults are hubFailover.ts's constants. */
+  readonly failover?: HubFailoverOptions;
+  /** The clock for calls that pass no time; the connection loop passes Effect's clock. */
+  readonly now?: () => number;
 }
+
+type EntryConnectionState = Pick<SupervisorConnectionState, "desired" | "network" | "phase">;
 
 export interface MobileOneHopDemand {
   /** The home the shell resolved; a new value restarts entry selection from Home. */
@@ -186,13 +172,29 @@ export interface MobileOneHopDemand {
   /** Back in the foreground: a peer the governor closed while away is wanted again. */
   readonly resumeForeground: () => void;
   readonly activePeer: () => MobilePeerRef | null;
-  readonly selectEntry: (eligibleIds: ReadonlyArray<EnvironmentId>) => EnvironmentId | null;
+  /** Enabled, supported machines in catalog order (bare ids count as desktop machines). */
+  readonly selectEntry: (
+    eligible: ReadonlyArray<EnvironmentId | HubCandidate>,
+    nowMs?: number,
+  ) => EnvironmentId | null;
+  /** A connection state of the entry host, or of the preferred hub while failed over. */
   readonly reportEntryState: (
     environmentId: EnvironmentId,
-    state: Pick<SupervisorConnectionState, "desired" | "network" | "phase" | "attempt">,
+    state: EntryConnectionState,
+    nowMs?: number,
   ) => void;
   /** Network back: Home and earlier failed entries get another chance at the next failover. */
-  readonly resetEntryFailures: () => void;
+  readonly resetEntryFailures: (nowMs?: number) => void;
+  /** Applies failover deadlines that passed (grace, cool-down, probe). */
+  readonly tick: (nowMs?: number) => void;
+  /** Whether the peer slot is free for a failback probe (no peer is wanted). */
+  readonly setFailbackProbeAllowed: (allowed: boolean, nowMs?: number) => void;
+  /** When tick should run next; null while nothing is pending. */
+  readonly nextDeadlineMs: (nowMs?: number) => number | null;
+  /** Machines whose connection state failover reads: the entry host and the preferred hub. */
+  readonly watchedEntryIds: () => ReadonlyArray<EnvironmentId>;
+  /** Stable until it changes, for useSyncExternalStore. */
+  readonly hubFailover: () => HubFailoverState;
   readonly subscribe: (listener: () => void) => () => void;
   readonly snapshot: () => MobileOneHopDemandSnapshot;
   readonly dispose: () => void;
@@ -231,10 +233,23 @@ export function createMobileOneHopDemand(
   let releaseTimer: unknown = null;
 
   let shellHomeId: EnvironmentId | null = null;
-  let entryId: EnvironmentId | null = null;
-  const failedEntryIds = new Set<EnvironmentId>();
+  const nowFn = options.now ?? (() => Date.now());
+  const failover = createHubFailover(options.failover);
   const persistedLastActiveEntry = lazy(options.readLastActiveEntry, null);
+  /** Written when an entry host connects, for the next launch's boot dial. */
   let lastActiveEntryId: EnvironmentId | null | undefined = undefined;
+  const entryId = () => failover.state().activeHubId;
+  /**
+   * The loop re-arms its failover timer on every notify, so a change of the next deadline must
+   * notify too: a healthy hub dropping moves only the deadline, not the published state.
+   */
+  let armedDeadlineMs: number | null = null;
+  const afterFailover = (changed: boolean, nowMs: number) => {
+    const deadline = failover.nextDeadlineMs(nowMs);
+    if (deadline === armedDeadlineMs && !changed) return;
+    armedDeadlineMs = deadline;
+    notify();
+  };
 
   const notify = () => {
     for (const listener of [...listeners]) listener();
@@ -301,8 +316,8 @@ export function createMobileOneHopDemand(
     setHome: (environmentId) => {
       if (environmentId === shellHomeId) return;
       shellHomeId = environmentId;
-      entryId = null;
-      failedEntryIds.clear();
+      // Entry selection starts over from Home at the next selectEntry.
+      failover.setCandidates(null, [], nowFn());
       notify();
     },
     setSurface: (patch) => {
@@ -343,41 +358,51 @@ export function createMobileOneHopDemand(
       recompute();
     },
     activePeer: () => activePeer,
-    selectEntry: (eligibleIds) => {
-      if (lastActiveEntryId === undefined) lastActiveEntryId = persistedLastActiveEntry();
-      const candidates = orderEntryCandidates({
-        eligibleIds,
+    selectEntry: (eligible, nowMs = nowFn()) => {
+      const candidates = eligible.map((entry) =>
+        typeof entry === "string" ? { environmentId: entry, desktopClass: true } : entry,
+      );
+      // The launch's last active entry, never this session's: a standby that connects must not
+      // become the preferred hub and end the failover it serves.
+      const preferredId =
+        orderEntryCandidates({
+          eligibleIds: candidates.map((candidate) => candidate.environmentId),
         configuredHomeId: options.readConfiguredHome?.() ?? null,
-        lastActiveEntryId,
+          lastActiveEntryId: persistedLastActiveEntry(),
         fallbackHomeId: shellHomeId,
-      });
-      entryId = selectEntryEnvironment({
-        candidates,
-        failedIds: failedEntryIds,
-        currentEntryId: entryId,
-      });
-      return entryId;
+        })[0] ?? null;
+      afterFailover(failover.setCandidates(preferredId, candidates, nowMs), nowMs);
+      return entryId();
     },
-    reportEntryState: (environmentId, state) => {
-      if (environmentId !== entryId) return;
-      if (state.phase === "connected") {
-        failedEntryIds.delete(environmentId);
+    reportEntryState: (environmentId, state, nowMs = nowFn()) => {
+      const changed = failover.reportHealth(environmentId, hubHealthFromConnection(state), nowMs);
+      if (state.phase === "connected" && environmentId === entryId()) {
+        if (lastActiveEntryId === undefined) lastActiveEntryId = persistedLastActiveEntry();
         if (lastActiveEntryId !== environmentId) {
           lastActiveEntryId = environmentId;
           options.writeLastActiveEntry?.(environmentId);
         }
-        return;
       }
-      if (isEntryUnreachable(state) && !failedEntryIds.has(environmentId)) {
-        failedEntryIds.add(environmentId);
-        notify();
-      }
+      afterFailover(changed, nowMs);
     },
-    resetEntryFailures: () => {
-      if (failedEntryIds.size === 0) return;
-      failedEntryIds.clear();
-      notify();
+    resetEntryFailures: (nowMs = nowFn()) => {
+      afterFailover(failover.resetFailures(nowMs), nowMs);
     },
+    tick: (nowMs = nowFn()) => {
+      afterFailover(failover.tick(nowMs), nowMs);
+    },
+    setFailbackProbeAllowed: (allowed, nowMs = nowFn()) => {
+      afterFailover(failover.setProbeAllowed(allowed, nowMs), nowMs);
+    },
+    nextDeadlineMs: (nowMs = nowFn()) => failover.nextDeadlineMs(nowMs),
+    watchedEntryIds: () => {
+      const state = failover.state();
+      const ids: Array<EnvironmentId> = [];
+      if (state.activeHubId !== null) ids.push(state.activeHubId);
+      if (state.failedOver && state.preferredHubId !== null) ids.push(state.preferredHubId);
+      return ids;
+    },
+    hubFailover: () => failover.state(),
     subscribe: (listener) => {
       listeners.add(listener);
       return () => {
@@ -388,8 +413,8 @@ export function createMobileOneHopDemand(
       surface,
       activePeer,
       releasePending: releaseTimer !== null,
-      entryId,
-      failedEntryIds: [...failedEntryIds],
+      entryId: entryId(),
+      hubFailover: failover.state(),
     }),
     dispose: () => {
       cancelRelease();

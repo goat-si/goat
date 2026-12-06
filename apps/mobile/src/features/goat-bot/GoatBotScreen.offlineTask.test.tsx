@@ -223,3 +223,40 @@ it("guard: a home that is only unreachable keeps the offline banner and says the
     });
   }
 });
+
+it("offline on a GOAT 2 host, the banner switches the bot to a connected computer in one tap", async () => {
+  screenSession.switchBotComputer.mockClear();
+  try {
+    Object.assign(screenSession, {
+      availability: "offline",
+      rows: [],
+      homeConnected: false,
+      switchTarget: { environmentId: "studio", label: "Mac Studio" },
+    });
+    const view = await render(<GoatBotScreen visible />);
+    const switchButton = [...view.container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Switch to Mac Studio",
+    );
+    expect(switchButton).toBeDefined();
+    await act(async () => switchButton?.click());
+    expect(screenSession.switchBotComputer).toHaveBeenCalledExactlyOnceWith("studio");
+    await view.unmount();
+
+    // A Home-claim move already offered keeps the banner to one action.
+    Object.assign(screenSession, {
+      availability: "home_offline",
+      moveTarget: { environmentId: "laptop", label: "Laptop" },
+    });
+    const claimView = await render(<GoatBotScreen visible />);
+    expect(claimView.container.textContent).toContain("Move GOAT Bot to Laptop");
+    expect(claimView.container.textContent).not.toContain("Switch to Mac Studio");
+    await claimView.unmount();
+  } finally {
+    Object.assign(screenSession, {
+      availability: "ready",
+      homeConnected: true,
+      switchTarget: null,
+      moveTarget: null,
+    });
+  }
+});

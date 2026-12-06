@@ -58,6 +58,9 @@ const screenSession = vi.hoisted(() => ({
   refusedBy: null as string | null,
   // Where Home Settings would move the bot.
   moveTarget: null as { environmentId: string; label: string } | null,
+  // Where an offline GOAT 2 host's bot could switch with one tap, and the switch itself.
+  switchTarget: null as { environmentId: string; label: string } | null,
+  switchBotComputer: vi.fn(),
   // Each task's newest chip in the conversation, which says which questions it took answers to.
   taskChips: new Map() as ReadonlyMap<string, unknown>,
   // The work list the session keeps for its computer and bot, and what Home was handed of it.
@@ -734,6 +737,8 @@ vi.mock("./useGoatBotScreenModelPolicy", async (importOriginal) =>
 vi.mock("./useMobileGoatBotHomeSettings", () => ({
   useMobileGoatBotHomeSettings: () => ({
     moveTarget: screenSession.moveTarget,
+    failoverTarget: screenSession.switchTarget,
+    switchBotComputer: screenSession.switchBotComputer,
     error: null,
     busy: false,
     changeHome: () => {},

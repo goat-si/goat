@@ -126,6 +126,11 @@ const isThreadProject = Schema.is(ThreadProject);
 export interface Preferences {
   readonly homeMode?: "thread" | "bot";
   readonly goatBotRef?: ChannelBotRef;
+  /**
+   * The computer this device chose for GOAT Bot by hand (switching away from an offline one).
+   * It wins over goatBotRef until a bot is confirmed there; the old computer's chat stays on it.
+   */
+  readonly goatBotEnvironmentId?: EnvironmentId;
   readonly navigationTabOrder?: readonly string[];
   readonly hiddenNavigationTabs?: readonly string[];
   readonly pullRequestHideTestFiles?: boolean;
@@ -224,6 +229,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   const preferences: {
     homeMode?: "thread" | "bot";
     goatBotRef?: ChannelBotRef;
+    goatBotEnvironmentId?: EnvironmentId;
     navigationTabOrder?: readonly string[];
     hiddenNavigationTabs?: readonly string[];
     pullRequestHideTestFiles?: boolean;
@@ -277,6 +283,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
       projectId: bot.projectId,
       threadId: bot.threadId,
     };
+  }
+  if (typeof parsed.goatBotEnvironmentId === "string" && parsed.goatBotEnvironmentId.length > 0) {
+    preferences.goatBotEnvironmentId = EnvironmentId.make(parsed.goatBotEnvironmentId);
   }
   if (Array.isArray(parsed.hiddenNavigationTabs)) {
     preferences.hiddenNavigationTabs = parsed.hiddenNavigationTabs.filter(

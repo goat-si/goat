@@ -2264,5 +2264,8 @@
   "7f3403edf7245d2a": "Goutte",
   "48d4c6292d6b4766": "Losange",
   "8827a88e42359db6": "Bouclier",
-  "49566d9951d1116a": "Allongé"
+  "49566d9951d1116a": "Allongé",
+  "0b648faed7ce7f29": "Connecté via {via}",
+  "ce74703192803c21": "Connecté via {via} ({offline} hors ligne)",
+  "7f598566d781f81f": "Passer à {name}"
 }

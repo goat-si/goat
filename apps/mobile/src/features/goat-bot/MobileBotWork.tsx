@@ -153,7 +153,7 @@ export function MobileBotWork(props: {
   const bottomInset = insets.bottom + 24;
   // Android draws the sheet edge to edge, so Close starts below the status bar.
   const sheetTop = Platform.OS === "android" ? { paddingTop: 16 + insets.top } : undefined;
-  const selected = pickMobileGoatBotHomeEnvironment(home.environments, home.botRef);
+  const selected = pickMobileGoatBotHomeEnvironment(home.environments, home.botRef, home.pickedEnvironmentId);
   const environmentId = selected?.environmentId ?? null;
   const { presentationById } = useEnvironments();
   const capabilities = environmentId

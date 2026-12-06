@@ -26,7 +26,7 @@ export function useGoatBotEventTargets(
   readonly key: string;
 } {
   const home = useMobileGoatBotHomeMode();
-  const selected = pickMobileGoatBotHomeEnvironment(home.environments, home.botRef);
+  const selected = pickMobileGoatBotHomeEnvironment(home.environments, home.botRef, home.pickedEnvironmentId);
   const environmentId = selected?.environmentId ?? null;
   const { presentationById } = useEnvironments();
   const capabilities = environmentId

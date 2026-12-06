@@ -16,7 +16,7 @@ import { useMobileGoatBotEnvironments } from "./useMobileGoatBotEnvironments";
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";
 import {
   effectiveHomeMode,
-  loadedMobileGoatBotRef,
+  loadedMobileGoatBotSelection,
   mobileGoatBotKnown,
   mobileGoatBotDetailOpen,
 } from "./goatBotHomeMode";
@@ -49,17 +49,20 @@ export function useMobileGoatBotHomeMode() {
       for (const listener of listeners) listener();
     }
   }, [environments]);
-  const savedRef = loadedMobileGoatBotRef(result);
-  const loaded = savedRef !== undefined;
+  const selection = loadedMobileGoatBotSelection(result);
+  const loaded = selection !== undefined;
   const preferences = AsyncResult.isSuccess(result) ? result.value : null;
-  const botRef = savedRef ?? null;
+  const botRef = selection?.botRef ?? null;
+  const pickedEnvironmentId = selection?.pickedEnvironmentId ?? null;
   const home = resolveGoatBotHomeSelection(environments, botRef);
   const known =
     mobileGoatBotKnown(
       environments,
       botRef,
       home.resolution.state === "claimed" ? home.resolution.claim : null,
-    ) || advertisedEnvironments.size > 0;
+    ) ||
+    pickedEnvironmentId !== null ||
+    advertisedEnvironments.size > 0;
   const mode = effectiveHomeMode(preferences?.homeMode, known);
   const setMode = useCallback(
     (homeMode: "thread" | "bot") => {
@@ -67,7 +70,7 @@ export function useMobileGoatBotHomeMode() {
     },
     [loaded, savePreferences],
   );
-  return { mode, known, loaded, botRef, environments, home, setMode };
+  return { mode, known, loaded, botRef, pickedEnvironmentId, environments, home, setMode };
 }
 
 export function useMobileGoatBotModeWithOfflineSummary(restoreOffline = true) {

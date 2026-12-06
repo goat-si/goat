@@ -17,7 +17,7 @@ import { useMobileSlackChannel, type MobileSlackChannel } from "./useMobileSlack
 export function SettingsChannelsRouteScreen() {
   const gt = useSafeGT();
   const home = useMobileGoatBotHomeMode();
-  const selected = pickMobileGoatBotHomeEnvironment(home.environments, home.botRef);
+  const selected = pickMobileGoatBotHomeEnvironment(home.environments, home.botRef, home.pickedEnvironmentId);
   const slack = useMobileSlackChannel(selected?.environmentId ?? null);
   return (
     <SettingsScreen title={gt("Channels")}>

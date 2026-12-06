@@ -15,8 +15,10 @@ export const SYNC_STATUS_DELAY_MS = 800;
 export interface WorkspaceConnectionStatusPresentation {
   readonly label: string;
   readonly showsProgress: boolean;
-  readonly kind: "syncing" | "degraded";
+  readonly kind: "syncing" | "degraded" | "failover";
   readonly delayMs: number;
+  /** Set for "failover": the standby serving the fleet and the preferred hub it stands in for. */
+  readonly failover?: { readonly via: string; readonly offline: string | null };
 }
 
 export interface WorkspaceConnectionStatusOptions {
@@ -130,4 +132,38 @@ export function workspaceConnectionStatusPresentation(
 ): WorkspaceConnectionStatusPresentation | null {
   if (!shouldShowWorkspaceConnectionStatus(state)) return null;
   return buildStatusPresentation(state, options);
+}
+
+/**
+ * The quiet line while another machine stands in for the preferred hub, as
+ * "Connected via Mac Studio (MacBook Pro offline)". Only once that machine is connected, and
+ * never over a connection problem, which the regular status reports first.
+ */
+export function hubFailoverStatusPresentation(
+  failover: {
+    readonly failedOver: boolean;
+    readonly activeHubId: EnvironmentId | null;
+    readonly preferredHubId: EnvironmentId | null;
+  },
+  environments: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly environmentLabel: string;
+    readonly connectionState: string;
+  }>,
+): WorkspaceConnectionStatusPresentation | null {
+  if (!failover.failedOver || failover.activeHubId === null) return null;
+  const active = environments.find((entry) => entry.environmentId === failover.activeHubId);
+  const via = active?.environmentLabel.trim() ?? "";
+  if (active === undefined || active.connectionState !== "connected" || via.length === 0) {
+    return null;
+  }
+  const preferred = environments.find((entry) => entry.environmentId === failover.preferredHubId);
+  const offline = preferred?.environmentLabel.trim() || null;
+  return {
+    label: offline === null ? `Connected via ${via}` : `Connected via ${via} (${offline} offline)`,
+    showsProgress: false,
+    kind: "failover",
+    delayMs: QUIET_RESUME_MS,
+    failover: { via, offline },
+  };
 }
