@@ -27,3 +27,17 @@ The resident L0 cores (`<browser>`, `<computer_use>`, `<screen_code>`) are uncha
 ## Limits
 
 Items 5, 7 (the second-window `setValue` case) and 10 rest on sweep observations rather than a code path; the skill text describes the observed behavior and the safe response. The `confirm()` hang in item 3 was a Nightly `.3` limit that current source already fixes (`raceWithDialog`); the text keeps the recovery path for older builds.
+
+## 2026-12-07 addendum (`goat2_neon_skills_hotfix` on `13216bdf7a`)
+
+### Audit & Fixes
+
+- **Corrected false `confirm()` / `prompt()` dialog claim**: `1d2e72ff28b` stated that clicking a button that opens `confirm()` or `prompt()` "returns once the dialog opens (older builds could hang until the deadline)". While `apps/browser-helper/src/pageAdapter.ts:935` (`raceWithDialog`) races Playwright clicks against `dialog`, desktop `<webview>` tabs on `13216bdf7a` still block until the call deadline until `BD-209-R1` lands. Updated `crates/goat2-host-skills/src/skills/builtin.rs` (`SCREEN_CODE_SKILL_MD`, `browser_skill_md`) and `crates/goat2-host-skills/src/skills/references/sites.md` to state honestly that a click opening `confirm()` or `prompt()` may block until deadline (`deadline` / `unknown_outcome`) or return with the dialog pending, and to observe and answer via `tab.dialog("accept" | "dismiss", promptText?)` in the next step without retrying the click.
+- **Added inline PDF guidance**: documented in `builtin.rs` (`SCREEN_CODE_SKILL_MD`, `browser_skill_md`) and `references/sites.md` that `tab.read()` may return empty on Chromium's closed Shadow DOM PDF viewer and to use `tab.fetch(url)` or inspect the network request / download instead.
+- **Added `screen.tab()` selector keys and `:popup:<n>` rule**: verified against `crates/goat2-screen-cell/src/prelude.js:224-225,315-323,1929` (`__tabQuery` and `__only('tab query', query, ['tabId', 'url', 'mentionId', 'identity'])`) and `apps/desktop/src/preview/PopupLifecycle.ts:293` / `apps/desktop/src/preview/automation/AutomationPopupBridge.ts:188,216-254`. Documented in `builtin.rs`, `references/sites.md`, and `references/workflows.md` that `screen.tab(...)` accepts only `tabId`, `url`, `mentionId`, `identity` (never pass a raw `listTabs()` entry object directly; pass `{ tabId: entry.tabId }`) and that `:popup:<n>` managed popups must be bound via `{ tabId: entry.tabId }` rather than a bare string (since `:` triggers the URL-scheme heuristic).
+- **Added regression test**: `skills::builtin::tests::browser_skill_guidance_is_honest_on_dialogs_pdfs_tab_selectors_and_popups` in `crates/goat2-host-skills/src/skills/builtin.rs`.
+
+### Verification
+
+- Observed now: `scripts/disk-preflight.sh` -> ok; `cargo fmt --check` -> exit 0; `cargo test -p goat2-host-skills` -> 49 passed, 0 failed.
+- `NOT RUN:` full workspace Rust test suite, TypeScript checks, and Playwright/Electron E2E (skill-text and `goat2-host-skills` unit-test slice only).

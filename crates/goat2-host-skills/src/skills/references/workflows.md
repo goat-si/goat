@@ -5,7 +5,7 @@ Common patterns for `goat_screen_run` cells against `screen.app()` and `screen.t
 ## Discovery and binding
 
 - Inspect live surfaces first: `const found = await screen.discover();` returns `{ apps, windows, tabs, unavailable }`.
-- Reuse a matching browser tab with `await screen.tab({ mentionId })` or `await screen.tab({ tabId })` before opening a new one with `await screen.openTab({ url })`. Use `await screen.listTabs()` when you only need live tabs.
+- Reuse a matching browser tab with `await screen.tab({ tabId })`, `{ url }`, `{ mentionId }`, or `{ identity }` before opening a new one with `await screen.openTab({ url })`. Use `await screen.listTabs()` when you only need live tabs, and pass `{ tabId: entry.tabId }` — never a raw `listTabs()` entry object (refused unsent as `invalid_argument`), and never a bare string for `:popup:<n>` managed popup IDs (parsed as `{ url }` due to `:`).
 - Bind an admitted app window with `await screen.app({ bundle_id, window_id })`. Without `window_id`, `screen.app({ bundle_id })` binds a running app's only on-screen window, or launches a closed app in the background and binds its first window (`screen.launch({ bundle_id })` only starts the app). Use `await screen.menuBarExtras()` to inspect menu bar extras.
 
 ## Large windows

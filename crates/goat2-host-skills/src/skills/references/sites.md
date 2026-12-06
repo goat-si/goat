@@ -11,13 +11,15 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
 ## Tab discovery, ownership, and lifecycle
 
 - Check `await screen.discover()` or `await screen.listTabs()` to reuse an existing matching tab before calling `await screen.openTab({ url })`.
-- Bind referenced tabs by `{ mentionId }` (`await screen.tab({ mentionId })`) or live tabs by `{ tabId }` (`await screen.tab({ tabId })`); URL-only lookups can be ambiguous when several tabs share an origin.
+- `await screen.tab(...)` accepts only the selector keys `tabId`, `url`, `mentionId`, and `identity`. Do not pass a raw `screen.listTabs()` entry object directly (extra fields such as `title` or `loading` are refused unsent as `invalid_argument`); pass `await screen.tab({ tabId: entry.tabId })` instead. Bind referenced tabs by `{ mentionId }` (`await screen.tab({ mentionId })`) or live tabs by `{ tabId }`; URL-only lookups can be ambiguous when several tabs share an origin.
+- Managed popups (such as OAuth or `window.open` children) appear in `await screen.listTabs()` with `tabId` ending in `:popup:<n>` (for example `<openerTabId>:popup:1`). Always bind them with an object selector `await screen.tab({ tabId: entry.tabId })` — never as a bare string, because `:` triggers the URL-scheme check and sends `{ url }` instead of `{ tabId }`.
 - Check `await tab.status()` for loading state and ownership. Claim a user's tab with `await tab.claim()` only while its owner is `unclaimed`. Use `await tab.keep("deliverable")` when the person should keep an agent-opened tab after the turn.
 - Navigate with `await tab.goto(url)`, `await tab.reload()`, `await tab.back()`, `await tab.forward()`, and close tabs you opened when done with `await tab.close()`.
 
 ## Observing and reading
 
 - For page text use `await tab.read()` (or `await tab.fetch(url, { format, maxChars })` for bounded text retrieval).
+- Inline PDFs: `await tab.read()` may return empty on Chromium's closed Shadow DOM PDF viewer; use `await tab.fetch(url)` or inspect the network request / download instead.
 - For interactive actions start with `await tab.observe({ interactiveOnly: true })`; expand to `await tab.observe()` for full context or narrow with `await tab.observe({ interactiveOnly: true, scope })`.
 - A `confirmed` `tab.type` on an `interactiveOnly` ref has been seen to leave the field empty (a government form where only the full observation's ref worked). Never take `confirmed` alone as proof the value landed: if the screenshot or the next step shows no change, take a full `await tab.observe()` and use its ref.
 - Tab observations always return a full snapshot (`mode: "full"`). After any action that changes the page, call `await tab.observe(...)` again and act on the fresh numbers rather than reusing stale refs.
@@ -58,7 +60,7 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
 ## Browser dialogs (`alert`, `confirm`, `prompt`)
 
 - Answer a pending browser dialog with `await tab.dialog("accept")` or `await tab.dialog("dismiss")`, passing optional `promptText` for `prompt()` dialogs: `await tab.dialog("accept", "value")`.
-- A click on a button that opens `confirm()` or `prompt()` returns once the dialog opens; `await tab.observe()` then lists the pending `dialog` with its type and message, and you answer it with `tab.dialog(...)`. Older builds (Nightly `.3`) could block until the call's deadline (about 30 s) and return `deadline` or `unknown_outcome` with the dialog still open. In every case observe, answer the listed dialog, and never click the button again, because the first click already opened it.
+- A click on a button that opens `confirm()` or `prompt()` may block until the call's deadline (returning `deadline` or `unknown_outcome` with the dialog still open) or return with the dialog pending. In the next step, call `await tab.observe()` (the pending `dialog` is listed with its type and message) and answer it via `await tab.dialog("accept" | "dismiss", promptText?)` without retrying the click, because the first click already opened the dialog.
 
 ## Iframes and embedded frames
 
