@@ -55,6 +55,7 @@ struct FakeState {
     calls: Vec<BackendCall>,
     stop_media_delay: Duration,
     stop_media_error: Option<PhysicalIosError>,
+    list_devices_error: Option<PhysicalIosError>,
     next_obs_counter: u32,
     apps: Vec<InstalledAppInfo>,
     stream_ws_url: String,
@@ -115,6 +116,7 @@ impl Default for FakeState {
             calls: Vec::new(),
             stop_media_delay: Duration::ZERO,
             stop_media_error: None,
+            list_devices_error: None,
             next_obs_counter: 0,
             apps: vec![
                 InstalledAppInfo {
@@ -169,6 +171,9 @@ impl PhysicalIosBackend for FakePhysicalIosBackend {
     async fn list_devices(&self) -> Result<Vec<PhysicalDeviceInfo>, PhysicalIosError> {
         let mut s = self.state.lock().unwrap();
         s.calls.push(BackendCall::ListDevices);
+        if let Some(err) = s.list_devices_error.clone() {
+            return Err(err);
+        }
         Ok(s.devices.clone())
     }
 
@@ -1598,5 +1603,50 @@ async fn physical_ios_agent_revocation_fences_second_device_while_first_revoke_b
         .expect("second device must be fenced concurrently without waiting for first device");
     first_release.notify_one();
     assert_eq!(cfg_task.await.unwrap().status(), StatusCode::OK);
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn physical_ios_list_devices_error_is_surfaced_in_host_statuses_and_cleared_on_recovery() {
+    let f = Fixture::new(UI).await;
+    enable_device_support(&f.service, true).await;
+    f.backend.state.lock().unwrap().list_devices_error = Some(PhysicalIosError::UpstreamError(
+        "Sidecar request failed".into(),
+    ));
+
+    let failed = f.service.list(false, None).await.unwrap();
+    let entry = failed
+        .host_statuses
+        .get("physical-ios")
+        .expect("physical iOS failure must be recorded in host_statuses");
+    assert_eq!(entry.status, super::DeviceHostStatus::Failed);
+    let detail = entry
+        .detail
+        .as_deref()
+        .expect("physical iOS failure must carry diagnostic detail");
+    assert!(
+        detail.contains("Physical iOS"),
+        "expected Physical iOS diagnostic, got: {detail}"
+    );
+    // Local simulator host status stays Ready (not clobbered by physical iOS sidecar error).
+    assert_eq!(
+        failed
+            .host_statuses
+            .get(super::LOCAL_DEVICE_HOST_ID)
+            .map(|e| e.status),
+        Some(super::DeviceHostStatus::Ready)
+    );
+
+    // Once physical iOS recovers, the diagnostic entry clears and physical devices appear!
+    f.backend.state.lock().unwrap().list_devices_error = None;
+    let recovered = f.service.list(false, None).await.unwrap();
+    assert!(
+        !recovered.host_statuses.contains_key("physical-ios"),
+        "recovered physical iOS list should clear stale failure diagnostic"
+    );
+    assert!(
+        recovered.devices.iter().any(|d| d.id == UDID && d.physical),
+        "physical iPhone should appear after recovery"
+    );
     f.finish().await;
 }

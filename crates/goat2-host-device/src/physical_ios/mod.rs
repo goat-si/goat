@@ -646,8 +646,11 @@ impl PhysicalIosService {
         if fg.incoming_call_detected {
             return Err(PhysicalIosError::IncomingCallActive);
         }
-        let bundle = fg.bundle_id.ok_or(PhysicalIosError::ForegroundUnknown)?;
-        if is_bundle_blocked(&bundle, &self.extra_blocked) {
+        // iOS 27 axAuditDaemon yields caption + platform_identifier without bundleId; enforce
+        // blocked-bundle checks strictly whenever a bundle_id is reported (and always on launch_app).
+        if let Some(bundle) = fg.bundle_id.as_deref()
+            && is_bundle_blocked(bundle, &self.extra_blocked)
+        {
             return Err(PhysicalIosError::BlockedBundle);
         }
         let mut banner_dismissed = false;
@@ -682,7 +685,11 @@ impl PhysicalIosService {
         self.ensure_agent_not_revoked(owner, start_agent_epoch)?;
         let text_strategy = if let PhysicalInputCommand::TypeText { text, strategy } = &mut command
         {
-            let s = select_text_input_strategy(text);
+            let s = match *strategy {
+                Some(TextInputStrategy::AsciiHid) if text.is_ascii() => TextInputStrategy::AsciiHid,
+                Some(TextInputStrategy::PasteboardCmdV) => TextInputStrategy::PasteboardCmdV,
+                _ => select_text_input_strategy(text),
+            };
             *strategy = Some(s);
             Some(s)
         } else {

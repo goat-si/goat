@@ -104,12 +104,10 @@ pub fn ensure_live_video_ios_version(version: &str) -> Result<(), PhysicalIosErr
     }
 }
 
-pub fn select_text_input_strategy(text: &str) -> TextInputStrategy {
-    if text.is_ascii() {
-        TextInputStrategy::AsciiHid
-    } else {
-        TextInputStrategy::PasteboardCmdV
-    }
+/// Prefer Pasteboard + Cmd+V by default even for ASCII so Korean 2-beolsik and other
+/// non-Latin iOS IMEs never garble ASCII text; callers can still request `AsciiHid` explicitly.
+pub fn select_text_input_strategy(_text: &str) -> TextInputStrategy {
+    TextInputStrategy::PasteboardCmdV
 }
 
 /// Reject encoded and path-like device identifiers before using them at any boundary.
@@ -145,9 +143,13 @@ pub const DEFAULT_BLOCKED_BUNDLE_PREFIXES: &[&str] = &[
     "com.revolut",
     "com.wise",
     "com.kakaopay",
+    "com.kakaobank",
     "com.viva.republica.toss",
+    "viva.republica.toss",
     "com.shinhan",
     "com.kbstar",
+    "com.kbcard",
+    "com.nhbank",
     "com.wooribank",
     "com.hanabank",
     "com.okta",
@@ -282,14 +284,11 @@ mod tests {
 
     #[test]
     fn chooses_unicode_safe_text_strategy() {
-        assert_eq!(
-            select_text_input_strategy("hello"),
-            TextInputStrategy::AsciiHid
-        );
-        for input in ["한글", "漢字", "🙂"] {
+        for input in ["hello", "한글", "漢字", "🙂"] {
             assert_eq!(
                 select_text_input_strategy(input),
-                TextInputStrategy::PasteboardCmdV
+                TextInputStrategy::PasteboardCmdV,
+                "{input:?}"
             );
         }
     }

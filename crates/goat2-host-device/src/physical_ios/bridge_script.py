@@ -10,8 +10,10 @@ MAX_AU_BYTES = 8 * 1024 * 1024
 DEFAULT_BLOCKED_BUNDLE_PREFIXES = (
     "com.apple.passbook", "com.apple.wallet", "com.apple.passwords", "com.chase",
     "com.citi", "com.capitalone", "com.squareup.cash", "com.robinhood",
-    "com.revolut", "com.wise", "com.kakaopay", "com.viva.republica.toss",
-    "com.shinhan", "com.kbstar", "com.wooribank", "com.hanabank", "com.okta",
+    "com.revolut", "com.wise", "com.kakaopay", "com.kakaobank",
+    "com.viva.republica.toss", "viva.republica.toss",
+    "com.shinhan", "com.kbstar", "com.kbcard", "com.wooribank", "com.hanabank",
+    "com.nhbank", "com.okta",
     "com.duosecurity", "com.1password", "com.bitwarden", "io.metamask",
     "com.ledger", "com.bankofamerica", "com.wellsfargo", "com.paypal",
     "com.venmo", "com.coinbase", "com.binance", "com.google.authenticator",
@@ -41,7 +43,9 @@ def is_bundle_blocked(bundle_id, extra_blocked=()):
 
 
 def select_text_input_strategy(value):
-    return "ascii_hid" if value.isascii() else "pasteboard_cmd_v"
+    # Default to Pasteboard + Cmd+V even for ASCII so Korean/CJK/non-US IMEs
+    # never mangle typed text; callers may explicitly request "ascii_hid".
+    return "pasteboard_cmd_v"
 
 
 def transform_hid_point(sx, sy, rotation):
@@ -63,6 +67,69 @@ def ensure_live_video_ios_version(version):
 
 async def _maybe_await(value):
     return await value if inspect.isawaitable(value) else value
+
+
+async def _maybe_aiter(value):
+    """Materialize an async iterable, awaitable iterable, or sync iterable into a list."""
+    value = await _maybe_await(value)
+    if hasattr(value, "__aiter__"):
+        return [item async for item in value]
+    return list(value)
+
+
+async def _close_if_present(obj):
+    if obj is None:
+        return
+    close_fn = getattr(obj, "aclose", None) or getattr(obj, "close", None)
+    if callable(close_fn):
+        try:
+            await _maybe_await(close_fn())
+        except Exception:
+            pass
+
+
+class _ServiceSession:
+    """Async context manager supporting both pymobiledevice3 v11 async services and sync mocks."""
+
+    def __init__(self, svc):
+        self._svc = svc
+        self._entered_async = False
+        self._entered_sync = False
+
+    async def __aenter__(self):
+        if hasattr(self._svc, "__aenter__"):
+            self._entered_async = True
+            return await self._svc.__aenter__()
+        if hasattr(self._svc, "connect"):
+            await _maybe_await(self._svc.connect())
+            return self._svc
+        if hasattr(self._svc, "__enter__"):
+            self._entered_sync = True
+            return self._svc.__enter__()
+        return self._svc
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        if self._entered_async:
+            await self._svc.__aexit__(exc_type, exc_val, exc_tb)
+        elif self._entered_sync:
+            self._svc.__exit__(exc_type, exc_val, exc_tb)
+        else:
+            await _close_if_present(self._svc)
+
+
+def _use_service(svc):
+    return _ServiceSession(svc)
+
+
+async def _create_usbmux_lockdown(factory, serial, autopair=None):
+    kwargs = {"serial": serial}
+    if autopair is not None:
+        try:
+            if "autopair" in inspect.signature(factory).parameters:
+                kwargs["autopair"] = autopair
+        except (TypeError, ValueError):
+            pass
+    return await _maybe_await(factory(**kwargs))
 
 
 async def capture_ax_with_visuals(service, capture, ax_include_frames=False):
@@ -577,23 +644,39 @@ _LOCKSCREEN_BUNDLES = frozenset((
 ))
 
 
+def _parse_lockstate(lock_state):
+    """Fail-closed parser for CoreDevice `get_lockstate()` dicts and Lockdown lock values."""
+    if isinstance(lock_state, bool):
+        return lock_state
+    if isinstance(lock_state, str):
+        return lock_state.strip().lower() != "unlocked"
+    if isinstance(lock_state, dict):
+        for key in ("deviceLocked", "locked", "isLocked", "DeviceIsLocked", "screenLocked"):
+            if key in lock_state:
+                val = lock_state[key]
+                if isinstance(val, bool):
+                    return val
+                if isinstance(val, int) and val in (0, 1):
+                    return bool(val)
+        for key in ("lockState", "LockState", "state"):
+            if key in lock_state and isinstance(lock_state[key], str):
+                return lock_state[key].strip().lower() != "unlocked"
+    return True
+
+
 def classify_foreground_snapshot(lock_state, ax_elements):
     """Fail-closed foreground, lock, and incoming-call classifier.
 
-    - `lock_state` MUST explicitly confirm unlocked (`"Unlocked"` or `False`);
-      missing/unknown/ambiguous lock state fails closed (`locked=True`).
+    - `lock_state` MUST explicitly confirm unlocked (`"Unlocked"`, `False`, or
+      CoreDevice `{"deviceLocked": False}`); missing/unknown/ambiguous lock
+      state fails closed (`locked=True`).
     - Scans ALL accessibility elements (never trusts only the first element):
       * any `com.apple.InCallService` or incoming-call marker sets `incomingCallDetected=True`;
       * any lockscreen bundle sets `locked=True`;
       * any blocked bundle anywhere in `ax_elements` wins over unrelated allowed elements;
       * multiple distinct non-SpringBoard bundles fail closed (`bundleId=None`).
     """
-    if isinstance(lock_state, bool):
-        locked = lock_state
-    elif isinstance(lock_state, str):
-        locked = lock_state.strip().lower() != "unlocked"
-    else:
-        locked = True
+    locked = _parse_lockstate(lock_state)
 
     incoming_call = False
     top_banner = False
@@ -613,7 +696,13 @@ def classify_foreground_snapshot(lock_state, ax_elements):
                 blocked_bundle = bid_str
             if bid_low != "com.apple.springboard" and bid_str not in observed_bundles:
                 observed_bundles.append(bid_str)
-        label = str(getattr(elem, "label", "") or (elem.get("label", "") if isinstance(elem, dict) else "")).lower()
+        label = str(
+            getattr(elem, "label", None)
+            or getattr(elem, "caption", None)
+            or getattr(elem, "spoken_description", None)
+            or (elem.get("label", "") if isinstance(elem, dict) else "")
+            or (elem.get("caption", "") if isinstance(elem, dict) else "")
+        ).lower()
         ident = str(getattr(elem, "identifier", "") or (elem.get("identifier", "") if isinstance(elem, dict) else "")).lower()
         if any(m in label or m in ident for m in _INCALL_MARKERS):
             incoming_call = True
@@ -650,6 +739,7 @@ class CoreDeviceTransportAdapter:
         self._rsd_hosts = {}
         self._display_svcs = {}
         self._hid_svcs = {}
+        self._kbd_svcs = {}
         self._wifi_hosts = {}
 
     def set_wifi_host(self, udid, wifi_host):
@@ -662,6 +752,8 @@ class CoreDeviceTransportAdapter:
         return self._wifi_hosts.get(validate_udid(udid))
 
     def _require_pmd3(self):
+        if "pymobiledevice3" in sys.modules:
+            return
         if importlib.util.find_spec("pymobiledevice3") is None:
             raise BridgeError(
                 503,
@@ -691,6 +783,7 @@ class CoreDeviceTransportAdapter:
         try:
             from pymobiledevice3.lockdown import create_using_usbmux
             from pymobiledevice3.remote.remote_service_discovery import RemoteServiceDiscoveryService
+            from pymobiledevice3.remote import tunnel_service as ts_mod
             from pymobiledevice3.remote.tunnel_service import (
                 CoreDeviceTunnelProxy,
                 create_core_device_tunnel_service_using_remotepairing,
@@ -698,47 +791,156 @@ class CoreDeviceTransportAdapter:
         except ImportError as exc:
             raise BridgeError(503, "sidecar_unavailable", "pymobiledevice3 CoreDevice modules unavailable") from exc
 
-        tunnel_ctx = None
-        if effective_host is not None:
+        try:
+            from pymobiledevice3.remote.rsd_tunnel import PreferredRsdTunnel
+        except ImportError:
+            PreferredRsdTunnel = None
+        try:
+            from pymobiledevice3.remote.userspace_tunnel import TunnelProvider, UserspaceRsdTunnel
+        except ImportError:
+            TunnelProvider = None
+            UserspaceRsdTunnel = None
+
+        async def _resolve_remotepairing_service():
+            params = inspect.signature(create_core_device_tunnel_service_using_remotepairing).parameters
+            if "port" in params:
+                getter = getattr(ts_mod, "get_remote_pairing_tunnel_services", None)
+                if getter is None:
+                    raise RuntimeError("get_remote_pairing_tunnel_services unavailable")
+                candidates = await _maybe_aiter(getter(udid=udid))
+                matched = None
+                for cand in candidates:
+                    if matched is None and getattr(cand, "hostname", None) == effective_host:
+                        matched = cand
+                    else:
+                        await _close_if_present(cand)
+                if matched is None:
+                    raise RuntimeError(f"No RemotePairing tunnel service matched {effective_host}")
+                return matched
+            return await _maybe_await(
+                create_core_device_tunnel_service_using_remotepairing(effective_host, udid=udid)
+            )
+
+        # Prefer rootless userspace RSD tunnels (pmd-pytcp) over kernel utun on both USB and Wi-Fi.
+        if effective_host is None and PreferredRsdTunnel is not None:
+            handle = PreferredRsdTunnel(serial=udid, autopair=True)
             try:
-                tunnel_svc = await create_core_device_tunnel_service_using_remotepairing(
-                    effective_host, udid=udid
-                )
-                tunnel_ctx = tunnel_svc.start_tunnel()
+                rsd = await _maybe_await(handle.aopen())
+            except Exception:
+                await _close_if_present(handle)
+                raise
+            self._tunnels[udid] = ("preferred", handle, None)
+            self._rsds[udid] = rsd
+            self._rsd_hosts[udid] = None
+            return rsd
+
+        if effective_host is not None and UserspaceRsdTunnel is not None and TunnelProvider is not None:
+            ts_mod.USE_USERSPACE_TUNNEL = True
+            async def _wifi_provider_factory():
+                tunnel_svc = await _resolve_remotepairing_service()
+                return TunnelProvider(tunnel_svc)
+
+            handle = UserspaceRsdTunnel(
+                serial=udid,
+                autopair=True,
+                provider_factory=_wifi_provider_factory,
+            )
+            try:
+                rsd = await _maybe_await(handle.aopen())
             except Exception as exc:
-                raise BridgeError(
-                    502,
-                    "upstream_error",
-                    f"{_LAN_DIAGNOSTIC}",
-                ) from exc
-        else:
-            lockdown = create_using_usbmux(serial=udid)
-            proxy = CoreDeviceTunnelProxy(lockdown)
-            tunnel_ctx = proxy.start_tunnel()
-        tunnel = await tunnel_ctx.__aenter__()
-        rsd = RemoteServiceDiscoveryService((tunnel.address, tunnel.port))
-        await rsd.connect()
-        self._tunnels[udid] = (tunnel_ctx, tunnel)
+                await _close_if_present(handle)
+                raise BridgeError(502, "upstream_error", f"{_LAN_DIAGNOSTIC}") from exc
+            self._tunnels[udid] = ("preferred", handle, None)
+            self._rsds[udid] = rsd
+            self._rsd_hosts[udid] = effective_host
+            return rsd
+
+        # Legacy/mock fallback when PreferredRsdTunnel / UserspaceRsdTunnel are not available.
+        tunnel_ctx = None
+        tunnel = None
+        owner = None
+        try:
+            if effective_host is not None:
+                try:
+                    ts_mod.USE_USERSPACE_TUNNEL = True
+                    tunnel_svc = await _resolve_remotepairing_service()
+                    owner = tunnel_svc
+                    if hasattr(tunnel_svc, "start_tcp_tunnel"):
+                        tunnel_ctx = tunnel_svc.start_tcp_tunnel()
+                    elif hasattr(tunnel_svc, "start_quic_tunnel"):
+                        tunnel_ctx = tunnel_svc.start_quic_tunnel()
+                    elif hasattr(tunnel_svc, "start_tunnel"):
+                        tunnel_ctx = tunnel_svc.start_tunnel()
+                    else:
+                        tunnel_ctx = ts_mod.start_tunnel(tunnel_svc)
+                except Exception as exc:
+                    await _close_if_present(owner)
+                    owner = None
+                    raise BridgeError(
+                        502,
+                        "upstream_error",
+                        f"{_LAN_DIAGNOSTIC}",
+                    ) from exc
+            else:
+                lockdown = await _create_usbmux_lockdown(create_using_usbmux, serial=udid)
+                owner = lockdown
+                if hasattr(CoreDeviceTunnelProxy, "create"):
+                    proxy = await _maybe_await(CoreDeviceTunnelProxy.create(lockdown))
+                else:
+                    proxy = CoreDeviceTunnelProxy(lockdown)
+                if hasattr(proxy, "start_tcp_tunnel"):
+                    tunnel_ctx = proxy.start_tcp_tunnel()
+                elif hasattr(proxy, "start_tunnel"):
+                    tunnel_ctx = proxy.start_tunnel()
+                else:
+                    tunnel_ctx = ts_mod.start_tunnel(proxy)
+            tunnel = await tunnel_ctx.__aenter__()
+            rsd = RemoteServiceDiscoveryService((tunnel.address, tunnel.port))
+            await _maybe_await(rsd.connect())
+        except Exception:
+            if tunnel is not None and tunnel_ctx is not None:
+                try:
+                    await tunnel_ctx.__aexit__(None, None, None)
+                except Exception:
+                    pass
+            await _close_if_present(owner)
+            raise
+        self._tunnels[udid] = (tunnel_ctx, tunnel, owner)
         self._rsds[udid] = rsd
         self._rsd_hosts[udid] = effective_host
         return rsd
 
     async def list_devices(self):
         self._require_pmd3()
-        from pymobiledevice3.usbmux import list_devices as usbmux_list_devices
-        from pymobiledevice3.lockdown import create_using_usbmux
+        try:
+            from pymobiledevice3.usbmux import list_devices as usbmux_list_devices
+            from pymobiledevice3.lockdown import create_using_usbmux
+            mux_devices = await _maybe_aiter(usbmux_list_devices())
+        except BridgeError:
+            raise
+        except Exception as exc:
+            raise BridgeError(502, "upstream_error", "Failed to list physical iOS devices") from exc
         devices = []
-        for mux in usbmux_list_devices():
+        for mux in mux_devices:
             serial = getattr(mux, "serial", "")
             try:
                 udid = validate_udid(serial)
             except ValueError:
                 continue
+            vals = {}
+            ld = None
             try:
-                ld = create_using_usbmux(serial=serial)
-                vals = ld.all_values
+                ld = await _create_usbmux_lockdown(create_using_usbmux, serial=serial, autopair=False)
+                raw_vals = getattr(ld, "all_values", None)
+                if isinstance(raw_vals, dict) and raw_vals:
+                    vals = raw_vals
+                elif hasattr(ld, "get_value"):
+                    fetched = await _maybe_await(ld.get_value())
+                    vals = fetched if isinstance(fetched, dict) else {}
             except Exception:
                 vals = {}
+            finally:
+                await _close_if_present(ld)
             product_type = str(vals.get("ProductType") or "iPhone")
             device_class = "ipad" if product_type.startswith("iPad") else "iphone"
             scale = 2.0 if device_class == "ipad" else 3.0
@@ -749,7 +951,7 @@ class CoreDeviceTransportAdapter:
                 "deviceClass": device_class,
                 "iosVersion": str(vals.get("ProductVersion") or "0.0"),
                 "transport": "wifi" if getattr(mux, "is_network", False) else "usb",
-                "pairedWifi": bool(vals.get("EnableWifiDebugging", False)),
+                "pairedWifi": bool(vals.get("EnableWifiDebugging") or vals.get("EnableWifiConnections", False)),
                 "locked": bool(vals.get("PasswordProtected", False)),
                 "paused": False,
                 "allowControl": False,
@@ -762,27 +964,38 @@ class CoreDeviceTransportAdapter:
     async def foreground_state(self, udid):
         """Authoritative fail-closed foreground, lock, and incoming-call inspection.
 
-        Queries authoritative lock status (`LockState` / `DeviceIsLocked`, NOT
-        `PasswordProtected`) and scans all accessibility elements via
-        `classify_foreground_snapshot`. Unknown lock state, ambiguous multi-app
-        AX trees, or missing bundle IDs all fail closed.
+        Queries CoreDevice `DeviceInfoService(rsd).get_lockstate()` first (works
+        over both Wi-Fi and USB), falling back to Lockdown `LockState` /
+        `DeviceIsLocked` (never `PasswordProtected`), and scans all accessibility
+        elements via `classify_foreground_snapshot`.
         """
         rsd = await self._ensure_rsd(udid)
         try:
-            from pymobiledevice3.lockdown import create_using_usbmux
             from pymobiledevice3.services.accessibilityaudit import AccessibilityAudit
 
             lock_state = None
             try:
-                ld = create_using_usbmux(serial=udid)
-                lock_state = ld.get_value(key="LockState")
-                if lock_state is None:
-                    lock_state = ld.get_value(key="DeviceIsLocked")
+                from pymobiledevice3.remote.core_device.device_info import DeviceInfoService
+                async with _use_service(DeviceInfoService(rsd)) as info_svc:
+                    lock_state = await _maybe_await(info_svc.get_lockstate())
             except Exception:
                 lock_state = None
 
-            audit = AccessibilityAudit(rsd)
-            elements = list(audit.iter_elements())
+            if lock_state is None:
+                ld = None
+                try:
+                    from pymobiledevice3.lockdown import create_using_usbmux
+                    ld = await _create_usbmux_lockdown(create_using_usbmux, serial=udid, autopair=False)
+                    lock_state = await _maybe_await(ld.get_value(key="LockState"))
+                    if lock_state is None:
+                        lock_state = await _maybe_await(ld.get_value(key="DeviceIsLocked"))
+                except Exception:
+                    lock_state = None
+                finally:
+                    await _close_if_present(ld)
+
+            async with _use_service(AccessibilityAudit(rsd)) as audit:
+                elements = await _maybe_aiter(audit.iter_elements())
             return classify_foreground_snapshot(lock_state, elements)
         except Exception as exc:
             raise BridgeError(502, "upstream_error", "Failed to query foreground state") from exc
@@ -790,9 +1003,20 @@ class CoreDeviceTransportAdapter:
     async def screenshot_png(self, udid):
         rsd = await self._ensure_rsd(udid)
         try:
+            try:
+                from pymobiledevice3.remote.core_device.screen_capture_service import ScreenCaptureService
+            except ImportError:
+                ScreenCaptureService = None
+
+            if ScreenCaptureService is not None:
+                async with _use_service(ScreenCaptureService(rsd)) as svc:
+                    res = await _maybe_await(svc.capture_screenshot(requested_format="png"))
+                raw_img = res["image"] if isinstance(res, dict) and "image" in res else res
+                return bytes(raw_img)
+
             from pymobiledevice3.services.screenshot import ScreenshotService
-            svc = ScreenshotService(rsd)
-            return bytes(svc.take_screenshot())
+            async with _use_service(ScreenshotService(rsd)) as svc:
+                return bytes(await _maybe_await(svc.take_screenshot()))
         except Exception as exc:
             raise BridgeError(502, "upstream_error", "Failed to capture screenshot") from exc
 
@@ -800,70 +1024,251 @@ class CoreDeviceTransportAdapter:
         rsd = await self._ensure_rsd(udid)
         try:
             from pymobiledevice3.services.accessibilityaudit import AccessibilityAudit
-            audit = AccessibilityAudit(rsd)
+            async with _use_service(AccessibilityAudit(rsd)) as audit:
+                async def _collect():
+                    out = []
+                    for elem in await _maybe_aiter(audit.iter_elements()):
+                        if isinstance(elem, dict):
+                            out.append(elem)
+                        else:
+                            label = (
+                                getattr(elem, "label", None)
+                                or getattr(elem, "caption", None)
+                                or getattr(elem, "spoken_description", None)
+                                or ""
+                            )
+                            out.append({
+                                "label": str(label),
+                                "text": getattr(elem, "value", None),
+                                "role": str(getattr(elem, "type", "element")),
+                                "bbox": {"x": 0.0, "y": 0.0, "width": 0.0, "height": 0.0},
+                            })
+                    return out
 
-            def _collect():
-                out = []
-                for elem in audit.iter_elements():
-                    if isinstance(elem, dict):
-                        out.append(elem)
-                    else:
-                        out.append({
-                            "label": str(getattr(elem, "label", "")),
-                            "text": getattr(elem, "value", None),
-                            "role": str(getattr(elem, "type", "element")),
-                            "bbox": {"x": 0.0, "y": 0.0, "width": 0.0, "height": 0.0},
-                        })
-                return out
-
-            return await capture_ax_with_visuals(audit, _collect, ax_include_frames=ax_include_frames)
+                return await capture_ax_with_visuals(audit, _collect, ax_include_frames=ax_include_frames)
         except Exception as exc:
             raise BridgeError(502, "upstream_error", "Failed to query accessibility elements") from exc
 
     async def list_apps(self, udid):
         self._require_pmd3()
         try:
-            from pymobiledevice3.lockdown import create_using_usbmux
-            from pymobiledevice3.services.installation_proxy import InstallationProxyService
-            ld = create_using_usbmux(serial=udid)
-            raw = InstallationProxyService(ld).get_apps()
-            apps = []
-            for bid, meta in raw.items():
-                apps.append({
-                    "bundleId": str(bid),
-                    "name": str(meta.get("CFBundleDisplayName") or meta.get("CFBundleName") or bid),
-                    "version": meta.get("CFBundleShortVersionString"),
-                    "blocked": is_bundle_blocked(str(bid)),
-                })
-            return apps
+            try:
+                from pymobiledevice3.remote.core_device.app_service import AppServiceService
+            except ImportError:
+                AppServiceService = None
+
+            if AppServiceService is not None and hasattr(AppServiceService, "list_apps"):
+                rsd = await self._ensure_rsd(udid)
+                async with _use_service(AppServiceService(rsd)) as svc:
+                    raw_apps = await _maybe_await(svc.list_apps())
+                apps = []
+                if isinstance(raw_apps, dict):
+                    iterable = [
+                        {**(meta if isinstance(meta, dict) else {}), "bundleIdentifier": bid}
+                        for bid, meta in raw_apps.items()
+                    ]
+                else:
+                    iterable = list(raw_apps or ())
+                for item in iterable:
+                    if not isinstance(item, dict):
+                        continue
+                    bid = str(
+                        item.get("bundleIdentifier")
+                        or item.get("CFBundleIdentifier")
+                        or item.get("bundleId")
+                        or ""
+                    )
+                    if not bid:
+                        continue
+                    apps.append({
+                        "bundleId": bid,
+                        "name": str(
+                            item.get("name")
+                            or item.get("CFBundleDisplayName")
+                            or item.get("CFBundleName")
+                            or bid
+                        ),
+                        "version": (
+                            item.get("bundleVersion")
+                            or item.get("version")
+                            or item.get("CFBundleShortVersionString")
+                        ),
+                        "blocked": is_bundle_blocked(bid),
+                    })
+                return apps
+
+            ld = None
+            try:
+                from pymobiledevice3.lockdown import create_using_usbmux
+                from pymobiledevice3.services.installation_proxy import InstallationProxyService
+                ld = await _create_usbmux_lockdown(create_using_usbmux, serial=udid)
+                async with _use_service(InstallationProxyService(ld)) as svc:
+                    raw = await _maybe_await(svc.get_apps())
+                apps = []
+                for bid, meta in raw.items():
+                    apps.append({
+                        "bundleId": str(bid),
+                        "name": str(meta.get("CFBundleDisplayName") or meta.get("CFBundleName") or bid),
+                        "version": meta.get("CFBundleShortVersionString"),
+                        "blocked": is_bundle_blocked(str(bid)),
+                    })
+                return apps
+            finally:
+                await _close_if_present(ld)
+        except BridgeError:
+            raise
         except Exception as exc:
             raise BridgeError(502, "upstream_error", "Failed to list installed apps") from exc
 
     async def springboard_icons(self, udid):
         self._require_pmd3()
+        ld = None
         try:
             from pymobiledevice3.lockdown import create_using_usbmux
             from pymobiledevice3.services.springboard import SpringBoardServicesService
-            ld = create_using_usbmux(serial=udid)
-            state = SpringBoardServicesService(ld).get_icon_state()
+            ld = await _create_usbmux_lockdown(create_using_usbmux, serial=udid)
+            async with _use_service(SpringBoardServicesService(ld)) as svc:
+                state = await _maybe_await(svc.get_icon_state())
             dock = state[0] if isinstance(state, list) and state else []
             pages = state[1:] if isinstance(state, list) and len(state) > 1 else []
             return {"pages": pages, "dock": dock}
         except Exception as exc:
             raise BridgeError(502, "upstream_error", "Failed to read SpringBoard icons") from exc
+        finally:
+            await _close_if_present(ld)
 
     async def pair_wifi(self, udid, wifi_host=None):
         validated_host = None
         if wifi_host is not None:
             validated_host = self.set_wifi_host(udid, wifi_host)
         self._require_pmd3()
+        ld = None
         try:
             from pymobiledevice3.lockdown import create_using_usbmux
-            ld = create_using_usbmux(serial=udid)
-            ld.enable_wifi_connections = True
+            ld = await _create_usbmux_lockdown(create_using_usbmux, serial=udid)
+            if hasattr(ld, "set_enable_wifi_connections"):
+                await _maybe_await(ld.set_enable_wifi_connections(True))
+            else:
+                ld.enable_wifi_connections = True
+            try:
+                from pymobiledevice3.remote import tunnel_service as ts_mod
+                rp_cls = getattr(ts_mod, "RemotePairingLockdownService", None)
+                completed_err = getattr(ts_mod, "RemotePairingCompletedError", None)
+            except ImportError:
+                rp_cls = None
+                completed_err = None
+            if rp_cls is not None:
+                rp = await _maybe_await(rp_cls.create(ld))
+                try:
+                    await _maybe_await(rp.connect(autopair=True))
+                except Exception as rp_exc:
+                    if completed_err is None or not isinstance(rp_exc, completed_err):
+                        raise
+                finally:
+                    await _close_if_present(rp)
             return {"udid": udid, "paired": True, "address": validated_host}
         except Exception as exc:
             raise BridgeError(502, "upstream_error", "Failed to pair Wi-Fi over USB") from exc
+        finally:
+            await _close_if_present(ld)
+
+    async def _ensure_keyboard(self, udid, rsd):
+        cached = self._kbd_svcs.get(udid)
+        if cached is not None:
+            return cached
+        from pymobiledevice3.remote.core_device import hid_service as hs
+        uhid = hs.UniversalHIDServiceService(rsd)
+        if hasattr(uhid, "__aenter__"):
+            await uhid.__aenter__()
+        elif hasattr(uhid, "connect"):
+            await _maybe_await(uhid.connect())
+        kbd_id = await _maybe_await(uhid.create_keyboard_service())
+        settle = float(getattr(hs, "KEYBOARD_ATTACH_SETTLE_SECONDS", 0.3) or 0.0)
+        if settle > 0:
+            await asyncio.sleep(settle)
+        self._kbd_svcs[udid] = (uhid, kbd_id)
+        return uhid, kbd_id
+
+    async def _send_hid_key(self, udid, rsd, hid, key, modifiers=()):
+        if hasattr(hid, "send_key"):
+            await _maybe_await(hid.send_key(key, modifiers=list(modifiers)))
+            return
+        from pymobiledevice3.remote.core_device import hid_service as hs
+        uhid, kbd_id = await self._ensure_keyboard(udid, rsd)
+        mod_map = {
+            "shift": getattr(hs, "KEY_LEFT_SHIFT", 225),
+            "ctrl": getattr(hs, "KEY_LEFT_CTRL", 224),
+            "control": getattr(hs, "KEY_LEFT_CTRL", 224),
+            "alt": getattr(hs, "KEY_LEFT_ALT", 226),
+            "option": getattr(hs, "KEY_LEFT_ALT", 226),
+            "command": getattr(hs, "KEY_LEFT_GUI", 227),
+            "cmd": getattr(hs, "KEY_LEFT_GUI", 227),
+            "meta": getattr(hs, "KEY_LEFT_GUI", 227),
+        }
+        named_map = {
+            "enter": getattr(hs, "KEY_ENTER", 40),
+            "return": getattr(hs, "KEY_ENTER", 40),
+            "escape": getattr(hs, "KEY_ESC", 41),
+            "esc": getattr(hs, "KEY_ESC", 41),
+            "backspace": getattr(hs, "KEY_BACKSPACE", 42),
+            "tab": getattr(hs, "KEY_TAB", 43),
+            "space": getattr(hs, "KEY_SPACE", 44),
+            "up": getattr(hs, "KEY_UP", 82),
+            "down": getattr(hs, "KEY_DOWN", 81),
+            "left": getattr(hs, "KEY_LEFT", 80),
+            "right": getattr(hs, "KEY_RIGHT", 79),
+        }
+        codes = [mod_map[str(m).lower()] for m in modifiers if str(m).lower() in mod_map]
+        key_str = str(key)
+        low = key_str.lower()
+        if low in named_map:
+            codes.append(named_map[low])
+        elif len(key_str) == 1 and key_str in getattr(hs, "ASCII_TO_HID", {}):
+            usage, needs_shift = hs.ASCII_TO_HID[key_str]
+            if needs_shift and mod_map["shift"] not in codes:
+                codes.append(mod_map["shift"])
+            codes.append(usage)
+        else:
+            raise BridgeError(400, "invalid_input", "Unsupported keyboard key")
+        await _maybe_await(uhid.send_keyboard(kbd_id, codes))
+        await _maybe_await(uhid.send_keyboard(kbd_id, ()))
+
+    async def _send_hid_text(self, udid, rsd, hid, text):
+        if hasattr(hid, "send_text"):
+            await _maybe_await(hid.send_text(text))
+            return
+        from pymobiledevice3.remote.core_device import hid_service as hs
+        uhid, kbd_id = await self._ensure_keyboard(udid, rsd)
+        ascii_map = getattr(hs, "ASCII_TO_HID", {})
+        shift = getattr(hs, "KEY_LEFT_SHIFT", 225)
+        for ch in text:
+            if ch not in ascii_map:
+                raise BridgeError(400, "invalid_input", "Unsupported ASCII character for HID typing")
+            usage, needs_shift = ascii_map[ch]
+            codes = (shift, usage) if needs_shift else (usage,)
+            await _maybe_await(uhid.send_keyboard(kbd_id, codes))
+            await _maybe_await(uhid.send_keyboard(kbd_id, ()))
+
+    async def _send_touch_gesture(self, udid, rsd, hs, gesture_fn, revocation_check=None):
+        """Run a touchscreen gesture via UniversalHIDServiceService + touch_session auth gate.
+
+        When a DisplayService video stream is already active for `udid`, backboardd's
+        touch auth gate is already open so we reuse the active session directly
+        (avoiding a 9022 sensor conflict). Otherwise we wrap the gesture in
+        `hid_service.touch_session(rsd)` so touch reports reach UIKit.
+        """
+        uhid_cls = getattr(hs, "UniversalHIDServiceService", None)
+        touch_sess = getattr(hs, "touch_session", None)
+        if udid in self._display_svcs or touch_sess is None:
+            async with _use_service(uhid_cls(rsd)) as uhid:
+                if revocation_check is not None:
+                    revocation_check()
+                await gesture_fn(uhid)
+        else:
+            async with touch_sess(rsd) as uhid:
+                if revocation_check is not None:
+                    revocation_check()
+                await gesture_fn(uhid)
 
     async def send_input(self, udid, command, orientation="rot0", revocation_check=None):
         rsd = await self._ensure_rsd(udid)
@@ -874,53 +1279,139 @@ class CoreDeviceTransportAdapter:
             bundle_id = command.get("bundleId") or command.get("bundle_id")
             return await self.launch_app(udid, bundle_id, revocation_check=revocation_check)
         try:
-            from pymobiledevice3.remote.core_device.hid_service import (
-                HID_BUTTON_STATE_DOWN,
-                HID_BUTTON_STATE_UP,
-                IndigoHIDService,
-            )
-            hid = self._hid_svcs.get(udid)
-            if hid is None:
-                hid = IndigoHIDService(rsd)
-                await hid.__aenter__()
-                self._hid_svcs[udid] = hid
+            from pymobiledevice3.remote.core_device import hid_service as hs
+            uhid_cls = getattr(hs, "UniversalHIDServiceService", None)
+            indigo_cls = getattr(hs, "IndigoHIDService", None)
+
+            async def _ensure_indigo():
+                hid = self._hid_svcs.get(udid)
+                if hid is None:
+                    hid = indigo_cls(rsd)
+                    if hasattr(hid, "__aenter__"):
+                        await hid.__aenter__()
+                    elif hasattr(hid, "connect"):
+                        await _maybe_await(hid.connect())
+                    self._hid_svcs[udid] = hid
+                return hid
+
             if revocation_check is not None:
                 revocation_check()
             if ctype == "tap":
                 hx, hy = transform_hid_point(float(command["x"]), float(command["y"]), orientation)
-                await hid.send_touch(hx, hy)
+                if uhid_cls is not None and hasattr(uhid_cls, "send_touchscreen"):
+                    tx = max(0, min(65535, int(round(hx * 65535))))
+                    ty = max(0, min(65535, int(round(hy * 65535))))
+                    contact = getattr(hs, "TOUCHSCREEN_STATE_CONTACT", 194)
+                    release = getattr(hs, "TOUCHSCREEN_STATE_RELEASE", 2)
+
+                    async def _do_tap(uhid):
+                        svc_id = (
+                            await _maybe_await(uhid.active_touchscreen_service_id())
+                            if hasattr(uhid, "active_touchscreen_service_id")
+                            else 257
+                        )
+                        await _maybe_await(uhid.send_touchscreen(contact, tx, ty, service_id=svc_id))
+                        await asyncio.sleep(0.05)
+                        await _maybe_await(uhid.send_touchscreen(release, tx, ty, service_id=svc_id))
+
+                    await self._send_touch_gesture(udid, rsd, hs, _do_tap, revocation_check=revocation_check)
+                else:
+                    hid = await _ensure_indigo()
+                    if hasattr(hid, "send_touch"):
+                        await _maybe_await(hid.send_touch(hx, hy))
+                    else:
+                        await _maybe_await(hid.tap(hx, hy))
             elif ctype == "swipe":
                 x1, y1 = transform_hid_point(float(command["x1"]), float(command["y1"]), orientation)
                 x2, y2 = transform_hid_point(float(command["x2"]), float(command["y2"]), orientation)
-                await hid.send_swipe(x1, y1, x2, y2, duration=max(0.05, float(command.get("durationMs", 250)) / 1000.0))
+                dur = max(0.05, float(command.get("durationMs", 250)) / 1000.0)
+                if uhid_cls is not None and hasattr(uhid_cls, "send_touchscreen"):
+                    tx1, ty1 = max(0, min(65535, int(round(x1 * 65535)))), max(0, min(65535, int(round(y1 * 65535))))
+                    tx2, ty2 = max(0, min(65535, int(round(x2 * 65535)))), max(0, min(65535, int(round(y2 * 65535))))
+                    contact = getattr(hs, "TOUCHSCREEN_STATE_CONTACT", 194)
+                    release = getattr(hs, "TOUCHSCREEN_STATE_RELEASE", 2)
+                    steps = max(4, min(30, int(round(dur / 0.016))))
+
+                    async def _do_swipe(uhid):
+                        svc_id = (
+                            await _maybe_await(uhid.active_touchscreen_service_id())
+                            if hasattr(uhid, "active_touchscreen_service_id")
+                            else 257
+                        )
+                        for idx in range(steps + 1):
+                            if revocation_check is not None:
+                                revocation_check()
+                            frac = idx / float(steps)
+                            cx = int(round(tx1 + (tx2 - tx1) * frac))
+                            cy = int(round(ty1 + (ty2 - ty1) * frac))
+                            await _maybe_await(uhid.send_touchscreen(contact, cx, cy, service_id=svc_id))
+                            if idx < steps:
+                                await asyncio.sleep(dur / float(steps))
+                        await _maybe_await(uhid.send_touchscreen(release, tx2, ty2, service_id=svc_id))
+
+                    await self._send_touch_gesture(udid, rsd, hs, _do_swipe, revocation_check=revocation_check)
+                else:
+                    hid = await _ensure_indigo()
+                    if hasattr(hid, "send_swipe"):
+                        await _maybe_await(hid.send_swipe(x1, y1, x2, y2, duration=dur))
+                    else:
+                        await _maybe_await(hid.drag(x1, y1, x2, y2, duration=dur))
             elif ctype in ("typeText", "type_text"):
                 text = str(command.get("text", ""))
-                strategy = command.get("strategy") or select_text_input_strategy(text)
+                explicit_strategy = command.get("strategy")
+                strategy = explicit_strategy or select_text_input_strategy(text)
+                hid = await _ensure_indigo() if indigo_cls is not None and uhid_cls is None else None
                 if strategy == "pasteboard_cmd_v":
-                    from pymobiledevice3.remote.core_device.pasteboard_service import (
-                        PasteboardContent,
-                        PasteboardService,
-                        data_item,
-                    )
-                    async with PasteboardService(rsd) as pb:
+                    try:
+                        from pymobiledevice3.remote.core_device import pasteboard_service as pb_mod
+                        async with _use_service(pb_mod.PasteboardService(rsd)) as pb:
+                            if revocation_check is not None:
+                                revocation_check()
+                            if hasattr(pb, "set") and hasattr(pb_mod, "text_item"):
+                                await _maybe_await(
+                                    pb.set(
+                                        [pb_mod.text_item(text)],
+                                        getattr(pb_mod, "GENERAL_PASTEBOARD", "general"),
+                                    )
+                                )
+                            elif hasattr(pb, "set_text"):
+                                await _maybe_await(pb.set_text(text))
+                            else:
+                                await _maybe_await(
+                                    pb.set_pasteboard(
+                                        pb_mod.PasteboardContent(
+                                            [pb_mod.data_item("public.utf8-plain-text", text.encode("utf-8"))]
+                                        )
+                                    )
+                                )
                         if revocation_check is not None:
                             revocation_check()
-                        await pb.set_pasteboard(PasteboardContent([data_item("public.utf8-plain-text", text.encode("utf-8"))]))
-                    if revocation_check is not None:
-                        revocation_check()
-                    await hid.send_key("v", modifiers=["command"])
+                        await self._send_hid_key(udid, rsd, hid, "v", modifiers=["command"])
+                    except BridgeError:
+                        raise
+                    except Exception:
+                        if explicit_strategy is None and text.isascii():
+                            await self._send_hid_text(udid, rsd, hid, text)
+                        else:
+                            raise
                 else:
-                    await hid.send_text(text)
+                    await self._send_hid_text(udid, rsd, hid, text)
             elif ctype in ("keyPress", "key_press"):
-                await hid.send_key(str(command.get("key", "")), modifiers=list(command.get("modifiers") or []))
+                hid = await _ensure_indigo() if indigo_cls is not None and uhid_cls is None else None
+                await self._send_hid_key(
+                    udid, rsd, hid, str(command.get("key", "")), modifiers=list(command.get("modifiers") or [])
+                )
             elif ctype == "button":
                 name = str(command.get("name", "")).lower()
                 if name not in _NAMED_BUTTONS:
                     raise BridgeError(400, "invalid_input", "Unsupported hardware button")
+                hid = await _ensure_indigo()
                 page, code, hold = _NAMED_BUTTONS[name]
-                await hid.send_button(page, code, HID_BUTTON_STATE_DOWN)
+                down = getattr(hs, "HID_BUTTON_STATE_DOWN", 1)
+                up = getattr(hs, "HID_BUTTON_STATE_UP", 0)
+                await _maybe_await(hid.send_button(page, code, down))
                 await asyncio.sleep(hold)
-                await hid.send_button(page, code, HID_BUTTON_STATE_UP)
+                await _maybe_await(hid.send_button(page, code, up))
             else:
                 raise BridgeError(400, "invalid_input", "Unsupported input command")
         except BridgeError:
@@ -936,20 +1427,39 @@ class CoreDeviceTransportAdapter:
             revocation_check()
         try:
             from pymobiledevice3.remote.core_device.app_service import AppServiceService
-            async with AppServiceService(rsd) as apps:
+            async with _use_service(AppServiceService(rsd)) as apps:
                 if revocation_check is not None:
                     revocation_check()
-                await apps.launch_application(bundle_id)
+                launch_kwargs = {}
+                try:
+                    if "kill_existing" in inspect.signature(apps.launch_application).parameters:
+                        launch_kwargs["kill_existing"] = False
+                except (TypeError, ValueError):
+                    pass
+                await _maybe_await(apps.launch_application(bundle_id, **launch_kwargs))
         except BridgeError:
             raise
         except Exception as exc:
             raise BridgeError(502, "upstream_error", "Failed to launch app") from exc
 
     async def release_hid(self, udid):
+        kbd = self._kbd_svcs.pop(udid, None)
+        if kbd is not None:
+            uhid = kbd[0]
+            try:
+                if hasattr(uhid, "__aexit__"):
+                    await asyncio.wait_for(uhid.__aexit__(None, None, None), timeout=3)
+                else:
+                    await asyncio.wait_for(_close_if_present(uhid), timeout=3)
+            except Exception:
+                pass
         hid = self._hid_svcs.pop(udid, None)
         if hid is not None:
             try:
-                await asyncio.wait_for(hid.__aexit__(None, None, None), timeout=3)
+                if hasattr(hid, "__aexit__"):
+                    await asyncio.wait_for(hid.__aexit__(None, None, None), timeout=3)
+                else:
+                    await asyncio.wait_for(_close_if_present(hid), timeout=3)
             except Exception:
                 pass
 
@@ -961,10 +1471,13 @@ class CoreDeviceTransportAdapter:
             from pymobiledevice3.remote.core_device.display_service import DisplayService
             svc = self._display_svcs.pop(udid, None)
             if svc is not None:
-                await svc.stop_media_stream(stop_all=stop_all)
-                await svc.__aexit__(None, None, None)
+                await _maybe_await(svc.stop_media_stream(stop_all=stop_all))
+                if hasattr(svc, "__aexit__"):
+                    await svc.__aexit__(None, None, None)
+                else:
+                    await _close_if_present(svc)
             else:
-                await DisplayService.stop_all_streams(rsd)
+                await _maybe_await(DisplayService.stop_all_streams(rsd))
         except Exception as exc:
             raise BridgeError(502, "upstream_error", "Failed to stop media stream") from exc
 
@@ -983,7 +1496,10 @@ class CoreDeviceTransportAdapter:
             require_video_stream_support(rsd)
             build_display_stream_options(None)
             svc = DisplayService(rsd)
-            await svc.__aenter__()
+            if hasattr(svc, "__aenter__"):
+                await svc.__aenter__()
+            elif hasattr(svc, "connect"):
+                await _maybe_await(svc.connect())
             self._display_svcs[udid] = svc
             return svc
         except BridgeError:
@@ -996,7 +1512,8 @@ class CoreDeviceTransportAdapter:
     async def iter_stream_frames(self, udid, stream_fmt="hvcc", rtp_source=None):
         """Stream live HEVC frames via UDP RTP -> RFC 7798 depacketizer -> GHEV/MJPEG.
 
-        When `rtp_source` is None, binds an ephemeral IPv6 UDP socket, starts
+        When `rtp_source` is None, opens a transport-aware media receiver via
+        `screen_stream.open_media_receiver`, starts
         `DisplayService.start_video_stream(..., ltrp_enabled=False)`, runs a
         1 Hz RTCP RR + rate-limited PLI loop, and yields binary WebCodecs frames.
         """
@@ -1049,59 +1566,78 @@ class CoreDeviceTransportAdapter:
             return
 
         rsd = await self._ensure_rsd(udid)
-        loop = asyncio.get_running_loop()
-        queue = asyncio.Queue(maxsize=128)
-        sender_addr = [None]
         local_ssrc = uuid.uuid4().int & 0xFFFFFFFF
-
-        class _RtpProto(asyncio.DatagramProtocol):
-            def datagram_received(self, data, addr):
-                sender_addr[0] = addr
-                if queue.full():
-                    try:
-                        queue.get_nowait()
-                    except asyncio.QueueEmpty:
-                        pass
-                try:
-                    queue.put_nowait(data)
-                except asyncio.QueueFull:
-                    pass
-
+        remote_ssrc = None
+        rtcp_dest = None
         tunnel_entry = self._tunnels.get(udid)
-        local_ip = getattr(tunnel_entry[1], "client_address", "::") if tunnel_entry else "::"
-        remote_ip = getattr(tunnel_entry[1], "address", "::1") if tunnel_entry else "::1"
-        transport, _ = await loop.create_datagram_endpoint(
-            _RtpProto, local_addr=(local_ip, 0), family=socket.AF_INET6
+        rsd_service = getattr(rsd, "service", None)
+        rsd_addr = getattr(rsd_service, "address", None)
+        sender_ip = (
+            rsd_addr[0]
+            if isinstance(rsd_addr, (tuple, list)) and rsd_addr
+            else (getattr(tunnel_entry[1], "address", "::1") if tunnel_entry and tunnel_entry[0] != "preferred" else "::1")
         )
-        receiver_port = transport.get_extra_info("sockname")[1]
+        transport = None
         rr_task = None
         try:
+            from pymobiledevice3.remote.core_device.screen_stream import open_media_receiver
             svc = await self.start_video_stream(udid)
-            await svc.start_video_stream(
-                receiver_ip=local_ip,
-                receiver_port=receiver_port,
-                sender_ip=remote_ip,
-                ltrp_enabled=False,
-            )
+            try:
+                transport, receiver_ip = open_media_receiver(
+                    svc, (4 * 1024 * 1024, 1 * 1024 * 1024)
+                )
+                receiver_port = transport.port
+                answer = await _maybe_await(
+                    svc.start_video_stream(
+                        receiver_ip=receiver_ip,
+                        receiver_port=receiver_port,
+                        sender_ip=sender_ip,
+                        ltrp_enabled=False,
+                    )
+                )
+            except BridgeError:
+                raise
+            except Exception as exc:
+                if self._is_9022_error(exc):
+                    raise BridgeError(
+                        409,
+                        "sensor_conflict_9022",
+                        "Device camera/media sensor is busy (error 9022); call stop-all-streams",
+                    ) from exc
+                raise BridgeError(502, "upstream_error", "Failed to start video stream") from exc
+            if isinstance(answer, dict):
+                conn = answer.get("connection")
+                stream_cfg = conn.get("streamConfig", {}) if isinstance(conn, dict) else {}
+                source_port = int(stream_cfg.get("SourcePort", 0) or 0)
+                if source_port:
+                    rtcp_dest = (sender_ip, source_port)
+                if stream_cfg.get("RemoteSSRC"):
+                    local_ssrc = int(stream_cfg["RemoteSSRC"])
+                if stream_cfg.get("LocalSSRC"):
+                    remote_ssrc = int(stream_cfg["LocalSSRC"])
 
             async def _rtcp_rr_loop():
                 while True:
                     await asyncio.sleep(1.0)
-                    if sender_addr[0] is not None:
-                        rr = build_rtcp_rr(local_ssrc, depacketizer.ssrc)
-                        transport.sendto(rr, sender_addr[0])
+                    target_ssrc = depacketizer.ssrc if depacketizer.ssrc is not None else remote_ssrc
+                    if rtcp_dest is not None and target_ssrc is not None:
+                        rr = build_rtcp_rr(local_ssrc, target_ssrc)
+                        await _maybe_await(transport.sendto(rr, rtcp_dest[0], rtcp_dest[1]))
 
             rr_task = asyncio.create_task(_rtcp_rr_loop())
             while True:
-                pkt = await queue.get()
+                pkt = await _maybe_await(transport.recv())
+                if not pkt:
+                    break
                 try:
                     au = depacketizer.feed(pkt)
                 except ValueError:
                     au = None
-                if depacketizer.needs_pli and sender_addr[0] is not None and depacketizer.ssrc is not None:
-                    pli = rtcp_ctrl.pli(local_ssrc, depacketizer.ssrc)
+                target_ssrc = depacketizer.ssrc if depacketizer.ssrc is not None else remote_ssrc
+                if depacketizer.needs_pli and rtcp_dest is not None and target_ssrc is not None:
+                    pli = rtcp_ctrl.pli(local_ssrc, target_ssrc)
                     if pli is not None:
-                        transport.sendto(pli, sender_addr[0])
+                        await _maybe_await(transport.sendto(pli, rtcp_dest[0], rtcp_dest[1]))
                         depacketizer.needs_pli = False
                 if au is not None:
                     frame = _encode_au(au[0], au[1])
@@ -1110,7 +1646,7 @@ class CoreDeviceTransportAdapter:
         finally:
             if rr_task is not None:
                 rr_task.cancel()
-            transport.close()
+            await _close_if_present(transport)
             try:
                 await self.stop_media_stream(udid, stop_all=True)
             except Exception:
@@ -1120,19 +1656,32 @@ class CoreDeviceTransportAdapter:
         await self.release_hid(udid)
         self._rsd_hosts.pop(udid, None)
         rsd = self._rsds.pop(udid, None)
-        if rsd is not None:
+        entry = self._tunnels.pop(udid, None)
+        if entry is not None and entry[0] == "preferred":
+            handle = entry[1]
             try:
-                await asyncio.wait_for(rsd.close(), timeout=5)
+                await asyncio.wait_for(_close_if_present(handle), timeout=5)
             except Exception:
                 pass
-        entry = self._tunnels.pop(udid, None)
+            return
+        if rsd is not None:
+            try:
+                await asyncio.wait_for(_maybe_await(rsd.close()), timeout=5)
+            except Exception:
+                pass
         if entry is not None:
-            tunnel_ctx, tunnel = entry
+            tunnel_ctx = entry[0]
+            tunnel = entry[1]
+            owner = entry[2] if len(entry) > 2 else None
             try:
                 if hasattr(tunnel, "aclose"):
-                    await asyncio.wait_for(tunnel.aclose(), timeout=5)
-                else:
+                    await asyncio.wait_for(_maybe_await(tunnel.aclose()), timeout=5)
+                elif tunnel_ctx is not None and hasattr(tunnel_ctx, "__aexit__"):
                     await asyncio.wait_for(tunnel_ctx.__aexit__(None, None, None), timeout=5)
+            except Exception:
+                pass
+            try:
+                await asyncio.wait_for(_close_if_present(owner), timeout=5)
             except Exception:
                 pass
 
@@ -1315,16 +1864,20 @@ class DeviceBridgeManager:
         return await _maybe_await(self.transport_adapter.pair_wifi(udid, wifi_host=wifi_host))
 
     async def _enforce_sidecar_foreground_guard(self, udid):
-        """Final fail-closed authorization check under the per-UDID sidecar lock."""
+        """Final fail-closed authorization check under the per-UDID sidecar lock.
+
+        Fails closed on locked/unknown lock state, incoming call, or any blocked
+        foreground bundle. On real iOS 27 `axAuditDaemon` yields `caption` +
+        `platform_identifier` without `bundleId`, so an explicitly unlocked
+        device with no incoming call and `bundleId=None` is permitted.
+        """
         fg = await _maybe_await(self.transport_adapter.foreground_state(udid))
         if not isinstance(fg, dict) or fg.get("locked") is not False:
             raise BridgeError(409, "device_locked", "Device is locked")
         if fg.get("incomingCallDetected"):
             raise BridgeError(409, "incoming_call_active", "Incoming call is active")
         bundle = fg.get("bundleId")
-        if not bundle:
-            raise BridgeError(409, "foreground_unknown", "Foreground app is unknown")
-        if is_bundle_blocked(bundle):
+        if bundle and is_bundle_blocked(bundle):
             raise BridgeError(403, "blocked_bundle", "App is blocked")
 
     async def send_input(self, udid, command, orientation="rot0", control_epoch=None):
@@ -1371,127 +1924,11 @@ class DeviceBridgeManager:
             await _maybe_await(self.transport_adapter.stop_media_stream(udid, stop_all=stop_all))
 
     async def iter_stream_frames(self, udid, stream_fmt="hvcc", rtp_source=None):
-        """Stream live HEVC frames via UDP RTP -> RFC 7798 depacketizer -> GHEV/MJPEG.
-
-        When `rtp_source` is None, binds an ephemeral IPv6 UDP socket, starts
-        `DisplayService.start_video_stream(..., ltrp_enabled=False)`, runs a
-        1 Hz RTCP RR + rate-limited PLI loop, and yields binary WebCodecs frames.
-        """
-        depacketizer = HevcRtpDepacketizer()
-        rtcp_ctrl = RtcpFeedbackController(interval=1.0)
-        emitted_irap_ts = None
-        hvcc_sent = False
-
-        def _encode_au(ts, nals):
-            nonlocal emitted_irap_ts, hvcc_sent
-            is_key = any(_nal_type(n) in _IRAP_NAL_TYPES for n in nals)
-            ts_us = (int(ts) * 1_000_000) // 90_000
-            if stream_fmt == "mjpeg":
-                annexb, _, _, emitted_irap_ts = annexb_nals(
-                    nals, depacketizer.parameter_sets, emitted_irap_ts, ts
-                )
-                return encode_mjpeg_frame_from_hevc(annexb)
-            if stream_fmt == "annexb":
-                payload, has_irap, has_ps, emitted_irap_ts = annexb_nals(
-                    nals, depacketizer.parameter_sets, emitted_irap_ts, ts
-                )
-                flags = (_WEBCODECS_FLAG_KEYFRAME if has_irap else 0) | (
-                    _WEBCODECS_FLAG_HAS_PARAM_SETS if has_ps else 0
-                )
-                return ghev_envelope(payload, ts_us, flags=flags)
-            # Preferred hvcC + 4-byte BE length-prefixed NALUs for Chromium VideoToolbox
-            flags = _WEBCODECS_FLAG_HVCC_LENGTH_PREFIXED | (_WEBCODECS_FLAG_KEYFRAME if is_key else 0)
-            out_prefix = b""
-            if not hvcc_sent and all(k in depacketizer.parameter_sets for k in (32, 33, 34)):
-                hvcc = build_hvcc_config(
-                    depacketizer.parameter_sets[32],
-                    depacketizer.parameter_sets[33],
-                    depacketizer.parameter_sets[34],
-                )
-                out_prefix = struct.pack("!I", len(hvcc)) + hvcc
-                flags |= _WEBCODECS_FLAG_HAS_PARAM_SETS
-                hvcc_sent = True
-            return ghev_envelope(out_prefix + length_prefixed_nals(nals), ts_us, flags=flags)
-
-        if rtp_source is not None:
-            async for pkt in rtp_source:
-                try:
-                    au = depacketizer.feed(pkt)
-                except ValueError:
-                    continue
-                if au is not None:
-                    frame = _encode_au(au[0], au[1])
-                    if frame is not None:
-                        yield frame
-            return
-
-        rsd = await self._ensure_rsd(udid)
-        loop = asyncio.get_running_loop()
-        queue = asyncio.Queue(maxsize=128)
-        sender_addr = [None]
-        local_ssrc = uuid.uuid4().int & 0xFFFFFFFF
-
-        class _RtpProto(asyncio.DatagramProtocol):
-            def datagram_received(self, data, addr):
-                sender_addr[0] = addr
-                if queue.full():
-                    try:
-                        queue.get_nowait()
-                    except asyncio.QueueEmpty:
-                        pass
-                try:
-                    queue.put_nowait(data)
-                except asyncio.QueueFull:
-                    pass
-
-        tunnel_entry = self._tunnels.get(udid)
-        local_ip = getattr(tunnel_entry[1], "client_address", "::") if tunnel_entry else "::"
-        remote_ip = getattr(tunnel_entry[1], "address", "::1") if tunnel_entry else "::1"
-        transport, _ = await loop.create_datagram_endpoint(
-            _RtpProto, local_addr=(local_ip, 0), family=socket.AF_INET6
-        )
-        receiver_port = transport.get_extra_info("sockname")[1]
-        rr_task = None
-        try:
-            svc = await self.start_video_stream(udid)
-            await svc.start_video_stream(
-                receiver_ip=local_ip,
-                receiver_port=receiver_port,
-                sender_ip=remote_ip,
-                ltrp_enabled=False,
-            )
-
-            async def _rtcp_rr_loop():
-                while True:
-                    await asyncio.sleep(1.0)
-                    if sender_addr[0] is not None:
-                        rr = build_rtcp_rr(local_ssrc, depacketizer.ssrc)
-                        transport.sendto(rr, sender_addr[0])
-
-            rr_task = asyncio.create_task(_rtcp_rr_loop())
-            while True:
-                pkt = await queue.get()
-                try:
-                    au = depacketizer.feed(pkt)
-                except ValueError:
-                    au = None
-                if depacketizer.needs_pli and sender_addr[0] is not None and depacketizer.ssrc is not None:
-                    pli = rtcp_ctrl.pli(local_ssrc, depacketizer.ssrc)
-                    if pli is not None:
-                        transport.sendto(pli, sender_addr[0])
-                        depacketizer.needs_pli = False
-                if au is not None:
-                    frame = _encode_au(au[0], au[1])
-                    if frame is not None:
-                        yield frame
-        finally:
-            if rr_task is not None:
-                rr_task.cancel()
-            transport.close()
-            try:
-                await self.stop_media_stream(udid, stop_all=True)
-            except Exception:
-                pass
+        udid = validate_udid(udid)
+        async for frame in self.transport_adapter.iter_stream_frames(
+            udid, stream_fmt=stream_fmt, rtp_source=rtp_source
+        ):
+            yield frame
 
     async def close_tunnel(self, udid):
         udid = validate_udid(udid)
@@ -1620,6 +2057,12 @@ class BridgeServer:
                     writer,
                     0x01,
                     json.dumps({"ok": False, "code": exc.code, "message": exc.message}).encode(),
+                )
+            except Exception:
+                await _ws_write_frame(
+                    writer,
+                    0x01,
+                    json.dumps({"ok": False, "code": "upstream_error", "message": "Stream failed"}).encode(),
                 )
             await _ws_write_frame(writer, 0x08, struct.pack("!H", 1000))
         elif action == "input":
@@ -1793,6 +2236,11 @@ class BridgeServer:
                 pass
         except (ConnectionError, OSError):
             pass
+        except Exception:
+            try:
+                await self._response(writer, 502, {"code": "upstream_error", "message": "Internal bridge error"})
+            except (ConnectionError, OSError):
+                pass
         finally:
             writer.close()
             try:

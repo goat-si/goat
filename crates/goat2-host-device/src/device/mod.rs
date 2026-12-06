@@ -34,6 +34,8 @@ mod types;
 
 pub use types::*;
 
+pub const PHYSICAL_IOS_DEVICE_HOST_ID: &str = "physical-ios";
+
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -634,6 +636,25 @@ impl DeviceService {
         next
     }
 
+    fn clear_physical_ios_host_status(&self) {
+        let present = self
+            .inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .state
+            .host_statuses
+            .contains_key(PHYSICAL_IOS_DEVICE_HOST_ID);
+        if !present {
+            return;
+        }
+        self.publish(false, |state, details| {
+            let mut next = state.clone();
+            details.remove(PHYSICAL_IOS_DEVICE_HOST_ID);
+            next.host_statuses.remove(PHYSICAL_IOS_DEVICE_HOST_ID);
+            next
+        });
+    }
+
     fn set_host_status(&self, host_id: &str, entry: DeviceHostStatusEntry) -> DeviceServiceState {
         self.publish(false, |state, details| {
             with_host_status(state.clone(), host_id, entry, details)
@@ -1092,11 +1113,35 @@ impl DeviceService {
                 DeviceHostStatusEntry::simple(DeviceHostStatus::Failed, Some(err.message)),
             );
         }
-        if self.should_poll_physical_ios_on_list().await
-            && let Ok(phys) = self.resolve_physical_ios()
-            && let Ok(devices) = phys.list_devices().await
-        {
-            self.record_physical_ios_devices(&phys, &devices);
+        if self.should_poll_physical_ios_on_list().await {
+            match self.resolve_physical_ios() {
+                Ok(phys) => match phys.list_devices().await {
+                    Ok(devices) => {
+                        self.record_physical_ios_devices(&phys, &devices);
+                        self.clear_physical_ios_host_status();
+                    }
+                    Err(err) => {
+                        tracing::warn!(error = %err, "physical iOS device discovery failed");
+                        self.set_host_status(
+                            PHYSICAL_IOS_DEVICE_HOST_ID,
+                            DeviceHostStatusEntry::simple(
+                                DeviceHostStatus::Failed,
+                                Some(format!("Physical iOS discovery failed: {err}")),
+                            ),
+                        );
+                    }
+                },
+                Err(err) => {
+                    tracing::warn!(error = %err, "physical iOS sidecar initialization failed");
+                    self.set_host_status(
+                        PHYSICAL_IOS_DEVICE_HOST_ID,
+                        DeviceHostStatusEntry::simple(
+                            DeviceHostStatus::Failed,
+                            Some(format!("Physical iOS unavailable: {err}")),
+                        ),
+                    );
+                }
+            }
         }
         Ok(self.state().await)
     }
