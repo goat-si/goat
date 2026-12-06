@@ -940,6 +940,44 @@ async fn the_main_bot_replies_only_under_the_fence_the_record_confirms() {
             ..held_now.clone()
         }),
     );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let doorbell = crate::push::doorbell::Doorbell::spawn(
+        crate::push::config::PushRelayConfig {
+            base_url: format!("http://{}", listener.local_addr().unwrap()),
+            account_override: None,
+            suppress_window: Duration::ZERO,
+        },
+        Arc::new(crate::push::doorbell::PenCredentials {
+            pen_home: dir.path().join("pen"),
+            account_override: None,
+        }),
+        Arc::new(host.doorbell_gate()),
+        crate::core::presence::system_probe(),
+    );
+    doorbell.ring(crate::push::doorbell::DoorbellEvent {
+        kind: crate::push::sign::PushKind::NeedsYou,
+        thread_id: thread.clone(),
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while doorbell.stats().skipped_gate != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), listener.accept())
+            .await
+            .is_err()
+    );
+    // Reinstall the stale fence for the independent MCP assertion below.
+    set_held(
+        &host,
+        Some(HeldBrain {
+            fence: held_now.fence + 1_000,
+            ..held_now.clone()
+        }),
+    );
     let refused = host.user_send(&caller, send("stale")).await;
     let text = serde_json::to_string(&refused).unwrap();
     assert!(text.contains("brain_fenced"), "{text}");

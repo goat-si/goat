@@ -45,6 +45,7 @@ pub mod phones;
 pub mod pressure;
 pub mod projects;
 pub mod providers;
+pub mod push;
 pub mod remote_links;
 pub mod remote_update;
 pub mod remote_update_dispatch;

@@ -621,6 +621,21 @@ async fn start_inner(
     }
     let host = Host::open_with_factories(opts, store, factories, stall)
         .map_err(|e| format!("host: {e}"))?;
+    if let Some(cfg) = goat2_host_core::push::config::PushRelayConfig::load(&data_dir) {
+        let creds = goat2_host_core::push::doorbell::PenCredentials {
+            pen_home: crate::pen_service::pen_node(&data_dir).dir,
+            account_override: cfg.account_override.clone(),
+        };
+        let doorbell = goat2_host_core::push::doorbell::Doorbell::spawn(
+            cfg,
+            Arc::new(creds),
+            Arc::new(host.doorbell_gate()),
+            goat2_host_core::core::presence::system_probe(),
+        );
+        if host.set_doorbell(doorbell).is_err() {
+            return Err(String::from("push doorbell already installed").into());
+        }
+    }
     if real_engine {
         host.start_real_server_services()?;
     }

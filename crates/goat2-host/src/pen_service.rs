@@ -35,6 +35,19 @@ use crate::ws::phone::{
 // The service name and this host's Pen channel and node live in goat2-host-peer (PART_HOT Wave 2 W2-boot).
 pub use goat2_host_peer::pen::{SERVICE, pen_channel, pen_node};
 
+pub(crate) fn push_target(data_dir: &Path) -> Option<goat2_contracts::PhonePushTarget> {
+    let cfg = goat2_host_core::push::config::PushRelayConfig::load(data_dir)?;
+    let credentials = goat2_host_core::push::credentials::load(
+        &pen_node(data_dir).dir,
+        cfg.account_override.as_deref(),
+    )
+    .ok()?;
+    Some(goat2_contracts::PhonePushTarget {
+        base_url: cfg.base_url,
+        account_id: credentials.account_id,
+    })
+}
+
 /// The Pen service name for the replicated Raft control plane (`goat2-raft`).
 ///
 /// Pen service names (`goat2_mesh::pen::valid_service_name`) permit only lowercase ASCII letters,
@@ -637,10 +650,14 @@ async fn session(
             }
         }
     }));
+    let push_data_dir = node.dir.parent().map(Path::to_path_buf);
     let phone_services = PhoneServices {
         assets: host.assets(),
         uploads: host.uploads(),
         speech: mesh.speech.clone(),
+        push_target: Some(Arc::new(move || {
+            push_data_dir.as_deref().and_then(push_target)
+        })),
     };
     let phone_server = tokio::spawn(serve_phones(
         phone_rx,
@@ -1321,6 +1338,34 @@ impl Drop for AbortOnDrop {
 mod tests {
     use super::*;
     use goat2_mesh::pen::PenChannel;
+
+    #[test]
+    fn phone_push_target_tracks_scratch_credentials() {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        use goat2_host_core::push::sign::{PushSigner, SeedSigner, node_id};
+        let dir = tempfile::tempdir().unwrap();
+        assert!(push_target(dir.path()).is_none());
+        std::fs::write(
+            dir.path().join("push-relay.json"),
+            r#"{"baseUrl":"https://push.example"}"#,
+        )
+        .unwrap();
+        assert!(push_target(dir.path()).is_none());
+        let pen = pen_node(dir.path()).dir;
+        std::fs::create_dir_all(&pen).unwrap();
+        std::fs::write(
+            pen.join("identity.json"),
+            serde_json::json!({"signSeed": URL_SAFE_NO_PAD.encode([7; 32])}).to_string(),
+        )
+        .unwrap();
+        let node = node_id(&SeedSigner::new(&[7; 32]).public_key());
+        let claims = URL_SAFE_NO_PAD
+            .encode(serde_json::json!({"nodeId": node, "accountId": "account"}).to_string());
+        std::fs::write(pen.join("entitlement.token"), format!("e.{claims}.x")).unwrap();
+        let target = push_target(dir.path()).unwrap();
+        assert_eq!(target.base_url, "https://push.example");
+        assert_eq!(target.account_id, "account");
+    }
 
     #[test]
     fn the_channel_and_node_come_from_the_data_folder() {

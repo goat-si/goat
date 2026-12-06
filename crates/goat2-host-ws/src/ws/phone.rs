@@ -76,6 +76,8 @@ pub struct PhoneServices {
     pub assets: Option<Arc<AssetService>>,
     pub uploads: Option<Arc<AttachmentUploads>>,
     pub speech: Option<Arc<SpeechService>>,
+    pub push_target:
+        Option<Arc<dyn Fn() -> Option<goat2_contracts::PhonePushTarget> + Send + Sync>>,
 }
 
 /// This host's [MeshHello] carried inside [HostFrame::PhoneHello].
@@ -286,6 +288,7 @@ pub fn phone_router(
         assets: host.assets(),
         uploads: host.uploads(),
         speech: None,
+        push_target: None,
     };
     phone_router_with_services(host, phones, gate, options, services)
 }
@@ -550,6 +553,11 @@ async fn phone_connection(
         _guard: guard,
     };
     let hello = HostFrame::PhoneHello {
+        push: app
+            .services
+            .push_target
+            .as_ref()
+            .and_then(|target| target()),
         hello: phone_hello_for_live_view(
             &app.services,
             app.options.push,
@@ -1362,6 +1370,7 @@ mod tests {
     #[test]
     fn phone_hello_serializes_with_exact_wire_rules() {
         let frame = HostFrame::PhoneHello {
+            push: None,
             hello: phone_mesh_hello(),
             environment_id: "mac-studio-1".into(),
             label: "Mac Studio".into(),
@@ -1370,6 +1379,20 @@ mod tests {
             scopes: Some(crate::phones::default_owner_scopes()),
         };
         let value = serde_json::to_value(&frame).expect("PhoneHello must serialize");
+        assert!(value.get("push").is_none());
+        let mut configured = frame.clone();
+        if let HostFrame::PhoneHello { push, .. } = &mut configured {
+            *push = Some(goat2_contracts::PhonePushTarget {
+                base_url: "https://push.example".into(),
+                account_id: "account".into(),
+            });
+        }
+        assert_eq!(
+            serde_json::to_value(configured).unwrap()["push"],
+            json!({
+                "baseUrl": "https://push.example", "accountId": "account"
+            })
+        );
         assert_eq!(value["type"], "phone_hello");
         assert_eq!(value["environmentId"], "mac-studio-1");
         assert_eq!(value["label"], "Mac Studio");

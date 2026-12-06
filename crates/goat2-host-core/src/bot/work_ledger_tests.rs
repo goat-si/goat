@@ -680,6 +680,130 @@ fn worker(host: &Host, title: &str) -> (BotId, ThreadId, ThreadCard) {
     (main.bot_id, main.session_thread_id, card)
 }
 
+#[tokio::test]
+async fn persisted_live_events_ring_but_replay_does_not() {
+    use crate::push::{doorbell::Doorbell, sign::PushKind};
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let (_, bot, worker) = worker(&host, "push");
+    let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
+    assert!(
+        host.set_doorbell(Doorbell::recording(recorded.clone()))
+            .is_ok()
+    );
+    let notify = |kind| {
+        LogEvent::UserNotified(goat2_contracts::UserNotified {
+            run_id: None,
+            kind,
+            text: "test".into(),
+            source: None,
+            stall: None,
+        })
+    };
+    host.append(
+        &bot,
+        vec![
+            notify(goat2_contracts::NotifyKind::Result),
+            notify(goat2_contracts::NotifyKind::Ack),
+        ],
+    )
+    .unwrap();
+    host.append(
+        &worker.id,
+        vec![notify(goat2_contracts::NotifyKind::Result)],
+    )
+    .unwrap();
+    host.append_replay(&bot, vec![notify(goat2_contracts::NotifyKind::Result)])
+        .unwrap();
+    let request = RequestOpened {
+        response_mode: None,
+        restart_questions: None,
+        resumed_after_restart: None,
+        computer_use_app: None,
+        code_cell_approval: None,
+        opened_at: None,
+        request_id: RequestId::new("push-req"),
+        run_id: None,
+        item_id: None,
+        kind: RequestKind::Decision,
+        summary: "choose".into(),
+        context: None,
+        options: None,
+        recommended: None,
+        item: None,
+        origin: Some(RequestOrigin::Agent),
+        expires_at: None,
+        secret: None,
+        handoff: None,
+    };
+    host.append(&worker.id, vec![LogEvent::RequestOpened(request.clone())])
+        .unwrap();
+    assert_eq!(*recorded.lock().unwrap(), vec![PushKind::BotReply]);
+
+    let mut bot_request = request.clone();
+    bot_request.request_id = RequestId::new("bot-request");
+    host.append(&bot, vec![LogEvent::RequestOpened(bot_request)])
+        .unwrap();
+    assert_eq!(
+        *recorded.lock().unwrap(),
+        vec![PushKind::BotReply, PushKind::NeedsYou]
+    );
+
+    let coding = crate::core::commands::create_thread(
+        &host,
+        None,
+        crate::core::commands::NewThread {
+            project_id: None,
+            kind: ThreadKind::User,
+            title: "Coding".into(),
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            bot_work_kind: None,
+            side_chat_of: None,
+            engine: engine(),
+        },
+    )
+    .unwrap();
+    let mut approval = request.clone();
+    approval.request_id = RequestId::new("coding-approval");
+    approval.kind = RequestKind::Approval;
+    host.append(&coding.id, vec![LogEvent::RequestOpened(approval.clone())])
+        .unwrap();
+    assert_eq!(
+        recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|k| **k == PushKind::NeedsYou)
+            .count(),
+        2
+    );
+
+    approval.request_id = RequestId::new("worker-approval");
+    host.append(&worker.id, vec![LogEvent::RequestOpened(approval)])
+        .unwrap();
+    assert_eq!(
+        recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|k| **k == PushKind::NeedsYou)
+            .count(),
+        3
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn append_without_doorbell_accepts_many_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let (_, bot, _) = worker(&host, "no-push");
+    filler(&host, &bot, 100);
+    host.shutdown().await;
+}
+
 fn running(card: &ThreadCard) -> ThreadCard {
     let mut c = card.clone();
     c.active_run_id = Some(RunId::new("run-1"));

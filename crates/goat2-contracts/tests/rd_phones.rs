@@ -309,3 +309,13 @@ fn phone_hello_scopes_and_phones_have_bounded_schema_matching_serde() {
         );
     }
 }
+
+#[test]
+fn phone_hello_push_round_trips_and_is_optional() {
+    let mut value = json!({"type":"phone_hello","hello":{"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},"environmentId":"machine-a","label":"Machine A","phoneId":"cccccccccccccccccccccccccc"});
+    let frame: HostFrame = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(frame).unwrap(), value);
+    value["push"] = json!({"baseUrl":"https://relay.example","accountId":"account"});
+    let frame: HostFrame = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(frame).unwrap(), value);
+}

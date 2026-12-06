@@ -2635,7 +2635,7 @@ impl Host {
                 ));
             }
             if !replay_events.is_empty()
-                && let Err(err) = self.append(&receipt.thread_id, replay_events)
+                && let Err(err) = self.append_replay(&receipt.thread_id, replay_events)
             {
                 let _ = self.delete_published(&receipt.thread_id);
                 clear_restore_intent(&mut receipts);

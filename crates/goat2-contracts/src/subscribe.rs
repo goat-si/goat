@@ -8540,6 +8540,14 @@ pub struct CommandError {
     pub details: Option<serde_json::Value>,
 }
 
+/// Push relay registration target advertised to paired phones.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PhonePushTarget {
+    pub base_url: String,
+    pub account_id: String,
+}
+
 /// Frames the host sends.
 ///
 /// No frame is larger than [crate::limits::HOST_FRAME_MAX_BYTES] serialized (C5-28): a frame that
@@ -9320,6 +9328,9 @@ pub enum HostFrame {
     /// and dials again. Unknown fields are ignored on read (phone and host version apart).
     PhoneHello {
         hello: crate::MeshHello,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        push: Option<PhonePushTarget>,
         #[serde(
             deserialize_with = "crate::machine::read_id",
             serialize_with = "crate::machine::write_id"

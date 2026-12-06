@@ -11921,6 +11921,22 @@
         }
       ]
     },
+    "PhonePushTarget": {
+      "description": "Push relay registration target advertised to paired phones.",
+      "properties": {
+        "accountId": {
+          "type": "string"
+        },
+        "baseUrl": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "baseUrl",
+        "accountId"
+      ],
+      "type": "object"
+    },
     "PhoneRow": {
       "additionalProperties": false,
       "description": "One paired phone of this machine, as the local UI lists it.",
@@ -26840,6 +26856,16 @@
         "phoneId": {
           "pattern": "^[a-z2-7]{26}$",
           "type": "string"
+        },
+        "push": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PhonePushTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "scopes": {
           "description": "Host-authoritative GOAT 1 scopes granted to this paired device session.\nAbsent on older hosts (client falls back to legacy scopes); an explicit empty list\ngrants zero scopes (fail-closed).",

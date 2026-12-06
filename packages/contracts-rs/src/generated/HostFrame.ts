@@ -49,6 +49,7 @@ import type { PermissionGuidePermission } from "./PermissionGuidePermission.ts";
 import type { PermissionGuideTarget } from "./PermissionGuideTarget.ts";
 import type { PhoneCapacity } from "./PhoneCapacity.ts";
 import type { PhonePairingOutcome } from "./PhonePairingOutcome.ts";
+import type { PhonePushTarget } from "./PhonePushTarget.ts";
 import type { PhoneRow } from "./PhoneRow.ts";
 import type { PhoneTrustLevel } from "./PhoneTrustLevel.ts";
 import type { PreviewFrameEvent } from "./PreviewFrameEvent.ts";
@@ -423,7 +424,7 @@ remotesTruncated?: Array<RemoteCardsTruncated>,
  * host's or a machine's) or after an answer for the client's cursor (those carry the whole
  * cursor). Omitted when false.
  */
-delta?: boolean, } | { "type": "mesh_hello", hello: MeshHello, machine: MachineRef, } | { "type": "phone_hello", hello: MeshHello, environmentId: string, label: string, phoneId: string,
+delta?: boolean, } | { "type": "mesh_hello", hello: MeshHello, machine: MachineRef, } | { "type": "phone_hello", hello: MeshHello, push?: PhonePushTarget, environmentId: string, label: string, phoneId: string,
 /**
  * Pairing trust level assigned by this host. Absent on older hosts (absent-only).
  */
