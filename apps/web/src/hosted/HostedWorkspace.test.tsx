@@ -77,17 +77,18 @@ function mountNode(node: React.ReactElement): {
 
 describe("M6 Hosted Runtime & #fragment Hygiene", () => {
   it("extracts pairing secret strictly from #fragment and scrubs URL via history.replaceState", () => {
+    const validNodeId = "a2b3c4d5e6f7g2h3i4j5k6l7m2";
     const replaceState = vi.fn();
     const extracted = extractAndStripPairingFragment(
       {
         pathname: "/workspace",
         search: "?host=mbp",
-        hash: "#node=node-mbp-hub&pair=sec_98765&relay=https%3A%2F%2Frelay.trygoat.ai",
+        hash: `#node=${validNodeId}&pair=sec_98765&relay=https%3A%2F%2Frelay.trygoat.ai`,
       },
       { replaceState },
     );
     expect(extracted).toEqual({
-      nodeId: "node-mbp-hub",
+      nodeId: validNodeId,
       secret: "sec_98765",
       relayUrl: "https://relay.trygoat.ai",
     });
@@ -97,7 +98,7 @@ describe("M6 Hosted Runtime & #fragment Hygiene", () => {
 
     // Secrets in query string (no #fragment) are ignored.
     const ignored = extractAndStripPairingFragment(
-      { pathname: "/workspace", search: "?node=node-mbp-hub&pair=leak", hash: "" },
+      { pathname: "/workspace", search: `?node=${validNodeId}&pair=leak`, hash: "" },
       { replaceState },
     );
     expect(ignored).toBeNull();
@@ -145,6 +146,8 @@ describe("M6 PenBrowserTransport (Ticket Exchange + Subprotocol Auth + Wake Reco
       relayHttpBase: "https://relay.trygoat.ai",
       nodeId: "node-mac-studio",
       getEntitlementJwt: () => "jwt_ultra_token",
+      encodeFrame: (frame) => new TextEncoder().encode(JSON.stringify(frame)),
+      decodeFrame: () => null,
       fetchImpl: fetchMock,
       webSocketFactory: (url, protocols) => {
         const listeners = new Map<string, Array<(ev: unknown) => void>>();
@@ -198,10 +201,12 @@ describe("M6 PenBrowserTransport (Ticket Exchange + Subprotocol Auth + Wake Reco
       relayHttpBase: "https://relay.trygoat.ai",
       nodeId: "node-mac-studio",
       getEntitlementJwt: () => "jwt_ultra_token",
+      encodeFrame: (frame) => new TextEncoder().encode(JSON.stringify(frame)),
+      decodeFrame: () => null,
       fetchImpl: vi.fn(async () =>
         new Response(
           JSON.stringify({
-            ticket: "tkt_secret_xyz",
+            ticket: "tkt_secret_xyz123456",
             expiresAtMs: Date.now() + 30_000,
             tunnelPath: "/v2/tunnel/node-mac-studio",
           }),
@@ -212,7 +217,7 @@ describe("M6 PenBrowserTransport (Ticket Exchange + Subprotocol Auth + Wake Reco
         const listeners = new Map<string, Array<(ev: unknown) => void>>();
         const fakeWs = {
           readyState: 1,
-          protocol: "pen-ticket.tkt_secret_xyz",
+          protocol: "pen-ticket.tkt_secret_xyz123456",
           send: vi.fn(),
           close: closeSpy,
           addEventListener: vi.fn((type: string, cb: (ev: unknown) => void) => {
@@ -254,7 +259,7 @@ describe("M6 PenBrowserTransport (Ticket Exchange + Subprotocol Auth + Wake Reco
         fetchImpl: vi.fn(async () =>
           new Response(
             JSON.stringify({
-              ticket: "tkt_good",
+              ticket: "tkt_good_1234567890",
               expiresAtMs: Date.now() + 30_000,
               tunnelPath: "/v2/tunnel/other-node",
             }),
@@ -271,6 +276,8 @@ describe("M6 PenBrowserTransport (Ticket Exchange + Subprotocol Auth + Wake Reco
       relayHttpBase: "https://relay.trygoat.ai",
       nodeId: "node-mac-studio",
       getEntitlementJwt: () => "expired_jwt",
+      encodeFrame: (frame) => new TextEncoder().encode(JSON.stringify(frame)),
+      decodeFrame: () => null,
       fetchImpl: vi.fn(async () => new Response("unauthorized", { status: 401 })),
     });
     transport.onRefusal(refused);

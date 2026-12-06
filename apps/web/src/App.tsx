@@ -136,8 +136,11 @@ function railTrigger(original: P.El, trigger: P.El): P.El {
 /** A rail bot's badge: the open items waiting on the person in its session thread (docs/structure/71 §5, per request). */
 const railCount = (r: BotRowData) => (r.card ? cardNeedsYouCount(r.card) : r.state === "needs-you" ? 1 : 0);
 
-export function App({ ui: store, scene }: { ui: UiStore; scene: string | null }) {
-  useDesktopStrings();
+export function applyHostedOriginSceneGate(scene: string | null, hostedOrigin = isHostedBrowserOrigin()): string | null {
+  if (hostedOrigin) {
+    extractAndStripPairingFragment();
+    return null;
+  }
   if (isAuthGateFakeScene(scene)) {
     configureCloudAccountFakeScene(scene);
     configureFleetRuntimeFakeMode(scene === "fleet-unified");
@@ -151,10 +154,13 @@ export function App({ ui: store, scene }: { ui: UiStore; scene: string | null })
   if (isHostedFakeScene(scene)) {
     configureHostedFakeScene(scene);
   }
-  if (isHostedBrowserOrigin()) {
-    extractAndStripPairingFragment();
-  }
-  if (scene === "2D0-1") return <div style={{ height: "100%", overflow: "auto" }}><FaceGallery renderFace={(face, size, state) => <GalleryFace face={face} size={size} state={state} />} /></div>;
+  return scene;
+}
+
+export function App({ ui: store, scene }: { ui: UiStore; scene: string | null }) {
+  useDesktopStrings();
+  const effectiveScene = applyHostedOriginSceneGate(scene);
+  if (effectiveScene === "2D0-1") return <div style={{ height: "100%", overflow: "auto" }}><FaceGallery renderFace={(face, size, state) => <GalleryFace face={face} size={size} state={state} />} /></div>;
   // The inbox bridge stays mounted in every mode: the rail count and the inbox read it (gap G6).
   // Thread notifications run in every mode too (P5-N; v1 starts them at app start).
   // Built-in browser tabs are hosted once at the app root (P3-B; v1 mounts ElectronBrowserHost at its root): a tab's
@@ -165,7 +171,7 @@ export function App({ ui: store, scene }: { ui: UiStore; scene: string | null })
     {/* v1 routes/__root.tsx:273-274: keep disk and cleanup notices mounted in every mode. */}
     <V1Boundary style={{ display: "contents" }}><V1DiskPressureNotificationCoordinator /><V1WorktreeCleanupNotice /></V1Boundary>
     <V1Boundary data-browser-host-root="" style={{ display: "contents" }}><LazyRouteBoundary route="browser-host"><Suspense fallback={null}><Goat2BrowserHost /><LazyRouteLoaded route="browser-host" /></Suspense></LazyRouteBoundary></V1Boundary>
-    <Workspace ui={store} scene={scene} /></V1AppRootOverlay></WithProviders>;
+    <Workspace ui={store} scene={effectiveScene} /></V1AppRootOverlay></WithProviders>;
 }
 
 function ProjectCloneMount() {

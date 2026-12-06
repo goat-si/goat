@@ -41,13 +41,22 @@ jobs:
       - name: Resolve deploy target
         id: target
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_SHA: ${{ inputs.sha }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            channel="${{ inputs.channel }}"
-            ref="${{ inputs.sha }}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            channel="$INPUT_CHANNEL"
+            ref="$INPUT_SHA"
           else
-            ref="${{ github.ref_name }}"
+            ref="$REF_NAME"
+            if [ -z "$ref" ]; then
+              echo "::error::Missing ref name for tag deploy" >&2
+              exit 1
+            fi
             case "${ref#goat2-v}" in
               *-*)
                 channel="nightly"
@@ -57,6 +66,27 @@ jobs:
                 ;;
             esac
           fi
+
+          case "$channel" in
+            nightly|production)
+              ;;
+            *)
+              echo "::error::Invalid deploy channel" >&2
+              exit 1
+              ;;
+          esac
+
+          if [ -n "$ref" ]; then
+            if [[ "$ref" == *$'\n'* || "$ref" == *$'\r'* || "$ref" == *".."* ]]; then
+              echo "::error::Invalid deploy ref (forbidden sequence)" >&2
+              exit 1
+            fi
+            if [[ ! "$ref" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$ ]]; then
+              echo "::error::Invalid deploy ref format" >&2
+              exit 1
+            fi
+          fi
+
           if [ "$channel" = "production" ]; then
             project="${CF_PAGES_PROJECT_PROD:-goat2-web}"
             branch="production"
@@ -66,11 +96,19 @@ jobs:
             branch="goat2"
             domain="nightly.app.trygoat.ai"
           fi
-          echo "channel=$channel" >> "$GITHUB_OUTPUT"
-          echo "project=$project" >> "$GITHUB_OUTPUT"
-          echo "branch=$branch" >> "$GITHUB_OUTPUT"
-          echo "domain=$domain" >> "$GITHUB_OUTPUT"
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+          if [[ ! "$project" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$ ]]; then
+            echo "::error::Invalid Cloudflare Pages project name" >&2
+            exit 1
+          fi
+
+          {
+            printf 'channel=%s\n' "$channel"
+            printf 'project=%s\n' "$project"
+            printf 'branch=%s\n' "$branch"
+            printf 'domain=%s\n' "$domain"
+            printf 'ref=%s\n' "$ref"
+          } >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v4
         with:
@@ -101,6 +139,10 @@ jobs:
           grep -q "Cross-Origin-Embedder-Policy: credentialless" apps/web/dist-hosted/_headers
           grep -q "https://auth.trygoat.ai" apps/web/dist-hosted/_headers
           grep -q "wss://relay.trygoat.ai" apps/web/dist-hosted/_headers
+          grep -q "https://158-180-76-7.sslip.io" apps/web/dist-hosted/_headers
+          grep -q "wss://158-180-76-7.sslip.io" apps/web/dist-hosted/_headers
+          ! grep -qE '\*\.sslip\.io|\*\.nip\.io' apps/web/dist-hosted/_headers
+          ! grep -qE '\*\.sslip\.io|\*\.nip\.io' apps/web/dist-hosted/index.html
 
       - name: Deploy to Cloudflare Pages
         uses: cloudflare/wrangler-action@v3
