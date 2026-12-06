@@ -31,7 +31,9 @@ export function DeviceHostUpdates({
             <div className="min-w-0 flex-1">
               <p className="font-medium">{host.label}</p>
               <p className="whitespace-pre-wrap break-words text-muted-foreground">
-                {failed ? t("settings.deviceSettings.attention") : t("settings.deviceSettings.checking")}
+                {failed
+                  ? status.detail?.trim() || t("settings.deviceSettings.attention")
+                  : status.detail?.trim() || t("settings.deviceSettings.checking")}
               </p>
             </div>
             {failed && state.supportsHostRetry ? (

@@ -1000,4 +1000,101 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
       globalThis.cancelAnimationFrame = origCancelRaf;
     }
   });
+
+  it("sends ASCII HID key sequences and non-ASCII clipboard Cmd+V via sendText on iOS (PD-203)", async () => {
+    const origWebSocket = globalThis.WebSocket;
+    const origNavigator = globalThis.navigator;
+    const sentFrames: Array<{ tag: number; body: Record<string, unknown> }> = [];
+    const writeText = vi.fn(async (_text: string) => {});
+    let inputConnected = false;
+
+    class FakeInputWebSocket {
+      static readonly OPEN = 1;
+      readyState = 1;
+      binaryType = "arraybuffer";
+      onopen: (() => void) | null = null;
+      onmessage: ((e: MessageEvent) => void) | null = null;
+      onclose: ((e: CloseEvent) => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(_url: string) {
+        queueMicrotask(() => {
+          this.onopen?.();
+          this.onmessage?.({ data: Uint8Array.of(0x83).buffer } as MessageEvent);
+        });
+      }
+      send(data: Uint8Array | ArrayBuffer | string) {
+        if (data instanceof Uint8Array && data.byteLength > 1) {
+          const tag = data[0]!;
+          const body = JSON.parse(new TextDecoder().decode(data.subarray(1))) as Record<string, unknown>;
+          sentFrames.push({ tag, body });
+        }
+      }
+      close() {}
+    }
+
+    globalThis.WebSocket = FakeInputWebSocket as unknown as typeof WebSocket;
+    globalThis.fetch = vi.fn(async () => new Response(null, { status: 500 })) as typeof fetch;
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: { clipboard: { writeText } },
+    });
+
+    const client = createDeviceStreamClient(
+      {
+        platform: "ios",
+        deviceId: "SIM-TEXT-IOS",
+        access: {
+          httpBase: "http://127.0.0.1:49201/api/device-hub",
+          wsBase: "ws://127.0.0.1:49201/api/device-hub",
+          query: {},
+          credentials: false,
+        },
+      },
+      { present: () => true },
+      {
+        onStatus: () => {},
+        onScreen: () => {},
+        onUnauthorized: () => {},
+        onMjpegFallback: () => {},
+        onInputConnected: (connected) => {
+          inputConnected = connected;
+        },
+      },
+    );
+
+    try {
+      client.start();
+      await vi.waitFor(() => {
+        expect(inputConnected).toBe(true);
+      });
+
+      // ASCII text emits HID key down/up frames (including Shift 0xe1 for uppercase "A").
+      client.sendText("Ab");
+      expect(sentFrames).toEqual([
+        { tag: 0x06, body: { type: "down", usage: 0xe1 } },
+        { tag: 0x06, body: { type: "down", usage: 0x04 } },
+        { tag: 0x06, body: { type: "up", usage: 0x04 } },
+        { tag: 0x06, body: { type: "up", usage: 0xe1 } },
+        { tag: 0x06, body: { type: "down", usage: 0x05 } },
+        { tag: 0x06, body: { type: "up", usage: 0x05 } },
+      ]);
+
+      // Non-ASCII Korean text writes clipboard and sends MetaLeft + KeyV paste shortcut.
+      sentFrames.length = 0;
+      client.sendText("안녕하세요");
+      await vi.waitFor(() => {
+        expect(writeText).toHaveBeenCalledWith("안녕하세요");
+        expect(sentFrames).toEqual([
+          { tag: 0x06, body: { type: "down", usage: 0xe3 } },
+          { tag: 0x06, body: { type: "down", usage: 0x19 } },
+          { tag: 0x06, body: { type: "up", usage: 0x19 } },
+          { tag: 0x06, body: { type: "up", usage: 0xe3 } },
+        ]);
+      });
+    } finally {
+      client.stop();
+      globalThis.WebSocket = origWebSocket;
+      Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNavigator });
+    }
+  });
 });

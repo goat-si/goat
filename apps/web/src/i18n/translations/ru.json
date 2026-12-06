@@ -6665,5 +6665,6 @@
   "settings.deviceSettings.deviceActionNeeded": "Требуется действие",
   "settings.deviceSettings.deviceControlAllowed": "Управление разрешено",
   "settings.deviceSettings.deviceReadOnly": "Только чтение",
-  "settings.deviceSettings.manageDevice": "Управлять"
+  "settings.deviceSettings.manageDevice": "Управлять",
+  "deviceAuth.setupGuide": "Руководство по настройке"
 }

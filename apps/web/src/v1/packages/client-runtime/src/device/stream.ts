@@ -322,7 +322,7 @@ export interface DeviceStreamClient {
   /** Normalized 0..1 coordinates in the displayed frame. */
   readonly sendTouch: (phase: "begin" | "move" | "end", x: number, y: number) => void;
   readonly sendKey: (event: KeyboardEvent, phase: "down" | "up") => void;
-  /** Android only: iOS input is HID key codes, which cannot carry arbitrary text. */
+  /** Sends committed/pasted text (UTF-8 chunks on Android; HID ASCII or clipboard Cmd+V on iOS). */
   readonly sendText: (text: string) => void;
   readonly pressButton: (button: DeviceHardwareButton) => void;
   readonly rotate: () => void;
@@ -386,6 +386,52 @@ function hidUsageForCode(code: string): number | null {
   if (/^Digit[1-9]$/.test(code)) return 0x1e + (code.charCodeAt(5) - 49);
   if (code === "Digit0") return 0x27;
   return HID_USAGE_BY_CODE[code] ?? null;
+}
+
+const IOS_MAX_TEXT_CHARS = 512;
+const IOS_SHIFT_LEFT_USAGE = 0xe1;
+const IOS_META_LEFT_USAGE = 0xe3;
+const IOS_KEY_V_USAGE = 0x19;
+const IOS_ASCII_SHIFTED_DIGITS = ")!@#$%^&*(";
+const IOS_ASCII_SYMBOL_HID: Readonly<Record<string, { readonly usage: number; readonly shift?: boolean }>> = {
+  " ": { usage: 0x2c },
+  "\t": { usage: 0x2b },
+  "\n": { usage: 0x28 },
+  "\r": { usage: 0x28 },
+  "-": { usage: 0x2d },
+  "_": { usage: 0x2d, shift: true },
+  "=": { usage: 0x2e },
+  "+": { usage: 0x2e, shift: true },
+  "[": { usage: 0x2f },
+  "{": { usage: 0x2f, shift: true },
+  "]": { usage: 0x30 },
+  "}": { usage: 0x30, shift: true },
+  "\\": { usage: 0x31 },
+  "|": { usage: 0x31, shift: true },
+  ";": { usage: 0x33 },
+  ":": { usage: 0x33, shift: true },
+  "'": { usage: 0x34 },
+  '"': { usage: 0x34, shift: true },
+  "`": { usage: 0x35 },
+  "~": { usage: 0x35, shift: true },
+  ",": { usage: 0x36 },
+  "<": { usage: 0x36, shift: true },
+  ".": { usage: 0x37 },
+  ">": { usage: 0x37, shift: true },
+  "/": { usage: 0x38 },
+  "?": { usage: 0x38, shift: true },
+};
+
+function hidKeyForAsciiChar(char: string): { readonly usage: number; readonly shift?: boolean } | null {
+  const code = char.charCodeAt(0);
+  if (code >= 97 && code <= 122) return { usage: 0x04 + (code - 97) };
+  if (code >= 65 && code <= 90) return { usage: 0x04 + (code - 65), shift: true };
+  if (code >= 49 && code <= 57) return { usage: 0x1e + (code - 49) };
+  if (char === "0") return { usage: 0x27 };
+  const shiftedDigit = IOS_ASCII_SHIFTED_DIGITS.indexOf(char);
+  if (shiftedDigit === 0) return { usage: 0x27, shift: true };
+  if (shiftedDigit > 0) return { usage: 0x1e + (shiftedDigit - 1), shift: true };
+  return IOS_ASCII_SYMBOL_HID[char] ?? null;
 }
 
 const ANDROID_KEYCODE_BY_KEY: Readonly<Record<string, number>> = {
@@ -1755,7 +1801,43 @@ export function createDeviceStreamClient(
       }
     },
     sendText: (text) => {
-      if (platform !== "android") return;
+      if (!text) return;
+      if (platform === "ios") {
+        const sendIosKeyTap = (usage: number, modifier?: number) => {
+          if (modifier !== undefined) send(taggedJson(IOS_MSG_KEY, { type: "down", usage: modifier }));
+          send(taggedJson(IOS_MSG_KEY, { type: "down", usage }));
+          send(taggedJson(IOS_MSG_KEY, { type: "up", usage }));
+          if (modifier !== undefined) send(taggedJson(IOS_MSG_KEY, { type: "up", usage: modifier }));
+        };
+        const sendIosAscii = (value: string) => {
+          let sent = 0;
+          for (const character of value) {
+            if (sent >= IOS_MAX_TEXT_CHARS) return;
+            const mapped = hidKeyForAsciiChar(character);
+            if (!mapped) continue;
+            sendIosKeyTap(mapped.usage, mapped.shift ? IOS_SHIFT_LEFT_USAGE : undefined);
+            sent++;
+          }
+        };
+        const hasNonAscii = /[^\x00-\x7f]/u.test(text);
+        if (
+          hasNonAscii &&
+          typeof navigator !== "undefined" &&
+          typeof navigator.clipboard?.writeText === "function"
+        ) {
+          void navigator.clipboard
+            .writeText(text)
+            .then(() => {
+              if (!stopped) sendIosKeyTap(IOS_KEY_V_USAGE, IOS_META_LEFT_USAGE);
+            })
+            .catch(() => {
+              if (!stopped) sendIosAscii(text);
+            });
+          return;
+        }
+        sendIosAscii(text);
+        return;
+      }
       let chunk = "";
       let chunkBytes = 0;
       let sentChunks = 0;

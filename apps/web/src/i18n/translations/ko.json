@@ -6665,5 +6665,6 @@
   "settings.deviceSettings.deviceActionNeeded": "확인 필요",
   "settings.deviceSettings.deviceControlAllowed": "제어 허용됨",
   "settings.deviceSettings.deviceReadOnly": "읽기 전용",
-  "settings.deviceSettings.manageDevice": "관리"
+  "settings.deviceSettings.manageDevice": "관리",
+  "deviceAuth.setupGuide": "설정 가이드"
 }

@@ -92,6 +92,7 @@ export function DeviceStreamView(props: {
   readonly deviceId: string;
   readonly deviceName?: string;
   readonly deviceDescription?: string;
+  readonly physical?: boolean;
   readonly visible: boolean;
   readonly hostId: string;
   readonly allowPhoneView?: boolean;
@@ -125,6 +126,7 @@ export function DeviceStreamView(props: {
           hostId: props.hostId,
           platform: props.platform,
           deviceId: props.deviceId,
+          ...(props.physical ? { physical: true } : {}),
           access,
           viewId,
         })
@@ -219,10 +221,29 @@ export function DeviceStreamView(props: {
   const axElements = Option.getOrElse(AsyncResult.value(axResult), () => NO_AX_ELEMENTS);
 
   const activePointer = useRef<{ id: number; x: number; y: number } | null>(null);
+  const imeInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const composingRef = useRef(false);
+  const wheelGestureRef = useRef<{
+    curX: number;
+    curY: number;
+    timer: ReturnType<typeof setTimeout> | null;
+  } | null>(null);
+  const endWheelGesture = () => {
+    const gesture = wheelGestureRef.current;
+    if (!gesture) return;
+    wheelGestureRef.current = null;
+    if (gesture.timer !== null) clearTimeout(gesture.timer);
+    client?.sendTouch("end", gesture.curX, gesture.curY);
+  };
   useEffect(() => {
     if (!client || !inputState.connected) return;
     return () => {
       activePointer.current = null;
+      const gesture = wheelGestureRef.current;
+      if (gesture) {
+        wheelGestureRef.current = null;
+        if (gesture.timer !== null) clearTimeout(gesture.timer);
+      }
     };
   }, [client, inputState.connected]);
   const normalizedPoint = (event: React.PointerEvent<HTMLElement>) => {
@@ -231,6 +252,53 @@ export function DeviceStreamView(props: {
     const y = (event.clientY - rect.top) / rect.height;
     return { x: Math.min(1, Math.max(0, x)), y: Math.min(1, Math.max(0, y)) };
   };
+
+  const handleScreenWheel = (event: React.WheelEvent<HTMLElement>) => {
+    if (!client || !inputState.connected || activePointer.current !== null) return;
+    if (event.ctrlKey || event.metaKey) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const scaleX = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.width : 1;
+    const scaleY = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1;
+    const dx = -(event.deltaX * scaleX) / rect.width;
+    const dy = -(event.deltaY * scaleY) / rect.height;
+    if (Math.abs(dx) < 0.0005 && Math.abs(dy) < 0.0005) return;
+    event.preventDefault();
+    const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+    const anchorX = clamp((event.clientX - rect.left) / rect.width, 0.1, 0.9);
+    const anchorY = clamp((event.clientY - rect.top) / rect.height, 0.1, 0.9);
+    const stepX = clamp(dx, -0.35, 0.35);
+    const stepY = clamp(dy, -0.35, 0.35);
+    let gesture = wheelGestureRef.current;
+    if (
+      gesture &&
+      (gesture.curX + stepX <= 0.02 ||
+        gesture.curX + stepX >= 0.98 ||
+        gesture.curY + stepY <= 0.02 ||
+        gesture.curY + stepY >= 0.98)
+    ) {
+      endWheelGesture();
+      gesture = null;
+    }
+    if (!gesture) {
+      gesture = { curX: anchorX, curY: anchorY, timer: null };
+      wheelGestureRef.current = gesture;
+      client.sendTouch("begin", anchorX, anchorY);
+    }
+    const nextX = clamp(gesture.curX + stepX, 0.02, 0.98);
+    const nextY = clamp(gesture.curY + stepY, 0.02, 0.98);
+    gesture.curX = nextX;
+    gesture.curY = nextY;
+    client.sendTouch("move", nextX, nextY);
+    if (gesture.timer !== null) clearTimeout(gesture.timer);
+    gesture.timer = setTimeout(endWheelGesture, 120);
+  };
+
+  const isImeKeyEvent = (event: React.KeyboardEvent) =>
+    composingRef.current ||
+    event.nativeEvent.isComposing ||
+    event.nativeEvent.keyCode === 229 ||
+    event.key === "Process";
 
   const endPointer = (event: React.PointerEvent<HTMLElement>) => {
     const pointer = activePointer.current;
@@ -323,14 +391,23 @@ export function DeviceStreamView(props: {
         className={cn(
           "relative flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden outline-none",
           // Overlay the stream; focus (including pointer-driven focus) marks keyboard capture.
-          "after:pointer-events-none after:absolute after:inset-0 after:z-10 focus:after:ring-2 focus:after:ring-inset focus:after:ring-ring",
+          "after:pointer-events-none after:absolute after:inset-0 after:z-10 focus-within:after:ring-2 focus-within:after:ring-inset focus-within:after:ring-ring",
           controlsInset && "pr-14",
         )}
         tabIndex={0}
         role="application"
-        aria-label={`${props.platform === "ios" ? "iOS Simulator" : "Android Emulator"} screen`}
+        aria-label={
+          props.platform === "ios"
+            ? props.physical
+              ? "iOS Device screen"
+              : "iOS Simulator screen"
+            : props.physical
+              ? "Android Device screen"
+              : "Android Emulator screen"
+        }
         onKeyDown={(event) => {
           if (event.target !== event.currentTarget) return;
+          if (isImeKeyEvent(event)) return;
           if (event.metaKey && !["r", "R"].includes(event.key)) return;
           // Let browser paste chords fire the paste event.
           if (
@@ -345,13 +422,74 @@ export function DeviceStreamView(props: {
         onPaste={(event) => {
           if (event.target !== event.currentTarget) return;
           event.preventDefault();
-          client?.sendText(event.clipboardData.getData("text/plain"));
+          const text = event.clipboardData.getData("text/plain");
+          if (text) client?.sendText(text);
         }}
         onKeyUp={(event) => {
           if (event.target !== event.currentTarget) return;
+          if (isImeKeyEvent(event)) return;
           client?.sendKey(event.nativeEvent, "up");
         }}
       >
+        <textarea
+          ref={imeInputRef}
+          data-device-ime=""
+          aria-label="Device text input"
+          tabIndex={-1}
+          autoCapitalize="off"
+          autoCorrect="off"
+          autoComplete="off"
+          spellCheck={false}
+          className="pointer-events-none absolute top-0 left-0 size-px opacity-0"
+          onCompositionStart={() => {
+            composingRef.current = true;
+          }}
+          onCompositionEnd={(event) => {
+            composingRef.current = false;
+            const committed = event.data || event.currentTarget.value;
+            event.currentTarget.value = "";
+            if (committed) client?.sendText(committed);
+          }}
+          onInput={(event) => {
+            const nativeEvent = event.nativeEvent as InputEvent;
+            if (composingRef.current || nativeEvent.isComposing) return;
+            const value = event.currentTarget.value;
+            event.currentTarget.value = "";
+            if (value) client?.sendText(value);
+          }}
+          onPaste={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            const text = event.clipboardData.getData("text/plain");
+            event.currentTarget.value = "";
+            if (text) client?.sendText(text);
+          }}
+          onKeyDown={(event) => {
+            if (isImeKeyEvent(event)) return;
+            if (event.metaKey && !["r", "R"].includes(event.key)) return;
+            if (
+              (event.ctrlKey && (event.key === "v" || event.key === "V")) ||
+              (event.shiftKey && event.key === "Insert")
+            ) {
+              return;
+            }
+            if (
+              event.key.length === 1 &&
+              !event.ctrlKey &&
+              !event.metaKey &&
+              !event.altKey &&
+              event.key.charCodeAt(0) > 0x7f
+            ) {
+              return;
+            }
+            event.preventDefault();
+            client?.sendKey(event.nativeEvent, "down");
+          }}
+          onKeyUp={(event) => {
+            if (isImeKeyEvent(event)) return;
+            client?.sendKey(event.nativeEvent, "up");
+          }}
+        />
         <div
           data-device-bezel={showFlatBezel ? profile.id : undefined}
           className={cn(
@@ -382,13 +520,17 @@ export function DeviceStreamView(props: {
           onPointerDown={(event) => {
             if (event.button !== 0 || !inputState.connected || activePointer.current !== null)
               return;
+            endWheelGesture();
             event.currentTarget.setPointerCapture(event.pointerId);
             pointerRect.current = event.currentTarget.getBoundingClientRect();
-            (event.currentTarget.closest('[role="application"]') as HTMLElement | null)?.focus();
+            const ime = imeInputRef.current;
+            if (ime) ime.focus({ preventScroll: true });
+            else (event.currentTarget.closest('[role="application"]') as HTMLElement | null)?.focus();
             const { x, y } = normalizedPoint(event);
             activePointer.current = { id: event.pointerId, x, y };
             client?.sendTouch("begin", x, y);
           }}
+          onWheel={handleScreenWheel}
           onPointerMove={(event) => {
             if (activePointer.current?.id !== event.pointerId) return;
             const { x, y } = normalizedPoint(event);

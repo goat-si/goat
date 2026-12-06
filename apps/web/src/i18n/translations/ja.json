@@ -6665,5 +6665,6 @@
   "settings.deviceSettings.deviceActionNeeded": "操作が必要",
   "settings.deviceSettings.deviceControlAllowed": "操作を許可",
   "settings.deviceSettings.deviceReadOnly": "読み取り専用",
-  "settings.deviceSettings.manageDevice": "管理"
+  "settings.deviceSettings.manageDevice": "管理",
+  "deviceAuth.setupGuide": "セットアップガイド"
 }

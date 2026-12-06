@@ -6665,5 +6665,6 @@
   "settings.deviceSettings.deviceActionNeeded": "需要操作",
   "settings.deviceSettings.deviceControlAllowed": "已允许控制",
   "settings.deviceSettings.deviceReadOnly": "只读",
-  "settings.deviceSettings.manageDevice": "管理"
+  "settings.deviceSettings.manageDevice": "管理",
+  "deviceAuth.setupGuide": "设置指南"
 }

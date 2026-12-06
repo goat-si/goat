@@ -13,8 +13,13 @@ import { scopeThreadRef } from "@goat/client-runtime/environment";
 
 import { DeviceControlsRail } from "./DeviceControlsRail";
 import { DevicePanel } from "./DevicePanel";
+import { DeviceSetup, PlatformStatus } from "./DeviceSetup";
 import { DeviceStreamView, type DeviceViewControls } from "./DeviceStreamView";
+import { DeviceWorkspace } from "./DeviceWorkspace";
+import { Dialog } from "../ui/dialog";
+import { WizardPopup } from "../ui/wizard";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
+import { V1Boundary } from "../../seam/goat2/surfaces";
 import { resetDeviceStateStoreForTests } from "../../seam/state/device";
 import { setGoat2Navigator } from "../../seam/npm/tanstack-react-router";
 
@@ -478,6 +483,304 @@ describe("DeviceStreamView & DevicePanel parity", () => {
     expect(host.querySelector('[data-testid="mock-phone-viewport"]')).not.toBeNull();
 
     visSpy.mockRestore();
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it("captures Korean IME composition via hidden textarea and translates wheel scroll to touch gestures (PD-203, PD-213)", async () => {
+    vi.useFakeTimers();
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 300, 600),
+    );
+
+    try {
+      await act(async () => {
+        root.render(
+          createElement(
+            AppAtomRegistryProvider,
+            null,
+            createElement(DeviceStreamView, {
+              environmentId: ENV_ID,
+              platform: "ios",
+              deviceId: DEVICE_ID,
+              deviceName: "GOAT Dev iPhone",
+              physical: true,
+              hostId: HOST_ID,
+              visible: true,
+              allowPhoneView: false,
+            }),
+          ),
+        );
+      });
+
+      const ime = host.querySelector<HTMLTextAreaElement>("textarea[data-device-ime]")!;
+      expect(ime).not.toBeNull();
+      expect(host.querySelector('[role="application"]')?.getAttribute("aria-label")).toBe("iOS Device screen");
+
+      // IME composition suppresses sendKey while composing and commits Unicode text via sendText.
+      await act(async () => {
+        ime.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" }));
+        ime.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Process", keyCode: 229 }));
+      });
+      expect(mockState.session?.stream.sendKey).not.toHaveBeenCalled();
+
+      await act(async () => {
+        ime.value = "안녕하세요";
+        ime.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "안녕하세요" }));
+      });
+      expect(mockState.session?.stream.sendText).toHaveBeenCalledWith("안녕하세요");
+      expect(ime.value).toBe("");
+
+      // Wheel scroll over flat screen translates to touch begin -> move -> end.
+      const screenEl = host.querySelector<HTMLElement>("[data-device-screen]")!;
+      await act(async () => {
+        screenEl.dispatchEvent(
+          new WheelEvent("wheel", { bubbles: true, cancelable: true, clientX: 150, clientY: 300, deltaY: 120 }),
+        );
+      });
+      expect(mockState.session?.stream.sendTouch).toHaveBeenCalledWith("begin", 0.5, 0.5);
+      expect(mockState.session?.stream.sendTouch).toHaveBeenCalledWith("move", 0.5, expect.any(Number));
+      await act(async () => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(mockState.session?.stream.sendTouch).toHaveBeenCalledWith("end", 0.5, expect.any(Number));
+    } finally {
+      rectSpy.mockRestore();
+      vi.useRealTimers();
+      await act(async () => {
+        root.unmount();
+      });
+    }
+  });
+
+  it("renders a 1-line monochrome physical live control cap in DeviceWorkspace for Take over, Pause, and Resume (PD-218)", async () => {
+    const calls: Array<{ url: string; body: unknown }> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/api/device/physical-ios/")) {
+        calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify(makeDeviceState(true)), { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as typeof fetch;
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const baseDevice = {
+      hostId: HOST_ID,
+      id: DeviceId.make("00008130-PHYS"),
+      platform: "ios" as const,
+      name: "Jun iPhone",
+      version: "iOS 27.0",
+      booted: true,
+      physical: true,
+      transport: "usb",
+      allowControl: true,
+      paused: false,
+    };
+
+    await act(async () => {
+      root.render(
+        createElement(
+          AppAtomRegistryProvider,
+          null,
+          createElement(DeviceWorkspace, {
+            environmentId: ENV_ID,
+            device: baseDevice,
+            hostLabel: "This machine",
+            hostKind: "local",
+            hostDiagnostics: undefined,
+            visible: true,
+            onClose: vi.fn(),
+            onPowerOff: vi.fn(),
+          }),
+        ),
+      );
+    });
+
+    const bar = host.querySelector("[data-physical-control-bar]");
+    expect(bar).not.toBeNull();
+    expect(bar?.textContent).toContain("Control allowed");
+    const buttons = [...bar!.querySelectorAll<HTMLButtonElement>("button")];
+    const pauseBtn = buttons.find((b) => b.textContent?.trim() === "Pause");
+    const takeoverBtn = buttons.find((b) => b.textContent?.trim() === "Take over manually");
+    expect(pauseBtn).toBeDefined();
+    expect(takeoverBtn).toBeDefined();
+
+    await act(async () => {
+      pauseBtn?.click();
+      await Promise.resolve();
+    });
+    expect(calls.some((c) => c.url.endsWith("/api/device/physical-ios/00008130-PHYS/pause"))).toBe(true);
+
+    await act(async () => {
+      takeoverBtn?.click();
+      await Promise.resolve();
+    });
+    expect(
+      calls.some(
+        (c) =>
+          c.url.endsWith("/api/device/physical-ios/00008130-PHYS/control-mode") &&
+          JSON.stringify(c.body) === JSON.stringify({ allowControl: false }),
+      ),
+    ).toBe(true);
+
+    // Paused device shows Resume button.
+    await act(async () => {
+      root.render(
+        createElement(
+          AppAtomRegistryProvider,
+          null,
+          createElement(DeviceWorkspace, {
+            environmentId: ENV_ID,
+            device: { ...baseDevice, paused: true },
+            hostLabel: "This machine",
+            hostKind: "local",
+            hostDiagnostics: undefined,
+            visible: true,
+            onClose: vi.fn(),
+            onPowerOff: vi.fn(),
+          }),
+        ),
+      );
+    });
+    const resumeBtn = [...host.querySelectorAll<HTMLButtonElement>("[data-physical-control-bar] button")].find(
+      (b) => b.textContent?.trim() === "Resume",
+    );
+    expect(resumeBtn).toBeDefined();
+    await act(async () => {
+      resumeBtn?.click();
+      await Promise.resolve();
+    });
+    expect(calls.some((c) => c.url.endsWith("/api/device/physical-ios/00008130-PHYS/resume"))).toBe(true);
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it("surfaces real platform status messages and host diagnostics in DeviceSetup and DevicePanel (PD-205, PD-206)", async () => {
+    const failedState: DeviceServiceState = {
+      ...makeDeviceState(false),
+      devices: [],
+      hostStatus: "failed",
+      hostStatusDetail: "xcrun simctl exited with code 72: Xcode license not accepted",
+      hostStatuses: {
+        [HOST_ID]: {
+          status: "failed",
+          detail: "xcrun simctl exited with code 72: Xcode license not accepted",
+        },
+      },
+    };
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+
+    // PlatformStatus displays the real status.message alongside Ready / Not detected.
+    await act(async () => {
+      root.render(
+        createElement(PlatformStatus, {
+          platform: "iOS",
+          status: {
+            ready: false,
+            message: "Xcode is installed, but no iOS Simulator is available.",
+          },
+        }),
+      );
+    });
+    expect(host.textContent).toContain("Not detected");
+    expect(host.textContent).toContain("Xcode is installed, but no iOS Simulator is available.");
+
+    // DeviceSetup shows real hostStatusDetail when hostStatus === "failed".
+    globalThis.fetch = vi.fn(async () =>
+      new Response(JSON.stringify(failedState), { status: 200, headers: { "Content-Type": "application/json" } }),
+    ) as typeof fetch;
+    await act(async () => {
+      root.render(
+        createElement(
+          V1Boundary,
+          null,
+          createElement(
+            AppAtomRegistryProvider,
+            null,
+            createElement(
+              Dialog,
+              { open: true },
+              createElement(
+                WizardPopup,
+                null,
+                createElement(DeviceSetup, { environmentId: ENV_ID, state: failedState }),
+              ),
+            ),
+          ),
+        ),
+      );
+    });
+    await vi.waitFor(() => {
+      expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
+        "xcrun simctl exited with code 72: Xcode license not accepted",
+      );
+    });
+
+    // DevicePanel surfaces real hostStatusDetail when host failed & empty.
+    await act(async () => {
+      root.render(
+        createElement(
+          AppAtomRegistryProvider,
+          null,
+          createElement(DevicePanel, {
+            mode: "inline",
+            threadRef: scopeThreadRef(ENV_ID, THREAD_ID),
+            surface: { id: "device-failed", kind: "device" },
+            visible: true,
+            onDismissSetup: () => {},
+          }),
+        ),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(host.textContent).toContain("xcrun simctl exited with code 72: Xcode license not accepted");
+
+    // DevicePanel preserves real discovery detail when host is ready with diagnostics.
+    resetDeviceStateStoreForTests();
+    const readyWarningState: DeviceServiceState = {
+      ...makeDeviceState(false),
+      hostStatus: "ready",
+      hostStatuses: {
+        [HOST_ID]: {
+          status: "ready",
+          detail: "adb server timed out listing Android emulators",
+        },
+      },
+    };
+    globalThis.fetch = vi.fn(async () =>
+      new Response(JSON.stringify(readyWarningState), { status: 200, headers: { "Content-Type": "application/json" } }),
+    ) as typeof fetch;
+    await act(async () => {
+      root.render(
+        createElement(
+          AppAtomRegistryProvider,
+          null,
+          createElement(DevicePanel, {
+            mode: "inline",
+            threadRef: scopeThreadRef(ENV_ID, THREAD_ID),
+            surface: { id: "device-diag", kind: "device" },
+            visible: true,
+            onDismissSetup: () => {},
+          }),
+        ),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(host.textContent).toContain("adb server timed out listing Android emulators");
+
     await act(async () => {
       root.unmount();
     });

@@ -6665,5 +6665,6 @@
   "settings.deviceSettings.deviceActionNeeded": "Ação necessária",
   "settings.deviceSettings.deviceControlAllowed": "Controle permitido",
   "settings.deviceSettings.deviceReadOnly": "Somente leitura",
-  "settings.deviceSettings.manageDevice": "Gerenciar"
+  "settings.deviceSettings.manageDevice": "Gerenciar",
+  "deviceAuth.setupGuide": "Guia de configuração"
 }

@@ -137,24 +137,37 @@ export interface HevcStreamClient {
 }
 
 export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamClient {
-  let generation = 0, active = false, socket: WebSocket | null = null, decoder: VideoDecoder | null = null;
+  let generation = 0, active = false, wanted = false, listening = false, socket: WebSocket | null = null, decoder: VideoDecoder | null = null;
   let pending: VideoFrame | null = null, raf: number | null = null, needsKeyframe = true, dirty = true, configuring = false, timestamp = 0;
   let vps: Uint8Array | undefined, sps: Uint8Array | undefined, pps: Uint8Array | undefined;
   let format: 'hvcc' | 'annexb' = 'annexb', parameterRevision = 0, decoderEpoch = 0;
   let probeBuffer: Array<{ readonly key: boolean; readonly nalus: Uint8Array[] }> = [];
   let probeOverflowed = false;
-  const visibility = () => { if (document.visibilityState === 'hidden') stop(); };
   const request = options.requestAnimationFrame ?? globalThis.requestAnimationFrame;
   const cancel = options.cancelAnimationFrame ?? globalThis.cancelAnimationFrame;
   const maxQueue = () => options.maxDecodeQueueSize ?? 2;
-  const stop = () => {
+  const teardown = () => {
     active = false; generation++; decoderEpoch++; configuring = false;
     probeBuffer = []; probeOverflowed = false;
-    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', visibility);
     if (raf !== null) cancel(raf); raf = null; pending?.close(); pending = null;
     if (decoder && decoder.state !== 'closed') decoder.close(); decoder = null;
     if (socket) { socket.onmessage = null; socket.onerror = null; socket.onclose = null; socket.onopen = null; socket.close(); socket = null; }
     vps = sps = pps = undefined; needsKeyframe = true; dirty = true;
+  };
+  const stop = () => {
+    wanted = false;
+    if (typeof document !== 'undefined' && listening) {
+      document.removeEventListener('visibilitychange', visibility);
+      listening = false;
+    }
+    teardown();
+  };
+  const visibility = () => {
+    if (document.visibilityState === 'hidden') {
+      teardown();
+      return;
+    }
+    if (wanted && !active) connect();
   };
   const fallback = (reason: 'unsupported' | 'decoder-error', detail?: unknown) => { if (!active) return; stop(); options.onFallback(reason, detail); };
   const output = (frame: VideoFrame, token: number) => {
@@ -240,15 +253,28 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
     }
     decodeAu(key, nalus);
   };
-  const start = () => {
-    if (active) return; active = true; const token = ++generation;
-    if (typeof document !== 'undefined') { if (document.visibilityState === 'hidden') { stop(); return; } document.addEventListener('visibilitychange', visibility); }
+  const connect = () => {
+    if (active || !wanted) return;
+    active = true;
+    const token = ++generation;
     try {
       const Socket = options.WebSocket ?? globalThis.WebSocket; socket = new Socket(options.url); socket.binaryType = 'arraybuffer';
       socket.onmessage = (event) => { if (event.data instanceof ArrayBuffer || event.data instanceof Blob) void consume(event.data, token); };
       socket.onerror = (error) => fallback('decoder-error', error);
       socket.onclose = (event) => { if (active && token === generation) fallback('decoder-error', event); };
     } catch (error) { fallback('decoder-error', error); }
+  };
+  const start = () => {
+    if (wanted && active) return;
+    wanted = true;
+    if (typeof document !== 'undefined') {
+      if (!listening) {
+        document.addEventListener('visibilitychange', visibility);
+        listening = true;
+      }
+      if (document.visibilityState === 'hidden') return;
+    }
+    connect();
   };
   return { start, stop, dispose: stop };
 }

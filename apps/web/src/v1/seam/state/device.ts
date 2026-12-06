@@ -579,7 +579,15 @@ export async function deviceAdbPair(input: { address: string; pairingCode: strin
   const address = validAddress(input.address);
   if (!/^\d{4,12}$/u.test(input.pairingCode)) throw new Error("Enter a valid pairing code.");
   try { return await deviceMutation<Record<string, never>>("/api/device/adb/pair", { address, pairingCode: input.pairingCode }, environmentId); }
-  catch { throw new Error("Pairing failed. Check the address and code, then try again."); }
+  catch (cause) {
+    const raw = cause instanceof Error ? cause.message.trim() : "";
+    const sanitized = raw ? raw.split(input.pairingCode).join("[redacted]") : "";
+    throw new Error(
+      sanitized && !sanitized.includes(input.pairingCode)
+        ? sanitized
+        : "Pairing failed. Check the address and code, then try again.",
+    );
+  }
 }
 export function deviceAdbConnect(input: { address: string }, environmentId?: EnvironmentId) {
   return deviceMutation<{ ok?: boolean; address?: string; duplicateTransport?: boolean }>("/api/device/adb/connect", { address: validAddress(input.address) }, environmentId);
@@ -607,6 +615,40 @@ function physicalMutation(udid: string, action: string, body: unknown, environme
   if (!udid.trim()) throw new Error("Device ID is required.");
   return deviceMutation<Record<string, never>>(`/api/device/physical-ios/${encodeURIComponent(udid)}/${action}`, body, environmentId);
 }
+export type PhysicalIosInputCommand =
+  | { readonly type: "tap"; readonly x: number; readonly y: number }
+  | {
+      readonly type: "swipe";
+      readonly x1: number;
+      readonly y1: number;
+      readonly x2: number;
+      readonly y2: number;
+      readonly durationMs: number;
+    }
+  | { readonly type: "typeText"; readonly text: string }
+  | { readonly type: "keyPress"; readonly key: string; readonly modifiers: ReadonlyArray<string> }
+  | { readonly type: "button"; readonly name: string };
+
+export async function devicePhysicalAct(input: {
+  readonly udid: string;
+  readonly command: PhysicalIosInputCommand;
+}): Promise<unknown> {
+  if (!input.udid.trim()) throw new Error("Device ID is required.");
+  return deviceHttpRequest<unknown>(
+    `/api/device/physical-ios/${encodeURIComponent(input.udid)}/act`,
+    {
+      method: "POST",
+      body: {
+        command: input.command,
+        callGuard: true,
+        bannerGuard: true,
+        observeAfter: false,
+        settleBeforeObserve: false,
+      },
+    },
+  );
+}
+
 export const devicePhysicalPairWifi = (input: { udid: string; enabled?: boolean }, env?: EnvironmentId) => physicalMutation(input.udid, "pair-wifi", { enabled: input.enabled ?? true }, env);
 export const devicePhysicalControlMode = (input: { udid: string; allowControl: boolean }, env?: EnvironmentId) => physicalMutation(input.udid, "control-mode", { allowControl: input.allowControl }, env);
 export const devicePhysicalPause = (input: { udid: string }, env?: EnvironmentId) => physicalMutation(input.udid, "pause", {}, env);
