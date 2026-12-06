@@ -164,11 +164,11 @@ describe("Runtimes tab grouped by machine", () => {
 
   it("selects or clears one machine's runtimes, or every runtime at once", async () => {
     await openRuntimesWith(hostCheck);
-    // The button also counts the cc-02 server row on the App & servers tab.
-    expect(applyLabel()).toBe("Update 7");
+    // Scoped to the active Runtimes tab: counts only the 6 runtime updates (not the cc-02 server on the Apps tab).
+    expect(applyLabel()).toBe("Update 6");
 
     act(() => { checkbox(header("goat2-cc-01")).click(); });
-    expect(applyLabel()).toBe("Update 5");
+    expect(applyLabel()).toBe("Update 4");
     expect(checkbox(machine("goat2-cc-01").querySelector('[data-fleet-row="dev-cc01:agy"]')).getAttribute("aria-checked")).toBe("false");
     expect(checkbox(machine("goat2-cc-02").querySelector('[data-fleet-row="dev-cc02:pi"]')).getAttribute("aria-checked")).toBe("true");
 
@@ -177,9 +177,9 @@ describe("Runtimes tab grouped by machine", () => {
 
     const all = document.querySelector("[data-fleet-select-all]");
     act(() => { checkbox(all).click(); });
-    expect(applyLabel()).toBe("Update 7");
+    expect(applyLabel()).toBe("Update 6");
     act(() => { checkbox(all).click(); });
-    expect(applyLabel()).toBe("Update 1");
+    expect(applyLabel()).toBe("Update 0");
   });
 
   // Owner report 2026-12-05: two machines that were off on Pen showed as "goat2-pen-desktop-win"

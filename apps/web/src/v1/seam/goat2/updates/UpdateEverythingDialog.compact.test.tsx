@@ -186,11 +186,11 @@ describe("Update dialog in a long fleet", () => {
 
   it("selects or clears all of one machine's updates with its own checkbox, closed or open", async () => {
     await openWith(fleet);
-    // Three runtime updates and the cc-16 server on the other tab.
-    expect(applyLabel()).toBe("Update 4");
+    // Scoped to the active Runtimes tab: counts only the 3 runtime updates (not the cc-16 server on the other tab).
+    expect(applyLabel()).toBe("Update 3");
 
     act(() => { groupBox("goat2-cc-16").click(); });
-    expect(applyLabel()).toBe("Update 2");
+    expect(applyLabel()).toBe("Update 1");
     expect(groupBox("goat2-cc-16").getAttribute("aria-checked")).toBe("false");
     act(() => { toggle("goat2-cc-16").click(); });
     expect(rowBox("dev-cc16:codex").getAttribute("aria-checked")).toBe("false");
@@ -201,7 +201,7 @@ describe("Update dialog in a long fleet", () => {
     expect(groupBox("goat2-cc-16").getAttribute("aria-checked")).toBe("mixed");
     act(() => { groupBox("goat2-cc-16").click(); });
     expect(groupBox("goat2-cc-16").getAttribute("aria-checked")).toBe("true");
-    expect(applyLabel()).toBe("Update 4");
+    expect(applyLabel()).toBe("Update 3");
   });
 
   it("sums up the list in one line that also selects every update", async () => {
@@ -214,10 +214,10 @@ describe("Update dialog in a long fleet", () => {
     expect(all?.getAttribute("aria-checked")).toBe("true");
 
     act(() => { all?.click(); });
-    expect(applyLabel()).toBe("Update 1");
+    expect(applyLabel()).toBe("Update 0");
     expect(groupBox("goat2-cc-16").getAttribute("aria-checked")).toBe("false");
     act(() => { all?.click(); });
-    expect(applyLabel()).toBe("Update 4");
+    expect(applyLabel()).toBe("Update 3");
   });
 
   it("names the up-to-date machines only when asked", async () => {

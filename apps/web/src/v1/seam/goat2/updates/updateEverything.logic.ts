@@ -72,6 +72,47 @@ export function isThisMachineItem(item: FleetAppOrServerUpdateItem): boolean {
   return item.hostId === "local" || item.transport === "local";
 }
 
+/** A Hub row (this machine's Desktop app / local server, or an explicit Home server). */
+export function isHubAppOrServerItem(item: FleetAppOrServerUpdateItem): boolean {
+  return item.isHome === true || isThisMachineItem(item);
+}
+
+/** A remote Child server row that must wait for Hub updates to finish first. */
+export function isChildServerItem(item: FleetAppOrServerUpdateItem): boolean {
+  return item.kind === "server" && !isHubAppOrServerItem(item);
+}
+
+/** Whether the Hub (Desktop app or local/Home server) still has an available, in-flight, or failed update. */
+export function isHubUpdatePending(
+  check: FleetUpdateCheckResult | null,
+  rowProgress: RowProgressMap,
+  desktopAppNeedsUpdate = false,
+): boolean {
+  if (desktopAppNeedsUpdate) return true;
+  if (!check) return false;
+  return check.appAndServers.some((item) => {
+    if (!isHubAppOrServerItem(item) || isDesktopManagedAppItem(item)) return false;
+    const progress = rowProgress[item.id];
+    if (progress?.status === "succeeded" || progress?.status === "skipped") return false;
+    return (
+      item.status === "update_available" ||
+      item.status === "error" ||
+      isNeedsPrepareItem(item) ||
+      progress?.status === "failed" ||
+      progress?.status === "updating" ||
+      progress?.status === "unknown_outcome"
+    );
+  });
+}
+
+/** Whether a Child server row is blocked because the Hub must be updated first. */
+export function isBlockedByHubFirst(
+  item: FleetAppOrServerUpdateItem,
+  hubNeedsUpdate: boolean,
+): boolean {
+  return hubNeedsUpdate && isChildServerItem(item);
+}
+
 /**
  * A GOAT desktop app row the host leaves to the app's own updater: the row gets no checkbox and no host
  * reason text. Any other error on an app row is a real one and shows as such.
@@ -118,12 +159,25 @@ function isTerminalOrUnknownProgress(progress?: RowProgressState): boolean {
 export function isSelectableAppServerItem(
   item: FleetAppOrServerUpdateItem,
   progress?: RowProgressState,
+  options?: { readonly hubNeedsUpdate?: boolean },
 ): boolean {
   return (
     item.status === "update_available" &&
     !isNeedsPrepareItem(item) &&
-    !isTerminalOrUnknownProgress(progress)
+    !isTerminalOrUnknownProgress(progress) &&
+    !isBlockedByHubFirst(item, options?.hubNeedsUpdate === true)
   );
+}
+
+/** App & server rows that can currently be selected on the Apps tab (respecting Hub-first guard). */
+export function selectableAppServerIds(
+  items: ReadonlyArray<FleetAppOrServerUpdateItem>,
+  rowProgress: RowProgressMap,
+  options?: { readonly hubNeedsUpdate?: boolean },
+): ReadonlyArray<string> {
+  return items
+    .filter((item) => isSelectableAppServerItem(item, rowProgress[item.id], options))
+    .map((item) => item.id);
 }
 
 export function isSelectableRuntimeItem(
@@ -458,38 +512,45 @@ export function orderSelectedTargetsForApply(
   check: FleetUpdateCheckResult,
   selectedIds: ReadonlySet<string>,
   rowProgress?: RowProgressMap,
+  options?: { readonly tab?: FleetUpdateTab; readonly hubNeedsUpdate?: boolean },
 ): FleetUpdateApplyInput & {
   readonly itemIds: ReadonlyArray<string>;
   readonly targets: ReadonlyArray<FleetUpdateApplyTarget>;
 } {
   const targets: FleetUpdateApplyTarget[] = [];
   const seen = new Set<string>();
+  const includeAppAndServers = options?.tab === undefined || options.tab === "app_and_servers";
+  const includeRuntimes = options?.tab === undefined || options.tab === "runtimes";
 
-  for (const item of sortAppServerItemsForDisplay(check.appAndServers)) {
-    if (!selectedIds.has(item.id) || seen.has(item.id)) continue;
-    if (!isSelectableAppServerItem(item, rowProgress?.[item.id])) continue;
-    seen.add(item.id);
-    targets.push({
-      id: item.id,
-      category: "app_and_servers",
-      kind: item.kind,
-      hostId: item.hostId,
-      ...(item.targetVersion !== undefined ? { targetVersion: item.targetVersion } : {}),
-    });
+  if (includeAppAndServers) {
+    for (const item of sortAppServerItemsForDisplay(check.appAndServers)) {
+      if (!selectedIds.has(item.id) || seen.has(item.id)) continue;
+      if (!isSelectableAppServerItem(item, rowProgress?.[item.id], options)) continue;
+      seen.add(item.id);
+      targets.push({
+        id: item.id,
+        category: "app_and_servers",
+        kind: item.kind,
+        hostId: item.hostId,
+        ...(item.targetVersion !== undefined ? { targetVersion: item.targetVersion } : {}),
+      });
+    }
   }
 
-  for (const item of sortRuntimeItemsForDisplay(check.runtimes)) {
-    if (!selectedIds.has(item.id) || seen.has(item.id)) continue;
-    if (!isSelectableRuntimeItem(item, rowProgress?.[item.id])) continue;
-    seen.add(item.id);
-    targets.push({
-      id: item.id,
-      category: "runtimes",
-      kind: "runtime",
-      hostId: item.hostId,
-      runtime: item.runtime,
-      ...(item.targetVersion !== undefined ? { targetVersion: item.targetVersion } : {}),
-    });
+  if (includeRuntimes) {
+    for (const item of sortRuntimeItemsForDisplay(check.runtimes)) {
+      if (!selectedIds.has(item.id) || seen.has(item.id)) continue;
+      if (!isSelectableRuntimeItem(item, rowProgress?.[item.id])) continue;
+      seen.add(item.id);
+      targets.push({
+        id: item.id,
+        category: "runtimes",
+        kind: "runtime",
+        hostId: item.hostId,
+        runtime: item.runtime,
+        ...(item.targetVersion !== undefined ? { targetVersion: item.targetVersion } : {}),
+      });
+    }
   }
 
   return {
@@ -602,21 +663,28 @@ export function countSelectedActionable(
   check: FleetUpdateCheckResult | null,
   selectedIds: ReadonlySet<string>,
   rowProgress: RowProgressMap,
+  options?: { readonly tab?: FleetUpdateTab; readonly hubNeedsUpdate?: boolean },
 ): number {
   if (!check || selectedIds.size === 0) return 0;
   const counted = new Set<string>();
+  const includeAppAndServers = options?.tab === undefined || options.tab === "app_and_servers";
+  const includeRuntimes = options?.tab === undefined || options.tab === "runtimes";
 
-  for (const item of check.appAndServers) {
-    if (!selectedIds.has(item.id) || counted.has(item.id)) continue;
-    if (isSelectableAppServerItem(item, rowProgress[item.id])) {
-      counted.add(item.id);
+  if (includeAppAndServers) {
+    for (const item of check.appAndServers) {
+      if (!selectedIds.has(item.id) || counted.has(item.id)) continue;
+      if (isSelectableAppServerItem(item, rowProgress[item.id], options)) {
+        counted.add(item.id);
+      }
     }
   }
 
-  for (const item of check.runtimes) {
-    if (!selectedIds.has(item.id) || counted.has(item.id)) continue;
-    if (isSelectableRuntimeItem(item, rowProgress[item.id])) {
-      counted.add(item.id);
+  if (includeRuntimes) {
+    for (const item of check.runtimes) {
+      if (!selectedIds.has(item.id) || counted.has(item.id)) continue;
+      if (isSelectableRuntimeItem(item, rowProgress[item.id])) {
+        counted.add(item.id);
+      }
     }
   }
 

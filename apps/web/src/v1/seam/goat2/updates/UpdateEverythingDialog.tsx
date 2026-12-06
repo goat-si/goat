@@ -5,15 +5,13 @@ import { useDesktopUpdates } from "../../../../desktop/desktopUpdates.ts";
 import type {
   FleetAppOrServerUpdateItem,
   FleetUpdateCheckResult,
-  OpenCodexSyncResult,
 } from "../../../../host/fleetUpdateRpc.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { fleetUpdateProbe } from "../../../../host/fleetUpdateProbe.ts";
 import type { FleetUpdateCheckAnswer } from "../../../../host/fleetUpdateRpc.ts";
-import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
+import { useWebT } from "../../../../i18n/index.ts";
 import { RefreshCwIcon, XIcon } from "../../../components/solar";
 import { Button } from "../../../components/ui/button";
-import { Checkbox } from "../../../components/ui/checkbox";
 import {
   Dialog,
   DialogFooter,
@@ -26,26 +24,33 @@ import { Spinner } from "../../../components/ui/spinner";
 import { cn } from "../../../lib/utils";
 import {
   AppServerRow,
+  HubFirstGuardBanner,
   OutOfReachMachines,
   RuntimeMachineSection,
   RuntimeRow,
+  TabSelectAllBar,
   UpToDateMachines,
 } from "./UpdateEverythingRows.tsx";
 import { DesktopAppRow } from "./DesktopAppRow.tsx";
 import { AutoUpdateSwitches } from "./AutoUpdateParts.tsx";
+import { OpenCodexSyncStrip, type OpenCodexSyncState } from "./OpenCodexSyncStrip.tsx";
 import {
   countFleetUpdateTabs,
   countFleetUpdateMachines,
   countSelectedActionable,
   groupRuntimeItemsByMachine,
   isAppServerRowShown,
+  isChildServerItem,
   isDesktopManagedAppItem,
+  isHubUpdatePending,
+  isSelectableAppServerItem,
   isThisMachineItem,
   listRuntimeMachines,
   mergeFleetUpdateCheckSelection,
   orderSelectedTargetsForApply,
   resolveDefaultActiveTab,
   selectAllState,
+  selectableAppServerIds,
   selectableRuntimeIds,
   sortAppServerItemsForDisplay,
   upToDateAppServerMachines,
@@ -66,12 +71,6 @@ export interface UpdateEverythingDialogProps {
   ) => void;
 }
 
-type OpenCodexSyncState =
-  | { readonly status: "idle" }
-  | { readonly status: "syncing" }
-  | { readonly status: "succeeded"; readonly result: OpenCodexSyncResult }
-  | { readonly status: "failed"; readonly message: string };
-
 const TAB_ORDER: ReadonlyArray<FleetUpdateTab> = ["app_and_servers", "runtimes"];
 
 export function UpdateEverythingDialog({
@@ -90,6 +89,13 @@ export function UpdateEverythingDialog({
     inDesktopApp ? withDesktopAppRow(value, t("fleetUpdates.dialog.thisMachine")) : value;
   const appStatus = inDesktopApp ? desktop.state?.status : undefined;
   const appHasUpdate = appStatus === "available" || appStatus === "downloading" || appStatus === "downloaded";
+  const desktopAppNeedsUpdate =
+    inDesktopApp &&
+    (appHasUpdate ||
+      (appStatus === "error" &&
+        (desktop.state?.errorContext === "download" ||
+          desktop.state?.errorContext === "install" ||
+          desktop.state?.availableVersion !== null)));
   const appReadyToRestart = inDesktopApp && desktop.summary.actionKind === "install";
 
   const [check, setCheck] = useState<FleetUpdateCheckResult | null>(() => initialCheck && withAppRow(initialCheck));
@@ -238,14 +244,23 @@ export function UpdateEverythingDialog({
   const tabCounts = appHasUpdate
     ? { ...fleetTabCounts, appAndServers: fleetTabCounts.appAndServers + 1, total: fleetTabCounts.total + 1 }
     : fleetTabCounts;
-  const selectedCount = countSelectedActionable(check, selectedIds, rowProgress);
-  // With nothing else picked, the dialog's main button restarts into the downloaded app update.
-  const footerRestarts = selectedCount === 0 && appReadyToRestart && !isApplying;
+  const hubUpdatePending = isHubUpdatePending(check, rowProgress, desktopAppNeedsUpdate);
+  const selectedCount = countSelectedActionable(check, selectedIds, rowProgress, {
+    tab: activeTab,
+    hubNeedsUpdate: hubUpdatePending,
+  });
+  // On the Apps tab with no server picked, the main button restarts into the downloaded app update.
+  const footerRestarts = activeTab === "app_and_servers" && selectedCount === 0 && appReadyToRestart && !isApplying;
   // The app's own updater needs no host answer: its row shows while the first check still runs.
   const appAndServerItems = check?.appAndServers
     ?? (inDesktopApp ? withAppRow({ checkedAt: "", checkingMore: true, appAndServers: [], runtimes: [] }).appAndServers : []);
   const sortedAppAndServers = sortAppServerItemsForDisplay(appAndServerItems);
   const shownAppAndServers = sortedAppAndServers.filter((item) => isAppServerRowShown(item, rowProgress[item.id]));
+  const allAppServerIds = selectableAppServerIds(sortedAppAndServers, rowProgress, { hubNeedsUpdate: hubUpdatePending });
+  const allAppServersState = selectAllState(allAppServerIds, selectedIds);
+  const hasBlockedChildServers =
+    hubUpdatePending &&
+    shownAppAndServers.some((item) => isChildServerItem(item) && isSelectableAppServerItem(item, rowProgress[item.id]));
   const upToDateServers = upToDateAppServerMachines(sortedAppAndServers, rowProgress);
   const runtimeMachines = listRuntimeMachines(groupRuntimeItemsByMachine(check), rowProgress);
   const allRuntimeIds = selectableRuntimeIds(check?.runtimes ?? [], rowProgress);
@@ -317,10 +332,14 @@ export function UpdateEverythingDialog({
     });
   };
 
-  const applyItemIds = async (idsToApply: ReadonlySet<string>) => {
+  const applyItemIds = async (idsToApply: ReadonlySet<string>, tab: FleetUpdateTab) => {
     const currentCheck = checkRef.current;
     if (!client || !currentCheck || idsToApply.size === 0 || applyingRef.current) return;
-    const payload = orderSelectedTargetsForApply(currentCheck, idsToApply, rowProgressRef.current);
+    const hubNeedsUpdate = isHubUpdatePending(currentCheck, rowProgressRef.current, desktopAppNeedsUpdate);
+    const payload = orderSelectedTargetsForApply(currentCheck, idsToApply, rowProgressRef.current, {
+      tab,
+      hubNeedsUpdate,
+    });
     if (payload.itemIds.length === 0) return;
 
     const includedOpenCodex = (payload.targets ?? []).some(
@@ -416,16 +435,16 @@ export function UpdateEverythingDialog({
   };
 
   const handleApplySelected = () => {
-    void applyItemIds(selectedIds);
+    void applyItemIds(selectedIds, activeTab);
   };
 
-  const handleRetryRow = (id: string) => {
+  const handleRetryRow = (id: string, tab: FleetUpdateTab) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
       next.add(id);
       return next;
     });
-    void applyItemIds(new Set([id]));
+    void applyItemIds(new Set([id]), tab);
   };
 
   const handlePrepareSshHost = async (item: FleetAppOrServerUpdateItem) => {
@@ -502,82 +521,6 @@ export function UpdateEverythingDialog({
       return;
     }
     setSyncState({ status: "succeeded", result: answer.value });
-  };
-
-  const renderSyncFeedback = () => {
-    if (syncState.status === "idle" || syncState.status === "syncing") return null;
-    if (syncState.status === "failed") {
-      return (
-        <p data-opencodex-sync-status="failed" role="alert" className="mt-1 text-xs text-error-foreground">
-          {syncState.message}
-        </p>
-      );
-    }
-    const { syncedHosts, failedHosts, deferredHosts, unknownHosts, modelsLoaded } = syncState.result;
-    // Children not synced this time (P1-03.1): each one says why, and an unknown outcome says the sync may have run.
-    const deferredKeys: Record<string, WebTranslationKey> = { busy: "fleetUpdates.dialog.syncDeferredBusy", activity_unknown: "fleetUpdates.dialog.syncDeferredActivityUnknown", no_link: "fleetUpdates.dialog.syncDeferredNoLink", not_fenced: "fleetUpdates.dialog.syncDeferredNotFenced", child_too_old: "fleetUpdates.dialog.syncDeferredChildTooOld", opencodex_too_old: "fleetUpdates.dialog.syncDeferredOpencodexTooOld" };
-    const deferredReason = (reason: string): string => {
-      const key = deferredKeys[reason];
-      return key ? t(key) : t("fleetUpdates.dialog.syncDeferredOther", { reason });
-    };
-    const notSynced =
-      failedHosts.length + deferredHosts.length + unknownHosts.length > 0 ? (
-        <ul data-opencodex-sync-not-synced="" className="mt-1 list-none space-y-0.5 text-xs text-warning-foreground">
-          {failedHosts.map((entry) => (
-            <li key={"failed:" + entry.host} data-opencodex-sync-failed={entry.linkMismatch ?? "error"}>
-              {entry.error
-                ? t("fleetUpdates.dialog.syncDeferred", { host: entry.host, why: entry.error })
-                : entry.host}
-            </li>
-          ))}
-          {deferredHosts.map((entry) => (
-            <li key={"deferred:" + entry.host} data-opencodex-sync-deferred={entry.reason}>
-              {t("fleetUpdates.dialog.syncDeferred", {
-                host: entry.host,
-                why: deferredReason(entry.reason),
-              })}
-            </li>
-          ))}
-          {unknownHosts.map((entry) => (
-            <li key={"unknown:" + entry.host} data-opencodex-sync-unknown={entry.cause}>
-              {t("fleetUpdates.dialog.syncUnknown", { host: entry.host })}
-            </li>
-          ))}
-        </ul>
-      ) : null;
-    if (failedHosts.length > 0) {
-      const partialMessage =
-        failedHosts.length === 1
-          ? t("fleetUpdates.dialog.syncPartialFailureOne", {
-              models: modelsLoaded,
-              failed: failedHosts.length,
-            })
-          : t("fleetUpdates.dialog.syncPartialFailureOther", {
-              models: modelsLoaded,
-              failed: failedHosts.length,
-            });
-      return (
-        <>
-          <p data-opencodex-sync-status="partial" role="status" className="mt-1 text-xs text-warning-foreground">
-            {partialMessage}
-          </p>
-          {notSynced}
-        </>
-      );
-    }
-    const hostCount = syncedHosts.length;
-    const message =
-      hostCount === 1
-        ? t("fleetUpdates.dialog.syncSuccessOne", { models: modelsLoaded, hosts: hostCount })
-        : t("fleetUpdates.dialog.syncSuccessOther", { models: modelsLoaded, hosts: hostCount });
-    return (
-      <>
-        <p data-opencodex-sync-status="succeeded" role="status" className="mt-1 text-xs text-success-foreground">
-          {message}
-        </p>
-        {notSynced}
-      </>
-    );
   };
 
   return (
@@ -743,26 +686,42 @@ export function UpdateEverythingDialog({
                   </Button>
                 </div>
               ) : (
-                <div className="divide-y divide-border/65 overflow-hidden rounded-lg border border-border/75 bg-background">
-                  {shownAppAndServers.map((item) => isDesktopManagedAppItem(item) ? (
-                    <DesktopAppRow
-                      key={item.id}
-                      item={item}
-                      desktop={inDesktopApp && isThisMachineItem(item) ? desktop : null}
+                <div className="flex flex-col gap-2">
+                  {hasBlockedChildServers ? <HubFirstGuardBanner /> : null}
+                  {allAppServerIds.length > 0 ? (
+                    <TabSelectAllBar
+                      state={allAppServersState}
+                      ariaLabel={t("fleetUpdates.dialog.selectAllAppAndServers")}
+                      summary={t(
+                        allAppServerIds.length === 1 ? "fleetUpdates.dialog.updatesOne" : "fleetUpdates.dialog.updatesOther",
+                        { count: allAppServerIds.length },
+                      )}
+                      disabled={isApplying}
+                      onToggle={() => handleToggleMany(allAppServerIds, allAppServersState !== "checked")}
                     />
-                  ) : (
-                    <AppServerRow
-                      key={item.id}
-                      item={item}
-                      checked={selectedIds.has(item.id)}
-                      progress={rowProgress[item.id]}
-                      busyApplying={isApplying}
-                      onToggle={handleToggleItem}
-                      onPrepare={(target) => void handlePrepareSshHost(target)}
-                      onRetryApply={handleRetryRow}
-                      onCheckStatus={() => void runCheck({ force: true })}
-                    />
-                  ))}
+                  ) : null}
+                  <div className="divide-y divide-border/65 overflow-hidden rounded-lg border border-border/75 bg-background">
+                    {shownAppAndServers.map((item) => isDesktopManagedAppItem(item) ? (
+                      <DesktopAppRow
+                        key={item.id}
+                        item={item}
+                        desktop={inDesktopApp && isThisMachineItem(item) ? desktop : null}
+                      />
+                    ) : (
+                      <AppServerRow
+                        key={item.id}
+                        item={item}
+                        checked={selectedIds.has(item.id)}
+                        progress={rowProgress[item.id]}
+                        busyApplying={isApplying}
+                        blockedByHub={hubUpdatePending && isChildServerItem(item)}
+                        onToggle={handleToggleItem}
+                        onPrepare={(target) => void handlePrepareSshHost(target)}
+                        onRetryApply={(id) => handleRetryRow(id, "app_and_servers")}
+                        onCheckStatus={() => void runCheck({ force: true })}
+                      />
+                    ))}
+                  </div>
                 </div>
               )}
               <UpToDateMachines machines={upToDateServers} />
@@ -799,33 +758,22 @@ export function UpdateEverythingDialog({
               ) : (
                 <div className="flex flex-col gap-2">
                   {allRuntimeIds.length > 0 ? (
-                    <label
-                      data-fleet-select-all=""
-                      className={cn(
-                        "flex items-center gap-2.5 px-3 text-xs text-muted-foreground",
-                        isApplying ? "cursor-default" : "cursor-pointer",
-                      )}
-                    >
-                      <Checkbox
-                        checked={allRuntimesState === "checked"}
-                        indeterminate={allRuntimesState === "mixed"}
-                        disabled={isApplying}
-                        aria-label={t("fleetUpdates.dialog.selectAllRuntimes")}
-                        onCheckedChange={() => handleToggleMany(allRuntimeIds, allRuntimesState !== "checked")}
-                      />
-                      <span className="tabular-nums">
-                        {t("fleetUpdates.dialog.summary", {
-                          machines: t(
-                            machinesWithUpdates === 1 ? "fleetUpdates.dialog.machinesOne" : "fleetUpdates.dialog.machinesOther",
-                            { count: machinesWithUpdates },
-                          ),
-                          updates: t(
-                            allRuntimeIds.length === 1 ? "fleetUpdates.dialog.updatesOne" : "fleetUpdates.dialog.updatesOther",
-                            { count: allRuntimeIds.length },
-                          ),
-                        })}
-                      </span>
-                    </label>
+                    <TabSelectAllBar
+                      state={allRuntimesState}
+                      ariaLabel={t("fleetUpdates.dialog.selectAllRuntimes")}
+                      summary={t("fleetUpdates.dialog.summary", {
+                        machines: t(
+                          machinesWithUpdates === 1 ? "fleetUpdates.dialog.machinesOne" : "fleetUpdates.dialog.machinesOther",
+                          { count: machinesWithUpdates },
+                        ),
+                        updates: t(
+                          allRuntimeIds.length === 1 ? "fleetUpdates.dialog.updatesOne" : "fleetUpdates.dialog.updatesOther",
+                          { count: allRuntimeIds.length },
+                        ),
+                      })}
+                      disabled={isApplying}
+                      onToggle={() => handleToggleMany(allRuntimeIds, allRuntimesState !== "checked")}
+                    />
                   ) : null}
                   {runtimeMachines.listed.map(({ group, rows, updateIds, checkFailed }) => (
                     <RuntimeMachineSection
@@ -849,7 +797,7 @@ export function UpdateEverythingDialog({
                           progress={rowProgress[item.id]}
                           busyApplying={isApplying}
                           onToggle={handleToggleItem}
-                          onRetryApply={handleRetryRow}
+                          onRetryApply={(id) => handleRetryRow(id, "runtimes")}
                           onCheckStatus={() => void runCheck({ force: true })}
                         />
                       ))}
@@ -874,34 +822,11 @@ export function UpdateEverythingDialog({
                 }))}
               />
 
-              <div
-                data-opencodex-sync-strip=""
-                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/75 bg-muted/35 px-3 py-2.5"
-              >
-                <div className="min-w-0 flex-1">
-                  <p className="text-xs text-muted-foreground">
-                    {t("fleetUpdates.dialog.openCodexSyncHelper")}
-                  </p>
-                  {renderSyncFeedback()}
-                </div>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  disabled={syncState.status === "syncing" || unsupported}
-                  onClick={() => void handleSyncOpenCodex()}
-                  data-opencodex-sync-btn=""
-                >
-                  {syncState.status === "syncing" ? (
-                    <>
-                      <Spinner size="xs" tone="current" />
-                      <span>{t("fleetUpdates.dialog.syncingOpenCodex")}</span>
-                    </>
-                  ) : (
-                    t("fleetUpdates.dialog.syncOpenCodex")
-                  )}
-                </Button>
-              </div>
+              <OpenCodexSyncStrip
+                syncState={syncState}
+                disabled={unsupported}
+                onSync={() => void handleSyncOpenCodex()}
+              />
             </div>
           )}
 

@@ -161,6 +161,7 @@ export function AppServerRow({
   checked,
   progress,
   busyApplying,
+  blockedByHub = false,
   onToggle,
   onPrepare,
   onRetryApply,
@@ -170,6 +171,7 @@ export function AppServerRow({
   readonly checked: boolean;
   readonly progress: RowProgressState | undefined;
   readonly busyApplying: boolean;
+  readonly blockedByHub?: boolean;
   readonly onToggle: (id: string, nextChecked: boolean) => void;
   readonly onPrepare: (item: FleetAppOrServerUpdateItem) => void;
   readonly onRetryApply: (id: string) => void;
@@ -179,7 +181,7 @@ export function AppServerRow({
   const machineName = formatMachineDisplayName(item.hostName, item.hostSubtitle);
   const versionDelta = formatVersionDelta(item.currentVersion, item.targetVersion);
   const needsPrepare = isNeedsPrepareItem(item);
-  const selectable = isSelectableAppServerItem(item, progress);
+  const selectable = isSelectableAppServerItem(item, progress, { hubNeedsUpdate: blockedByHub });
 
   if (needsPrepare) {
     const isPreparing = progress?.status === "updating";
@@ -305,6 +307,11 @@ export function AppServerRow({
             </div>
             <p className="mt-0.5 text-xs tabular-nums text-muted-foreground">{secondaryText}</p>
           </label>
+          {blockedByHub && item.status === "update_available" && !rowError ? (
+            <p data-hub-first-blocked="" className="mt-1 text-xs text-warning-foreground">
+              {t("fleetUpdates.dialog.hubFirstChildBlocked")}
+            </p>
+          ) : null}
           <RowNote error={rowError} applyFailed={progress?.status === "failed"} />
         </div>
       </div>
@@ -312,7 +319,7 @@ export function AppServerRow({
       <div className="self-center">
         <RowStatusIndicator
           progress={progress}
-          disabled={busyApplying}
+          disabled={busyApplying || blockedByHub}
           onRetry={() => onRetryApply(item.id)}
           onCheckStatus={onCheckStatus}
         />
@@ -630,6 +637,55 @@ export function UpToDateMachines({
         </li>
       ))}
     </MachineSummaryLine>
+  );
+}
+
+/** Banner explaining why remote Child server updates wait until the Hub finishes updating. */
+export function HubFirstGuardBanner() {
+  const t = useWebT();
+  return (
+    <div
+      role="status"
+      data-fleet-hub-first-guard=""
+      className="flex items-center gap-2 rounded-lg border border-warning/40 bg-warning-surface px-3 py-2 text-xs text-warning-foreground"
+    >
+      <CircleAlertIcon className="size-3.5 shrink-0" aria-hidden />
+      <span>{t("fleetUpdates.dialog.hubFirstGuard")}</span>
+    </div>
+  );
+}
+
+/** Tab-scoped select-all bar for either App & servers or Runtimes. */
+export function TabSelectAllBar({
+  state,
+  ariaLabel,
+  summary,
+  disabled,
+  onToggle,
+}: {
+  readonly state: "checked" | "unchecked" | "mixed";
+  readonly ariaLabel: string;
+  readonly summary: string;
+  readonly disabled: boolean;
+  readonly onToggle: () => void;
+}) {
+  return (
+    <label
+      data-fleet-select-all=""
+      className={cn(
+        "flex items-center gap-2.5 px-3 text-xs text-muted-foreground",
+        disabled ? "cursor-default" : "cursor-pointer",
+      )}
+    >
+      <Checkbox
+        checked={state === "checked"}
+        indeterminate={state === "mixed"}
+        disabled={disabled}
+        aria-label={ariaLabel}
+        onCheckedChange={onToggle}
+      />
+      <span className="tabular-nums">{summary}</span>
+    </label>
   );
 }
 

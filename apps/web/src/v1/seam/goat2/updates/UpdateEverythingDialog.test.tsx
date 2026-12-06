@@ -218,7 +218,7 @@ describe("UpdateEverythingDialog", () => {
     expect(getTab("app_and_servers").querySelector("[data-fleet-tab-count]")?.textContent).toBe("1");
     expect(getTab("runtimes").querySelector("[data-fleet-tab-count]")?.textContent).toBe("1");
   });
-  it("sends a closed host apply frame and displays the host's apply results", async () => {
+  it("sends a closed host apply frame scoped to the active tab and displays the host's apply results", async () => {
     const { transport } = await mountOpenDialog(makeFullSnapshot({ appAndServers: [makeApp(), makeServer()] }));
     const dialog = getDialog();
     act(() => { dialog.querySelector<HTMLButtonElement>("[data-fleet-update-apply]")?.click(); });
@@ -226,28 +226,48 @@ describe("UpdateEverythingDialog", () => {
     const schema = clientFrameSchema.oneOf.find((entry) => entry.properties.type.const === "fleet_update_apply")!;
     expect(schema.additionalProperties).toBe(false);
     expect(Object.keys(frame).filter((key) => !(key in schema.properties))).toEqual([]);
-    expect(frame["serverIds"]).toEqual(["app:local", "server:studio-mac"]);
-    expect(frame["runtimeIds"]).toEqual(["runtime:local:opencodex", "runtime:cc-04:opencodex", "runtime:cc-04:codex"]);
+    expect(frame["serverIds"]).toEqual(["app:local"]);
+    expect(frame["runtimeIds"]).toEqual([]);
     act(() => {
       transport.replyOk(transport.lastReqId("fleet_update_apply"), {
         fleetUpdateApply: {
-          openCodexOrderEnforced: true,
-          servers: [
-            { id: "app:local", host: "local", target: "desktop", status: "updated", fromVersion: "0.24.0", toVersion: "0.25.0", openCodexRole: null },
-            { id: "server:studio-mac", host: "studio-mac", target: "server", status: "failed", openCodexRole: null, error: "Host refused update" },
-          ],
-          runtimes: [
-            { id: "runtime:local:opencodex", host: "local", target: "opencodex", status: "already_current", openCodexRole: "home" },
-            { id: "runtime:cc-04:opencodex", host: "cc-04", target: "opencodex", status: "skipped", openCodexRole: "child", error: "Home failed" },
-            { id: "runtime:cc-04:codex", host: "cc-04", target: "codex", status: "updated", openCodexRole: null },
-          ], succeeded: 3, failed: 1, skipped: 1,
+          openCodexOrderEnforced: false,
+          servers: [{ id: "app:local", host: "local", target: "desktop", status: "updated", fromVersion: "0.24.0", toVersion: "0.25.0", openCodexRole: null }],
+          runtimes: [], succeeded: 1, failed: 0, skipped: 0,
         },
       });
     });
     await flushMicrotasks();
     expect(dialog.querySelector('[data-fleet-row="app:local"] [data-row-status="succeeded"]')).not.toBeNull();
+    act(() => { dialog.querySelector<HTMLButtonElement>("[data-fleet-update-apply]")?.click(); });
+    expect(transport.framesOf("fleet_update_apply").at(-1)).toMatchObject({ serverIds: ["server:studio-mac"], runtimeIds: [] });
+    act(() => {
+      transport.replyOk(transport.lastReqId("fleet_update_apply"), {
+        fleetUpdateApply: {
+          openCodexOrderEnforced: false,
+          servers: [{ id: "server:studio-mac", host: "studio-mac", target: "server", status: "failed", openCodexRole: null, error: "Host refused update" }],
+          runtimes: [], succeeded: 0, failed: 1, skipped: 0,
+        },
+      });
+    });
+    await flushMicrotasks();
     expect(dialog.querySelector('[data-fleet-row="server:studio-mac"]')?.textContent).toContain("Host refused update");
     act(() => { getTab("runtimes").click(); });
+    act(() => { dialog.querySelector<HTMLButtonElement>("[data-fleet-update-apply]")?.click(); });
+    expect(transport.framesOf("fleet_update_apply").at(-1)).toMatchObject({ serverIds: [], runtimeIds: ["runtime:local:opencodex", "runtime:cc-04:opencodex", "runtime:cc-04:codex"] });
+    act(() => {
+      transport.replyOk(transport.lastReqId("fleet_update_apply"), {
+        fleetUpdateApply: {
+          openCodexOrderEnforced: true, servers: [],
+          runtimes: [
+            { id: "runtime:local:opencodex", host: "local", target: "opencodex", status: "already_current", openCodexRole: "home" },
+            { id: "runtime:cc-04:opencodex", host: "cc-04", target: "opencodex", status: "skipped", openCodexRole: "child", error: "Home failed" },
+            { id: "runtime:cc-04:codex", host: "cc-04", target: "codex", status: "updated", openCodexRole: null },
+          ], succeeded: 1, failed: 1, skipped: 1,
+        },
+      });
+    });
+    await flushMicrotasks();
     expect(dialog.querySelector('[data-fleet-row="runtime:local:opencodex"] [data-row-status="skipped"]')).not.toBeNull();
     expect(dialog.querySelector('[data-fleet-row="runtime:cc-04:opencodex"]')?.textContent).toContain("Home failed");
   });
@@ -285,22 +305,23 @@ describe("UpdateEverythingDialog", () => {
   });
   it("streams Checking for more..., polls and merges new items while preserving user deselections, then hides indicator", async () => {
     vi.useFakeTimers();
+    const hubUpToDate = makeApp({ status: "up_to_date", currentVersion: "0.25.0", targetVersion: "0.25.0" });
     const { transport } = await mountOpenDialog(
-      makeCheck({ checkingMore: true, appAndServers: [makeApp(), makeServer()], runtimes: [makeRuntime()] }),
+      makeCheck({ checkingMore: true, appAndServers: [hubUpToDate, makeServer()], runtimes: [makeRuntime()] }),
       {},
     );
     const dialog = getDialog();
     expect(dialog.querySelector("[data-fleet-checking-more]")?.textContent).toContain("Checking for more...");
-    expect(dialog.querySelector("[data-fleet-update-apply]")?.textContent).toBe("Update 3");
+    expect(dialog.querySelector("[data-fleet-update-apply]")?.textContent).toBe("Update 1");
     // Deselect server:studio-mac before poll arrives
     act(() => { getRowCheckbox("server:studio-mac").click(); });
-    expect(dialog.querySelector("[data-fleet-update-apply]")?.textContent).toBe("Update 2");
+    expect(dialog.querySelector("[data-fleet-update-apply]")?.textContent).toBe("Update 0");
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     expect(transport.framesOf("fleet_update_check")).toHaveLength(2);
     act(() => {
       transport.replyOk(transport.lastReqId("fleet_update_check"), makeCheck({
         checkedAt: "2026-12-02T12:00:02.000Z",
-        appAndServers: [makeApp(), makeServer(), makeServer({ id: "server:mini-2", hostId: "mini-2", hostName: "mini-2" })],
+        appAndServers: [hubUpToDate, makeServer(), makeServer({ id: "server:mini-2", hostId: "mini-2", hostName: "mini-2" })],
         runtimes: [
           makeRuntime(),
           makeRuntime({
@@ -313,22 +334,25 @@ describe("UpdateEverythingDialog", () => {
     });
     await flushMicrotasks();
     expect(dialog.querySelector("[data-fleet-checking-more]")).toBeNull();
-    expect(getTab("app_and_servers").querySelector("[data-fleet-tab-count]")?.textContent).toBe("3");
+    expect(getTab("app_and_servers").querySelector("[data-fleet-tab-count]")?.textContent).toBe("2");
     expect(getTab("runtimes").querySelector("[data-fleet-tab-count]")?.textContent).toBe("2");
     expect(getRowCheckbox("server:studio-mac").getAttribute("aria-checked")).toBe("false");
     expect(getRowCheckbox("server:mini-2").getAttribute("aria-checked")).toBe("true");
-    expect(dialog.querySelector("[data-fleet-update-apply]")?.textContent).toBe("Update 4");
+    expect(dialog.querySelector("[data-fleet-update-apply]")?.textContent).toBe("Update 1");
   });
-  it("checks actionable rows by default across both tabs, decrements Update N, and disables Update 0", async () => {
+  it("checks actionable rows by default per tab, decrements tab-scoped Update N, and disables Update 0", async () => {
     await mountOpenDialog(makeCheck({ appAndServers: [makeApp(), makePrepare()], runtimes: [makeRuntime()] }));
     const dialog = getDialog();
     const applyBtn = dialog.querySelector<HTMLButtonElement>("[data-fleet-update-apply]");
-    expect(applyBtn?.textContent).toBe("Update 2");
+    expect(applyBtn?.textContent).toBe("Update 1");
     expect(applyBtn?.disabled).toBe(false);
     expect(getRowCheckbox("app:local").getAttribute("aria-checked")).toBe("true");
     act(() => { getRowCheckbox("app:local").click(); });
-    expect(applyBtn?.textContent).toBe("Update 1");
+    expect(applyBtn?.textContent).toBe("Update 0");
+    expect(applyBtn?.disabled).toBe(true);
     act(() => { getTab("runtimes").click(); });
+    expect(applyBtn?.textContent).toBe("Update 1");
+    expect(applyBtn?.disabled).toBe(false);
     expect(getRowCheckbox("runtime:cc-04:codex").getAttribute("aria-checked")).toBe("true");
     act(() => { getRowCheckbox("runtime:cc-04:codex").click(); });
     expect(applyBtn?.textContent).toBe("Update 0");
@@ -427,34 +451,40 @@ describe("UpdateEverythingDialog", () => {
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
   });
 
-  it("applies selected updates in Home-before-Children order, shows progress and partial failures, and retries a single failed row", async () => {
-    const { transport } = await mountOpenDialog(
-      makeFullSnapshot({ appAndServers: [makeApp(), makeServer()] }),
-    );
+  it("applies selected updates per tab in Hub-first and Home-before-Children order, shows progress and partial failures, and retries a single failed row", async () => {
+    const { transport } = await mountOpenDialog(makeFullSnapshot({ appAndServers: [makeApp(), makeServer()] }));
     const dialog = getDialog();
     const applyBtn = dialog.querySelector<HTMLButtonElement>("[data-fleet-update-apply]");
-    expect(applyBtn?.textContent).toBe("Update 5");
-
+    expect(applyBtn?.textContent).toBe("Update 1");
     act(() => { applyBtn?.click(); });
-    expect(transport.framesOf("fleet_update_apply").at(-1)?.["serverIds"]).toEqual([
-      "app:local",
-      "server:studio-mac",
-    ]);
-    expect(transport.framesOf("fleet_update_apply").at(-1)?.["runtimeIds"]).toEqual([
-      "runtime:local:opencodex",
-      "runtime:cc-04:opencodex",
-      "runtime:cc-04:codex",
-    ]);
+    expect(transport.framesOf("fleet_update_apply").at(-1)).toMatchObject({ serverIds: ["app:local"], runtimeIds: [] });
     expect(dialog.querySelector('[data-fleet-row="app:local"] [data-row-status="updating"]')).not.toBeNull();
-    expect(dialog.querySelector('[data-fleet-row="server:studio-mac"] [data-row-status="updating"]')).not.toBeNull();
     expect(applyBtn?.disabled).toBe(true);
-
+    act(() => { transport.replyOk(transport.lastReqId("fleet_update_apply"), { openCodexOrderEnforced: false, results: [{ id: "app:local", ok: true, status: "succeeded", updatedVersion: "0.25.0" }] } satisfies FleetUpdateApplyResult); });
+    await flushMicrotasks();
+    expect(dialog.querySelector('[data-fleet-row="app:local"] [data-row-status="succeeded"]')?.textContent).toContain("Updated");
+    act(() => { applyBtn?.click(); });
+    expect(transport.framesOf("fleet_update_apply").at(-1)).toMatchObject({ serverIds: ["server:studio-mac"], runtimeIds: [] });
+    act(() => { transport.replyOk(transport.lastReqId("fleet_update_apply"), { openCodexOrderEnforced: false, results: [{ id: "server:studio-mac", ok: false, status: "failed", error: "SSH connection timed out" }] } satisfies FleetUpdateApplyResult); });
+    await flushMicrotasks();
+    const failedRow = dialog.querySelector('[data-fleet-row="server:studio-mac"]');
+    expect(failedRow?.querySelector('[data-row-status="failed"]')?.textContent).toContain("Failed");
+    expect(failedRow?.textContent).toContain("SSH connection timed out");
+    const retryBtn = failedRow?.querySelector<HTMLButtonElement>("[data-row-retry]");
+    expect(retryBtn?.textContent).toBe("Retry");
+    act(() => { retryBtn?.click(); });
+    expect(transport.framesOf("fleet_update_apply").at(-1)).toMatchObject({ serverIds: ["server:studio-mac"], runtimeIds: [] });
+    act(() => { transport.replyOk(transport.lastReqId("fleet_update_apply"), { openCodexOrderEnforced: false, results: [{ id: "server:studio-mac", ok: true, status: "succeeded", updatedVersion: "0.25.0" }] } satisfies FleetUpdateApplyResult); });
+    await flushMicrotasks();
+    expect(dialog.querySelector('[data-fleet-row="server:studio-mac"] [data-row-status="succeeded"]')?.textContent).toContain("Updated");
+    act(() => { getTab("runtimes").click(); });
+    expect(applyBtn?.textContent).toBe("Update 3");
+    act(() => { applyBtn?.click(); });
+    expect(transport.framesOf("fleet_update_apply").at(-1)).toMatchObject({ serverIds: [], runtimeIds: ["runtime:local:opencodex", "runtime:cc-04:opencodex", "runtime:cc-04:codex"] });
     act(() => {
       transport.replyOk(transport.lastReqId("fleet_update_apply"), {
         openCodexOrderEnforced: true,
         results: [
-          { id: "app:local", ok: true, status: "succeeded", updatedVersion: "0.25.0" },
-          { id: "server:studio-mac", ok: false, status: "failed", error: "SSH connection timed out" },
           { id: "runtime:local:opencodex", ok: true, status: "succeeded", updatedVersion: "0.12.0" },
           { id: "runtime:cc-04:opencodex", ok: false, status: "failed", error: "Child upgrade failed" },
           { id: "runtime:cc-04:codex", ok: true, status: "succeeded", updatedVersion: "0.43.1" },
@@ -462,41 +492,11 @@ describe("UpdateEverythingDialog", () => {
       } satisfies FleetUpdateApplyResult);
     });
     await flushMicrotasks();
-
-    expect(dialog.querySelector('[data-fleet-row="app:local"] [data-row-status="succeeded"]')?.textContent).toContain("Updated");
-    const failedRow = dialog.querySelector('[data-fleet-row="server:studio-mac"]');
-    expect(failedRow?.querySelector('[data-row-status="failed"]')?.textContent).toContain("Failed");
-    expect(failedRow?.textContent).toContain("SSH connection timed out");
-
-    // Retry ONLY server:studio-mac
-    const retryBtn = failedRow?.querySelector<HTMLButtonElement>("[data-row-retry]");
-    expect(retryBtn?.textContent).toBe("Retry");
-    act(() => { retryBtn?.click(); });
-    expect(transport.framesOf("fleet_update_apply").at(-1)?.["serverIds"]).toEqual(["server:studio-mac"]);
-    expect(transport.framesOf("fleet_update_apply").at(-1)?.["runtimeIds"]).toEqual([]);
-
-    act(() => {
-      transport.replyOk(transport.lastReqId("fleet_update_apply"), {
-        openCodexOrderEnforced: false,
-        results: [{ id: "server:studio-mac", ok: true, status: "succeeded", updatedVersion: "0.25.0" }],
-      } satisfies FleetUpdateApplyResult);
-    });
-    await flushMicrotasks();
-    expect(dialog.querySelector('[data-fleet-row="server:studio-mac"] [data-row-status="succeeded"]')?.textContent).toContain("Updated");
-
-    // Retry failed runtime row on Runtimes tab
-    act(() => { getTab("runtimes").click(); });
     const failedChild = dialog.querySelector('[data-fleet-row="runtime:cc-04:opencodex"]');
     expect(failedChild?.textContent).toContain("Child upgrade failed");
     act(() => { failedChild?.querySelector<HTMLButtonElement>("[data-row-retry]")?.click(); });
-    expect(transport.framesOf("fleet_update_apply").at(-1)?.["serverIds"]).toEqual([]);
-    expect(transport.framesOf("fleet_update_apply").at(-1)?.["runtimeIds"]).toEqual(["runtime:cc-04:opencodex"]);
-    act(() => {
-      transport.replyOk(transport.lastReqId("fleet_update_apply"), {
-        openCodexOrderEnforced: false,
-        results: [{ id: "runtime:cc-04:opencodex", ok: true, status: "succeeded", updatedVersion: "0.12.0" }],
-      } satisfies FleetUpdateApplyResult);
-    });
+    expect(transport.framesOf("fleet_update_apply").at(-1)).toMatchObject({ serverIds: [], runtimeIds: ["runtime:cc-04:opencodex"] });
+    act(() => { transport.replyOk(transport.lastReqId("fleet_update_apply"), { openCodexOrderEnforced: false, results: [{ id: "runtime:cc-04:opencodex", ok: true, status: "succeeded", updatedVersion: "0.12.0" }] } satisfies FleetUpdateApplyResult); });
     await flushMicrotasks();
     expect(dialog.querySelector('[data-fleet-row="runtime:cc-04:opencodex"] [data-row-status="succeeded"]')?.textContent).toContain("Updated");
   });
@@ -656,7 +656,9 @@ describe("UpdateEverythingDialog", () => {
   });
 
   it("shows Still running + Check status without Retry on unknown_outcome and renders Skipped for ok skipped items", async () => {
-    const { transport } = await mountOpenDialog(makeCheck({ appAndServers: [makeApp(), makeServer()] }));
+    const serverA = makeServer({ id: "server:alpha", hostId: "alpha", hostName: "alpha" });
+    const serverB = makeServer();
+    const { transport } = await mountOpenDialog(makeCheck({ appAndServers: [serverA, serverB] }));
     const dialog = getDialog();
     const applyBtn = dialog.querySelector<HTMLButtonElement>("[data-fleet-update-apply]");
 
@@ -671,9 +673,9 @@ describe("UpdateEverythingDialog", () => {
 
     expect(dialog.querySelector("[data-fleet-apply-unknown]")).not.toBeNull();
     expect(dialog.querySelector("[data-row-retry]")).toBeNull();
-    const appRow = dialog.querySelector('[data-fleet-row="app:local"]');
-    expect(appRow?.querySelector('[data-row-status="unknown_outcome"]')?.textContent).toContain("Still running");
-    const checkStatusBtn = appRow?.querySelector<HTMLButtonElement>("[data-row-check-status]");
+    const firstRow = dialog.querySelector('[data-fleet-row="server:alpha"]');
+    expect(firstRow?.querySelector('[data-row-status="unknown_outcome"]')?.textContent).toContain("Still running");
+    const checkStatusBtn = firstRow?.querySelector<HTMLButtonElement>("[data-row-check-status]");
     expect(checkStatusBtn?.textContent).toBe("Check status");
 
     // Clicking Check status sends a fresh force: true fleet_update_check
@@ -683,7 +685,7 @@ describe("UpdateEverythingDialog", () => {
     act(() => {
       transport.replyOk(
         transport.lastReqId("fleet_update_check"),
-        makeCheck({ checkedAt: "2026-12-02T12:01:00.000Z", appAndServers: [makeApp(), makeServer()] }),
+        makeCheck({ checkedAt: "2026-12-02T12:01:00.000Z", appAndServers: [serverA, serverB] }),
       );
     });
     await flushMicrotasks();
@@ -695,16 +697,16 @@ describe("UpdateEverythingDialog", () => {
       transport.replyOk(transport.lastReqId("fleet_update_apply"), {
         openCodexOrderEnforced: false,
         results: [
-          { id: "app:local", ok: true, status: "skipped", previousVersion: "0.25.0", updatedVersion: "0.25.0", error: null },
+          { id: "server:alpha", ok: true, status: "skipped", previousVersion: "0.25.0", updatedVersion: "0.25.0", error: null },
           { id: "server:studio-mac", ok: true, status: "succeeded", updatedVersion: "0.25.0" },
         ],
       } satisfies FleetUpdateApplyResult);
     });
     await flushMicrotasks();
 
-    expect(appRow?.querySelector('[data-row-status="skipped"]')?.textContent).toBe("Skipped");
-    expect(appRow?.querySelector('[data-row-status="failed"]')).toBeNull();
-    expect(appRow?.querySelector("[data-row-retry]")).toBeNull();
+    expect(firstRow?.querySelector('[data-row-status="skipped"]')?.textContent).toBe("Skipped");
+    expect(firstRow?.querySelector('[data-row-status="failed"]')).toBeNull();
+    expect(firstRow?.querySelector("[data-row-retry]")).toBeNull();
     expect(dialog.querySelector('[data-fleet-row="server:studio-mac"] [data-row-status="succeeded"]')?.textContent).toContain("Updated");
   });
 
@@ -757,7 +759,7 @@ describe("UpdateEverythingDialog", () => {
       "프로바이더 CLI는 제자리에서 업데이트해요. OpenCodex는 홈을 먼저 업데이트한 뒤 하위 기기를 업데이트해요.",
     );
     expect(koRuntimes).toContain("취소");
-    expect(koRuntimes).toContain("5개 업데이트");
+    expect(koRuntimes).toContain("3개 업데이트");
     expect(koRuntimes).not.toContain("\u2014");
 
     act(() => { getTab("app_and_servers").click(); });
