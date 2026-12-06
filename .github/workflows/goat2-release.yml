@@ -658,6 +658,19 @@ jobs:
           mkdir -p /tmp/t
           echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
 
+      - name: Exclude build paths from Windows Defender
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup") | Where-Object { $_ }
+          foreach ($p in $paths) {
+            try {
+              Add-MpPreference -ExclusionPath $p -ErrorAction Stop
+            } catch {
+              Write-Host "::notice::Windows Defender exclusion skipped for $p ($($_.Exception.Message))"
+            }
+          }
+
       - name: Checkout tagged commit
         uses: actions/checkout@v4
         with:

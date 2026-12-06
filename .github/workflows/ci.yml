@@ -181,27 +181,32 @@ jobs:
       - name: Refresh ONNX Runtime download
         run: cargo clean -p ort-sys
 
-      # seam_contracts runs the real Go issuer and relay (pen/); hosted images ship a Go, a lidge slot does not.
+      # seam_contracts (host-it-*) runs the real Go issuer and relay (pen/); hosted images ship a Go, a lidge slot does not.
       - uses: actions/setup-go@v5
+        if: ${{ startsWith(matrix.shard, 'host-it-') }}
         with:
           go-version-file: pen/go.mod
           cache: false
 
-      # Host integration tests start the TypeScript helpers (tests/forge_helper.rs runs the forge
-      # helper with node), so this job needs the repo's Node and pnpm like the Web & Desktop job.
+      # Host integration tests (tests/forge_helper.rs) and host-crates (slack_helper.rs) run TypeScript helpers with node;
+      # core and host-lib are pure Rust and skip pnpm/node install and screen-cell compilation.
       - uses: pnpm/action-setup@v4
+        if: ${{ matrix.shard == 'host-crates' || startsWith(matrix.shard, 'host-it-') }}
 
       - uses: actions/setup-node@v4
+        if: ${{ matrix.shard == 'host-crates' || startsWith(matrix.shard, 'host-it-') }}
         with:
           node-version: "26.12.1"
           cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
 
       - name: Install Node dependencies for host tests
+        if: ${{ matrix.shard == 'host-crates' || startsWith(matrix.shard, 'host-it-') }}
         run: pnpm install --frozen-lockfile
 
-      # goat2-host screen supervisor tests spawn target/debug/goat2-screen-cell,
+      # goat2-host-screen (host-crates) and goat2-host integration tests (host-it-*) spawn target/debug/goat2-screen-cell,
       # which a scoped `cargo test -p goat2-host` does not build automatically.
       - name: Build screen-cell helper for host tests
+        if: ${{ matrix.shard == 'host-crates' || startsWith(matrix.shard, 'host-it-') }}
         run: cargo build --locked -p goat2-screen-cell
 
       # --no-fail-fast inside: every failing test binary shows up in one run (any failure still fails the job).
@@ -314,13 +319,19 @@ jobs:
         id: install
         run: pnpm install --frozen-lockfile
 
+      # Fast TypeScript checks (which runs in parallel on lane=full and lane=web) already runs
+      # `pnpm -r typecheck` and `pnpm check:ratchets` across every workspace package; skip those
+      # duplicate steps here when fast-typescript is part of the same workflow run.
       - name: Typecheck web
+        if: ${{ inputs.lane != 'full' && inputs.lane != 'web' }}
         run: pnpm --filter @goat2/web typecheck
 
       - name: Typecheck desktop
+        if: ${{ inputs.lane != 'full' && inputs.lane != 'web' }}
         run: pnpm --filter @goat2/desktop typecheck
 
       - name: Typecheck browser-helper
+        if: ${{ inputs.lane != 'full' && inputs.lane != 'web' }}
         run: pnpm --filter @goat2/browser-helper typecheck
 
       - name: Test web
@@ -343,7 +354,7 @@ jobs:
         run: pnpm --filter @goat2/web build
 
       - name: Check static quality ratchets
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && inputs.lane != 'full' && inputs.lane != 'web' }}
         run: pnpm check:ratchets
 
   # apps/web's tests in real headless Chromium (vitest projects "browser" and "browser-perf", Playwright provider). Web &
@@ -451,7 +462,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # Fast TypeScript checks already runs `pnpm -r typecheck` (including @goat/mobile) on lane=full.
       - name: Typecheck mobile
+        if: ${{ inputs.lane != 'full' }}
         run: pnpm --filter @goat/mobile typecheck
 
       - name: Test mobile
