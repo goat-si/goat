@@ -5831,7 +5831,7 @@ async fn handle_peer_rpc_ui_settings(
     req_id: String,
     frame: Box<goat2_contracts::ClientFrame>,
 ) -> PeerRpcResponse {
-    if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::ManageSettings)) {
+    if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ManageSettings)) {
         return PeerRpcResponse::err(
             req_id,
             ErrorCode::PermissionDenied,
@@ -5867,7 +5867,7 @@ fn boxed_ui_thread_control<'a>(
     from_phone: bool,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PeerRpcResponse> + Send + 'a>> {
     Box::pin(async move {
-        if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
+        if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
             return PeerRpcResponse::err(
                 req_id,
                 ErrorCode::PermissionDenied,
@@ -6067,6 +6067,15 @@ async fn handle_peer_rpc_body(
 ) -> PeerRpcResponse {
     let result = match body {
         PeerRpcBody::UiNewThreadOptions {} => {
+            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
+                return PeerRpcResponse::err(
+                    req_id,
+                    ErrorCode::PermissionDenied,
+                    "not_allowed",
+                    "Peer is not permitted to read thread options on this machine",
+                    false,
+                );
+            }
             // Only live projects: archived or soft-deleted ones (kept 30 days) never reach the picker.
             let projects: Vec<_> = match host.watch_projects() {
                 Ok(rx) => rx
@@ -6156,6 +6165,15 @@ async fn handle_peer_rpc_body(
             }
         }
         PeerRpcBody::UiListRefs { request } => {
+            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
+                return PeerRpcResponse::err(
+                    req_id,
+                    ErrorCode::PermissionDenied,
+                    "not_allowed",
+                    "Peer is not permitted to list refs on this machine",
+                    false,
+                );
+            }
             let cwd = request
                 .cwd
                 .trim_matches(goat2_contracts::is_ecmascript_whitespace);
@@ -6182,28 +6200,35 @@ async fn handle_peer_rpc_body(
                     false,
                 )
             } else if let Ok(query) = query {
-                let req = crate::vcs_refs::ListRefsRequest {
-                    cwd: cwd.to_owned(),
-                    query,
-                    cursor: request.cursor,
-                    include_matching_remote_refs: request.include_matching_remote_refs,
-                    ref_kind: request.ref_kind,
-                    limit: request.limit,
-                };
-                match tokio::task::spawn_blocking(move || crate::vcs_refs::list_refs(&req)).await {
-                    Ok(Ok(list)) => {
-                        SurfaceResult::ok(serde_json::to_value(list).unwrap_or_default())
+                match validate_peer_list_refs_cwd(host, cwd).await {
+                    Ok(canonical_cwd) => {
+                        let req = crate::vcs_refs::ListRefsRequest {
+                            cwd: canonical_cwd,
+                            query,
+                            cursor: request.cursor,
+                            include_matching_remote_refs: request.include_matching_remote_refs,
+                            ref_kind: request.ref_kind,
+                            limit: request.limit,
+                        };
+                        match tokio::task::spawn_blocking(move || crate::vcs_refs::list_refs(&req))
+                            .await
+                        {
+                            Ok(Ok(list)) => {
+                                SurfaceResult::ok(serde_json::to_value(list).unwrap_or_default())
+                            }
+                            Ok(Err(error)) => {
+                                let err = crate::vcs_refs::error_reply(&error);
+                                SurfaceResult::err(err.code, err.reason, err.message, err.retryable)
+                            }
+                            Err(error) => SurfaceResult::err(
+                                ErrorCode::Internal,
+                                "internal",
+                                format!("list_refs stopped: {error}"),
+                                false,
+                            ),
+                        }
                     }
-                    Ok(Err(error)) => {
-                        let err = crate::vcs_refs::error_reply(&error);
-                        SurfaceResult::err(err.code, err.reason, err.message, err.retryable)
-                    }
-                    Err(error) => SurfaceResult::err(
-                        ErrorCode::Internal,
-                        "internal",
-                        format!("list_refs stopped: {error}"),
-                        false,
-                    ),
+                    Err(refused) => refused,
                 }
             } else {
                 SurfaceResult::err(
@@ -6214,9 +6239,20 @@ async fn handle_peer_rpc_body(
                 )
             }
         }
-        PeerRpcBody::UiStartThread { request } => handle_ui_start(host, peer, request).await,
+        PeerRpcBody::UiStartThread { request } => {
+            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
+                return PeerRpcResponse::err(
+                    req_id,
+                    ErrorCode::PermissionDenied,
+                    "not_allowed",
+                    "Peer is not permitted to start threads on this machine",
+                    false,
+                );
+            }
+            handle_ui_start(host, peer, request).await
+        }
         PeerRpcBody::UiAssetOpen { frame } => {
-            if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
+            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
                 return PeerRpcResponse::err(
                     req_id,
                     ErrorCode::PermissionDenied,
@@ -6239,7 +6275,7 @@ async fn handle_peer_rpc_body(
             };
         }
         PeerRpcBody::UiAssetRead { token, offset, len } => {
-            if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
+            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
                 return PeerRpcResponse::err(
                     req_id,
                     ErrorCode::PermissionDenied,
@@ -6253,7 +6289,7 @@ async fn handle_peer_rpc_body(
         PeerRpcBody::OpencodexChildSync { link_id } => {
             // Fleet maintenance from this machine's OpenCodex Home: full peers only (checked again here for
             // callers without the stream gate).
-            if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::RemoteUpdate)) {
+            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::RemoteUpdate)) {
                 return PeerRpcResponse::from_surface(
                     req_id,
                     SurfaceResult::err(
@@ -6278,7 +6314,7 @@ async fn handle_peer_rpc_body(
             attachment,
             sha256,
         } => {
-            if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
+            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
                 return PeerRpcResponse::err(
                     req_id,
                     ErrorCode::PermissionDenied,
@@ -6299,7 +6335,7 @@ async fn handle_peer_rpc_body(
             data,
             last,
         } => {
-            if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
+            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
                 return PeerRpcResponse::err(
                     req_id,
                     ErrorCode::PermissionDenied,
@@ -6323,7 +6359,7 @@ async fn handle_peer_rpc_body(
             return boxed_ui_thread_control(host, peer, access, req_id, frame, from_phone).await;
         }
         PeerRpcBody::UiThreadPanel { frame } => {
-            if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
+            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
                 return PeerRpcResponse::err(
                     req_id,
                     ErrorCode::PermissionDenied,
@@ -6367,7 +6403,7 @@ async fn handle_peer_rpc_body(
             enabled,
             code_mode,
         } => {
-            if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::ManageSettings)) {
+            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ManageSettings)) {
                 return PeerRpcResponse::err(
                     req_id,
                     ErrorCode::PermissionDenied,
@@ -6649,6 +6685,107 @@ async fn handle_peer_rpc_body(
         }
     };
     PeerRpcResponse::from_surface(req_id, result)
+}
+
+/// Confines peer `UiListRefs` `cwd` to canonical paths inside a live registered project's
+/// `workspace_root` or an existing non-archived thread's explicit workspace (`root` /
+/// `worktree_path`), and verifies that any discovered git repository root also stays inside that
+/// boundary so peers cannot probe arbitrary host repositories or directory existence.
+async fn validate_peer_list_refs_cwd(host: &Host, raw_cwd: &str) -> Result<String, SurfaceResult> {
+    let req_path = PathBuf::from(raw_cwd);
+    if !req_path.is_absolute() {
+        return Err(SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_request",
+            "invalid list_refs request",
+            false,
+        ));
+    }
+
+    let mut allowed_roots = Vec::<PathBuf>::new();
+    if let Ok(rx) = host.watch_projects() {
+        for project in rx.borrow().iter() {
+            if project.archived_at.is_none() && project.deleted_at.is_none() {
+                let root = project.workspace_root.as_str().trim();
+                if !root.is_empty() {
+                    allowed_roots.push(PathBuf::from(root));
+                }
+            }
+        }
+    }
+    for card in host.store().cards() {
+        if card.archived_at.is_some() {
+            continue;
+        }
+        if let Some(workspace) = &card.workspace {
+            let root = workspace.root.trim();
+            if !root.is_empty() {
+                allowed_roots.push(PathBuf::from(root));
+            }
+            if let Some(wt) = workspace
+                .worktree_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                allowed_roots.push(PathBuf::from(wt));
+            }
+        }
+    }
+
+    let denied = || {
+        SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "cwd is not inside a registered project or thread workspace",
+            false,
+        )
+    };
+    if allowed_roots.is_empty() {
+        return Err(denied());
+    }
+
+    let probe_target = req_path.clone();
+    let validated = goat2_host_worktree::fs_gate::probe(probe_target, move || {
+        let canonical_req = std::fs::canonicalize(&req_path).ok()?;
+        // Pick the outermost matching registered root so nested registered projects inside a
+        // registered parent repository remain valid while unregistered parent repositories stay
+        // outside `canonical_root`.
+        let mut matched_root: Option<PathBuf> = None;
+        for root in allowed_roots {
+            let Ok(canonical_root) = std::fs::canonicalize(&root) else {
+                continue;
+            };
+            if canonical_req.starts_with(&canonical_root) {
+                let replace = matched_root.as_ref().is_none_or(|best| {
+                    canonical_root.components().count() < best.components().count()
+                });
+                if replace {
+                    matched_root = Some(canonical_root);
+                }
+            }
+        }
+        let canonical_root = matched_root?;
+        let canonical_cwd = canonical_req.to_str()?.to_owned();
+        Some(
+            goat2_host_ports::ws::remote_panel::validate::ValidatedWorkspace {
+                canonical_root,
+                canonical_cwd,
+            },
+        )
+    })
+    .await
+    .map_err(|err| {
+        let err = goat2_host_ports::ws::remote_panel::validate::fs_gate_error(err);
+        SurfaceResult::err(err.code, err.reason, err.message, err.retryable)
+    })?
+    .ok_or_else(denied)?;
+
+    crate::ws::remote_panel::validate_peer_git_repo_boundary(&validated)
+        .await
+        .map_err(|err| SurfaceResult::err(err.code, err.reason, err.message, err.retryable))?;
+
+    Ok(validated.canonical_cwd)
 }
 
 async fn handle_ui_start(host: &Host, peer: &Peer, request: UiStartRequest) -> SurfaceResult {
@@ -11101,3 +11238,7 @@ mod unit_tests {
 #[cfg(test)]
 #[path = "remote_dispatch_brain_tests.rs"]
 mod brain_tests;
+
+#[cfg(test)]
+#[path = "remote_dispatch_security_tests.rs"]
+mod security_tests;

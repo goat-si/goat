@@ -376,3 +376,122 @@ impl PeerAccess {
         }
     }
 }
+
+/// Required [PeerCapability] for one `/mesh/rpc` request body.
+///
+/// Exhaustive match (no wildcard arm) so any new [crate::rpc::PeerRpcBody] variant must be
+/// explicitly classified and cannot silently fall through to [PeerCapability::RemoteDispatch].
+pub fn required_peer_rpc_capability(body: &crate::rpc::PeerRpcBody) -> PeerCapability {
+    use crate::rpc::PeerRpcBody;
+    match body {
+        // Person-origin UI thread launch, picker discovery, ref listing, control, panels,
+        // attachments, and assets: owner-trusted full peers only (never Worker).
+        PeerRpcBody::UiNewThreadOptions {}
+        | PeerRpcBody::UiListRefs { .. }
+        | PeerRpcBody::UiStartThread { .. }
+        | PeerRpcBody::UiThreadControl { .. }
+        | PeerRpcBody::UiThreadPanel { .. }
+        | PeerRpcBody::UiAttachmentOffer { .. }
+        | PeerRpcBody::UiAttachmentChunk { .. }
+        | PeerRpcBody::UiAssetOpen { .. }
+        | PeerRpcBody::UiAssetRead { .. } => PeerCapability::ControlThreads,
+        // Machine-scoped settings and provider configuration: owner-trusted full peers only.
+        PeerRpcBody::UiSettings { .. } | PeerRpcBody::UiPatchProviderInstance { .. } => {
+            PeerCapability::ManageSettings
+        }
+        // Fleet maintenance from this machine's OpenCodex Home: owner-trusted full peers only.
+        PeerRpcBody::OpencodexChildSync { .. } => PeerCapability::RemoteUpdate,
+        // Agent-origin remote dispatch operations.
+        PeerRpcBody::LaunchThread { .. }
+        | PeerRpcBody::SendThread { .. }
+        | PeerRpcBody::ReadThread { .. }
+        | PeerRpcBody::ReadThreadOptions { .. }
+        | PeerRpcBody::ListThreads { .. }
+        | PeerRpcBody::StatusThread { .. }
+        | PeerRpcBody::WaitThread { .. }
+        | PeerRpcBody::StopThread { .. }
+        | PeerRpcBody::CancelThread { .. }
+        | PeerRpcBody::InterruptThread { .. }
+        | PeerRpcBody::OrganizeThread { .. }
+        | PeerRpcBody::ResendThread { .. }
+        | PeerRpcBody::DecisionList { .. }
+        | PeerRpcBody::DecisionRead { .. }
+        | PeerRpcBody::DecisionAnswer { .. }
+        | PeerRpcBody::DeliverOriginReport { .. } => PeerCapability::RemoteDispatch,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rpc::{PeerRpcBody, UiListRefsRequest, UiStartRequest};
+    use goat2_contracts::{ModelSelection, RuntimeMode};
+
+    #[test]
+    fn ui_start_options_and_list_refs_require_control_threads_and_deny_workers() {
+        let access = PeerAccess::new("self-node");
+        access.set_members(BTreeSet::from([
+            "self-node".to_owned(),
+            "peer-node".to_owned(),
+            "worker-node".to_owned(),
+            "voter-node".to_owned(),
+            "phone-node".to_owned(),
+        ]));
+        access.set_member_role("peer-node", PeerRole::Peer);
+        access.set_member_role("worker-node", PeerRole::Worker);
+        access.set_member_role("voter-node", PeerRole::Voter);
+        access.set_member_role("phone-node", PeerRole::Phone);
+
+        let bodies = [
+            PeerRpcBody::UiNewThreadOptions {},
+            PeerRpcBody::UiListRefs {
+                request: UiListRefsRequest {
+                    cwd: "/tmp/repo".into(),
+                    query: None,
+                    cursor: None,
+                    include_matching_remote_refs: false,
+                    ref_kind: None,
+                    limit: None,
+                },
+            },
+            PeerRpcBody::UiStartThread {
+                request: UiStartRequest {
+                    client_request_id: "cid-1".into(),
+                    title: Some("Escalation".into()),
+                    model_selection: ModelSelection {
+                        instance_id: "codex".into(),
+                        model: "default".into(),
+                        options: None,
+                    },
+                    runtime_mode: Some(RuntimeMode::FullAccess),
+                    interaction_mode: None,
+                    cwd: Some("/tmp".into()),
+                    text: Some("hi".into()),
+                    project_id: None,
+                    workspace_strategy: None,
+                },
+            },
+        ];
+
+        for body in &bodies {
+            let cap = required_peer_rpc_capability(body);
+            assert_eq!(cap, PeerCapability::ControlThreads);
+            assert!(access.peer_may("peer-node", cap));
+            assert!(!access.peer_may("worker-node", cap));
+            assert!(!access.peer_may("voter-node", cap));
+            assert!(!access.peer_may("phone-node", cap));
+            assert!(!access.peer_may("stranger-node", cap));
+        }
+
+        // Settings and child sync map to ManageSettings / RemoteUpdate, also denied to workers.
+        assert_eq!(
+            required_peer_rpc_capability(&PeerRpcBody::OpencodexChildSync {
+                link_id: "l1".into(),
+            }),
+            PeerCapability::RemoteUpdate
+        );
+        assert!(!access.peer_may("worker-node", PeerCapability::RemoteUpdate));
+        assert!(!access.peer_may("worker-node", PeerCapability::ManageSettings));
+        assert!(!access.peer_may("worker-node", PeerCapability::ManageThreads));
+    }
+}
