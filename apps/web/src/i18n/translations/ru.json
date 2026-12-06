@@ -6933,5 +6933,13 @@
   "browser.prompt.cancel": "Отмена",
   "browser.prompt.respondFailed": "Не удалось отправить ответ",
   "authGate.continueWithoutSignIn": "Продолжить без входа",
-  "authGate.continueWithoutSignInCaption": "Локальные функции доступны сразу. Облачную синхронизацию и релей можно включить в любой момент в разделе Парк или Настройки > Аккаунт."
+  "authGate.continueWithoutSignInCaption": "Локальные функции доступны сразу. Облачную синхронизацию и релей можно включить в любой момент в разделе Парк или Настройки > Аккаунт.",
+  "authGate.finishInBrowser": "Завершите вход через {provider} в браузере",
+  "authGate.openBrowserAgain": "Открыть браузер снова",
+  "authGate.handoffFallbackToggle": "Браузер не вернулся автоматически? Вставьте код",
+  "authGate.handoffInputLabel": "Код подтверждения из браузера",
+  "authGate.handoffInputPlaceholder": "Вставьте код из браузера",
+  "authGate.handoffConnectCta": "Подключить",
+  "authGate.handoffEmptyError": "Вставьте код из браузера перед подключением.",
+  "authGate.handoffErrorFallback": "Не удалось проверить код. Проверьте его и попробуйте снова."
 }

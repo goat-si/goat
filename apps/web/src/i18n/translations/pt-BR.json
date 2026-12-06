@@ -6933,5 +6933,13 @@
   "browser.prompt.cancel": "Cancelar",
   "browser.prompt.respondFailed": "Falha ao responder ao prompt",
   "authGate.continueWithoutSignIn": "Continuar sem entrar",
-  "authGate.continueWithoutSignInCaption": "Os recursos locais funcionam imediatamente. Ative a sincronizacao na nuvem quando quiser em Frota ou Configuracoes > Conta."
+  "authGate.continueWithoutSignInCaption": "Os recursos locais funcionam imediatamente. Ative a sincronizacao na nuvem quando quiser em Frota ou Configuracoes > Conta.",
+  "authGate.finishInBrowser": "Conclua o login com {provider} no navegador",
+  "authGate.openBrowserAgain": "Abrir navegador novamente",
+  "authGate.handoffFallbackToggle": "O navegador não voltou automaticamente? Cole o código",
+  "authGate.handoffInputLabel": "Código de retorno do navegador",
+  "authGate.handoffInputPlaceholder": "Cole o código do navegador",
+  "authGate.handoffConnectCta": "Conectar",
+  "authGate.handoffEmptyError": "Cole o código do navegador antes de conectar.",
+  "authGate.handoffErrorFallback": "Não foi possível verificar o código. Confira e tente novamente."
 }

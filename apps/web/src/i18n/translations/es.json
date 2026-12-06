@@ -6933,5 +6933,13 @@
   "browser.prompt.cancel": "Cancelar",
   "browser.prompt.respondFailed": "No se pudo enviar la respuesta",
   "authGate.continueWithoutSignIn": "Continuar sin iniciar sesion",
-  "authGate.continueWithoutSignInCaption": "Las funciones locales estan disponibles ahora. Puedes activar la sincronizacion en la nube cuando quieras en Flota o Ajustes > Cuenta."
+  "authGate.continueWithoutSignInCaption": "Las funciones locales estan disponibles ahora. Puedes activar la sincronizacion en la nube cuando quieras en Flota o Ajustes > Cuenta.",
+  "authGate.finishInBrowser": "Termina de iniciar sesión con {provider} en tu navegador",
+  "authGate.openBrowserAgain": "Abrir el navegador de nuevo",
+  "authGate.handoffFallbackToggle": "¿El navegador no volvió automáticamente? Pega el código",
+  "authGate.handoffInputLabel": "Código de enlace del navegador",
+  "authGate.handoffInputPlaceholder": "Pega el código del navegador",
+  "authGate.handoffConnectCta": "Conectar",
+  "authGate.handoffEmptyError": "Pega el código de tu navegador antes de conectar.",
+  "authGate.handoffErrorFallback": "No se pudo verificar el código. Revísalo e inténtalo de nuevo."
 }

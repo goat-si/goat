@@ -230,14 +230,43 @@ export function EarlyAccessRedeemCard({ earlyAccess, onRedeemCode }: EarlyAccess
       />
 
       {unlocked ? (
-        <div data-early-access-active-summary="" style={{ ...SUBTLE_BOX_STYLE, display: "flex", flexDirection: "column", gap: 4 }}>
-          <div style={text(13, INK, 500)}>{webT("settings.account.earlyAccessActiveDetail")}</div>
+        <div
+          data-early-access-active-summary=""
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: 8,
+            paddingTop: 12,
+            borderTop: `1px solid ${LINE}`,
+          }}
+        >
+          <div style={{ ...text(13, INK, 500), wordBreak: "keep-all" }}>
+            {webT("settings.account.earlyAccessActiveDetail")}
+          </div>
           {unlimitedBoth ? (
-            <div data-early-access-slots="" style={text(12, MUTED)}>
+            <div
+              data-early-access-slots=""
+              style={{
+                ...text(12, MUTED),
+                paddingTop: 8,
+                borderTop: `1px solid ${LINE}`,
+                fontVariantNumeric: "tabular-nums",
+                wordBreak: "keep-all",
+              }}
+            >
               {webT("settings.account.earlyAccessSlotsUnlimited")}
             </div>
           ) : hostsCappedUnlimitedPhones && maxHosts != null ? (
-            <div data-early-access-slots="" style={text(12, MUTED)}>
+            <div
+              data-early-access-slots=""
+              style={{
+                ...text(12, MUTED),
+                paddingTop: 8,
+                borderTop: `1px solid ${LINE}`,
+                fontVariantNumeric: "tabular-nums",
+                wordBreak: "keep-all",
+              }}
+            >
               {hostsUsed != null
                 ? webT("settings.account.earlyAccessSlotsHostsUsageUnlimitedPhones", {
                     hostsUsed,
@@ -248,7 +277,16 @@ export function EarlyAccessRedeemCard({ earlyAccess, onRedeemCode }: EarlyAccess
                   })}
             </div>
           ) : maxHosts != null && maxPhones != null ? (
-            <div data-early-access-slots="" style={text(12, MUTED)}>
+            <div
+              data-early-access-slots=""
+              style={{
+                ...text(12, MUTED),
+                paddingTop: 8,
+                borderTop: `1px solid ${LINE}`,
+                fontVariantNumeric: "tabular-nums",
+                wordBreak: "keep-all",
+              }}
+            >
               {hostsUsed != null && phonesUsed != null
                 ? webT("settings.account.earlyAccessSlotsUsage", {
                     hostsUsed,
@@ -262,7 +300,16 @@ export function EarlyAccessRedeemCard({ earlyAccess, onRedeemCode }: EarlyAccess
                   })}
             </div>
           ) : null}
-          <div data-early-access-quota="" style={text(12, MUTED)}>
+          <div
+            data-early-access-quota=""
+            style={{
+              ...text(12, MUTED),
+              paddingTop: 8,
+              borderTop: `1px solid ${LINE}`,
+              fontVariantNumeric: "tabular-nums",
+              wordBreak: "keep-all",
+            }}
+          >
             {capGib != null
               ? webT("settings.account.earlyAccessRelayCapSummary", { capGib })
               : webT("settings.account.earlyAccessRelayUnlimited")}

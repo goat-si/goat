@@ -6933,5 +6933,13 @@
   "browser.prompt.cancel": "Annuler",
   "browser.prompt.respondFailed": "Échec de l'envoi de la réponse",
   "authGate.continueWithoutSignIn": "Continuer sans se connecter",
-  "authGate.continueWithoutSignInCaption": "Les fonctions locales sont disponibles tout de suite. Activez la synchronisation cloud a tout moment dans Flotte ou Parametres > Compte."
+  "authGate.continueWithoutSignInCaption": "Les fonctions locales sont disponibles tout de suite. Activez la synchronisation cloud a tout moment dans Flotte ou Parametres > Compte.",
+  "authGate.finishInBrowser": "Terminez la connexion avec {provider} dans votre navigateur",
+  "authGate.openBrowserAgain": "Rouvrir le navigateur",
+  "authGate.handoffFallbackToggle": "Le navigateur n'est pas revenu automatiquement ? Coller le code",
+  "authGate.handoffInputLabel": "Code de liaison du navigateur",
+  "authGate.handoffInputPlaceholder": "Collez le code depuis le navigateur",
+  "authGate.handoffConnectCta": "Connecter",
+  "authGate.handoffEmptyError": "Collez le code depuis votre navigateur avant de vous connecter.",
+  "authGate.handoffErrorFallback": "Impossible de vérifier ce code. Vérifiez-le et réessayez."
 }

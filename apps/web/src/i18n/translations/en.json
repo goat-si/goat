@@ -6933,5 +6933,13 @@
   "browser.prompt.cancel": "Cancel",
   "browser.prompt.respondFailed": "Prompt response failed",
   "authGate.continueWithoutSignIn": "Continue without signing in",
-  "authGate.continueWithoutSignInCaption": "Local features work right away. Enable cloud sync and relay anytime in Fleet or Settings > Account."
+  "authGate.continueWithoutSignInCaption": "Local features work right away. Enable cloud sync and relay anytime in Fleet or Settings > Account.",
+  "authGate.finishInBrowser": "Finish signing in with {provider} in your browser",
+  "authGate.openBrowserAgain": "Open browser again",
+  "authGate.handoffFallbackToggle": "Browser didn't return automatically? Paste code",
+  "authGate.handoffInputLabel": "Browser handoff code",
+  "authGate.handoffInputPlaceholder": "Paste code from browser",
+  "authGate.handoffConnectCta": "Connect",
+  "authGate.handoffEmptyError": "Paste the code from your browser before connecting.",
+  "authGate.handoffErrorFallback": "Could not verify that code. Check it and try again."
 }

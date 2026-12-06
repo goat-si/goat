@@ -1,0 +1,176 @@
+/* Recessed Precision / Layered Neutral onboarding & hosted fallback tokens (7d0d8098a72 + goat2_design_prd_20261206.md).
+   Scoped strictly to onboarding & hosted fallback roots so it works identically both today on origin/goat2
+   and when global Recessed Precision tokens land, with zero merge conflict. */
+[data-cloud-auth-gate],
+[data-hosted-all-offline],
+[data-hosted-tier-gated],
+[data-hosted-session-revoked],
+[data-hosted-mobile-handoff],
+[data-hosted-mobile-lite] {
+  --onb-shell: var(--surface-shell, #F5F5F5);
+  --onb-well: var(--surface-well, #FFFFFF);
+  --onb-code-well: var(--surface-code-well, #F7F7F8);
+  --onb-bevel-inner: var(--surface-bevel-inner, #FFFFFF);
+  --onb-row-hover: var(--surface-row-hover, rgb(0 0 0 / 3.8%));
+  --onb-border-subtle: var(--border-subtle, rgb(0 0 0 / 6.8%));
+  --onb-border-bevel: var(--border-bevel-inner, rgb(0 0 0 / 9.2%));
+  --onb-bevel-hi: var(--bevel-highlight, rgb(255 255 255 / 90%));
+  --onb-contact: var(--bevel-contact-shadow, rgb(0 0 0 / 3.5%));
+  --onb-float: var(--composer-float, 0 2px 10px rgb(0 0 0 / 4.5%), 0 1px 2px rgb(0 0 0 / 3.5%));
+  --onb-fg-primary: var(--fg-primary, #111215);
+  --onb-fg-on-primary: var(--fg-on-primary, #FFFFFF);
+  --onb-fg-secondary: var(--fg-secondary, #383B42);
+  --onb-fg-muted: var(--fg-muted, #595D66);
+  --onb-fg-faint: var(--fg-faint, #6B707A);
+  --onb-signal-needs: var(--signal-needs, #0169CC);
+  --onb-keycap-hi: rgb(255 255 255 / 16%);
+  --onb-keycap-hover: #24262C;
+}
+
+html.dark [data-cloud-auth-gate],
+html.dark [data-hosted-all-offline],
+html.dark [data-hosted-tier-gated],
+html.dark [data-hosted-session-revoked],
+html.dark [data-hosted-mobile-handoff],
+html.dark [data-hosted-mobile-lite] {
+  --onb-shell: var(--surface-shell, #0B0B0C);
+  --onb-well: var(--surface-well, #020203);
+  --onb-code-well: var(--surface-code-well, #0A0A0B);
+  --onb-bevel-inner: var(--surface-bevel-inner, #0E0E10);
+  --onb-row-hover: var(--surface-row-hover, rgb(255 255 255 / 4.5%));
+  --onb-border-subtle: var(--border-subtle, rgb(255 255 255 / 7.2%));
+  --onb-border-bevel: var(--border-bevel-inner, rgb(255 255 255 / 9.5%));
+  --onb-bevel-hi: var(--bevel-highlight, rgb(255 255 255 / 8.5%));
+  --onb-contact: var(--bevel-contact-shadow, rgb(0 0 0 / 36%));
+  --onb-float: var(--composer-float, 0 4px 18px rgb(0 0 0 / 42%), 0 1px 3px rgb(0 0 0 / 34%));
+  --onb-fg-primary: var(--fg-primary, #F1F2F4);
+  --onb-fg-on-primary: var(--fg-on-primary, #111215);
+  --onb-fg-secondary: var(--fg-secondary, #CFD2DA);
+  --onb-fg-muted: var(--fg-muted, #9EA3B0);
+  --onb-fg-faint: var(--fg-faint, #84848C);
+  --onb-signal-needs: var(--signal-needs, #3B9EFF);
+  --onb-keycap-hi: rgb(255 255 255 / 35%);
+  --onb-keycap-hover: #FFFFFF;
+}
+
+html[data-high-contrast="true"] [data-cloud-auth-gate],
+html[data-high-contrast="true"] [data-hosted-all-offline],
+html[data-high-contrast="true"] [data-hosted-tier-gated],
+html[data-high-contrast="true"] [data-hosted-session-revoked],
+html[data-high-contrast="true"] [data-hosted-mobile-handoff],
+html[data-high-contrast="true"] [data-hosted-mobile-lite] {
+  --onb-fg-muted: #2E2E2E;
+  --onb-border-bevel: #8F8F8F;
+  --onb-border-subtle: #BDBDBD;
+}
+
+html.dark[data-high-contrast="true"] [data-cloud-auth-gate],
+html.dark[data-high-contrast="true"] [data-hosted-all-offline],
+html.dark[data-high-contrast="true"] [data-hosted-tier-gated],
+html.dark[data-high-contrast="true"] [data-hosted-session-revoked],
+html.dark[data-high-contrast="true"] [data-hosted-mobile-handoff],
+html.dark[data-high-contrast="true"] [data-hosted-mobile-lite] {
+  --onb-fg-primary: #FFFFFF;
+  --onb-fg-secondary: #F2F2F2;
+  --onb-fg-muted: #D6D6D6;
+  --onb-border-bevel: rgb(255 255 255 / 38%);
+  --onb-border-subtle: rgb(255 255 255 / 26%);
+}
+
+/* KEYCAP-DEPTH-01: Single-layer tactile card, code well, and pure monochrome ink keycap CTA. */
+.goat2-onb-card {
+  background-color: var(--onb-bevel-inner);
+  border: 1px solid var(--onb-border-bevel);
+  border-radius: 14px;
+  box-shadow: inset 0 1px 0 var(--onb-bevel-hi), var(--onb-float);
+}
+
+.goat2-onb-well {
+  background-color: var(--onb-code-well);
+  border: 1px solid var(--onb-border-subtle);
+  border-radius: 10px;
+}
+
+.goat2-onb-btn-primary {
+  background-color: var(--onb-fg-primary);
+  color: var(--onb-fg-on-primary);
+  border: 1px solid transparent;
+  border-radius: 10px;
+  box-shadow: inset 0 1px 0 var(--onb-keycap-hi), 0 1px 2px var(--onb-contact);
+  transition: background-color 90ms cubic-bezier(0.22, 1, 0.36, 1), transform 30ms ease-out;
+}
+
+.goat2-onb-btn-primary:hover:not(:disabled) {
+  background-color: var(--onb-keycap-hover);
+}
+
+.goat2-onb-btn-primary:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.goat2-onb-btn-secondary {
+  background-color: var(--onb-bevel-inner);
+  color: var(--onb-fg-primary);
+  border: 1px solid var(--onb-border-bevel);
+  border-radius: 10px;
+  box-shadow: inset 0 1px 0 var(--onb-bevel-hi), 0 1px 2px var(--onb-contact);
+  transition: background-color 90ms cubic-bezier(0.22, 1, 0.36, 1), transform 30ms ease-out;
+}
+
+.goat2-onb-btn-secondary:hover:not(:disabled) {
+  background-color: var(--onb-row-hover);
+}
+
+.goat2-onb-btn-secondary:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+/* NO 4 + MOTION-HOVER-01: Flat borderless resting control with 0ms enter / 90ms ease-out leave pill tint. */
+.goat2-onb-btn-quiet {
+  background-color: transparent;
+  border: none;
+  border-radius: 8px;
+  color: var(--onb-fg-secondary);
+  text-decoration: none;
+  transition: background-color 90ms ease-out, color 90ms ease-out;
+}
+
+.goat2-onb-btn-quiet:hover:not(:disabled) {
+  background-color: var(--onb-row-hover);
+  color: var(--onb-fg-primary);
+  transition-duration: 0ms;
+}
+
+.goat2-onb-copy {
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+
+html[lang^="ko"] .goat2-onb-heading {
+  letter-spacing: 0 !important;
+  word-break: keep-all;
+}
+
+:is(
+  [data-cloud-auth-gate],
+  [data-hosted-all-offline],
+  [data-hosted-tier-gated],
+  [data-hosted-session-revoked],
+  [data-hosted-mobile-handoff],
+  [data-hosted-mobile-lite]
+) :is(button, a, input):focus-visible {
+  outline: 2px solid var(--onb-signal-needs);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .goat2-onb-btn-primary,
+  .goat2-onb-btn-secondary,
+  .goat2-onb-btn-quiet {
+    transition: none;
+  }
+  .goat2-onb-btn-primary:active:not(:disabled),
+  .goat2-onb-btn-secondary:active:not(:disabled) {
+    transform: none;
+  }
+}

@@ -1,5 +1,6 @@
-// M6 Mobile (<768px) Opt-In Lite Emergency Workspace: 48px sticky topbar + 3 thumb-zone tabs (Chat | Approvals | Fleet) (#364 §3).
+// M6 Mobile (<768px) Opt-In Lite Emergency Workspace — Recessed Precision / Layered Neutral (#364 §3, #443).
 import { useState, type CSSProperties, type FormEvent } from "react";
+import "../auth/recessedOnboarding.css";
 import { confirmDialog } from "@v1/surfaces";
 import { useWebT } from "../i18n/index.ts";
 import {
@@ -28,12 +29,12 @@ export type MobileLiteTab = "chat" | "approvals" | "fleet";
 
 const FONT = '"SF Pro", system-ui, sans-serif';
 const MONO = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
-const INK = "var(--goat2-ink, #0D0D0D)";
-const MUTED = "var(--goat2-muted, #5D5D5D)";
-const BORDER = "var(--goat2-border, #ECECEC)";
-const INPUT_BORDER = "var(--goat2-input-border, #DFDFDF)";
-const SURFACE = "var(--goat2-surface, #FFFFFF)";
-const SURFACE_SUBTLE = "var(--goat2-surface-subtle, #FAFAFA)";
+const INK = "var(--onb-fg-primary)";
+const MUTED = "var(--onb-fg-muted)";
+const BORDER = "var(--onb-border-subtle)";
+const INPUT_BORDER = "var(--onb-border-bevel)";
+const SURFACE = "var(--onb-well)";
+const SURFACE_SUBTLE = "var(--onb-code-well)";
 const READY = "var(--goat2-status-ready, #1F9D55)";
 const WARN = "var(--goat2-status-warn, #C27A0E)";
 const DANGER = "var(--goat2-danger, #D83A3A)";

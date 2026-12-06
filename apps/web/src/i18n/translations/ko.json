@@ -6933,5 +6933,13 @@
   "browser.prompt.cancel": "취소",
   "browser.prompt.respondFailed": "입력 응답 실패",
   "authGate.continueWithoutSignIn": "로그인 없이 로컬로 계속",
-  "authGate.continueWithoutSignInCaption": "로컬 기능은 바로 사용할 수 있습니다. 클라우드 동기화와 릴레이는 플릿 또는 설정 > 계정에서 언제든 켤 수 있습니다."
+  "authGate.continueWithoutSignInCaption": "로컬 기능은 바로 사용할 수 있습니다. 클라우드 동기화와 릴레이는 플릿 또는 설정 > 계정에서 언제든 켤 수 있습니다.",
+  "authGate.finishInBrowser": "{provider} 브라우저에서 로그인을 완료해 주세요",
+  "authGate.openBrowserAgain": "브라우저 다시 열기",
+  "authGate.handoffFallbackToggle": "브라우저가 자동으로 돌아오지 않나요? 코드 붙여넣기",
+  "authGate.handoffInputLabel": "브라우저 연결 코드",
+  "authGate.handoffInputPlaceholder": "브라우저에서 복사한 코드 붙여넣기",
+  "authGate.handoffConnectCta": "연결",
+  "authGate.handoffEmptyError": "연결하려면 브라우저에서 복사한 코드를 붙여넣어 주세요.",
+  "authGate.handoffErrorFallback": "코드를 확인하지 못했습니다. 다시 확인해 주세요."
 }

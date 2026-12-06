@@ -6933,5 +6933,13 @@
   "browser.prompt.cancel": "キャンセル",
   "browser.prompt.respondFailed": "プロンプトの応答に失敗しました",
   "authGate.continueWithoutSignIn": "サインインせずにローカルで続ける",
-  "authGate.continueWithoutSignInCaption": "ローカル機能はすぐに使えます。クラウド同期とリレーはフリートまたは設定 > アカウントからいつでも有効にできます。"
+  "authGate.continueWithoutSignInCaption": "ローカル機能はすぐに使えます。クラウド同期とリレーはフリートまたは設定 > アカウントからいつでも有効にできます。",
+  "authGate.finishInBrowser": "ブラウザーで {provider} のサインインを完了してください",
+  "authGate.openBrowserAgain": "ブラウザーをもう一度開く",
+  "authGate.handoffFallbackToggle": "ブラウザーから自動で戻りませんか？コードを貼り付け",
+  "authGate.handoffInputLabel": "ブラウザー連携コード",
+  "authGate.handoffInputPlaceholder": "ブラウザーのコードを貼り付け",
+  "authGate.handoffConnectCta": "接続",
+  "authGate.handoffEmptyError": "接続する前にブラウザーからコピーしたコードを貼り付けてください。",
+  "authGate.handoffErrorFallback": "コードを確認できませんでした。確認してもう一度お試しください。"
 }

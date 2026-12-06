@@ -6933,5 +6933,13 @@
   "browser.prompt.cancel": "Abbrechen",
   "browser.prompt.respondFailed": "Antwort auf Eingabeaufforderung fehlgeschlagen",
   "authGate.continueWithoutSignIn": "Ohne Anmeldung fortfahren",
-  "authGate.continueWithoutSignInCaption": "Lokale Funktionen funktionieren sofort. Cloud-Sync und Relay lassen sich jederzeit in Flotte oder Einstellungen > Konto aktivieren."
+  "authGate.continueWithoutSignInCaption": "Lokale Funktionen funktionieren sofort. Cloud-Sync und Relay lassen sich jederzeit in Flotte oder Einstellungen > Konto aktivieren.",
+  "authGate.finishInBrowser": "Anmeldung mit {provider} im Browser abschließen",
+  "authGate.openBrowserAgain": "Browser erneut öffnen",
+  "authGate.handoffFallbackToggle": "Browser ist nicht automatisch zurückgekehrt? Code einfügen",
+  "authGate.handoffInputLabel": "Browser-Übergabecode",
+  "authGate.handoffInputPlaceholder": "Code aus dem Browser einfügen",
+  "authGate.handoffConnectCta": "Verbinden",
+  "authGate.handoffEmptyError": "Füge den Code aus dem Browser ein, bevor du verbindest.",
+  "authGate.handoffErrorFallback": "Der Code konnte nicht bestätigt werden. Bitte prüfen und erneut versuchen."
 }

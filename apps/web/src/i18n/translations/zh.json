@@ -6933,5 +6933,13 @@
   "browser.prompt.cancel": "取消",
   "browser.prompt.respondFailed": "提示响应失败",
   "authGate.continueWithoutSignIn": "不登录，继续本地使用",
-  "authGate.continueWithoutSignInCaption": "本地功能可立即使用。你随时可以在集群或设置 > 账号中开启云端同步与中继。"
+  "authGate.continueWithoutSignInCaption": "本地功能可立即使用。你随时可以在集群或设置 > 账号中开启云端同步与中继。",
+  "authGate.finishInBrowser": "请在浏览器中完成 {provider} 登录",
+  "authGate.openBrowserAgain": "重新打开浏览器",
+  "authGate.handoffFallbackToggle": "浏览器未自动返回？粘贴代码",
+  "authGate.handoffInputLabel": "浏览器交接代码",
+  "authGate.handoffInputPlaceholder": "粘贴浏览器中的代码",
+  "authGate.handoffConnectCta": "连接",
+  "authGate.handoffEmptyError": "连接前请先粘贴从浏览器复制的代码。",
+  "authGate.handoffErrorFallback": "无法验证该代码，请检查后重试。"
 }

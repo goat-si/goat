@@ -1,8 +1,8 @@
-// Mandatory Cloud Sign-In Gate (Phase P Design Read #260 Section 1 + frozen #264 contract).
-// Stacked linear utility flow (max-width 420px, flat var(--goat2-surface) + 1px hairline border,
-// zero diffuse shadows, zero gradients, zero side accent bars). Only mounts on real runtimes when
-// the host requires sign-in (or in explicit ?fake=auth-gate* verification scenes).
+// Cloud Sign-In Gate — Recessed Precision / Layered Neutral (7d0d8098a72 + goat2_design_prd_20261206.md).
+// Single-layer tactile card (KEYCAP-DEPTH-01), borderless canonical GOAT 2 emblem (ICON-SYSTEM-01),
+// flat borderless quiet escape hatch (NO 4), and WCAG 2.2 AA contrast in OLED Dark + Pure Carbon Light.
 import { useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from "react";
+import "./recessedOnboarding.css";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { openSafeExternalUrl, sanitizeExternalUrl } from "../settings/AccountSignInSheet.tsx";
 import { isValidEarlyAccessCode, normalizeEarlyAccessCode } from "../settings/EarlyAccessRedeemCard.tsx";
@@ -15,6 +15,7 @@ import {
   signOutCloudAccount,
   skipCloudAuthGateLocally,
   submitCloudInviteRedeem,
+  submitCloudLoginHandoff,
   useCloudAccountStore,
   type CloudAccountStoreSnapshot,
   type CloudAuthProvider,
@@ -47,16 +48,16 @@ export interface CloudAuthGateProps {
 
 const FONT = '"SF Pro", system-ui, sans-serif';
 const MONO = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
-const INK = "var(--goat2-ink, #0D0D0D)";
-const PRIMARY_INK = "var(--goat2-primary-ink, #FFFFFF)";
-const MUTED = "var(--goat2-muted, #5D5D5D)";
-const BORDER = "var(--goat2-border, #ECECEC)";
-const CANVAS = "var(--goat2-canvas, #FFFFFF)";
-const SURFACE = "var(--goat2-surface, #FFFFFF)";
-const SURFACE_SUBTLE = "var(--goat2-surface-subtle, #FAFAFA)";
+const INK = "var(--onb-fg-primary)";
+const MUTED = "var(--onb-fg-muted)";
+const BORDER = "var(--onb-border-subtle)";
+const BORDER_BEVEL = "var(--onb-border-bevel)";
+const WELL = "var(--onb-well)";
+const CODE_WELL = "var(--onb-code-well)";
+const BEVEL_INNER = "var(--onb-bevel-inner)";
 const DANGER = "var(--goat2-danger, #D83A3A)";
 const DANGER_BORDER = "var(--goat2-danger-border, #F2C9C9)";
-const READY_BORDER = "color-mix(in srgb, var(--goat2-status-ready, #1F9D55) 35%, var(--goat2-border, #ECECEC))";
+const READY_BORDER = "color-mix(in srgb, var(--goat2-status-ready, #1F9D55) 35%, var(--onb-border-subtle))";
 
 const SHELL_STYLE: CSSProperties = {
   position: "fixed",
@@ -64,7 +65,7 @@ const SHELL_STYLE: CSSProperties = {
   zIndex: 60,
   minHeight: "100dvh",
   overflowY: "auto",
-  backgroundColor: CANVAS,
+  backgroundColor: WELL,
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -79,9 +80,6 @@ const COLUMN_STYLE: CSSProperties = {
 };
 
 const CARD_STYLE: CSSProperties = {
-  backgroundColor: SURFACE,
-  border: `1px solid ${BORDER}`,
-  borderRadius: 12,
   padding: 24,
   display: "flex",
   flexDirection: "column",
@@ -97,13 +95,9 @@ const PRIMARY_BTN: CSSProperties = {
   width: "100%",
   minHeight: 40,
   padding: "8px 14px",
-  borderRadius: 8,
-  border: `1px solid ${INK}`,
-  backgroundColor: INK,
-  color: PRIMARY_INK,
   fontFamily: FONT,
   fontSize: 13,
-  fontWeight: 600,
+  fontWeight: 500,
   lineHeight: "18px",
   cursor: "pointer",
   boxSizing: "border-box",
@@ -117,10 +111,6 @@ const SECONDARY_BTN: CSSProperties = {
   width: "100%",
   minHeight: 40,
   padding: "8px 14px",
-  borderRadius: 8,
-  border: `1px solid var(--goat2-input-border, #DFDFDF)`,
-  backgroundColor: SURFACE,
-  color: INK,
   fontFamily: FONT,
   fontSize: 13,
   fontWeight: 500,
@@ -137,23 +127,21 @@ const COMPACT_BTN: CSSProperties = {
   fontSize: 12,
 };
 
-const TEXT_BTN: CSSProperties = {
-  background: "none",
-  border: "none",
-  padding: "4px 6px",
-  minHeight: 32,
-  color: MUTED,
+const QUIET_BTN: CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  padding: "6px 12px",
+  minHeight: 36,
   fontFamily: FONT,
-  fontSize: 12,
+  fontSize: 13,
   fontWeight: 500,
+  lineHeight: "18px",
   cursor: "pointer",
-  textDecoration: "underline",
+  boxSizing: "border-box",
 };
 
 const SUBTLE_BOX: CSSProperties = {
-  backgroundColor: SURFACE_SUBTLE,
-  border: `1px solid ${BORDER}`,
-  borderRadius: 8,
   padding: 14,
   display: "flex",
   flexDirection: "column",
@@ -161,9 +149,9 @@ const SUBTLE_BOX: CSSProperties = {
 };
 
 const ALERT_BOX: CSSProperties = {
-  backgroundColor: SURFACE_SUBTLE,
+  backgroundColor: CODE_WELL,
   border: `1px solid ${DANGER_BORDER}`,
-  borderRadius: 8,
+  borderRadius: 10,
   padding: "10px 12px",
   color: DANGER,
   fontFamily: FONT,
@@ -172,9 +160,9 @@ const ALERT_BOX: CSSProperties = {
 };
 
 const SUCCESS_BOX: CSSProperties = {
-  backgroundColor: SURFACE_SUBTLE,
+  backgroundColor: CODE_WELL,
   border: `1px solid ${READY_BORDER}`,
-  borderRadius: 8,
+  borderRadius: 10,
   padding: "10px 12px",
   color: INK,
   fontFamily: FONT,
@@ -186,46 +174,45 @@ const CODE_INPUT_STYLE: CSSProperties = {
   width: "100%",
   minHeight: 40,
   padding: "8px 12px",
-  borderRadius: 8,
-  border: `1px solid var(--goat2-input-border, #DFDFDF)`,
-  backgroundColor: SURFACE,
+  borderRadius: 10,
+  border: `1px solid ${BORDER_BEVEL}`,
+  backgroundColor: BEVEL_INNER,
   color: INK,
   fontFamily: MONO,
   fontSize: 14,
   fontVariantNumeric: "tabular-nums",
-  letterSpacing: "0.06em",
+  letterSpacing: "0.08em",
   textTransform: "uppercase",
   boxSizing: "border-box",
 };
 
-function GoatMark() {
+/** Canonical borderless GOAT 2 emblem (direction B2, @goat/shared/goatMark geometry, ICON-SYSTEM-01). */
+export function GoatEmblem({ size = 28 }: { readonly size?: number }) {
   return (
-    <div
+    <svg
+      width={size}
+      height={size}
+      viewBox="2 2 20 20"
+      fill="none"
       aria-hidden="true"
-      style={{
-        width: 28,
-        height: 28,
-        borderRadius: 8,
-        border: `1px solid ${BORDER}`,
-        backgroundColor: SURFACE_SUBTLE,
-        display: "inline-flex",
-        alignItems: "center",
-        justifyContent: "center",
-        color: INK,
-        flexShrink: 0,
-      }}
+      data-goat-emblem=""
+      style={{ color: INK, flexShrink: 0, display: "block" }}
     >
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
-        <path
-          d="M5 12.5A7 7 0 1 1 19 12.5V17a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-4.5Z"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeLinejoin="round"
-        />
-        <circle cx="9.5" cy="12" r="1" fill="currentColor" />
-        <circle cx="14.5" cy="12" r="1" fill="currentColor" />
-      </svg>
-    </div>
+      <path
+        d="M2.809 13.261 A4.65 4.65 0 0 1 11.1 9.054 L9.397 11.233 A3.45 3.45 0 0 0 2.809 13.261 Z M 21.191 13.261 A 4.65 4.65 0 0 0 12.9 9.054 L 14.603 11.233 A 3.45 3.45 0 0 1 21.191 13.261 Z"
+        fill="currentColor"
+        stroke="currentColor"
+        strokeWidth="0.6"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M7.814 16.508 L12 11.15 L16.186 16.508"
+        stroke="currentColor"
+        strokeWidth="2.3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
   );
 }
 
@@ -292,6 +279,10 @@ export function CloudAuthGate({
   const [redeemedTier, setRedeemedTier] = useState<string | null>(null);
   const [showHostDetails, setShowHostDetails] = useState(false);
   const [dismissedAfterUnlock, setDismissedAfterUnlock] = useState(false);
+  const [handoffOpen, setHandoffOpen] = useState(false);
+  const [handoffCode, setHandoffCode] = useState("");
+  const [handoffSubmitting, setHandoffSubmitting] = useState(false);
+  const [handoffError, setHandoffError] = useState<string | null>(null);
 
   if (dismissedAfterUnlock || !shouldShowCloudAuthGate(snap, forceVisible)) {
     return null;
@@ -323,6 +314,26 @@ export function CloudAuthGate({
   const handleSkipLocal = () => {
     skipCloudAuthGateLocally();
     onUnlocked?.();
+  };
+
+  const handleSubmitHandoff = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const trimmed = handoffCode.trim();
+    if (trimmed.length === 0) {
+      setHandoffError(tr("authGate.handoffEmptyError"));
+      return;
+    }
+    setHandoffSubmitting(true);
+    setHandoffError(null);
+    try {
+      await submitCloudLoginHandoff(trimmed);
+      setHandoffCode("");
+      setHandoffOpen(false);
+    } catch (err) {
+      setHandoffError(err instanceof Error ? err.message : tr("authGate.handoffErrorFallback"));
+    } finally {
+      setHandoffSubmitting(false);
+    }
   };
 
   const handleCopy = async (code: string) => {
@@ -412,12 +423,13 @@ export function CloudAuthGate({
       style={SHELL_STYLE}
     >
       <div style={COLUMN_STYLE}>
-        <section style={CARD_STYLE}>
-          <header style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            <GoatMark />
+        <section className="goat2-onb-card" style={CARD_STYLE}>
+          <header style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <GoatEmblem size={28} />
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               <h1
                 id="cloud-auth-gate-title"
+                className="goat2-onb-heading"
                 style={{
                   margin: 0,
                   fontFamily: FONT,
@@ -431,12 +443,13 @@ export function CloudAuthGate({
                 {isWaitlistState ? tr("authGate.waitlistTitle") : tr("authGate.title")}
               </h1>
               <p
+                className="goat2-onb-copy"
                 style={{
                   margin: 0,
                   maxWidth: "42ch",
                   fontFamily: FONT,
-                  fontSize: 13,
-                  lineHeight: "18px",
+                  fontSize: 13.5,
+                  lineHeight: 1.55,
                   color: MUTED,
                 }}
               >
@@ -448,19 +461,20 @@ export function CloudAuthGate({
           {/* State: Loading skeleton */}
           {snap.phase === "loading" && data === null ? (
             <div data-auth-gate-loading="" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <div style={{ height: 40, borderRadius: 8, backgroundColor: SURFACE_SUBTLE, border: `1px solid ${BORDER}` }} />
-              <div style={{ height: 40, borderRadius: 8, backgroundColor: SURFACE_SUBTLE, border: `1px solid ${BORDER}` }} />
+              <div className="goat2-onb-well" style={{ height: 40 }} />
+              <div className="goat2-onb-well" style={{ height: 40 }} />
             </div>
           ) : null}
 
           {/* State: Host/Network Error */}
           {snap.phase === "error" && data === null ? (
             <div data-auth-gate-error="" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <div role="alert" style={ALERT_BOX}>
+              <div role="alert" className="goat2-onb-copy" style={ALERT_BOX}>
                 {tr("authGate.offlineError")}
               </div>
               <button
                 type="button"
+                className="goat2-onb-btn-primary"
                 data-auth-gate-retry=""
                 disabled={snap.busyAction === "retry"}
                 onClick={() => void refreshCloudAccountStatus()}
@@ -472,14 +486,15 @@ export function CloudAuthGate({
               <div>
                 <button
                   type="button"
+                  className="goat2-onb-btn-quiet"
                   aria-expanded={showHostDetails}
                   onClick={() => setShowHostDetails((v) => !v)}
-                  style={TEXT_BTN}
+                  style={{ ...QUIET_BTN, fontSize: 12, padding: "4px 8px", minHeight: 32 }}
                 >
                   {tr("authGate.checkLocalHost")}
                 </button>
                 {showHostDetails && snap.error ? (
-                  <div style={{ ...SUBTLE_BOX, marginTop: 8, fontFamily: MONO, fontSize: 12, color: MUTED }}>
+                  <div className="goat2-onb-well" style={{ ...SUBTLE_BOX, marginTop: 8, fontFamily: MONO, fontSize: 12, color: MUTED }}>
                     {snap.error}
                   </div>
                 ) : null}
@@ -487,114 +502,230 @@ export function CloudAuthGate({
             </div>
           ) : null}
 
-          {/* State: Inline Device-Code Polling */}
-          {snap.pendingLogin !== null ? (
-            <div data-auth-gate-device="" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <div style={SUBTLE_BOX}>
-                <div style={{ fontFamily: FONT, fontSize: 12, fontWeight: 500, color: MUTED }}>
-                  {tr("authGate.deviceCodePrompt")}
+          {/* State: Waiting for browser OAuth (1-click direct Google OAuth primary + collapsible reverse-paste fallback) */}
+          {snap.pendingLogin !== null ? (() => {
+            const pending = snap.pendingLogin;
+            const browserLaunchUrl = pending.directOAuthUrl ?? pending.verificationUri;
+            const isDirectFlow = Boolean(pending.directOAuthUrl);
+            const providerLabel = pending.provider === "github" ? "GitHub" : "Google";
+            return (
+              <div data-auth-gate-device="" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                {isDirectFlow ? (
+                  <div className="goat2-onb-well" data-auth-gate-direct-wait="" style={SUBTLE_BOX}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                      <RefreshCwIcon size={15} data-spin="" style={{ color: MUTED, flexShrink: 0 }} />
+                      <div className="goat2-onb-copy" style={{ fontFamily: FONT, fontSize: 13, fontWeight: 500, color: INK }}>
+                        {tr("authGate.finishInBrowser", { provider: providerLabel })}
+                      </div>
+                    </div>
+                    <div
+                      role="timer"
+                      aria-live="off"
+                      data-auth-gate-timer=""
+                      style={{
+                        fontFamily: MONO,
+                        fontSize: 12,
+                        fontVariantNumeric: "tabular-nums",
+                        color: snap.loginExpired ? DANGER : MUTED,
+                      }}
+                    >
+                      {snap.loginExpired
+                        ? tr("authGate.codeExpired")
+                        : tr("authGate.expiresIn", {
+                            time: formatCountdown(pending.expiresAtMs, snap.nowMs),
+                          })}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="goat2-onb-well" style={SUBTLE_BOX}>
+                    <div className="goat2-onb-copy" style={{ fontFamily: FONT, fontSize: 12, fontWeight: 500, color: MUTED }}>
+                      {tr("authGate.deviceCodePrompt")}
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+                      <code
+                        data-auth-gate-user-code=""
+                        style={{
+                          fontFamily: MONO,
+                          fontSize: 20,
+                          fontWeight: 600,
+                          letterSpacing: "0.14em",
+                          fontVariantNumeric: "tabular-nums",
+                          userSelect: "all",
+                          color: INK,
+                        }}
+                      >
+                        {pending.userCode}
+                      </code>
+                      <button
+                        type="button"
+                        className="goat2-onb-btn-secondary"
+                        data-auth-gate-copy=""
+                        onClick={() => void handleCopy(pending.userCode)}
+                        style={COMPACT_BTN}
+                      >
+                        {copiedCode === pending.userCode ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+                        <span>
+                          {copiedCode === pending.userCode
+                            ? tr("settings.account.copiedAction")
+                            : tr("settings.account.copyCodeAction")}
+                        </span>
+                      </button>
+                    </div>
+                    <div
+                      role="timer"
+                      aria-live="off"
+                      data-auth-gate-timer=""
+                      style={{
+                        fontFamily: MONO,
+                        fontSize: 12,
+                        fontVariantNumeric: "tabular-nums",
+                        color: snap.loginExpired ? DANGER : MUTED,
+                      }}
+                    >
+                      {snap.loginExpired
+                        ? tr("authGate.codeExpired")
+                        : tr("authGate.expiresIn", {
+                            time: formatCountdown(pending.expiresAtMs, snap.nowMs),
+                          })}
+                    </div>
+                  </div>
+                )}
+
+                <div role="status" className="goat2-onb-copy" style={{ fontFamily: FONT, fontSize: 12, color: MUTED }}>
+                  {copiedCode === pending.userCode
+                    ? tr("settings.account.copiedAction")
+                    : snap.loginExpired
+                      ? tr("authGate.codeExpiredHint")
+                      : tr("authGate.pollingStatus")}
                 </div>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
-                  <code
-                    data-auth-gate-user-code=""
-                    style={{
-                      fontFamily: MONO,
-                      fontSize: 20,
-                      fontWeight: 600,
-                      letterSpacing: "0.08em",
-                      fontVariantNumeric: "tabular-nums",
-                      userSelect: "all",
-                      color: INK,
-                    }}
-                  >
-                    {snap.pendingLogin.userCode}
-                  </code>
+
+                {snap.loginError ? (
+                  <div role="alert" className="goat2-onb-copy" style={ALERT_BOX}>
+                    {snap.loginError}
+                  </div>
+                ) : null}
+
+                {snap.loginExpired ? (
                   <button
                     type="button"
-                    data-auth-gate-copy=""
-                    onClick={() => void handleCopy(snap.pendingLogin?.userCode ?? "")}
-                    style={COMPACT_BTN}
+                    className="goat2-onb-btn-primary"
+                    data-auth-gate-regenerate=""
+                    onClick={() => handleStart(pending.provider)}
+                    style={PRIMARY_BTN}
                   >
-                    {copiedCode === snap.pendingLogin.userCode ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+                    {tr("authGate.generateNewCode")}
+                  </button>
+                ) : sanitizeExternalUrl(browserLaunchUrl) !== null ? (
+                  <button
+                    type="button"
+                    className="goat2-onb-btn-primary"
+                    data-auth-gate-open-browser=""
+                    onClick={() => openSafeExternalUrl(browserLaunchUrl, onOpenExternalUrl)}
+                    style={PRIMARY_BTN}
+                  >
+                    <ExternalLinkIcon size={14} />
                     <span>
-                      {copiedCode === snap.pendingLogin.userCode
-                        ? tr("settings.account.copiedAction")
-                        : tr("settings.account.copyCodeAction")}
+                      {isDirectFlow
+                        ? tr("authGate.openBrowserAgain")
+                        : tr("authGate.openBrowserHost", { host: loginHostLabel })}
                     </span>
                   </button>
-                </div>
-                <div
-                  role="timer"
-                  aria-live="off"
-                  data-auth-gate-timer=""
-                  style={{
-                    fontFamily: MONO,
-                    fontSize: 12,
-                    fontVariantNumeric: "tabular-nums",
-                    color: snap.loginExpired ? DANGER : MUTED,
-                  }}
-                >
-                  {snap.loginExpired
-                    ? tr("authGate.codeExpired")
-                    : tr("authGate.expiresIn", {
-                        time: formatCountdown(snap.pendingLogin.expiresAtMs, snap.nowMs),
-                      })}
-                </div>
-              </div>
+                ) : null}
 
-              <div role="status" style={{ fontFamily: FONT, fontSize: 12, color: MUTED }}>
-                {copiedCode === snap.pendingLogin.userCode
-                  ? tr("settings.account.copiedAction")
-                  : snap.loginExpired
-                    ? tr("authGate.codeExpiredHint")
-                    : tr("authGate.pollingStatus")}
-              </div>
-
-              {snap.loginError ? (
-                <div role="alert" style={ALERT_BOX}>
-                  {snap.loginError}
-                </div>
-              ) : null}
-
-              {snap.loginExpired ? (
                 <button
                   type="button"
-                  data-auth-gate-regenerate=""
-                  onClick={() => handleStart(snap.pendingLogin?.provider ?? "google")}
-                  style={PRIMARY_BTN}
-                >
-                  {tr("authGate.generateNewCode")}
-                </button>
-              ) : sanitizeExternalUrl(snap.pendingLogin.verificationUri) !== null ? (
-                <button
-                  type="button"
-                  data-auth-gate-open-browser=""
+                  className="goat2-onb-btn-secondary"
+                  data-auth-gate-cancel=""
                   onClick={() => {
-                    const uri = snap.pendingLogin?.verificationUri;
-                    if (uri) openSafeExternalUrl(uri, onOpenExternalUrl);
+                    setHandoffOpen(false);
+                    setHandoffCode("");
+                    setHandoffError(null);
+                    cancelCloudSignIn();
                   }}
-                  style={PRIMARY_BTN}
+                  style={SECONDARY_BTN}
                 >
-                  <ExternalLinkIcon size={14} />
-                  <span>{tr("authGate.openBrowserHost", { host: loginHostLabel })}</span>
+                  {tr("settings.account.cancelSignInAction")}
                 </button>
-              ) : null}
 
-              <button
-                type="button"
-                data-auth-gate-cancel=""
-                onClick={cancelCloudSignIn}
-                style={SECONDARY_BTN}
-              >
-                {tr("settings.account.cancelSignInAction")}
-              </button>
-            </div>
-          ) : null}
+                {/* Reverse-paste fallback: paste handoffCode copied from browser INTO GOAT 2 */}
+                {!snap.loginExpired ? (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8, paddingTop: 2 }}>
+                    <button
+                      type="button"
+                      className="goat2-onb-btn-quiet"
+                      aria-expanded={handoffOpen}
+                      data-auth-gate-handoff-toggle=""
+                      onClick={() => {
+                        setHandoffOpen((v) => !v);
+                        setHandoffError(null);
+                      }}
+                      style={{ ...QUIET_BTN, fontSize: 12, padding: "4px 8px", minHeight: 32, alignSelf: "center" }}
+                    >
+                      {tr("authGate.handoffFallbackToggle")}
+                    </button>
+                    {handoffOpen ? (
+                      <form
+                        data-auth-gate-handoff-panel=""
+                        onSubmit={(e) => void handleSubmitHandoff(e)}
+                        style={{ display: "flex", flexDirection: "column", gap: 8 }}
+                      >
+                        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                          <input
+                            type="text"
+                            data-auth-gate-handoff-input=""
+                            aria-label={tr("authGate.handoffInputLabel")}
+                            placeholder={tr("authGate.handoffInputPlaceholder")}
+                            autoComplete="off"
+                            spellCheck={false}
+                            disabled={handoffSubmitting}
+                            value={handoffCode}
+                            onChange={(e) => {
+                              setHandoffCode(e.target.value);
+                              if (handoffError) setHandoffError(null);
+                            }}
+                            style={{
+                              ...CODE_INPUT_STYLE,
+                              textTransform: "none",
+                              letterSpacing: "0.02em",
+                              fontSize: 13,
+                              minHeight: 36,
+                              flex: 1,
+                            }}
+                          />
+                          <button
+                            type="submit"
+                            className="goat2-onb-btn-primary"
+                            data-auth-gate-handoff-submit=""
+                            disabled={handoffSubmitting || handoffCode.trim().length === 0}
+                            style={{
+                              ...PRIMARY_BTN,
+                              width: "auto",
+                              minHeight: 36,
+                              padding: "6px 14px",
+                              opacity: handoffSubmitting || handoffCode.trim().length === 0 ? 0.5 : 1,
+                            }}
+                          >
+                            {tr("authGate.handoffConnectCta")}
+                          </button>
+                        </div>
+                        {handoffError ? (
+                          <div role="alert" data-auth-gate-handoff-error="" className="goat2-onb-copy" style={ALERT_BOX}>
+                            {handoffError}
+                          </div>
+                        ) : null}
+                      </form>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })() : null}
 
           {/* State: Waitlist / Invite Code Step */}
           {snap.pendingLogin === null && isWaitlistState && data?.account ? (
             <div data-auth-gate-waitlist="" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
               <div
+                className="goat2-onb-well"
                 style={{
                   ...SUBTLE_BOX,
                   flexDirection: "row",
@@ -622,9 +753,10 @@ export function CloudAuthGate({
                   />
                   <button
                     type="button"
+                    className="goat2-onb-btn-quiet"
                     data-auth-gate-signout=""
                     onClick={() => void signOutCloudAccount()}
-                    style={TEXT_BTN}
+                    style={{ ...QUIET_BTN, fontSize: 12, padding: "4px 8px", minHeight: 32 }}
                   >
                     {tr("settings.account.signOutAction")}
                   </button>
@@ -633,11 +765,12 @@ export function CloudAuthGate({
 
               {inviteSuccess ? (
                 <>
-                  <div role="status" style={SUCCESS_BOX}>
+                  <div role="status" className="goat2-onb-copy" style={SUCCESS_BOX}>
                     {tr("authGate.inviteUnlocked")}
                   </div>
                   <button
                     type="button"
+                    className="goat2-onb-btn-primary"
                     data-auth-gate-continue=""
                     onClick={() => {
                       setDismissedAfterUnlock(true);
@@ -671,12 +804,13 @@ export function CloudAuthGate({
                     style={CODE_INPUT_STYLE}
                   />
                   {inviteError ? (
-                    <div role="alert" data-auth-gate-invite-error="" style={ALERT_BOX}>
+                    <div role="alert" data-auth-gate-invite-error="" className="goat2-onb-copy" style={ALERT_BOX}>
                       {inviteError}
                     </div>
                   ) : null}
                   <button
                     type="submit"
+                    className="goat2-onb-btn-primary"
                     data-auth-gate-redeem=""
                     disabled={snap.busyAction === "redeem"}
                     style={PRIMARY_BTN}
@@ -693,6 +827,7 @@ export function CloudAuthGate({
             <div data-auth-gate-providers="" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               <button
                 type="button"
+                className="goat2-onb-btn-primary"
                 data-auth-gate-google=""
                 disabled={!googleEnabled || snap.busyAction !== null}
                 aria-disabled={!googleEnabled || undefined}
@@ -706,6 +841,7 @@ export function CloudAuthGate({
               <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                 <button
                   type="button"
+                  className="goat2-onb-btn-secondary"
                   data-auth-gate-github=""
                   disabled={!githubEnabled || snap.busyAction !== null}
                   aria-disabled={!githubEnabled || undefined}
@@ -722,7 +858,8 @@ export function CloudAuthGate({
                 {!githubEnabled ? (
                   <div
                     data-auth-gate-github-caption=""
-                    style={{ fontFamily: FONT, fontSize: 12, lineHeight: "16px", color: MUTED }}
+                    className="goat2-onb-copy"
+                    style={{ fontFamily: FONT, fontSize: 12, lineHeight: "17px", color: MUTED }}
                   >
                     {tr("authGate.githubUnavailable")}
                   </div>
@@ -730,14 +867,14 @@ export function CloudAuthGate({
               </div>
 
               {snap.loginError ? (
-                <div role="alert" data-auth-gate-login-error="" style={ALERT_BOX}>
+                <div role="alert" data-auth-gate-login-error="" className="goat2-onb-copy" style={ALERT_BOX}>
                   {snap.loginError}
                 </div>
               ) : null}
             </div>
           ) : null}
 
-          {/* Quiet local-only escape hatch (unauthenticated, device-code, and offline/error states) */}
+          {/* Quiet local-only escape hatch (NO 4: flat borderless resting state, 0ms enter / 90ms leave pill tint) */}
           {!isWaitlistState && !(snap.phase === "loading" && data === null) ? (
             <footer
               data-auth-gate-local-footer=""
@@ -752,20 +889,16 @@ export function CloudAuthGate({
             >
               <button
                 type="button"
+                className="goat2-onb-btn-quiet"
                 data-auth-gate-skip-local=""
                 onClick={handleSkipLocal}
-                style={{
-                  ...TEXT_BTN,
-                  minHeight: 36,
-                  padding: "6px 10px",
-                  color: INK,
-                  textUnderlineOffset: "3px",
-                }}
+                style={QUIET_BTN}
               >
                 {tr("authGate.continueWithoutSignIn")}
               </button>
               <p
                 data-auth-gate-skip-caption=""
+                className="goat2-onb-copy"
                 style={{
                   margin: 0,
                   maxWidth: "40ch",

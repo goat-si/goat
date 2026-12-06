@@ -14,6 +14,7 @@ import {
   logoutCloudAccount,
   parseCloudAccountStatus,
   redeemCloudInviteCode,
+  redeemCloudLoginHandoff,
   startCloudAccountLogin,
   toAccountSessionState,
   toEarlyAccessSummary,
@@ -154,8 +155,36 @@ describe("cloudAccountClient contract parsing & HTTP client", () => {
           deviceCode: "dev_abc",
           userCode: "WXYZ-1234",
           verificationUri: "https://auth.trygoat.ai/device",
+          directOAuthUrl:
+            "https://auth.trygoat.ai/v1/oauth/google/start?code=WXYZ-1234&callback=http%3A%2F%2F127.0.0.1%3A4193%2Fapi%2Faccount%2Foauth%2Fcallback",
           expiresAtMs: Date.now() + 600_000,
           intervalSec: 5,
+        });
+      }
+      if (url.endsWith("/api/account/login/handoff")) {
+        return jsonResponse({
+          authenticated: true,
+          authGateRequired: false,
+          status: "signed_in",
+          loginUrl: "https://auth.trygoat.ai",
+          providers: { google: "enabled", github: "disabled" },
+          account: {
+            accountId: "acct_1",
+            email: "jun@trygoat.ai",
+            displayName: "Jun",
+            provider: "google",
+          },
+          earlyAccess: {
+            status: "earlyAccess",
+            relayAllowed: true,
+            tier: "ultra",
+            hostsUsed: 1,
+            maxHosts: 100,
+            phonesUsed: 0,
+            maxPhones: null,
+            allowProxy: false,
+            monthlyCapBytes: null,
+          },
         });
       }
       if (url.endsWith("/api/account/login/complete")) {
@@ -217,6 +246,19 @@ describe("cloudAccountClient contract parsing & HTTP client", () => {
 
     const login = await startCloudAccountLogin(cfg, "google", undefined, fetchMock);
     expect(login.userCode).toBe("WXYZ-1234");
+    expect(login.directOAuthUrl).toContain("/v1/oauth/google/start");
+    const loginCall = calls.find((c) => new URL(c.url).pathname === "/api/account/login");
+    expect(JSON.parse(loginCall?.body ?? "{}")).toMatchObject({
+      provider: "google",
+      localCallbackOrigin: "http://127.0.0.1:4193",
+    });
+
+    const handoff = await redeemCloudLoginHandoff(
+      cfg,
+      { handoffCode: "HND-1234-ABCD", deviceCode: "dev_abc" },
+      fetchMock,
+    );
+    expect(handoff?.authenticated).toBe(true);
 
     const completed = await completeCloudAccountLogin(
       cfg,
@@ -236,6 +278,7 @@ describe("cloudAccountClient contract parsing & HTTP client", () => {
     expect(calls.map((c) => `${c.method} ${new URL(c.url).pathname}`)).toEqual([
       "GET /api/account/status",
       "POST /api/account/login",
+      "POST /api/account/login/handoff",
       "POST /api/account/login/complete",
       "POST /api/account/redeem",
       "POST /api/account/logout",
@@ -259,7 +302,7 @@ describe("CloudAuthGate component", () => {
     expect(container.textContent).toContain("GitHub sign-in is not enabled on this server yet.");
   });
 
-  it("renders inline device code, timer, safe browser open, and expired regeneration state", () => {
+  it("renders calm 1-click direct Google waiting state, collapsible reverse-paste fallback, and expired regeneration state", () => {
     const opened: string[] = [];
     const deviceSnap = buildFakeAccountSnapshot("auth-gate-device");
     const { container, rerender } = mountGate({
@@ -267,7 +310,11 @@ describe("CloudAuthGate component", () => {
       onOpenExternalUrl: (url) => opened.push(url),
     });
 
-    expect(container.querySelector("[data-auth-gate-user-code]")?.textContent).toBe("8HZE-9X0V");
+    expect(container.querySelector("[data-goat-emblem]")).not.toBeNull();
+    expect(container.querySelector("[data-auth-gate-direct-wait]")).not.toBeNull();
+    expect(container.textContent).toContain("Finish signing in with Google in your browser");
+    // No giant TV-remote code when directOAuthUrl is active
+    expect(container.querySelector("[data-auth-gate-user-code]")).toBeNull();
     expect(container.querySelector('[role="timer"]')?.textContent).toContain("Expires in");
 
     const openBtn = container.querySelector<HTMLButtonElement>("[data-auth-gate-open-browser]");
@@ -275,9 +322,20 @@ describe("CloudAuthGate component", () => {
     act(() => {
       openBtn?.click();
     });
-    expect(opened).toEqual(["https://auth.trygoat.ai/device?code=8HZE-9X0V"]);
+    expect(opened).toEqual([deviceSnap.pendingLogin?.directOAuthUrl]);
 
-    // Expired code state shows regeneration affordance cleanly
+    // Collapsible reverse-paste fallback is collapsed by default and expands cleanly
+    expect(container.querySelector("[data-auth-gate-handoff-panel]")).toBeNull();
+    const toggleBtn = container.querySelector<HTMLButtonElement>("[data-auth-gate-handoff-toggle]");
+    expect(toggleBtn).not.toBeNull();
+    act(() => {
+      toggleBtn?.click();
+    });
+    expect(container.querySelector("[data-auth-gate-handoff-panel]")).not.toBeNull();
+    expect(container.querySelector("[data-auth-gate-handoff-input]")).not.toBeNull();
+    expect(container.querySelector("[data-auth-gate-handoff-submit]")).not.toBeNull();
+
+    // Expired state shows regeneration affordance cleanly
     const expiredSnap: CloudAccountStoreSnapshot = {
       ...deviceSnap,
       loginExpired: true,
@@ -285,6 +343,107 @@ describe("CloudAuthGate component", () => {
     rerender({ snapshotOverride: expiredSnap });
     expect(container.textContent).toContain("Code expired");
     expect(container.querySelector("[data-auth-gate-regenerate]")).not.toBeNull();
+  });
+
+  it("renders legacy inline device code view when host does not provide directOAuthUrl", () => {
+    const opened: string[] = [];
+    const base = buildFakeAccountSnapshot("auth-gate-device");
+    const legacySnap: CloudAccountStoreSnapshot = {
+      ...base,
+      pendingLogin: base.pendingLogin
+        ? {
+            ...base.pendingLogin,
+            directOAuthUrl: null,
+          }
+        : null,
+    };
+    const { container } = mountGate({
+      snapshotOverride: legacySnap,
+      onOpenExternalUrl: (url) => opened.push(url),
+    });
+
+    expect(container.querySelector("[data-auth-gate-user-code]")?.textContent).toBe("8HZE-9X0V");
+    const openBtn = container.querySelector<HTMLButtonElement>("[data-auth-gate-open-browser]");
+    act(() => {
+      openBtn?.click();
+    });
+    expect(opened).toEqual(["https://auth.trygoat.ai/device?code=8HZE-9X0V"]);
+  });
+
+  it("redeems a pasted browser handoff code via POST /api/account/login/handoff and unlocks", async () => {
+    const handoffBodies: unknown[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const pathname = new URL(url).pathname;
+      if (pathname === "/api/account/login/handoff") {
+        handoffBodies.push(JSON.parse(String(init?.body ?? "{}")));
+        return jsonResponse({
+          authenticated: true,
+          authGateRequired: false,
+          status: "signed_in",
+          loginUrl: "https://auth.trygoat.ai",
+          providers: { google: "enabled", github: "disabled" },
+          account: {
+            accountId: "acct_handoff_1",
+            email: "jun@lidgeai.com",
+            displayName: "Jun",
+            provider: "google",
+          },
+          earlyAccess: {
+            status: "earlyAccess",
+            relayAllowed: true,
+            tier: "ultra",
+            hostsUsed: 1,
+            maxHosts: 100,
+            phonesUsed: 0,
+            maxPhones: null,
+            allowProxy: false,
+            monthlyCapBytes: null,
+          },
+        });
+      }
+      return jsonResponse({
+        authenticated: false,
+        authGateRequired: true,
+        status: "anonymous",
+        loginUrl: "https://auth.trygoat.ai",
+        providers: { google: "enabled", github: "disabled" },
+        account: null,
+        earlyAccess: null,
+      });
+    });
+
+    const deviceLive: CloudAccountStoreSnapshot = {
+      ...buildFakeAccountSnapshot("auth-gate-device"),
+      fakeMode: null,
+    };
+    __resetCloudAccountStoreForTests({
+      snapshot: deviceLive,
+      config: { baseUrl: "http://127.0.0.1:4193", token: "tok" },
+      fetchImpl: fetchMock,
+    });
+
+    const { container } = mountGate();
+    const toggleBtn = container.querySelector<HTMLButtonElement>("[data-auth-gate-handoff-toggle]");
+    act(() => {
+      toggleBtn?.click();
+    });
+    const input = container.querySelector<HTMLInputElement>("[data-auth-gate-handoff-input]");
+    const form = container.querySelector<HTMLFormElement>("[data-auth-gate-handoff-panel]");
+    act(() => {
+      if (input) {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+        setter?.call(input, "g2h_9999_handoff_ok");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    });
+    await act(async () => {
+      form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    expect(handoffBodies).toEqual([{ handoffCode: "g2h_9999_handoff_ok", deviceCode: "demo_device_code_001" }]);
+    expect(container.querySelector("[data-cloud-auth-gate]")).toBeNull();
   });
 
   it("renders waitlist invite redemption gate and preserves input on invalid format", () => {
@@ -469,6 +628,8 @@ describe("CloudAuthGate component", () => {
           deviceCode: "dev_instant_1",
           userCode: "AUTO-9999",
           verificationUri: "https://auth.trygoat.ai/device?code=AUTO-9999",
+          directOAuthUrl:
+            "https://auth.trygoat.ai/v1/oauth/google/start?code=AUTO-9999&callback=http%3A%2F%2F127.0.0.1%3A4193%2Fapi%2Faccount%2Foauth%2Fcallback",
           expiresAtMs: Date.now() + 600_000,
           intervalSec: 5,
         });
@@ -537,10 +698,12 @@ describe("CloudAuthGate component", () => {
       await new Promise((r) => setTimeout(r, 0));
     });
 
-    // Browser auto-opened with pre-filled verification URI & login/complete fired immediately (0ms).
-    expect(openedUrls).toEqual(["https://auth.trygoat.ai/device?code=AUTO-9999"]);
+    // Browser auto-opened directly to Google OAuth URL & login/complete fired immediately (0ms).
+    expect(openedUrls).toEqual([
+      "https://auth.trygoat.ai/v1/oauth/google/start?code=AUTO-9999&callback=http%3A%2F%2F127.0.0.1%3A4193%2Fapi%2Faccount%2Foauth%2Fcallback",
+    ]);
     expect(calledPaths).toContain("/api/account/login/complete");
-    expect(container.querySelector("[data-auth-gate-user-code]")?.textContent).toBe("AUTO-9999");
+    expect(container.querySelector("[data-auth-gate-direct-wait]")).not.toBeNull();
 
     // User finishes OAuth in default browser and switches back to GOAT 2 -> window focus unlocks immediately!
     signedIn = true;

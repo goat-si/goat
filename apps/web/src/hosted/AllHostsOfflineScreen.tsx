@@ -1,5 +1,7 @@
-// M6 All-Hosts-Offline full-screen fallback (§6.8 Step 5), Ultra Tier Gate, and Focus-Trapped Session Revoked Dialog (#364).
+// M6 All-Hosts-Offline full-screen fallback (§6.8 Step 5), Ultra Tier Gate, and Focus-Trapped Session Revoked Dialog (#364, #443).
 import { useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import "../auth/recessedOnboarding.css";
+import { GoatEmblem } from "../auth/CloudAuthGate.tsx";
 import { useWebT } from "../i18n/index.ts";
 import {
   ChevronDownIcon,
@@ -18,19 +20,18 @@ import {
 
 const FONT = '"SF Pro", system-ui, sans-serif';
 const MONO = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
-const INK = "var(--goat2-ink, #0D0D0D)";
-const MUTED = "var(--goat2-muted, #5D5D5D)";
-const BORDER = "var(--goat2-border, #ECECEC)";
-const INPUT_BORDER = "var(--goat2-input-border, #DFDFDF)";
-const SURFACE = "var(--goat2-surface, #FFFFFF)";
-const SURFACE_SUBTLE = "var(--goat2-surface-subtle, #FAFAFA)";
+const INK = "var(--onb-fg-primary)";
+const MUTED = "var(--onb-fg-muted)";
+const BORDER = "var(--onb-border-subtle)";
+const WELL = "var(--onb-well)";
+const BEVEL_INNER = "var(--onb-bevel-inner)";
 const READY = "var(--goat2-status-ready, #1F9D55)";
 
 const PAGE_SHELL: CSSProperties = {
   minHeight: "100dvh",
   width: "100%",
   boxSizing: "border-box",
-  backgroundColor: SURFACE,
+  backgroundColor: WELL,
   color: INK,
   display: "flex",
   alignItems: "center",
@@ -42,6 +43,7 @@ const PAGE_SHELL: CSSProperties = {
 const CARD_SHELL: CSSProperties = {
   width: "100%",
   maxWidth: 480,
+  padding: 24,
   display: "flex",
   flexDirection: "column",
   gap: 20,
@@ -55,10 +57,6 @@ const PRIMARY_BTN: CSSProperties = {
   gap: 8,
   minHeight: 40,
   padding: "8px 16px",
-  borderRadius: 10,
-  border: `1px solid ${INK}`,
-  backgroundColor: INK,
-  color: SURFACE,
   fontFamily: FONT,
   fontSize: 13,
   fontWeight: 500,
@@ -73,10 +71,6 @@ const SECONDARY_BTN: CSSProperties = {
   gap: 8,
   minHeight: 40,
   padding: "8px 14px",
-  borderRadius: 10,
-  border: `1px solid ${INPUT_BORDER}`,
-  backgroundColor: SURFACE,
-  color: INK,
   fontFamily: FONT,
   fontSize: 13,
   fontWeight: 500,
@@ -85,11 +79,9 @@ const SECONDARY_BTN: CSSProperties = {
 };
 
 const ICON_BADGE: CSSProperties = {
-  width: 44,
-  height: 44,
-  borderRadius: 12,
-  border: `1px solid ${BORDER}`,
-  backgroundColor: SURFACE_SUBTLE,
+  width: 36,
+  height: 36,
+  borderRadius: 10,
   color: INK,
   display: "inline-flex",
   alignItems: "center",
@@ -114,27 +106,29 @@ export function AllHostsOfflineScreen({
 
   return (
     <main data-hosted-all-offline="" aria-labelledby="hosted-all-offline-title" style={PAGE_SHELL}>
-      <section style={CARD_SHELL}>
+      <section className="goat2-onb-card" style={CARD_SHELL}>
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          <div style={ICON_BADGE} aria-hidden="true">
-            <ServerIcon size={20} />
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <GoatEmblem size={28} />
+            <div style={ICON_BADGE} aria-hidden="true">
+              <ServerIcon size={18} />
+            </div>
           </div>
           <h1
             id="hosted-all-offline-title"
-            style={{ margin: 0, fontSize: 22, fontWeight: 600, letterSpacing: "-0.02em", color: INK }}
+            className="goat2-onb-heading"
+            style={{ margin: 0, fontSize: 18, fontWeight: 600, letterSpacing: "-0.01em", color: INK }}
           >
             {tr("hosted.allOfflineTitle")}
           </h1>
-          <p style={{ margin: 0, fontSize: 14, lineHeight: "21px", color: MUTED }}>
+          <p className="goat2-onb-copy" style={{ margin: 0, fontSize: 13.5, lineHeight: 1.55, color: MUTED }}>
             {tr("hosted.allOfflineSubtitle")}
           </p>
         </div>
 
         <div
+          className="goat2-onb-well"
           style={{
-            border: `1px solid ${BORDER}`,
-            borderRadius: 10,
-            backgroundColor: SURFACE,
             overflow: "hidden",
           }}
         >
@@ -142,7 +136,6 @@ export function AllHostsOfflineScreen({
             style={{
               padding: "10px 14px",
               borderBottom: `1px solid ${BORDER}`,
-              backgroundColor: SURFACE_SUBTLE,
               fontSize: 12,
               fontWeight: 600,
               color: MUTED,
@@ -208,6 +201,7 @@ export function AllHostsOfflineScreen({
         <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
           <button
             type="button"
+            className="goat2-onb-btn-primary"
             data-hosted-all-offline-retry=""
             disabled={retrying}
             onClick={() => (onRetry ? onRetry() : retryHostedConnection())}
@@ -224,6 +218,7 @@ export function AllHostsOfflineScreen({
           {onSignOut ? (
             <button
               type="button"
+              className="goat2-onb-btn-secondary"
               data-hosted-all-offline-signout=""
               onClick={onSignOut}
               style={SECONDARY_BTN}
@@ -234,11 +229,7 @@ export function AllHostsOfflineScreen({
         </div>
 
         <div
-          style={{
-            border: `1px solid ${BORDER}`,
-            borderRadius: 10,
-            backgroundColor: SURFACE_SUBTLE,
-          }}
+          className="goat2-onb-well"
         >
           <button
             type="button"
@@ -275,6 +266,7 @@ export function AllHostsOfflineScreen({
           {guideOpen ? (
             <div
               data-hosted-bring-online-steps=""
+              className="goat2-onb-copy"
               style={{
                 padding: "0 14px 14px",
                 borderTop: `1px solid ${BORDER}`,
@@ -294,7 +286,7 @@ export function AllHostsOfflineScreen({
                   padding: "7px 10px",
                   borderRadius: 8,
                   border: `1px solid ${BORDER}`,
-                  backgroundColor: SURFACE,
+                  backgroundColor: BEVEL_INNER,
                   color: INK,
                   fontFamily: MONO,
                   fontSize: 12,
@@ -325,18 +317,22 @@ export function HostedTierGatedScreen({
 
   return (
     <main data-hosted-tier-gated="" aria-labelledby="hosted-tier-gated-title" style={PAGE_SHELL}>
-      <section style={CARD_SHELL}>
+      <section className="goat2-onb-card" style={CARD_SHELL}>
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          <div style={ICON_BADGE} aria-hidden="true">
-            <LockIcon size={20} />
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <GoatEmblem size={28} />
+            <div style={ICON_BADGE} aria-hidden="true">
+              <LockIcon size={18} />
+            </div>
           </div>
           <h1
             id="hosted-tier-gated-title"
-            style={{ margin: 0, fontSize: 22, fontWeight: 600, letterSpacing: "-0.02em", color: INK }}
+            className="goat2-onb-heading"
+            style={{ margin: 0, fontSize: 18, fontWeight: 600, letterSpacing: "-0.01em", color: INK }}
           >
             {tr("hosted.tierGatedTitle")}
           </h1>
-          <p style={{ margin: 0, fontSize: 14, lineHeight: "21px", color: MUTED }}>
+          <p className="goat2-onb-copy" style={{ margin: 0, fontSize: 13.5, lineHeight: 1.55, color: MUTED }}>
             {tr("hosted.tierGatedBody")}
           </p>
         </div>
@@ -344,6 +340,7 @@ export function HostedTierGatedScreen({
         <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
           <a
             href={deepLink}
+            className="goat2-onb-btn-primary"
             data-hosted-tier-open-desktop=""
             onClick={(e) => {
               if (onOpenNativeApp) {
@@ -359,6 +356,7 @@ export function HostedTierGatedScreen({
           {onSignOut ? (
             <button
               type="button"
+              className="goat2-onb-btn-secondary"
               data-hosted-tier-signout=""
               onClick={onSignOut}
               style={SECONDARY_BTN}
@@ -446,13 +444,11 @@ export function HostedSessionRevokedDialog({
         aria-modal="true"
         aria-labelledby="hosted-session-revoked-title"
         aria-describedby="hosted-session-revoked-body"
+        className="goat2-onb-card"
         onKeyDown={handleKeyDown}
         style={{
           width: "100%",
           maxWidth: 420,
-          backgroundColor: SURFACE,
-          border: `1px solid ${BORDER}`,
-          borderRadius: 12,
           padding: 24,
           display: "flex",
           flexDirection: "column",
@@ -461,11 +457,12 @@ export function HostedSessionRevokedDialog({
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <div style={ICON_BADGE} aria-hidden="true">
-            <CircleAlertIcon size={20} />
+          <div className="goat2-onb-well" style={ICON_BADGE} aria-hidden="true">
+            <CircleAlertIcon size={18} />
           </div>
           <h2
             id="hosted-session-revoked-title"
+            className="goat2-onb-heading"
             style={{ margin: 0, fontSize: 18, fontWeight: 600, color: INK }}
           >
             {tr("hosted.sessionRevokedTitle")}
@@ -474,7 +471,8 @@ export function HostedSessionRevokedDialog({
 
         <p
           id="hosted-session-revoked-body"
-          style={{ margin: 0, fontSize: 13, lineHeight: "20px", color: MUTED }}
+          className="goat2-onb-copy"
+          style={{ margin: 0, fontSize: 13.5, lineHeight: 1.55, color: MUTED }}
         >
           {tr("hosted.sessionRevokedBody")}
         </p>
@@ -483,6 +481,7 @@ export function HostedSessionRevokedDialog({
           <button
             ref={focusPrimaryOnMount}
             type="button"
+            className="goat2-onb-btn-primary"
             data-hosted-session-signin=""
             onClick={onSignInAgain}
             style={{ ...PRIMARY_BTN, flex: "1 1 160px" }}
@@ -491,6 +490,7 @@ export function HostedSessionRevokedDialog({
           </button>
           <a
             href={deepLink}
+            className="goat2-onb-btn-secondary"
             data-hosted-session-open-app=""
             onClick={(e) => {
               if (onOpenNativeApp) {
