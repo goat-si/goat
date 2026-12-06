@@ -510,12 +510,11 @@ impl McpHost for Fake {
     }
     async fn workspace_read(&self, _: &api::Caller, args: api::WorkspaceReadArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("workspace.read");
-        let len = match args.path.as_str() {
-            "medium" => 3000,
-            "large" => 50000,
-            _ => 0,
-        };
-        SurfaceResult::ok(json!({"text": "x".repeat(len)}))
+        match args.path.as_str() {
+            "medium" => SurfaceResult::ok(json!({"text": "x".repeat(3000)})),
+            "large" => SurfaceResult::ok(json!({"text": "x".repeat(50000)})),
+            _ => SurfaceResult::ok(json!({})),
+        }
     }
 
     async fn project_list(&self, _: &api::Caller, _: api::ProjectListArgs) -> SurfaceResult {
@@ -1394,11 +1393,11 @@ async fn framed_reads_have_parseable_text_and_no_structured_copy() {
             .expect("matching complete frame");
         let value: Value = serde_json::from_str(body).unwrap();
         assert_eq!(value["status"], "ok");
-        if path != "large" {
-            assert_eq!(
-                value["value"]["text"].as_str().unwrap().len(),
-                if path == "medium" { 3000 } else { 0 }
-            );
+        if path == "medium" {
+            assert_eq!(value["value"]["text"].as_str().unwrap().len(), 3000);
+        }
+        if path == "a" {
+            assert_eq!(value["value"], json!({}));
         }
     }
 }
