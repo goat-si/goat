@@ -15,6 +15,8 @@ import { openGoat2BrowserTab } from "../../previewStateStore.ts";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { useAgentBrowserSessions } from "./agentBrowserSessions.ts";
+import { reloadPersonHoldsForTests, usePersonHeldBrowserTabs } from "../browser/personHold.ts";
+import { toastManager } from "../../../components/ui/toast";
 
 vi.mock("../../assets/assetUrls.ts", () => ({ useAssetUrls: (_env: unknown, resources: unknown[]) => resources.map(() => "https://example.test/screen.png"), useAssetUrlState: () => ({ _tag: "Failure" }) }));
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -415,4 +417,103 @@ it("keeps multiple agent tabs on the same host separate instead of matching by h
     useAgentBrowserSessions.getState().open({ environmentId: GOAT2_ENVIRONMENT_ID, threadId: "t", tabId: "tab-b", runtimeTabId: "runtime-tab-b", url: "https://example.test/b" });
   });
   expect(container.querySelectorAll('article[aria-label="example.test: Working"]')).toHaveLength(3);
+});
+
+it("BR-PAUSE-02: browser Take over sets sticky takeover, flips to Resume, and Resume clears takeover + resolves handoff + surfaces errors", async () => {
+  reloadPersonHoldsForTests();
+  const state = emptyState();
+  const now = new Date().toISOString();
+  state.cards.t = { ...thread_card__example, id: "t", title: "Task", activeRunId: "run", status: "running", archivedAt: null, fenced: null, machine: null } as never;
+  state.threads.t = {
+    ...emptyThread("t", null),
+    lines: [line(1, now, { type: "request.opened", requestId: "ho-1", kind: "handoff", summary: "Need login", runId: "run", item: null } as never)],
+  };
+  const snapshot = { state, connection: "open", computerUseState: { emergencyStopped: false } };
+  const command = vi.fn().mockResolvedValue({ ok: true });
+  const client = {
+    setDocumentHidden: () => {},
+    getSnapshot: () => snapshot,
+    subscribe: () => () => {},
+    watchThread: () => () => {},
+    subscribeAgentCursor: () => () => {},
+    subscribeAgentCursorReset: () => () => {},
+    command,
+  };
+  const setExplicitHumanTakeover = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("IPC channel unavailable"))
+    .mockResolvedValueOnce(undefined);
+  const prevDesktop = (window as unknown as { goat2Desktop?: unknown }).goat2Desktop;
+  (window as unknown as { goat2Desktop?: unknown }).goat2Desktop = {
+    preview: { setExplicitHumanTakeover },
+  };
+  const toastSpy = vi.spyOn(toastManager, "add");
+  const ref = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("t"));
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const expectedRuntimeTabId = JSON.stringify([GOAT2_ENVIRONMENT_ID, "t", null, "tab-takeover"]);
+  unmount = () => {
+    act(() => root.unmount());
+    container.remove();
+    useAgentBrowserSessions.getState().close(expectedRuntimeTabId);
+    useRightPanelStore.getState().removeThread(ref);
+    (window as unknown as { goat2Desktop?: unknown }).goat2Desktop = prevDesktop;
+    reloadPersonHoldsForTests();
+  };
+
+  await act(async () =>
+    root.render(
+      <HostProvider value={{ client: client as never, now: () => new Date(), desktop: true, build: null } as HostContextValue}>
+        <PreviewSessionStack threadId="t" onOpenThread={() => {}} />
+      </HostProvider>,
+    ),
+  );
+  await act(async () =>
+    useAgentBrowserSessions.getState().open({
+      environmentId: GOAT2_ENVIRONMENT_ID,
+      threadId: "t",
+      tabId: "tab-takeover",
+      runtimeTabId: expectedRuntimeTabId,
+      url: "https://example.test/form",
+    }),
+  );
+
+  // 1. Take over sets sticky takeover, marks local+explicit hold, and surfaces IPC errors.
+  const takeOverBtn = container.querySelector<HTMLButtonElement>('[aria-label="Take over"]');
+  expect(takeOverBtn).not.toBeNull();
+  await act(async () => {
+    takeOverBtn?.click();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(setExplicitHumanTakeover).toHaveBeenCalledWith(expectedRuntimeTabId, true);
+  expect(usePersonHeldBrowserTabs.getState().local[expectedRuntimeTabId]?.typing).toBe(true);
+  expect(usePersonHeldBrowserTabs.getState().explicitTakeovers[expectedRuntimeTabId]).toBe("t");
+  expect(toastSpy).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: "error",
+      description: "IPC channel unavailable",
+    }),
+  );
+
+  // 2. Card flips from Take over to Resume; clicking Resume clears explicit takeover + local hold + resolves handoff.
+  const resumeBtn = container.querySelector<HTMLButtonElement>('[aria-label="Resume"]');
+  expect(resumeBtn).not.toBeNull();
+  await act(async () => {
+    resumeBtn?.click();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(setExplicitHumanTakeover).toHaveBeenLastCalledWith(expectedRuntimeTabId, false);
+  expect(usePersonHeldBrowserTabs.getState().local[expectedRuntimeTabId]).toBeUndefined();
+  expect(usePersonHeldBrowserTabs.getState().explicitTakeovers[expectedRuntimeTabId]).toBeUndefined();
+  expect(command).toHaveBeenCalledWith({
+    type: "resolve_request",
+    threadId: "t",
+    requestId: "ho-1",
+    outcome: "accept",
+  });
 });

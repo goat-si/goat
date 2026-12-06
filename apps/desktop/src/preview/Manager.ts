@@ -5,6 +5,7 @@
 // 2b subset of the v1 PreviewManager service :3362-3473, incl. startRecording / stopRecording / saveRecording /
 // subscribeRecordingInputs). GOAT 2: subscribeRecordingPrivate, and a closed tab's recording ends with the tab.
 import { createAnnotationCapture } from "./AnnotationCapture.ts";
+import type { JavaScriptDialogPresentation } from "./BrowserJavaScriptDialogs.ts";
 import { createControlSessions } from "./ControlSession.ts";
 import { dispatchGuestDirectInput, scrollAtPointViaCdp } from "./GuestDirectKeyInput.ts";
 import { createGuestInput } from "./Input.ts";
@@ -65,6 +66,7 @@ export const createPreviewManager = (
   options?: {
     readonly artifacts?: PreviewArtifactPort;
     readonly backgroundThrottling?: BackgroundThrottlingController;
+    readonly onPersonDialog?: (presentation: JavaScriptDialogPresentation) => void;
   },
 ) => {
   let currentMainWindow: Electron.BrowserWindow | undefined;
@@ -88,7 +90,16 @@ export const createPreviewManager = (
     requireWebContents: (tabId) => tabs.requireWebContents(tabId),
     isClosing: (tabId) => tabs.isClosing(tabId),
   });
-  const tabs = createTabLife({ port, store, control, input, screencast, mainWindow: () => currentMainWindow });
+  const tabs = createTabLife({
+    port,
+    store,
+    control,
+    input,
+    screencast,
+    mainWindow: () => currentMainWindow,
+    isAgentTab: (tabId) => automation.isAgentTab(tabId),
+    ...(options?.onPersonDialog ? { onPersonDialog: options.onPersonDialog } : {}),
+  });
   const annotation = createAnnotationCapture({
     port,
     store,
@@ -210,6 +221,7 @@ export const createPreviewManager = (
       noteRemoteInput: (tabId, echo) => input.noteRemoteInput(tabId, echo),
       withAgentInputInjection: (tabId, run, opts) => input.withAgentInputInjection(tabId, run, opts),
       isIncidentalHumanInput: (tabId) => input.isIncidentalHumanInput(tabId),
+      isExplicitHumanTakeover: (tabId) => input.isExplicitHumanTakeover(tabId),
       dispatchDirectInput: async (tabId, method, params) => {
         const found = await sessionFor(tabId);
         if (found === null || typeof found === "string") return false;
@@ -437,6 +449,20 @@ export const createPreviewManager = (
     setZoomFactor: tabs.setZoomFactor,
     hardReload: tabs.hardReload,
     setAudioMuted: tabs.setAudioMuted,
+    setExplicitHumanTakeover: async (tabId: string, active: boolean): Promise<void> => {
+      input.setExplicitHumanTakeover(tabId, active);
+    },
+    isAgentOrBackgroundWebContents: (webContentsId: number): boolean => {
+      const tabId = store.tabIdForWebContents(webContentsId);
+      if (tabId !== null) {
+        if (input.isExplicitHumanTakeover(tabId)) return false;
+        const controller = store.get().get(tabId)?.controller;
+        if (controller === "human") return false;
+        if (automation.isAgentTab(tabId) || controller === "agent") return true;
+      }
+      return tabs.listPopups().some((popup) => popup.hidden && popup.webContents.id === webContentsId);
+    },
+    listPopups: tabs.listPopups,
     openDevTools: tabs.openDevTools,
     findInPage,
     stopFindInPage,

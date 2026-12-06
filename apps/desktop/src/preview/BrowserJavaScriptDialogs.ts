@@ -80,11 +80,27 @@ function extractRunDialogArgs(args: ReadonlyArray<unknown>): { readonly info: Ru
   return null;
 }
 
+export interface JavaScriptDialogPresentation {
+  readonly webContentsId: number;
+  readonly tabId?: string;
+  readonly dialog: JavaScriptDialogRecord;
+  readonly answer: (reply: JavaScriptDialogAnswer) => boolean;
+}
+
+export interface InstallJavaScriptDialogsOptions {
+  readonly tabId?: string;
+  /** Returns true when this guest is an agent/background tab (default: true when omitted). */
+  readonly isAgentOrBackground?: () => boolean;
+  /** Presenter callback invoked when a person-owned tab triggers a JS dialog. */
+  readonly onPersonDialog?: (presentation: JavaScriptDialogPresentation) => void;
+}
+
 export type BrowserJavaScriptDialogs = ReturnType<typeof createBrowserJavaScriptDialogs>;
 
 export function createBrowserJavaScriptDialogs(deps?: {
   readonly now?: () => number;
   readonly onDialogEvent?: (webContentsId: number, record: JavaScriptDialogRecord) => void;
+  readonly onPersonDialog?: (presentation: JavaScriptDialogPresentation) => void;
 }) {
   const now = deps?.now ?? Date.now;
   const openDialogs = new Map<number, OpenDialog>();
@@ -115,13 +131,18 @@ export function createBrowserJavaScriptDialogs(deps?: {
     return true;
   };
 
-  const install = (guest: Electron.WebContents): ((options?: { readonly closing?: boolean }) => void) => {
+  const install = (
+    guest: Electron.WebContents,
+    installOptions?: InstallJavaScriptDialogsOptions,
+  ): ((options?: { readonly closing?: boolean }) => void) => {
     const guestId = guest.id;
     const existing = installed.get(guestId);
     if (existing) {
       if (existing.guest === guest) return existing.dispose;
       existing.dispose({ closing: true });
     }
+    const isAgentOrBackground = (): boolean => installOptions?.isAgentOrBackground?.() ?? true;
+    const presentPersonDialog = installOptions?.onPersonDialog ?? deps?.onPersonDialog;
 
     const events = guest as unknown as Partial<NodeJS.EventEmitter>;
     // Remove Electron's default OS modal sheet handler so guest dialogs never block the parent BrowserWindow.
@@ -153,7 +174,10 @@ export function createBrowserJavaScriptDialogs(deps?: {
         guestUrl = "";
       }
       const origin = safeOriginOf(info.frame?.origin ?? guestUrl);
-      const autoAccept = type === "alert";
+      const agentOrBackground = isAgentOrBackground();
+      // BR-DIALOG-01: Agent/background tabs auto-accept alert so automation never stalls.
+      // Person-owned tabs NEVER auto-accept confirm/prompt/beforeunload, and delegate to dialog UI when wired.
+      const autoAccept = type === "alert" && (agentOrBackground || presentPersonDialog === undefined);
       const record: JavaScriptDialogRecord = {
         type,
         message,
@@ -178,6 +202,18 @@ export function createBrowserJavaScriptDialogs(deps?: {
         return;
       }
       openDialogs.set(guestId, { guest, dialog: record, callback, settled: false });
+      if (!agentOrBackground && presentPersonDialog) {
+        try {
+          presentPersonDialog({
+            webContentsId: guestId,
+            ...(installOptions?.tabId !== undefined ? { tabId: installOptions.tabId } : {}),
+            dialog: record,
+            answer: (reply) => settleOpen(guestId, reply.accept, reply.promptText ?? ""),
+          });
+        } catch {
+          // Keep dialog held for manual/API settlement if UI callback throws.
+        }
+      }
     };
 
     const onCancelDialogs = (): void => {
@@ -188,7 +224,9 @@ export function createBrowserJavaScriptDialogs(deps?: {
     };
 
     const onWillPreventUnload = (event: Electron.Event): void => {
-      // Never block background/agent navigation or tab close with a native beforeunload OS sheet.
+      // BR-DIALOG-01: Only suppress native beforeunload sheets for agent/background tabs;
+      // person-owned tabs preserve unsaved-work protection!
+      if (!isAgentOrBackground()) return;
       if (typeof event?.preventDefault === "function") event.preventDefault();
     };
 

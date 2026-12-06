@@ -364,6 +364,8 @@ export interface AutomationPort {
   matchElementValue?(ref: AgentTabRef, backendNodeId: number, expectedValue: string): Promise<{ readonly matches: boolean } | AutomationRefusal>;
   /** Lightweight, non-admitting state probe for post-action verification (hashes/booleans only, never enters DeliverySession). */
   actionProbe?(ref: AgentTabRef, options?: { readonly backendNodeId?: number; readonly readDialog?: boolean }): Promise<ActionProbeResult | AutomationRefusal>;
+  /** Read-only, side-effect-free probe checking whether CSS point (x, y) hits an HTML5 draggable="true" source. */
+  probeDraggable?(ref: AgentTabRef, point: { readonly x: number; readonly y: number }, options?: { readonly timeoutMs?: number; readonly deadlineAt?: number }): Promise<{ readonly draggable: boolean; readonly text: string } | AutomationRefusal>;
   /** The value is a call argument only: never persisted, logged, emitted or returned. */
   fillSecret(requestId: string, ref: AgentTabRef, target: { readonly origin: string; readonly backendNodeId?: number; readonly kind?: "secret" | "one_time_code"; readonly deadlineAt?: number }, value: string): Promise<AutomationReceipt>;
   /** Host-only login form fill; returns only value-free delivery metadata. */

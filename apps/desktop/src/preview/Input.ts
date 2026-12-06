@@ -19,8 +19,11 @@ import { isPreviewRefreshShortcut } from "./previewRefresh.ts";
 import type { TabStore } from "./TabLife.ts";
 import { forwardPreviewCommand } from "./workspaceFocus.ts";
 
-/** How long a person's click or key keeps the tab controller marked "human". */
+/** How long a person's simple incidental click keeps the tab controller marked "human". */
 export const HUMAN_INPUT_IDLE_MS = 750;
+
+/** How long a person's keyboard typing or IME composition keeps the tab controller marked "human" (BR-COOP-01). */
+export const HUMAN_TYPING_IDLE_MS = 3_000;
 
 /** Post-CDP release grace window (ms) to absorb async guestPreload HUMAN_INPUT_CHANNEL echoes from agent input. */
 export const AGENT_INPUT_RELEASE_GRACE_MS = 150;
@@ -214,7 +217,16 @@ export const createGuestInput = (deps: {
   const agentGraceByTab = new Map<string, { expiresAt: number; kind: AgentInputKind }>();
   const agentEchoesByTab = new Map<string, Array<{ readonly echo: RemoteInputEcho; expiresAt: number }>>();
   const incidentalHumanTabs = new Set<string>();
+  const typingEpisodeTabs = new Set<string>();
   const explicitHumanTakeoverTabs = new Set<string>();
+  const tabControlHooks = new Map<
+    string,
+    {
+      readonly publish: (controller: "human" | "none", force?: boolean) => void;
+      readonly cancelTimer: () => void;
+      readonly isTimerActive: () => boolean;
+    }
+  >();
 
   const consumeEchoFrom = (
     bucket: Map<string, Array<{ readonly echo: RemoteInputEcho; expiresAt: number }>>,
@@ -375,7 +387,7 @@ export const createGuestInput = (deps: {
     let humanInputDeadline = 0;
     let listening = true;
     applyIgnoreMenuShortcuts(wc, true);
-    const publishHumanController = (controller: "human" | "none"): void => {
+    const publishHumanController = (controller: "human" | "none", force = false): void => {
       const now = port.now();
       const current = store.get().get(tabId);
       if (
@@ -383,7 +395,8 @@ export const createGuestInput = (deps: {
         current.webContentsId !== wc.id ||
         (controller === "human"
           ? !listening || port.fromId(wc.id) !== wc
-          : current.controller !== "human" || humanInputDeadline > now)
+          : current.controller !== "human" ||
+            (!force && (humanInputDeadline > now || explicitHumanTakeoverTabs.has(tabId))))
       )
         return;
       if (current.controller === controller) return;
@@ -391,8 +404,17 @@ export const createGuestInput = (deps: {
       store.set(tabId, state);
       store.emitIfCurrent(tabId, state);
     };
+    const cancelTimer = (): void => {
+      if (humanInputTimer !== undefined) port.clearTimeout(humanInputTimer);
+      humanInputTimer = undefined;
+      humanInputDeadline = 0;
+    };
     const waitForIdle = (delayMs: number) => {
       humanInputTimer = port.setTimeout(() => {
+        if (explicitHumanTakeoverTabs.has(tabId)) {
+          humanInputTimer = undefined;
+          return;
+        }
         const remaining = humanInputDeadline - port.now();
         if (remaining > 0) {
           waitForIdle(remaining);
@@ -400,27 +422,38 @@ export const createGuestInput = (deps: {
         }
         humanInputTimer = undefined;
         // Publish "none" before clearing incidentalHumanTabs so AutomationPorts can verify
-        // whether the entire episode remained a single isolated non-typing click.
+        // whether this ordinary human episode may auto-return with a fresh observe().
         publishHumanController("none");
         incidentalHumanTabs.delete(tabId);
+        typingEpisodeTabs.delete(tabId);
       }, delayMs);
     };
     const handleHumanInput = (raw?: unknown): void => {
       if (!listening) return;
-      const alreadyActiveEpisode = humanInputTimer !== undefined;
-      const isSinglePointerClick =
-        typeof raw === "object" && raw !== null && (raw as Record<string, unknown>)["kind"] === "pointer";
-      // Only a single isolated pointer click (no keyboard/composition/follow-up clicks, no explicit takeover)
-      // may auto-recover after idle; typing, composition, repeated clicks, or explicit takeover stay sticky.
-      if (!alreadyActiveEpisode && isSinglePointerClick && !explicitHumanTakeoverTabs.has(tabId)) {
-        incidentalHumanTabs.add(tabId);
-      } else {
+      if (explicitHumanTakeoverTabs.has(tabId)) {
         incidentalHumanTabs.delete(tabId);
+        typingEpisodeTabs.delete(tabId);
+        publishHumanController("human");
+        return;
       }
-      humanInputDeadline = port.now() + HUMAN_INPUT_IDLE_MS;
-      if (humanInputTimer === undefined) waitForIdle(HUMAN_INPUT_IDLE_MS);
+      const payloadKind =
+        typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>)["kind"] : undefined;
+      const isTypingOrComposition = payloadKind === "key" || payloadKind === "composition";
+      if (isTypingOrComposition) typingEpisodeTabs.add(tabId);
+      // BR-COOP-01: Ordinary clicking/typing/composition stays collaborative auto-resume (no forced
+      // hand-back). Simple clicks yield 750ms; keyboard typing / IME composition yields 3000ms.
+      // Only explicit Take over (`setExplicitHumanTakeover(tabId, true)`) stays sticky.
+      incidentalHumanTabs.add(tabId);
+      const idleMs = typingEpisodeTabs.has(tabId) ? HUMAN_TYPING_IDLE_MS : HUMAN_INPUT_IDLE_MS;
+      humanInputDeadline = port.now() + idleMs;
+      if (humanInputTimer === undefined) waitForIdle(idleMs);
       publishHumanController("human");
     };
+    tabControlHooks.set(tabId, {
+      publish: publishHumanController,
+      cancelTimer,
+      isTimerActive: () => humanInputTimer !== undefined,
+    });
     const humanInput = (_event: unknown, raw?: unknown): void => {
       if (isComposingHumanKeyPayload(raw)) return;
       if (isSuppressedByAgentInput(tabId, wc, raw)) return;
@@ -518,7 +551,9 @@ export const createGuestInput = (deps: {
       agentGraceByTab.delete(tabId);
       agentEchoesByTab.delete(tabId);
       incidentalHumanTabs.delete(tabId);
+      typingEpisodeTabs.delete(tabId);
       explicitHumanTakeoverTabs.delete(tabId);
+      tabControlHooks.delete(tabId);
       try {
         wc.ipc.off(PAGE_UNHANDLED_SHORTCUT_CHANNEL, unhandledShortcut);
         wc.off("before-input-event", beforeInput);
@@ -542,12 +577,36 @@ export const createGuestInput = (deps: {
     isAgentInjectingInput,
     isIncidentalHumanInput: (tabId: string): boolean =>
       incidentalHumanTabs.has(tabId) && !explicitHumanTakeoverTabs.has(tabId),
+    isExplicitHumanTakeover: (tabId: string): boolean => explicitHumanTakeoverTabs.has(tabId),
     setExplicitHumanTakeover: (tabId: string, active: boolean): void => {
+      const hook = tabControlHooks.get(tabId);
       if (active) {
         explicitHumanTakeoverTabs.add(tabId);
         incidentalHumanTabs.delete(tabId);
+        typingEpisodeTabs.delete(tabId);
+        hook?.cancelTimer();
+        if (hook) {
+          hook.publish("human", true);
+        } else {
+          const current = store.get().get(tabId);
+          if (current && current.controller !== "human") {
+            const state = { ...current, controller: "human" as const, updatedAt: store.nowIso() };
+            store.set(tabId, state);
+            store.emitIfCurrent(tabId, state);
+          }
+        }
       } else {
         explicitHumanTakeoverTabs.delete(tabId);
+        if (hook) {
+          if (!hook.isTimerActive()) hook.publish("none", true);
+        } else {
+          const current = store.get().get(tabId);
+          if (current && current.controller === "human") {
+            const state = { ...current, controller: "none" as const, updatedAt: store.nowIso() };
+            store.set(tabId, state);
+            store.emitIfCurrent(tabId, state);
+          }
+        }
       }
     },
     syncMenuShortcuts,

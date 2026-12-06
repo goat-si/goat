@@ -46,6 +46,7 @@ import {
 } from "./Observation.ts";
 import { buildObservationDraft, type AxNode, type DomSnapshot, type FrameTreeNode } from "./ObservationDraftBuilder.ts";
 import { createAutomationActions } from "./AutomationActions.ts";
+import { createAutomationCollabGuards } from "./AutomationCollabGuards.ts";
 import { createAutomationLiveControl } from "./AutomationLiveControl.ts";
 import {
   admitLeaseCall,
@@ -113,6 +114,7 @@ export interface AutomationTabSource {
   noteRemoteInput?(runtimeTabId: string, echo: RemoteInputEcho): ((succeeded: boolean) => void) | void;
   withAgentInputInjection?<T>(runtimeTabId: string, run: () => Promise<T>, options?: AgentInputInjectionOptions): Promise<T>;
   isIncidentalHumanInput?(runtimeTabId: string): boolean;
+  isExplicitHumanTakeover?(runtimeTabId: string): boolean;
   dispatchDirectInput?(runtimeTabId: string, method: string, params: Record<string, unknown>): Promise<boolean>;
   answerJavaScriptDialog?(runtimeTabId: string, answer: { readonly accept: boolean; readonly promptText?: string }): boolean;
   hasOpenDialog?(runtimeTabId: string): boolean;
@@ -135,6 +137,7 @@ export interface AutomationTabSource {
   mainFrameHistoryEntryId?(runtimeTabId: string): Promise<number | null>;
   matchElementValue?(runtimeTabId: string, backendNodeId: number, expectedValue: string): Promise<{ readonly matches: boolean } | "redaction_refused" | "devtools_open" | "unavailable" | null>;
   probeElementState?(runtimeTabId: string, backendNodeId: number): Promise<DomElementProbe | "devtools_open" | "unavailable" | null>;
+  probeDraggableAtPoint?(runtimeTabId: string, x: number, y: number, timeoutMs?: number): Promise<{ readonly draggable: boolean; readonly text: string } | "devtools_open" | "unavailable" | null>;
   fillSecretField?(runtimeTabId: string, backendNodeId: number | undefined, value: string, expectedOrigin: string, kind?: "secret" | "one_time_code"): Promise<"ok" | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;
   fillLoginFields?(runtimeTabId: string, backendNodeId: number | undefined, credentials: { readonly username?: string; readonly password?: string }, expectedOrigin: string): Promise<DomFillOutcome | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;
   fillCardFields?(runtimeTabId: string, backendNodeId: number | undefined, card: { readonly number?: string; readonly expMonth?: string; readonly expYear?: string; readonly cvc?: string; readonly name?: string }, expectedOrigin: string): Promise<DomFillOutcome | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;
@@ -249,6 +252,7 @@ export function createAutomationPorts(deps: {
   const sessions = createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT });
   /** Post-fill fence (R1-P1-1): blocks evaluate/screenshots after secret fills until navigation. */
   const fence = createSecretFence();
+  const collabGuards = createAutomationCollabGuards();
   const readDoc = createDocIdentityReader(deps.tabs);
 
   /** Starts (or keeps) an agent tab's log collector on its debugger; otherwise why it could not. */
@@ -371,6 +375,7 @@ export function createAutomationPorts(deps: {
       tab.remoteHumanTakeover = false;
       clearLiveControlTab(runtimeTabId);
       fence.onTabClosed(runtimeTabId);
+      collabGuards.clearTab(runtimeTabId);
       tab.logs?.stop();
       tab.logs = undefined;
       pendingLogs.delete(runtimeTabId);
@@ -398,14 +403,17 @@ export function createAutomationPorts(deps: {
     tab.humanInputActive = state.controller === "human";
     let reset: SurfaceResetReason | undefined;
     if (state.controller === "human") {
-      const incidental = !localRevokedRemote && deps.tabs.isIncidentalHumanInput?.(runtimeTabId) === true;
+      const explicit = deps.tabs.isExplicitHumanTakeover?.(runtimeTabId) === true;
+      const incidental = !localRevokedRemote && !explicit && deps.tabs.isIncidentalHumanInput?.(runtimeTabId) === true;
       if (tab.controller === "agent") tab.incidentalHumanGesture = incidental;
       else if (!incidental) tab.incidentalHumanGesture = false;
       tab.controller = "human";
-    } else if (state.controller === "none" && tab.controller === "human" && tab.remoteHumanTakeover !== true) {
+    } else if (state.controller === "none" && tab.controller === "human" && tab.remoteHumanTakeover !== true && deps.tabs.isExplicitHumanTakeover?.(runtimeTabId) !== true) {
       if (tab.incidentalHumanGesture === true && deps.tabs.isIncidentalHumanInput?.(runtimeTabId) === true) {
         tab.incidentalHumanGesture = false;
         tab.controller = "agent";
+        tab.surfaceGeneration += 1;
+        collabGuards.markNeedsFreshObserve(runtimeTabId);
         reset = "returned";
       } else {
         tab.incidentalHumanGesture = false;
@@ -418,6 +426,7 @@ export function createAutomationPorts(deps: {
         clearLiveControlTab(runtimeTabId);
         reset = "guest_replaced";
         fence.onGuestReplaced(runtimeTabId);
+        collabGuards.clearTab(runtimeTabId);
         // A new guest: a new collector (the old one's entries belong to the old page).
         tab.logs?.stop();
         tab.logs = undefined;
@@ -504,17 +513,23 @@ export function createAutomationPorts(deps: {
       ref: AgentTabRef,
       run: () => Promise<void>,
       deadlineAt?: number,
+      skipCollabGuard = false,
     ): Promise<AutomationReceipt> => {
       const reservation = threadLedger().reserve(requestId, fingerprint);
       if (reservation.kind !== "new") return reservation.receipt;
       // Expired before anything ran: settled as refused, so a repeat of the id answers the same (P3-S relay).
       const expired = () => threadLedger().settle(requestId, refusal("expired", "The deadline passed before the browser acted."));
       if (relayDeadlinePassed(requestId, deadlineAt)) return expired();
+      if (!skipCollabGuard) {
+        const blocked = collabGuards.checkMutationAllowed(ref.tabId);
+        if (blocked) return threadLedger().settle(requestId, blocked);
+      }
       try {
         await run();
         return threadLedger().settle(requestId, { kind: "dispatched", requestId, ref, at: now() });
       } catch (error) {
         if (error instanceof DispatchExpiredError) return expired();
+        if (!skipCollabGuard) collabGuards.latchUnknownEffect(ref.tabId, requestId, fingerprint.split("|", 1)[0] ?? "effect", now());
         return threadLedger().settle(requestId, { kind: "unknown", requestId, ref, at: now(), reason: "lost_channel" });
       }
     };
@@ -546,6 +561,7 @@ export function createAutomationPorts(deps: {
       agentTabs,
       sessions,
       fence,
+      collabGuards,
       now,
       isDisposed: () => disposed || destroyed,
       refOf,
@@ -645,6 +661,7 @@ export function createAutomationPorts(deps: {
               throw new DispatchExpiredError();
           },
           deadlineAt,
+          true,
         );
       },
       async navigate(requestId, ref, url, options) {
@@ -768,6 +785,8 @@ export function createAutomationPorts(deps: {
             }
             const reservation = threadLedger().reserve(requestId as string, `cdp|${ref.tabId}|${method}|${JSON.stringify(admitted.params)}`);
             if (reservation.kind !== "new") return reservation.kind === "refused" ? reservation.receipt : { result: {}, receipt: reservation.receipt };
+            const guardBlocked = collabGuards.checkMutationAllowed(ref.tabId, { allowDialogAnswer: method === "Page.handleJavaScriptDialog" });
+            if (guardBlocked) return threadLedger().settle(requestId as string, guardBlocked) as AutomationRefusal;
             try {
               if (method === "Page.handleJavaScriptDialog" && deps.tabs.answerJavaScriptDialog) {
                 const answered = deps.tabs.answerJavaScriptDialog(ref.tabId, {
@@ -791,6 +810,7 @@ export function createAutomationPorts(deps: {
               const result = projectCdpResult(method, raw) ?? {};
               return { result, receipt: threadLedger().settle(requestId as string, { kind: "dispatched", requestId: requestId as string, ref, at: now() }) };
             } catch {
+              collabGuards.latchUnknownEffect(ref.tabId, requestId as string, method, now());
               return { result: {}, receipt: threadLedger().settle(requestId as string, { kind: "unknown", requestId: requestId as string, ref, at: now(), reason: "lost_channel" }) };
             }
           },
@@ -848,6 +868,7 @@ export function createAutomationPorts(deps: {
         const observation = finalizeObservation(filteredDraft, masking, limits);
         const delivery = sessions.admit(threadKey, observationSlots(observation));
         if ("kind" in delivery) return delivery;
+        collabGuards.markObserved(ref.tabId);
         return { ...observation, delivery };
       },
       async logs(ref, since) {
@@ -952,10 +973,12 @@ export function createAutomationPorts(deps: {
   return {
     epoch,
     portFor,
+    isAgentTab: (runtimeTabId: string): boolean => { const t = agentTabs.get(runtimeTabId); return t !== undefined && !t.closed; },
     /** App quit: stop following tab state; every port answers disconnected and waiting opens settle. */
     destroy(): void {
       destroyed = true;
       fence.clear();
+      collabGuards.clearAll();
       for (const endLease of [...allLeases]) endLease("disconnected");
       for (const lc of [...liveControls]) {
         liveControls.delete(lc);

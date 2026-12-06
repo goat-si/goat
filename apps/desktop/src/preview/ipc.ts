@@ -335,6 +335,14 @@ const handlers = (
         return manager.setAudioMuted(tabIdOf(channel, input), booleanOf(channel, "audioMuted", input["audioMuted"]));
       },
     ],
+    [
+      Channels.PREVIEW_SET_EXPLICIT_HUMAN_TAKEOVER_CHANNEL,
+      (payload) => {
+        const channel = Channels.PREVIEW_SET_EXPLICIT_HUMAN_TAKEOVER_CHANNEL;
+        const input = record(channel, payload);
+        return manager.setExplicitHumanTakeover?.(tabIdOf(channel, input), booleanOf(channel, "active", input["active"]));
+      },
+    ],
     tabMethod(Channels.PREVIEW_OPEN_DEVTOOLS_CHANNEL, manager.openDevTools),
     [
       Channels.PREVIEW_FIND_IN_PAGE_CHANNEL,

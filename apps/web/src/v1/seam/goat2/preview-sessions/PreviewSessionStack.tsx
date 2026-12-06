@@ -12,6 +12,7 @@ import {
   XIcon,
 } from "../../../components/solar/index.tsx";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../../components/ui/popover";
+import { toastManager } from "../../../components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore.ts";
 import { useAssetUrlState } from "../../assets/assetUrls.ts";
@@ -28,7 +29,13 @@ import { deriveThread } from "../../../../host/store.ts";
 import { useComputerUseSessions } from "./useComputerUseSessions.ts";
 import { Placeholder, PreviewSessionPicture } from "./PreviewSessionPicture.tsx";
 import { useGoat2HostedBrowserTab } from "../browser/Goat2BrowserHost.tsx";
-import { useThreadHold } from "../browser/personHold.ts";
+import {
+  clearDesktopExplicitHumanTakeover,
+  explicitTakeoverTabIdsForThread,
+  noteExplicitBrowserTakeover,
+  useExplicitTakeoverTabs,
+  useThreadHold,
+} from "../browser/personHold.ts";
 import { AGENT_CARDS_SCROLL_ATTRIBUTE, NativeBrowserPicture } from "./NativeBrowserPicture.tsx";
 import { useDocumentVisible } from "./livePictureSource.ts";
 import { BrowserEnginePill } from "../browser/BrowserEnginePill.tsx";
@@ -208,6 +215,13 @@ function DesktopSessionInfoButton({
   );
 }
 
+function runtimeTabIdForCard(card: PreviewCard): string | null {
+  if (!card.tabId) return null;
+  if (card.tabId.startsWith("[")) return card.tabId;
+  if (!card.threadId) return null;
+  return JSON.stringify([GOAT2_ENVIRONMENT_ID, card.threadId, null, card.tabId]);
+}
+
 interface CardsProps {
   readonly cards: readonly PreviewCard[];
   readonly stopped: boolean;
@@ -215,7 +229,7 @@ interface CardsProps {
   readonly dockedHidden?: boolean | undefined;
   readonly onStop: (card: PreviewCard) => void;
   readonly onTakeOver: (card: PreviewCard) => void;
-  readonly onResume: () => void;
+  readonly onResume: (card?: PreviewCard) => void;
   readonly threadId?: string | undefined;
 }
 
@@ -255,6 +269,7 @@ const FROSTED_PILL = `${FROSTED_BASE} h-6 gap-1 px-2 text-xs leading-none`;
 export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidden = false, onStop, onTakeOver, onResume, threadId }: CardsProps) {
   const t = useWebT();
   const machineName = useLocalMachineName();
+  const explicitTakeovers = useExplicitTakeoverTabs();
   const hidden = usePreviewSessionStack((state) => threadId ? state.hidden[threadId] ?? EMPTY : EMPTY);
   const dismiss = usePreviewSessionStack((state) => state.dismiss);
   const [localExpanded, setLocalExpanded] = useState<string | null>(null);
@@ -324,16 +339,22 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
         const target = card.kind === "unresolved" ? t("previewSessions.unresolvedTarget") : card.target;
         const large = expanded === card.id;
         const isPinned = isCardPinned(card.id);
+        const runtimeTabId = card.kind === "browser" ? runtimeTabIdForCard(card) : null;
+        const browserTakenOver =
+          card.kind === "browser" &&
+          card.status !== "stopped" &&
+          runtimeTabId !== null &&
+          Boolean(explicitTakeovers[runtimeTabId]);
         const desktopStopped = stopped && card.kind === "desktop";
-        const status = desktopStopped ? "paused" : card.status;
-        const statusLabel = t(desktopStopped ? "previewSessions.inControl" : `previewSessions.${status}`);
+        const status = desktopStopped || browserTakenOver ? "paused" : card.status;
+        const statusLabel = t(desktopStopped || browserTakenOver ? "previewSessions.inControl" : `previewSessions.${status}`);
         const infoOpen = openInfoCardId === card.id;
         const activeDesktopForThread = cards.filter(
           (other) => other.kind === "desktop" && other.threadId === card.threadId && other.status !== "stopped",
         ).length;
-        const showResume = desktopStopped;
+        const showResume = desktopStopped || browserTakenOver;
         const showTakeOver =
-          !desktopStopped && card.status !== "stopped" && (card.kind === "desktop" || card.kind === "browser");
+          !showResume && card.status !== "stopped" && (card.kind === "desktop" || card.kind === "browser");
         const controls = () => (
           <div
             data-card-hover-controls=""
@@ -384,7 +405,7 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
                 className={`${FROSTED_PILL} bottom-2 left-2`}
                 type="button"
                 aria-label={t("previewSessions.resume")}
-                onClick={onResume}
+                onClick={() => onResume(card)}
               >
                 <RotateCcwIcon aria-hidden="true" className="size-3 shrink-0" />
                 <span>{t("previewSessions.resume")}</span>
@@ -517,20 +538,52 @@ const EMPTY: readonly string[] = [];
 const EMPTY_PINNED: Readonly<Record<string, PreviewCard>> = {};
 
 export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (threadId: string) => void; readonly threadId?: string }) {
+  const t = useWebT();
   const { cards, desktopActive: hostDesktopActive, stopped, client } = useComputerUseSessions();
   const ref = threadId ? scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)) : null;
   const panelOpen = useRightPanelStore((state) => ref ? selectThreadRightPanelState(state.byThreadKey, ref).isOpen : false);
   const shown = usePreviewSessionStack((state) => isPreviewStackShown(state, threadId));
   const allowNarrow = usePreviewSessionStack((state) => (threadId ? state.shown[threadId] === true : false));
+  const reportActionError = (title: string, error: unknown) => {
+    const detail = error instanceof Error && error.message.trim().length > 0 ? error.message.trim() : String(error);
+    toastManager.add({
+      type: "error",
+      title,
+      description: detail,
+    });
+  };
+  const reportTakeOverError = (error: unknown) => reportActionError(t("handoff.action.takeOver"), error);
+  const reportResumeError = (error: unknown) => reportActionError(t("previewSessions.resume"), error);
   const takeOver = (card: PreviewCard) => {
     if (card.kind === "browser") {
+      // BR-PAUSE-02: Mark explicit human takeover immediately in both local hold state and main-process
+      // Input.ts so ONLY explicit Hand back / Resume returns agent control; never swallow takeover failures.
+      const runtimeTabId = runtimeTabIdForCard(card);
+      if (card.threadId && runtimeTabId) {
+        noteExplicitBrowserTakeover(card.threadId, runtimeTabId, true);
+      }
+      const desktopPreview = (
+        window as unknown as {
+          goat2Desktop?: { preview?: { setExplicitHumanTakeover?: (tabId: string, active: boolean) => Promise<void> } };
+        }
+      ).goat2Desktop?.preview;
+      if (runtimeTabId && typeof desktopPreview?.setExplicitHumanTakeover === "function") {
+        void Promise.resolve(desktopPreview.setExplicitHumanTakeover(runtimeTabId, true)).catch(reportTakeOverError);
+      }
       if (client && card.threadId) {
         const threadView = client.getSnapshot().state.threads[card.threadId];
         const openHandoff = deriveThread(threadView).openRequests.find((req) => req.kind === "handoff");
         if (openHandoff && typeof client.command === "function") {
           void Promise.resolve(
             client.command({ type: "handoff_take_over", threadId: card.threadId, requestId: openHandoff.requestId }),
-          ).catch(() => {});
+          ).then(
+            (res) => {
+              if (res && typeof res === "object" && "ok" in res && res.ok === false) {
+                reportTakeOverError((res as { message?: string; code?: string }).message ?? (res as { code?: string }).code ?? "Failed to take over browser handoff.");
+              }
+            },
+            reportTakeOverError,
+          );
         }
       }
       if (card.threadId) {
@@ -555,21 +608,59 @@ export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (thre
     if (card.threadId && openHandoff && typeof client.command === "function") {
       void Promise.resolve(
         client.command({ type: "handoff_take_over", threadId: card.threadId, requestId: openHandoff.requestId }),
-      ).catch(() => {});
+      ).then(
+        (res) => {
+          if (res && typeof res === "object" && "ok" in res && res.ok === false) {
+            reportTakeOverError((res as { message?: string; code?: string }).message ?? (res as { code?: string }).code ?? "Failed to take over desktop handoff.");
+          }
+        },
+        reportTakeOverError,
+      );
       return;
     }
-    void Promise.resolve(client.stopComputerUse("Taken over by you")).catch(() => {});
+    void Promise.resolve(client.stopComputerUse("Taken over by you")).catch(reportTakeOverError);
   };
   const stopCard = (card: PreviewCard) => {
     if (!client || !card.threadId) return;
     void Promise.resolve(client.command({ type: "stop_thread", threadId: card.threadId })).catch(() => {});
   };
-  const resumeDesktop = () => {
+  const resumeSession = (card?: PreviewCard) => {
+    if (card?.kind === "browser") {
+      const runtimeTabId = runtimeTabIdForCard(card);
+      if (runtimeTabId) {
+        noteExplicitBrowserTakeover(card.threadId ?? "", runtimeTabId, false);
+        void clearDesktopExplicitHumanTakeover(runtimeTabId, reportResumeError);
+      }
+      if (client && card.threadId) {
+        const threadView = client.getSnapshot().state.threads[card.threadId];
+        const openHandoff = deriveThread(threadView).openRequests.find((req) => req.kind === "handoff");
+        if (openHandoff && typeof client.command === "function") {
+          void Promise.resolve(
+            client.command({ type: "resolve_request", threadId: card.threadId, requestId: openHandoff.requestId, outcome: "accept" }),
+          ).then(
+            (res) => {
+              if (res && typeof res === "object" && "ok" in res && res.ok === false) {
+                reportResumeError((res as { message?: string; code?: string }).message ?? (res as { code?: string }).code ?? "Failed to hand back browser control.");
+              }
+            },
+            reportResumeError,
+          );
+        }
+      }
+      return;
+    }
+    const targetThreadId = card?.threadId ?? threadId;
+    if (targetThreadId) {
+      for (const tabId of explicitTakeoverTabIdsForThread(targetThreadId)) {
+        noteExplicitBrowserTakeover(targetThreadId, tabId, false);
+        void clearDesktopExplicitHumanTakeover(tabId, reportResumeError);
+      }
+    }
     if (!client) return;
-    void Promise.resolve(client.resumeComputerUse()).catch(() => {});
+    void Promise.resolve(client.resumeComputerUse()).catch(reportResumeError);
   };
   const desktopActive = hostDesktopActive ?? (!stopped && cards.some((card) => card.kind === "desktop" && card.status !== "stopped"));
   const selectedCards = threadId ? cards.filter((card) => card.threadId === threadId) : cards;
   const dockedHidden = panelOpen || !shown;
-  return <PreviewSessionStackSurface anchorKey={threadId} dockedHidden={dockedHidden} allowNarrow={allowNarrow}><PreviewSessionCards threadId={threadId} cards={selectedCards} desktopActive={desktopActive} dockedHidden={dockedHidden} stopped={stopped} onStop={stopCard} onTakeOver={takeOver} onResume={resumeDesktop} /></PreviewSessionStackSurface>;
+  return <PreviewSessionStackSurface anchorKey={threadId} dockedHidden={dockedHidden} allowNarrow={allowNarrow}><PreviewSessionCards threadId={threadId} cards={selectedCards} desktopActive={desktopActive} dockedHidden={dockedHidden} stopped={stopped} onStop={stopCard} onTakeOver={takeOver} onResume={resumeSession} /></PreviewSessionStackSurface>;
 }

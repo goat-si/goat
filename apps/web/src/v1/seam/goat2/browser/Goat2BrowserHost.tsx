@@ -14,6 +14,7 @@ import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 
 import { useOptionalHostClient } from "../../../../host/HostProvider";
+import { deriveThread } from "../../../../host/store";
 import {
   resolveComputerUseCursorSettings,
   type HostSettingsWithCursor,
@@ -47,7 +48,16 @@ import { watchEnvironmentDevices } from "../device/agentOpenedDevices";
 import { updateAgentCursorSettings } from "./agentCursorSettings";
 import { subscribeHostAgentCursorSettings } from "./agentCursorSettings";
 import { clearThreadAgentCursors, subscribeHostAgentCursors } from "./agentCursorStore";
-import { type HoldReason, noteBrowserOwner, notePersonInput, releasePersonHolds, useTabHold } from "./personHold";
+import {
+  clearDesktopExplicitHumanTakeover,
+  explicitTakeoverTabIdsForThread,
+  type HoldReason,
+  noteBrowserOwner,
+  noteExplicitBrowserTakeover,
+  notePersonInput,
+  releasePersonHolds,
+  useTabHold,
+} from "./personHold";
 import { BROWSER_REQUEST_GRACE_MS, DEFAULT_BROWSER_IDLE_TTL_MS, DEFAULT_BROWSER_WARM_SOFT_CAP, selectWarmBrowserTabIds } from "./browserWarmSet";
 import { goat2RuntimeTabId } from "./browserRuntimeTabId";
 import { useAgentBrowserSessions } from "../preview-sessions/agentBrowserSessions";
@@ -293,7 +303,24 @@ function useBrowserHostLifetime(): void {
   // ratchet-allow react-effect-hooks -- wires app-lifetime browser surface, right-panel close, desktop link/agent-tab, forwarded shortcuts, host card-finish cleanup, and host agent_cursor/settings subscriptions
   useEffect(() => {
     let previousCards = (client?.getSnapshot().state.cards ?? NO_CARDS) as Readonly<Record<string, HostCardLifecycle>>;
+    const openHandoffsByThread = new Map<string, boolean>();
+    const syncHandoffCompletion = () => {
+      if (!client) return;
+      const threads = client.getSnapshot().state.threads;
+      for (const [tid, threadView] of Object.entries(threads)) {
+        const hasOpenHandoff = deriveThread(threadView).openRequests.some((req) => req.kind === "handoff");
+        if (openHandoffsByThread.get(tid) === true && !hasOpenHandoff) {
+          for (const tabId of explicitTakeoverTabIdsForThread(tid)) {
+            noteExplicitBrowserTakeover(tid, tabId, false);
+            void clearDesktopExplicitHumanTakeover(tabId);
+          }
+        }
+        openHandoffsByThread.set(tid, hasOpenHandoff);
+      }
+    };
+    syncHandoffCompletion();
     const unsubscribeCards = client?.subscribe(() => {
+      syncHandoffCompletion();
       const after = (client.getSnapshot().state.cards ?? NO_CARDS) as Readonly<Record<string, HostCardLifecycle>>;
       if (after === previousCards) return;
       const before = previousCards;

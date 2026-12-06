@@ -3,6 +3,7 @@
 // pickWorkspaceLinkMatch and workspaceLinkLookupQuery rules.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { AtomCommandResult } from "@goat/client-runtime/state/runtime";
+import { workspaceRelativeFilePath } from "@goat/shared/path";
 import {
   pickWorkspaceLinkMatch,
   WORKSPACE_BASENAME_LOOKUP_LIMIT,
@@ -103,4 +104,34 @@ export async function findChatFileLinkMatch(
   if (entries === null) return null;
 
   return pickWorkspaceLinkMatch(normalized, cwd, entries);
+}
+
+/**
+ * BD-217: Resolves a local media file's effective workspace root against registered local projects
+ * on the same environment using normalized path-containment (`workspaceRelativeFilePath`, rejecting
+ * `..` traversals and non-`local-exec` environments).
+ */
+export function resolveCrossProjectLocalMediaCwd(input: {
+  readonly resolvedFilePath: string | undefined;
+  readonly cwd: string | undefined;
+  readonly mode: string;
+  readonly environmentId: EnvironmentId | null;
+  readonly projects: ReadonlyArray<{
+    readonly environmentId?: EnvironmentId | undefined;
+    readonly workspaceRoot?: string | null | undefined;
+  }>;
+}): string | undefined {
+  const { resolvedFilePath, cwd, mode, environmentId, projects } = input;
+  if (!resolvedFilePath || mode !== "local-exec" || environmentId === null) return cwd;
+  if (cwd && workspaceRelativeFilePath(resolvedFilePath, cwd) !== null) return cwd;
+  const match = [...projects]
+    .filter((project) => {
+      if (project.environmentId !== environmentId) return false;
+      const root = project.workspaceRoot?.trim();
+      if (!root || root === "~") return false;
+      const rel = workspaceRelativeFilePath(resolvedFilePath, root);
+      return rel !== null && rel !== ".";
+    })
+    .sort((a, b) => (b.workspaceRoot?.length ?? 0) - (a.workspaceRoot?.length ?? 0))[0];
+  return match?.workspaceRoot?.trim() || cwd;
 }

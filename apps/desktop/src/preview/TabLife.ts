@@ -15,7 +15,7 @@
 // file only calls them at registerWebview and dom-ready (the recording flag, :1021-1035, :1391).
 import { createRequire } from "node:module";
 import { AsyncLock } from "./asyncLock.ts";
-import { createBrowserJavaScriptDialogs, type JavaScriptDialogAnswer } from "./BrowserJavaScriptDialogs.ts";
+import { createBrowserJavaScriptDialogs, type JavaScriptDialogAnswer, type JavaScriptDialogPresentation } from "./BrowserJavaScriptDialogs.ts";
 import { trackEphemeralGuest, releaseEphemeralGuest } from "./BrowserSession.ts";
 import type { ControlSessions } from "./ControlSession.ts";
 import { detachDestroyedTab, replaceMap } from "./detachDestroyedTab.ts";
@@ -120,6 +120,7 @@ export const createTabLife = (deps: {
   readonly popupRegistry?: ManagedPopupRegistry;
   readonly createManagedPopupHost?: PreviewPopupLifecycleOptions["createManagedHost"];
   readonly isAgentTab?: (tabId: string) => boolean;
+  readonly onPersonDialog?: (presentation: JavaScriptDialogPresentation) => void;
 }) => {
   const { port, store, control, input } = deps;
   const popupRegistry = deps.popupRegistry ?? createManagedPopupRegistry();
@@ -130,7 +131,7 @@ export const createTabLife = (deps: {
           return new BrowserWindow(windowOptions);
         }
       : undefined);
-  const jsDialogs = createBrowserJavaScriptDialogs({ now: () => port.now() });
+  const jsDialogs = createBrowserJavaScriptDialogs({ now: () => port.now(), ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}) });
   const attached = new Map<number, ManagedListeners>();
   const openLinkListeners = new Set<OpenLinkListener>();
   const closingTabIds = new Set<string>();
@@ -443,18 +444,19 @@ export const createTabLife = (deps: {
     try {
       attempt({ operation: "attachListeners", tabId, webContentsId: wc.id }, () => {
         const isAgentOrBackground = (): boolean => {
-          if (deps.isAgentTab?.(tabId) === true) return true;
           const tab = store.get().get(tabId);
+          if (input.isExplicitHumanTakeover?.(tabId) === true || tab?.controller === "human") return false;
+          if (deps.isAgentTab?.(tabId) === true) return true;
           if (tab?.controller === "agent" || (typeof input.isAgentInjectingInput === "function" && input.isAgentInjectingInput(tabId))) return true;
           const win = deps.mainWindow();
           if (win && !win.isDestroyed() && (win.isMinimized?.() === true || win.isVisible?.() === false || win.isFocused?.() === false)) return true;
-          return tab?.controller !== "human" && typeof wc.isFocused === "function" && !wc.isFocused();
+          return typeof wc.isFocused === "function" && !wc.isFocused();
         };
         const popupLifecycle = createPreviewPopupLifecycle(wc, input.syncMenuShortcuts, {
           openerTabId: tabId, isAgentOrBackground, registry: popupRegistry, ...(createManagedHost ? { createManagedHost } : {}),
         });
         popups = popupLifecycle;
-        jsDialogs.install(wc);
+        jsDialogs.install(wc, { tabId, isAgentOrBackground, ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}) });
         wc.setIgnoreMenuShortcuts(true);
         wc.on("did-start-navigation", navigationStarted);
         wc.on("did-navigate", syncNavigation);

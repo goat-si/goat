@@ -90,6 +90,7 @@ const PREVIEW_CHANNELS = {
   PREVIEW_SET_ZOOM_FACTOR_CHANNEL: "desktop:preview-set-zoom-factor",
   PREVIEW_HARD_RELOAD_CHANNEL: "desktop:preview-hard-reload",
   PREVIEW_SET_AUDIO_MUTED_CHANNEL: "desktop:preview-set-audio-muted",
+  PREVIEW_SET_EXPLICIT_HUMAN_TAKEOVER_CHANNEL: "desktop:preview-set-explicit-human-takeover",
   PREVIEW_OPEN_DEVTOOLS_CHANNEL: "desktop:preview-open-devtools",
   PREVIEW_GET_CONFIG_CHANNEL: "desktop:preview-get-config",
   PREVIEW_STATE_CHANGE_CHANNEL: "desktop:preview-state-change",
@@ -161,6 +162,8 @@ const preview: DesktopPreviewBridge = Object.freeze({
   hardReload: (tabId) => ipcRenderer.invoke(C.PREVIEW_HARD_RELOAD_CHANNEL, { tabId }),
   setAudioMuted: (tabId, audioMuted) =>
     ipcRenderer.invoke(C.PREVIEW_SET_AUDIO_MUTED_CHANNEL, { tabId, audioMuted }),
+  setExplicitHumanTakeover: (tabId, active) =>
+    ipcRenderer.invoke(C.PREVIEW_SET_EXPLICIT_HUMAN_TAKEOVER_CHANNEL, { tabId, active }),
   openDevTools: (tabId) => ipcRenderer.invoke(C.PREVIEW_OPEN_DEVTOOLS_CHANNEL, { tabId }),
   findInPage: (input: DesktopPreviewFindInput) =>
     ipcRenderer.invoke(C.PREVIEW_FIND_IN_PAGE_CHANNEL, {

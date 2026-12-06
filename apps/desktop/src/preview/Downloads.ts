@@ -3,6 +3,7 @@
 // cancellation, and history-retention rule is unit-testable under `node:test`.
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import type { DesktopPreviewDownloadRecord, DesktopPreviewDownloadState } from "./previewContracts.ts";
 
@@ -72,6 +73,10 @@ export interface BrowserDownloadManagerDeps {
    * Save dialog so untrusted pages cannot silently write into `~/Downloads` without consent).
    */
   readonly resolveSaveTarget?: (context: DownloadSaveContext) => DownloadSaveDecision;
+  /** Returns true when the downloading WebContents belongs to an agent/background tab (BD-205 headless auto-save). */
+  readonly isAgentOrBackground?: (webContents: DownloadWebContentsLike) => boolean;
+  /** Target directory for headless agent/background downloads (falls back to getDownloadsDir or os.tmpdir()/goat2-downloads). */
+  readonly getAgentDownloadsDir?: () => string;
   readonly getDownloadsDir?: () => string;
   readonly pathExists?: (filePath: string) => boolean;
   readonly mkdir?: (dir: string) => void;
@@ -222,7 +227,18 @@ export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = 
   const maxDownloadsPerWindow = Math.max(1, deps.maxDownloadsPerWindow ?? DEFAULT_MAX_DOWNLOADS_PER_WINDOW);
   const rateWindowMs = Math.max(1_000, deps.rateWindowMs ?? DEFAULT_RATE_WINDOW_MS);
   const progressThrottleMs = Math.max(0, deps.progressThrottleMs ?? DEFAULT_PROGRESS_THROTTLE_MS);
-  const resolveSaveTarget = deps.resolveSaveTarget ?? ((): DownloadSaveDecision => ({ mode: "dialog" }));
+  const resolveSaveTarget =
+    deps.resolveSaveTarget ??
+    ((context: DownloadSaveContext): DownloadSaveDecision => {
+      if (deps.isAgentOrBackground?.(context.webContents) === true) {
+        const dir =
+          deps.getAgentDownloadsDir?.() ||
+          deps.getDownloadsDir?.() ||
+          join(tmpdir(), "goat2-downloads");
+        return { mode: "auto", dir };
+      }
+      return { mode: "dialog" };
+    });
 
   let disposed = false;
   const installedSessions = new WeakSet<DownloadSessionLike>();

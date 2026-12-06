@@ -303,6 +303,23 @@ const previewManager = createPreviewManager(
   },
   {
     backgroundThrottling,
+    onPersonDialog: ({ dialog: info, answer }) => {
+      const win = mainWindow();
+      const parent = win && !win.isDestroyed() ? win : undefined;
+      const isConfirm = info.type === "confirm" || info.type === "beforeunload";
+      const buttons = isConfirm ? [desktopText("ok"), desktopText("cancel")] : [desktopText("ok")];
+      const opts = {
+        type: (isConfirm ? "question" : "info") as "question" | "info",
+        buttons,
+        defaultId: 0,
+        cancelId: isConfirm ? 1 : 0,
+        message: info.origin || desktopText("hudBrowser"),
+        ...(info.message ? { detail: info.message } : {}),
+      };
+      void (parent ? dialog.showMessageBox(parent, opts) : dialog.showMessageBox(opts))
+        .then((res) => answer({ accept: res.response === 0, promptText: info.defaultPromptText }))
+        .catch(() => answer({ accept: false }));
+    },
     // Screenshots: <userData>/browser-artifacts.
     artifacts: {
       directory: join(app.getPath("userData"), "browser-artifacts"),
@@ -1196,9 +1213,13 @@ const permissionDock = createBrowserPermissionDockBridge({
     }
   },
 });
-// Safe default save policy (`mode: "dialog"`): keeps Electron's native Save dialog for guest downloads
-// instead of silently writing untrusted page files into ~/Downloads, while enforcing concurrency & rate limits.
-const browserDownloads = createBrowserDownloadManager({ log });
+// BD-205: Person-owned tabs keep Electron's native Save dialog; agent/background tabs save headlessly
+// to a sanitized unique path without deadlocking on an OS Save sheet.
+const browserDownloads = createBrowserDownloadManager({
+  log,
+  isAgentOrBackground: (wc) => previewManager.isAgentOrBackgroundWebContents(wc.id),
+  getDownloadsDir: () => app.getPath("downloads"),
+});
 const browserSessions = createBrowserSessionManager<Electron.Session>({
   fromPartition: (partition) => session.fromPartition(partition),
   platform: process.platform,
