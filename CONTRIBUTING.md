@@ -81,6 +81,6 @@ Do not disclose undisclosed vulnerabilities, secrets, or exploit steps in a publ
 
 Workflow changes run actionlint on pull requests and pushes to goat2. CODEOWNERS requests review; approval enforcement is decided through repository rulesets.
 
-### JavaScript and TypeScript lint
+### Change discipline
 
-Run `pnpm lint` before submitting changes. Existing oxlint findings are recorded per file and rule in `scripts/oxlint-baseline.json`; new findings fail the check. When you fix existing findings, run `pnpm lint:lower` and commit the reduced baseline. For a necessary skip or browser frame wait, add `// goat2-lint-reason: <why>` above the statement. Suppression directives require a reason via `pnpm check:ratchets`.
+Run `node scripts/check-discipline.ts` to check added lines against `origin/goat2`. For a necessary exception, add a same-line or preceding comment `discipline-allow: <rule-id> <reason>`. CI and lane landing check each change.
