@@ -7495,10 +7495,7 @@ impl Actor {
                                     cascade_hold: false,
                                     interrupted_by: None,
                                     steers: RunSteers::default(),
-                                    digest_capture: Box::new(RunDigestCapture {
-                                        user_messages: Vec::new(),
-                                        touched_paths: Vec::new(),
-                                    }),
+                                    digest_capture: Box::default(),
                                 });
                             } else {
                                 self.host.refuse_start_gate(&self.id, &run_id);
