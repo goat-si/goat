@@ -14747,9 +14747,15 @@ mod mcp3b_contract_tests {
             legacy_write.is_ok(),
             "legacy bot-local memory should be writable: {legacy_write:?}"
         );
-        let caps = Caps::INCOGNITO_CAPABILITIES;
-        crate::bot::registry::update_bot(&host, &bot.bot_id, |b| b.capabilities = Some(caps))
-            .unwrap();
+        let caps = Caps {
+            personal_memory: false,
+            ..Caps::PERSONAL_CAPABILITIES
+        };
+        crate::bot::registry::update_bot(&host, &bot.bot_id, |b| {
+            b.exclude_shared_memory = false;
+            b.capabilities = Some(caps);
+        })
+        .unwrap();
         let explicit_scope = super::caller_bot_memory_scope(&host, &caller);
         assert_eq!(legacy_scope, explicit_scope);
         assert!(
