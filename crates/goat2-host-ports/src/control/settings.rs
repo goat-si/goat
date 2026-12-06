@@ -41,7 +41,7 @@ pub const AGENT_WRITABLE_KEYS: [&str; 18] = [
     "sidebarAutoSettleKeepPullRequests",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 15] = [
+pub const PERSON_ONLY_KEYS: [&str; 18] = [
     "mcpServers",
     "goatBotAlerts",
     "keepAwakeWhileAgentsWork",
@@ -57,9 +57,12 @@ pub const PERSON_ONLY_KEYS: [&str; 15] = [
     "memoryDreamEnabled",
     "memoryDreamRequireL1Approval",
     "memorySemanticEnabled",
+    "tailscaleProxyRouting",
+    "cliProxyEnabled",
+    "cliProxyEndpoint",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 33] = [
+pub const ALL_KNOWN_KEYS: [&str; 36] = [
     "computerUseEnabled",
     "newWorktreesStartFromOrigin",
     "textGenerationModelSelection",
@@ -93,6 +96,9 @@ pub const ALL_KNOWN_KEYS: [&str; 33] = [
     "memoryDreamEnabled",
     "memoryDreamRequireL1Approval",
     "memorySemanticEnabled",
+    "tailscaleProxyRouting",
+    "cliProxyEnabled",
+    "cliProxyEndpoint",
 ];
 
 /// Metadata describing one `HostSettings` field for CLI discovery and documentation.
@@ -105,7 +111,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 33] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 36] = [
     SettingDescriptor {
         key: "computerUseEnabled",
         value_type: "boolean",
@@ -304,6 +310,24 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 33] = [
         agent_writable: true,
         description: "Automatic background Git upstream fetch interval in milliseconds (0 disables; max 86400000).",
     },
+    SettingDescriptor {
+        key: "tailscaleProxyRouting",
+        value_type: "boolean",
+        agent_writable: false,
+        description: "Allow Tailscale tailnet addresses for the optional secondary CLI proxy.",
+    },
+    SettingDescriptor {
+        key: "cliProxyEnabled",
+        value_type: "boolean",
+        agent_writable: false,
+        description: "Enable the optional secondary CLI proxy on this host.",
+    },
+    SettingDescriptor {
+        key: "cliProxyEndpoint",
+        value_type: "string",
+        agent_writable: false,
+        description: "Optional loopback or Tailscale endpoint URL for the secondary CLI proxy.",
+    },
 ];
 
 /// Returns static descriptors for every field defined on `HostSettings`.
@@ -343,6 +367,10 @@ pub fn person_only_reason(key: &str) -> &'static str {
         "memoryDreamEnabled" => "Background memory dreaming toggle is person-only.",
         "memoryDreamRequireL1Approval" => "Memory dreaming L1 approval policy is person-only.",
         "memorySemanticEnabled" => "Local semantic memory embeddings toggle is person-only.",
+        "tailscaleProxyRouting" => "Tailscale proxy routing policy is person-only.",
+        "cliProxyEnabled" | "cliProxyEndpoint" => {
+            "Secondary CLI proxy configuration is person-only."
+        }
         _ => "This setting can only be changed by a person.",
     }
 }
