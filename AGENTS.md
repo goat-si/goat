@@ -3,6 +3,15 @@
 Every lane, reviewer and subagent working on GOAT 2 reads this file first, then `docs/lanes/PART1.md`
 (and the PART file of its own lane). Lane briefs win on lane scope; this file wins on disk use.
 
+## `$loop` to completion and the devlog (owner 2026-12-07)
+
+Internal agents and lanes run their assigned work as a `$loop` (Plan, Audit, Build, Check, Done) until
+it is done or truly blocked, without handing back half-finished work. They record durable progress,
+decisions, audits and verification proofs in [`docs/design/devlog/`](./docs/design/devlog/README.md):
+one `YYYY-MM-DD-<topic>.md` entry per topic, updated as the work moves, with repository-relative paths,
+pinned SHAs, `NOT RUN:` lines for unrun checks, and no local paths, device identifiers or secrets.
+External contributors are not asked to write devlogs.
+
 ## Worktrees, disk and caches
 
 On 2026-11-29 all three build Macs reached 97-99% full: per-worktree `target/` folders of 5-80 GB,

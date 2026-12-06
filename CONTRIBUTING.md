@@ -7,6 +7,10 @@ Thanks for helping build GOAT 2.
 - Agent-facing repository, disk, and CI rules: [`AGENTS.md`](./AGENTS.md)
 - Release channels and verification gates: [`docs/RELEASE.md`](./docs/RELEASE.md)
 
+You do not need to read or write anything in [`docs/design/devlog/`](./docs/design/devlog/README.md) to
+contribute. That folder is engineering memory kept by maintainers and their agents. Follow the principles
+in this guide, open a pull request, and we will take it from there.
+
 ## Branches
 
 - **`goat2`** — the default branch and single active development and integration target for GOAT 2 pull requests. Nightly and stable GOAT 2 releases are cut from verified commits on `goat2`.
