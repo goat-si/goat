@@ -520,6 +520,11 @@ jobs:
       - name: Test PR gate policy
         run: bash scripts/test-ci-pr-gate.sh
 
+      - name: Check integration testkit links
+        run: |
+          node --test scripts/check-testkit-links.test.mjs
+          node scripts/check-testkit-links.mjs
+
       - name: Reject *.dSYM bundles
         shell: bash
         run: |
@@ -1165,33 +1170,20 @@ jobs:
     name: Pen critical
     needs: [changes]
     if: ${{ !failure() && !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.pr_pen == 'true' }}
-    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
+    # Full CI held all lidge slots, adding 4–7.5 minutes of PR queue time; Go runs on hosted.
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
       run:
         working-directory: pen
     steps:
-      - name: Prepare the lidge slot
-        if: ${{ runner.environment == 'self-hosted' }}
-        working-directory: ${{ github.workspace }}
-        run: |
-          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-          mkdir -p /tmp/t
-          {
-            echo CARGO_BUILD_JOBS=8
-            echo RUST_TEST_THREADS=8
-            echo VITEST_MAX_WORKERS=6
-            echo GOMAXPROCS=8
-            echo TMPDIR=/tmp/t
-          } >> "$GITHUB_ENV"
-
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version-file: pen/go.mod
-          cache: ${{ runner.environment == 'github-hosted' }}
+          cache: true
           cache-dependency-path: pen/go.sum
 
       - name: Check Go formatting, vet, and tests
