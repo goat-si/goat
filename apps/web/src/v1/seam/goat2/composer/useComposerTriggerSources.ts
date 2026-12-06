@@ -497,9 +497,9 @@ function defaultEmptyMessage(
     case "pull-request":
       return hasPullRequestSource
         ? query.trim()
-          ? `No pull requests matching "#${query.trim()}"`
-          : "No pull requests found"
-        : PULL_REQUESTS_UNCONNECTED_MESSAGE;
+          ? webT("composer.pr.noMatches", { query: query.trim() })
+          : webT("composer.pr.noneFound")
+        : webT("composer.pr.unconnected");
     case "slash-command":
       return query.trim()
         ? showSkillsInSlashMenu
@@ -847,9 +847,9 @@ export function useComposerTriggerSources(
           locale,
         })
       : draftMachine && isPathTrigger
-        ? remoteSurfaceMessage("File search", draftMachine)
+        ? remoteSurfaceMessage(webT("composer.fileSearch"), draftMachine)
         : remoteSkillsMachine !== null && trigger?.kind === "skill" && items.length === 0
-          ? remoteSurfaceMessage("Skills", remoteSkillsMachine)
+          ? remoteSurfaceMessage(webT("composer.groupSkills"), remoteSkillsMachine)
         : defaultEmptyMessage(
             trigger?.kind ?? null,
             trigger?.query ?? "",

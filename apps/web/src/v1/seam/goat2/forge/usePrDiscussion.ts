@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { webT } from "../../../../i18n/index.ts";
 import { newId } from "../../../../host/client.ts";
 import type { ForgePort } from "./forgePort.ts";
 import type { PrActionScope } from "./forgePrActionsPort.ts";
@@ -12,9 +13,9 @@ export function usePrDiscussion(port: ForgePort, scope: PrActionScope, scopeKey:
   const fail = (method: string, error: unknown) => {
     const detail = typeof error === "object" && error !== null ? error as { code?: string; reason?: string } : {};
     if (detail.code === "unknown_outcome" || detail.reason === "unknown_outcome") {
-      update((current) => ({ ...current, uncertain: true, message: "This action may have applied. Check the PR before trying again." }));
+      update((current) => ({ ...current, uncertain: true, message: webT("pullRequestPanel.actionUncertain") }));
     } else {
-      const message = error instanceof Error ? error.message : "Pull request action failed.";
+      const message = error instanceof Error ? error.message : webT("pullRequestPanel.actionFailed");
       update((current) => ({ ...current, unavailable: detail.reason === "owner_unavailable" ? [...current.unavailable, method] : current.unavailable, message: detail.reason && detail.reason !== "owner_unavailable" ? `${message} (${detail.reason})` : message }));
     }
   };
@@ -43,9 +44,9 @@ export function usePrDiscussion(port: ForgePort, scope: PrActionScope, scopeKey:
       posted = true;
       update((current) => withoutSubmittedDraft(current, "composer", submitted));
       if (action === "comment") return true;
-      if (!port.getPrCapabilities || !port.runPrAction || !port.supportsPrMethod?.("pull_request_run_action")) throw new Error("The comment was posted, but the pull request action is unavailable.");
+      if (!port.getPrCapabilities || !port.runPrAction || !port.supportsPrMethod?.("pull_request_run_action")) throw new Error(webT("pullRequestPanel.commentedActionUnavailable"));
       const fresh = await port.getPrCapabilities(scope);
-      if (!fresh.capabilities.actions.includes(action) || !fresh.viewerPermissions.actions.includes(action)) throw new Error("The comment was posted, but permission for the pull request action changed.");
+      if (!fresh.capabilities.actions.includes(action) || !fresh.viewerPermissions.actions.includes(action)) throw new Error(webT("pullRequestPanel.commentedPermissionChanged"));
       await port.runPrAction({ ...scope, input: { action } }, newId());
       return true;
     } catch (error: unknown) { fail(posted ? "pull_request_run_action" : "pull_request_comment", error); return posted; }

@@ -33,7 +33,7 @@ export function V1PullRequestCode({ port, cwd, reference, threadId, version, ref
     let cancelled = false;
     if (!port.supportsPullRequestTimeline?.() || !port.getPullRequestTimeline) { setActivity(null); return; }
     setActivityError(null);
-    void port.getPullRequestTimeline(base).then((value) => { if (!cancelled) setActivity(value); }).catch((err: unknown) => { if (!cancelled) { setActivity(null); setActivityError(err instanceof Error ? err.message : "Could not load commits."); } });
+    void port.getPullRequestTimeline(base).then((value) => { if (!cancelled) setActivity(value); }).catch((err: unknown) => { if (!cancelled) { setActivity(null); setActivityError(err instanceof Error ? err.message : t("pullRequestPanel.commitsLoadFailed")); } });
     return () => { cancelled = true; };
   }, [port, cwd, threadId, reference.host, reference.repository, reference.number, version, activityRetry]);
   // ratchet-allow react-effect-hooks -- v1 diff query updates pages from the host and discards obsolete scope requests.
@@ -42,18 +42,18 @@ export function V1PullRequestCode({ port, cwd, reference, threadId, version, ref
     setLoading(true); setError(null);
     const request: DiffInput = { ...base, ...(commit ? { commit } : {}), ...(cursor ? { cursor } : {}), ...(cursor && pages[0]?.revision ? { revision: pages[0].revision } : {}), ...(refreshTick || retry ? { refresh: true } : {}) };
     void (async () => {
-      if (!port.getPullRequestDiff) throw new Error("Pull request diff unavailable.");
+      if (!port.getPullRequestDiff) throw new Error(t("pullRequestPanel.diffUnavailable"));
       let result = await port.getPullRequestDiff(request);
       // A helper cursor is bound to its original request's revision. Reissue the first page pinned
       // before using its cursor so every following page belongs to the same comparison.
       if (!cursor && result.revision && result.nextCursor) {
         const pinned = result.revision;
         result = await port.getPullRequestDiff({ ...request, revision: pinned });
-        if (!result.revision || result.revision.baseSha !== pinned.baseSha || result.revision.headSha !== pinned.headSha) throw new Error("The pull request changed while loading its diff. Refresh to try again.");
+        if (!result.revision || result.revision.baseSha !== pinned.baseSha || result.revision.headSha !== pinned.headSha) throw new Error(t("pullRequestPanel.diffChangedWhileLoading"));
       }
-      if (cursor && pages[0]?.revision && (!result.revision || result.revision.baseSha !== pages[0].revision.baseSha || result.revision.headSha !== pages[0].revision.headSha)) throw new Error("The pull request changed while loading its diff. Refresh to try again.");
+      if (cursor && pages[0]?.revision && (!result.revision || result.revision.baseSha !== pages[0].revision.baseSha || result.revision.headSha !== pages[0].revision.headSha)) throw new Error(t("pullRequestPanel.diffChangedWhileLoading"));
       if (!cancelled) setPages((old) => cursor ? [...old, result] : [result]);
-    })().catch((err: unknown) => { if (!cancelled) setError(err instanceof Error ? err.message : "Could not load pull request diff."); }).finally(() => { if (!cancelled) setLoading(false); });
+    })().catch((err: unknown) => { if (!cancelled) setError(err instanceof Error ? err.message : t("pullRequestPanel.diffLoadFailed")); }).finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [port, cwd, threadId, reference.host, reference.repository, reference.number, commit, cursor, refreshTick, retry, version, generation]);
   const selectCommit = (oid: string | null) => { onSelectedCommitChange(oid); selectionGeneration.current++; setWithheld({}); setCommit(oid); setPages([]); setCursor(null); setGeneration((n) => n + 1); };
@@ -80,9 +80,9 @@ export function V1PullRequestCode({ port, cwd, reference, threadId, version, ref
   const consumedCursors = new Set(pages.slice(0, -1).flatMap((page) => page.nextCursor ? [page.nextCursor] : []));
   const repeatedCursor = next !== null && consumedCursors.has(next);
   const paginationError = repeatedCursor
-    ? "The host returned a repeated diff page cursor. Refresh to try again."
+    ? t("pullRequestPanel.repeatedDiffCursor")
     : next && !commit && !pages[0]?.revision
-      ? "The host did not provide a diff revision; remaining files cannot be loaded safely."
+      ? t("pullRequestPanel.diffMissingRevision")
       : null;
   if (error && !pages.length) return <div className="p-4 text-xs text-destructive">{error} <Button size="xs" variant="outline" onClick={() => setRetry((n) => n + 1)}>{t("status.action.retry")}</Button></div>;
   return <><PullRequestCodeTab key={commit ?? "all"} pages={pages} commits={activity?.commits ?? []} reviewThreads={activity?.reviewThreads ?? []} commit={commit} onSelectedCommitChange={selectCommit} loading={loading} error={error ?? paginationError} nextCursor={paginationError ? null : next} onLoadMore={() => { if (next && next !== cursor && !repeatedCursor && !loading) setCursor(next); }} onRetry={() => { if (paginationError) { selectionGeneration.current++; setWithheld({}); setPages([]); setCursor(null); } setRetry((n) => n + 1); }} revealExhausted={repeatedCursor} port={port} input={base} revealUrl={revealUrl} onRevealSettled={onRevealSettled} withheld={withheld} onLoadWithheld={loadWithheld} />{activityError ? <div className="px-4 py-2 text-xs text-destructive">{t("pullRequestPanel.commitsError", { error: activityError })} <Button size="xs" variant="outline" onClick={() => setActivityRetry((n) => n + 1)}>{t("pullRequestPanel.retryCommits")}</Button></div> : null}</>;

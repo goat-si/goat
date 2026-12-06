@@ -8,7 +8,8 @@ import { memoryStorage } from "../host/outbox.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
 import type { ClientFrame, HostFrame, ThreadCard } from "../host/wire.ts";
 import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";
-import { setWebLocaleForTest } from "../i18n/index.ts";
+import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
+import koCatalog from "../i18n/translations/ko.json";
 import { threadKey } from "../host/threadIdentity.ts";
 import { WorkerPanel } from "./WorkerPanel.tsx";
 
@@ -386,6 +387,27 @@ describe("WorkerPanel remote tasks and overlapping stops (terra P1/P2)", () => {
     // Back on A: its own answer is still there.
     show("t-a");
     expect(host.querySelector("[data-worker-stop-error]")?.textContent).toBe("Couldn't stop: A refused");
+  });
+
+  it("localizes header Back to Overview and Close thread aria-labels in Korean", async () => {
+    await loadWebLocale("ko");
+    setWebLocaleForTest("ko");
+    const transport = new TestTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    act(() => {
+      root.render(
+        <HostProvider value={{ client, desktop: false, build: null, now: () => new Date() }}>
+          <WorkerPanel threadId="t-missing" onBack={vi.fn()} onOpen={vi.fn()} />
+        </HostProvider>,
+      );
+    });
+    cleanup = () => { act(() => root.unmount()); host.remove(); client.close(); };
+
+    expect(host.querySelector(`button[aria-label="${koCatalog["botHome.peekBack"]}"]`)).not.toBeNull();
+    expect(host.querySelector(`button[aria-label="${koCatalog["botHome.peekCloseThread"]}"]`)).not.toBeNull();
   });
 });
 

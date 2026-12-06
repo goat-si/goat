@@ -17,7 +17,8 @@ import {
 } from "./SettingsMode.tsx";
 import { SETTINGS_GROUPS, SettingsNav, searchSettingsNav, settingsSection } from "./SettingsNav.tsx";
 import { ChannelsSettingsMain } from "./ChannelsSettingsPage.tsx";
-import { setWebLocaleForTest } from "../i18n/index.ts";
+import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
+import koCatalog from "../i18n/translations/ko.json";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -276,5 +277,21 @@ describe("SettingsNav keyword search & Planned badge", () => {
       voiceBtn?.click();
     });
     expect(onOpen).toHaveBeenCalledWith(SETTINGS_VOICE_PATH);
+  });
+
+  it("renders localized search result titles and section subtitles in Korean", async () => {
+    await loadWebLocale("ko");
+    setWebLocaleForTest("ko");
+    const host = render(createElement(SettingsNav, { path: SETTINGS_GENERAL_PATH, onOpen: () => {} }));
+    const input = host.querySelector<HTMLInputElement>('input[role="combobox"]')!;
+    act(() => {
+      setInputValue(input, "font");
+    });
+
+    const interfaceResult = host.querySelector<HTMLElement>('[data-settings-search-result="interface-font"]');
+    expect(interfaceResult).not.toBeNull();
+    expect(interfaceResult?.textContent).toContain(koCatalog["settings.search.interfaceFont.title"]);
+    expect(interfaceResult?.textContent).toContain(koCatalog["settings.section.appearance"]);
+    expect(interfaceResult?.textContent).toContain(koCatalog["settings.search.typography.section"]);
   });
 });

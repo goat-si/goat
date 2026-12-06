@@ -12,7 +12,7 @@ import { useClient } from "../host/HostProvider.tsx";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { ModelChip, selectionToSend, startableSelection, type Selection } from "../providers/ModelChip.tsx";
 import { Chevron } from "../providers/ui.tsx";
-import { webT } from "../i18n/index.ts";
+import { useWebT, webT } from "../i18n/index.ts";
 import { useWelcomeDefault } from "../onboarding/useWelcomeDefault.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 
@@ -32,6 +32,7 @@ function TextButton({ el, children, primary = false }: { el: P.El; children: Rea
 }
 
 export function NewBotDialog({ onClose, onCreated, initial }: { onClose: () => void; onCreated: (botId: string) => void; initial?: Partial<{ name: string; purpose: string; face: Face; modelSelection: Selection }> | undefined }) {
+  const t = useWebT();
   const client = useClient();
   const ids = useId();
   const providerEntries = useProviderEntries();
@@ -54,7 +55,7 @@ export function NewBotDialog({ onClose, onCreated, initial }: { onClose: () => v
   const shuffle = () => setFace((f) => ({ ...f, shape: shapes[Math.floor(Math.random() * shapes.length)]!, color: colors[Math.floor(Math.random() * colors.length)]! }));
   const create = async () => {
     if (busy) return;
-    if (!name.trim()) { setError("Give the bot a name."); return; }
+    if (!name.trim()) { setError(t("settings.bot.identity.nameMissing")); return; }
     setBusy(true); setError(null);
     // The bot's model must be one an enabled provider lists now (startableSelection); otherwise say why.
     const startable = startableSelection(selection, providerEntries, providersRefused);
@@ -63,15 +64,15 @@ export function NewBotDialog({ onClose, onCreated, initial }: { onClose: () => v
     const r = await client.command({ type: "create_bot", name: name.trim(), purpose: purpose.trim(), face, modelSelection });
     setBusy(false);
     if (r.ok && r.value?.botId) onCreated(r.value.botId);
-    else setError(r.error?.message ?? "The host did not create the bot.");
+    else setError(r.error?.message ?? t("newBot.createFailed"));
   };
   return (
     <div style={{ position: "fixed", inset: 0, zIndex: 50 }} data-new-bot="" onKeyDown={(e) => { if (isImeComposingEvent(e)) return; if (e.key === "Escape") { if (document.querySelector("[data-model-chip-popup]")) return; onClose(); } }}>
       <P.NewBotBackdrop root={{ "data-backdrop": "", onClick: (e) => { if (e.target === e.currentTarget) onClose(); } }}>
-        <div role="dialog" aria-modal="true" aria-label="New bot" style={{ backgroundColor: "var(--goat2-popover, #FFFFFF)", borderRadius: 16, boxShadow: "var(--goat2-shadow-dialog, #00000029 0px 24px 64px, #0000000A 0px 0px 0px 1px)", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, maxHeight: "calc(100vh - 32px)", maxWidth: "calc(100vw - 32px)", overflow: "auto", width: 640 }}>
+        <div role="dialog" aria-modal="true" aria-label={t("nav.newBot")} style={{ backgroundColor: "var(--goat2-popover, #FFFFFF)", borderRadius: 16, boxShadow: "var(--goat2-shadow-dialog, #00000029 0px 24px 64px, #0000000A 0px 0px 0px 1px)", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, maxHeight: "calc(100vh - 32px)", maxWidth: "calc(100vw - 32px)", overflow: "auto", width: 640 }}>
           <div style={{ alignItems: "center", display: "flex", justifyContent: "space-between", paddingBottom: 4, paddingInline: 24, paddingTop: 20 }}>
-            <div style={{ color: INK, fontFamily: FONT, fontSize: 16, fontWeight: 600, lineHeight: "20px" }}>New bot</div>
-            <div {...btn("Close", onClose)} style={{ alignItems: "center", borderRadius: 8, cursor: "pointer", display: "flex", height: 28, justifyContent: "center", width: 28 }}>
+            <div style={{ color: INK, fontFamily: FONT, fontSize: 16, fontWeight: 600, lineHeight: "20px" }}>{t("nav.newBot")}</div>
+            <div {...btn(t("settings.memory.prompt.close"), onClose)} style={{ alignItems: "center", borderRadius: 8, cursor: "pointer", display: "flex", height: 28, justifyContent: "center", width: 28 }}>
               <span aria-hidden="true" style={{ color: "var(--goat2-faint, #8A8A90)", fontFamily: FONT, fontSize: 18, lineHeight: "22px" }}>×</span>
             </div>
           </div>
@@ -81,33 +82,33 @@ export function NewBotDialog({ onClose, onCreated, initial }: { onClose: () => v
                 <V1BotFaceAt shape={face.shape} color={face.color} main={false} size={96} place="header" state="idle" />
               </div>
               <div style={{ display: "flex", gap: 8 }}>
-                <div {...btn("Shuffle", shuffle)} style={{ ...box, alignItems: "center", cursor: "pointer", display: "flex", height: 30, paddingBlock: 0 }}>
-                  <span style={{ color: INK, fontFamily: FONT, fontSize: 13, lineHeight: "16px" }}>Shuffle</span>
+                <div {...btn(t("settings.bot.identity.shuffle"), shuffle)} style={{ ...box, alignItems: "center", cursor: "pointer", display: "flex", height: 30, paddingBlock: 0 }}>
+                  <span style={{ color: INK, fontFamily: FONT, fontSize: 13, lineHeight: "16px" }}>{t("settings.bot.identity.shuffle")}</span>
                 </div>
                 <div {...hiddenProps("bot-photo")} style={{ ...box, alignItems: "center", display: "flex", height: 30, paddingBlock: 0 }}>
-                  <span style={{ color: INK, fontFamily: FONT, fontSize: 13, lineHeight: "16px" }}>Upload</span>
+                  <span style={{ color: INK, fontFamily: FONT, fontSize: 13, lineHeight: "16px" }}>{t("newBot.upload")}</span>
                 </div>
               </div>
             </div>
             <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 6, minWidth: 0 }}>
-              <label htmlFor={ids + "name"} style={label}>Name</label>
+              <label htmlFor={ids + "name"} style={label}>{t("settings.skillsMcp.dialog.nameLabel")}</label>
               <div style={{ ...box, height: 40 }}>
-                <input id={ids + "name"} autoFocus aria-label="Name" value={name} placeholder="Research, Inbox helper…" onChange={(e) => { setName(e.target.value); setError(null); }} style={input} />
+                <input id={ids + "name"} autoFocus aria-label={t("settings.skillsMcp.dialog.nameLabel")} value={name} placeholder={t("newBot.namePlaceholder")} onChange={(e) => { setName(e.target.value); setError(null); }} style={input} />
               </div>
             </div>
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingBottom: 12, paddingInline: 24 }}>
-            <div style={label}>Shape</div>
-            <div role="group" aria-label="Shape" style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>{shapes.map((s) => {
-              const root = { ...btn("Shape " + s, () => setFace((f) => ({ ...f, shape: s }))), "aria-pressed": face.shape === s, "data-shape": s };
+            <div style={label}>{t("settings.bot.identity.shape")}</div>
+            <div role="group" aria-label={t("settings.bot.identity.shape")} style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>{shapes.map((s) => {
+              const root = { ...btn(t("settings.bot.identity.shapeAria", { shape: s }), () => setFace((f) => ({ ...f, shape: s }))), "aria-pressed": face.shape === s, "data-shape": s };
               const preview = <V1BotFaceAt shape={s} color={face.shape === s ? face.color : "slate"} main={false} size={30} place="list" state="idle" />;
               return face.shape === s ? <P.ShapeOptionSelected key={s} face={preview} root={root} /> : <P.ShapeOption key={s} face={preview} root={root} />;
             })}</div>
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingBottom: 16, paddingInline: 24 }}>
-            <div style={label}>Color</div>
+            <div style={label}>{t("settings.projects.icon.color")}</div>
             <P.ColorRow>{colors.map((c) => {
-              const root = { ...btn("Color " + COLORS[c].label, () => setFace((f) => ({ ...f, color: c }))), "aria-pressed": face.color === c, "data-color": c };
+              const root = { ...btn(t("settings.bot.identity.colorAria", { color: COLORS[c].label }), () => setFace((f) => ({ ...f, color: c }))), "aria-pressed": face.color === c, "data-color": c };
               const swatch = <div style={{ backgroundColor: COLORS[c].hex, borderRadius: 9999, boxSizing: "border-box", flexShrink: 0, height: 30, width: 30 }} />;
               return face.color === c ? <P.ColorOptionSelected key={c} swatch={swatch} root={root} /> : <P.ColorOption key={c} swatch={swatch} root={root} />;
             })}</P.ColorRow>
@@ -116,7 +117,7 @@ export function NewBotDialog({ onClose, onCreated, initial }: { onClose: () => v
             <button type="button" data-new-bot-more="" aria-expanded={moreOpen} aria-controls={ids + "more"} onClick={() => setMoreOpen((o) => !o)}
               style={{ all: "unset", alignItems: "center", boxSizing: "border-box", cursor: "pointer", display: "flex", gap: 8, minHeight: 28, width: "100%" }}>
               <Chevron open={moreOpen} />
-              <span style={{ color: INK, fontFamily: FONT, fontSize: 13, fontWeight: 500, lineHeight: "16px" }}>More options</span>
+              <span style={{ color: INK, fontFamily: FONT, fontSize: 13, fontWeight: 500, lineHeight: "16px" }}>{t("newBot.moreOptions")}</span>
               <span style={{ color: MUTED, fontFamily: FONT, fontSize: 12, lineHeight: "16px", marginLeft: "auto", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                 {(purpose.trim() ? purpose.trim() + " · " : "") + modelName}
               </span>
@@ -124,22 +125,22 @@ export function NewBotDialog({ onClose, onCreated, initial }: { onClose: () => v
             {moreOpen ? (
               <div id={ids + "more"} style={{ display: "flex", flexDirection: "column", gap: 16 }}>
                 <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                  <label htmlFor={ids + "purpose"} style={label}>What it does</label>
+                  <label htmlFor={ids + "purpose"} style={label}>{t("newBot.purpose")}</label>
                   <div style={{ ...box, height: 60 }}>
-                    <textarea id={ids + "purpose"} aria-label="What it does" rows={2} value={purpose} placeholder="Optional: one line about its job" onChange={(e) => setPurpose(e.target.value)} style={{ ...input, resize: "none" }} />
+                    <textarea id={ids + "purpose"} aria-label={t("newBot.purpose")} rows={2} value={purpose} placeholder={t("newBot.purposePlaceholder")} onChange={(e) => setPurpose(e.target.value)} style={{ ...input, resize: "none" }} />
                   </div>
                 </div>
                 <div style={{ display: "flex", flexDirection: "column", gap: 6, minWidth: 0 }}>
-                  <div style={label}>Model</div>
-                  <ModelChip variant="field" selection={selection} onChange={(next) => { setPickedSelection(next); setError(null); }} label={name.trim() || "New bot"} locked={null} />
+                  <div style={label}>{t("welcome.providers.modelLabel")}</div>
+                  <ModelChip variant="field" selection={selection} onChange={(next) => { setPickedSelection(next); setError(null); }} label={name.trim() || t("nav.newBot")} locked={null} />
                 </div>
               </div>
             ) : null}
           </div>
           <div style={{ borderTop: "1px solid " + BORDER, display: "flex", gap: 8, justifyContent: "end", paddingBlock: 16, paddingInline: 24 }}>
             {error ? <div role="alert" style={{ alignSelf: "center", color: MUTED, fontFamily: FONT, fontSize: 13, marginRight: "auto" }}>{error}</div> : null}
-            <TextButton el={btn("Cancel", onClose)}>Cancel</TextButton>
-            <TextButton primary el={{ ...btn("Create bot", () => void create()), "aria-busy": busy }}>{busy ? "Creating…" : "Create bot"}</TextButton>
+            <TextButton el={btn(t("welcome.bot.cancel"), onClose)}>{t("welcome.bot.cancel")}</TextButton>
+            <TextButton primary el={{ ...btn(t("newBot.create"), () => void create()), "aria-busy": busy }}>{busy ? t("newBot.creating") : t("newBot.create")}</TextButton>
           </div>
         </div>
       </P.NewBotBackdrop>

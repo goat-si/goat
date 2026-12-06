@@ -1,10 +1,4 @@
 {
-  "apps/web/src/App.tsx": [
-    "Back to overview",
-    "Editing a queued message ·",
-    "Cancel",
-    "Message {}"
-  ],
   "apps/web/src/paper/parts.tsx": [
     "Search",
     "Home",

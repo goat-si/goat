@@ -13,7 +13,7 @@ import {
   AlertDialogTitle,
 } from "../../components/ui/alert-dialog";
 import { Button } from "../../components/ui/button";
-import { useWebT } from "../../../i18n/index.ts";
+import { useWebT, webT } from "../../../i18n/index.ts";
 import {
   completeConfirmDialogClose,
   readConfirmDialogState,
@@ -49,8 +49,8 @@ export function resolveConfirmDialogCopy(message: string): ConfirmationCopy {
   }
 
   return {
-    title: "Confirm action",
-    description: normalizedMessage || "This action requires your confirmation.",
+    title: webT("confirm.defaultTitle"),
+    description: normalizedMessage || webT("confirm.defaultDescription"),
   };
 }
 

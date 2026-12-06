@@ -6,6 +6,7 @@ import { sourceControlClients } from "@goat/client-runtime/source-control-client
 import type { EnvironmentId, ScopedThreadRef } from "@goat/contracts";
 import type { MouseEvent } from "react";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
+import { useWebT } from "../../../i18n/index.ts";
 import { stackedThreadToast, toastManager } from "../../components/ui/toast";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
@@ -77,6 +78,7 @@ export function useOpenChangeRequestLink(
 }
 
 export function useOpenPrLink(threadRef?: ScopedThreadRef) {
+  const t = useWebT();
   const openChangeRequest = useOpenChangeRequestLink(threadRef);
   const openLink = useOpenLink(threadRef);
   return (event: MouseEvent<HTMLElement>, prUrl: string, targetThreadRef?: ScopedThreadRef): boolean => {
@@ -96,8 +98,8 @@ export function useOpenPrLink(threadRef?: ScopedThreadRef) {
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: "Unable to open pull request link",
-          description: error instanceof Error ? error.message : "An error occurred.",
+          title: t("pullRequestPanel.openLinkFailedTitle"),
+          description: error instanceof Error ? error.message : t("pullRequestPanel.genericError"),
         }),
       );
     });

@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ThreadCard } from "../host/wire.ts";
 import type { NowItem } from "./nowItems.ts";
 import { NowStrip, workingDurationLabel } from "./NowStrip.tsx";
+import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
+import koCatalog from "../i18n/translations/ko.json";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -12,6 +14,7 @@ let cleanup: (() => void) | null = null;
 afterEach(() => {
   cleanup?.();
   cleanup = null;
+  setWebLocaleForTest(null);
   document.body.innerHTML = "";
 });
 
@@ -107,5 +110,23 @@ describe("NowStrip", () => {
     expect(workingDurationLabel(185_000)).toBe("3m");
     expect(workingDurationLabel(3_900_000)).toBe("1h 5m");
     expect(workingDurationLabel(Number.NaN)).toBe("0s");
+  });
+
+  it("renders NowStrip section, Answer badge, and Working label in Korean", async () => {
+    await loadWebLocale("ko");
+    setWebLocaleForTest("ko");
+    const needsCard = makeCard("t-ko-needs", { title: "릴리스 봇", status: "needs_you" });
+    const runningCard = makeCard("t-ko-run", { title: "테스트 실행", status: "running" });
+    const host = render(createElement(NowStrip, {
+      items: [
+        { kind: "needs-you", card: needsCard, question: "배포할까요?" },
+        { kind: "running", card: runningCard },
+      ],
+      providers: [],
+      onOpen: vi.fn(),
+    }));
+    expect(host.querySelector('[data-now-strip]')?.getAttribute("aria-label")).toBe(koCatalog["botHome.nowLabel"]);
+    expect(host.querySelector('[data-now-answer]')?.textContent).toBe(koCatalog["botHome.nowAnswer"]);
+    expect(host.querySelector('[data-now-working]')?.textContent).toBe(koCatalog["botHome.nowWorking"]);
   });
 });

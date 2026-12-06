@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { PullRequestDiffRevision, PullRequestPermissionsResult, PullRequestRef, PullRequestReviewVerdict } from "@goat2/contracts-rs";
+import { useWebT } from "../../../../i18n/index.ts";
 import { newId } from "../../../../host/client.ts";
 import { sameReviewRevision, usePullRequestReviewStore, type PendingReviewComment } from "../../../components/pullRequest/pullRequestReviewStore";
 import type { PullRequestReviewControls } from "../../../components/pullRequest/PullRequestReviewContext";
@@ -15,6 +16,7 @@ export function usePrReview({ port, scopeKey, cwd, threadId, reference, headSha,
   port: ForgePort; scopeKey: string; cwd: string | null; threadId: string | null; reference: PullRequestRef; headSha: string | undefined;
   summaryUrl: string | undefined; permissions: PullRequestPermissionsResult | null; visible: boolean; version: number; discussion: ReturnType<typeof usePrDiscussion>;
 }): PullRequestReviewControls {
+  const t = useWebT();
   const [revisionSnapshot, setRevisionSnapshot] = useState<{ scope: string; revision: PullRequestDiffRevision } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const groups = usePullRequestReviewStore((state) => state.groups);
@@ -24,9 +26,9 @@ export function usePrReview({ port, scopeKey, cwd, threadId, reference, headSha,
     let cancelled = false; setError(null);
     void port.getPullRequestDiff({ cwd, pullRequest: reference, ...(threadId ? { threadId } : {}) }).then((page) => {
       if (cancelled) return;
-      if (!page.revision) { setRevisionSnapshot(null); setError("Review unavailable: the host did not provide a diff revision."); return; }
+      if (!page.revision) { setRevisionSnapshot(null); setError(t("pullRequestPanel.reviewMissingRevision")); return; }
       setRevisionSnapshot({ scope: scopeKey, revision: page.revision });
-    }).catch((failure: unknown) => { if (!cancelled) { setRevisionSnapshot(null); setError(failure instanceof Error ? failure.message : "Could not verify the review revision."); } });
+    }).catch((failure: unknown) => { if (!cancelled) { setRevisionSnapshot(null); setError(failure instanceof Error ? failure.message : t("pullRequestPanel.reviewVerifyFailed")); } });
     return () => { cancelled = true; };
   }, [port, scopeKey, cwd, threadId, reference.host, reference.repository, reference.number, visible, version]);
   const revision = revisionSnapshot?.scope === scopeKey ? revisionSnapshot.revision : null;
@@ -48,7 +50,7 @@ export function usePrReview({ port, scopeKey, cwd, threadId, reference, headSha,
   const requestChangesSummaryRequired = definition?.reviewSummaryRequired("request-changes") ?? true;
   const canRecover = scoped.some((group) => group.summary.length > 0 || group.comments.length > 0 || !!group.working);
   return {
-    revision: validRevision && revisionReviewsSupported ? revision : null, pending: discussion.pending, blocked: discussion.uncertain, verdicts: enabled ? verdicts : [], canRecover, canSubmitReview: enabled && verdicts.length > 0, comments, stale, working, staleWorking, staleSummaries, draftsAllowed, summary: active?.summary ?? "", error: error ?? (!revisionReviewsSupported && summaryUrl ? "Revision-pinned reviews are unavailable for this provider." : revision && headSha && !validRevision ? "The pull request head changed. Review drafts are kept until the current diff is verified." : null),
+    revision: validRevision && revisionReviewsSupported ? revision : null, pending: discussion.pending, blocked: discussion.uncertain, verdicts: enabled ? verdicts : [], canRecover, canSubmitReview: enabled && verdicts.length > 0, comments, stale, working, staleWorking, staleSummaries, draftsAllowed, summary: active?.summary ?? "", error: error ?? (!revisionReviewsSupported && summaryUrl ? t("pullRequestPanel.reviewProviderUnsupported") : revision && headSha && !validRevision ? t("pullRequestPanel.reviewHeadChanged") : null),
     requestChangesSummaryRequired,
     canInline: mutable && verdicts.length > 0 && permissions?.capabilities.review.inlineComment === true && permissions.viewerPermissions.comment === true,
     canRange: permissions?.capabilities.review.rangeComment === true,

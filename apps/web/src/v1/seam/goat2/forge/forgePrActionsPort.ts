@@ -1,4 +1,5 @@
 import type { ForgeProviderStatus, PullRequestPermissionsResult, PullRequestRef, PullRequestReviewerCandidateList, PullRequestLabelCandidateList, MachineRef, ThreadId } from "@goat2/contracts-rs";
+import { webT } from "../../../../i18n/index.ts";
 import type { HostClient } from "../../../../host/client.ts";
 import type { CommandBody, CommandError } from "../../../../host/wire.ts";
 
@@ -47,18 +48,18 @@ export function createPrActionsPort(client: HostClient, hooks: {
 }): PrActionsPort {
   const capabilityAccounts = new Map<string, { fingerprint: string; generation: number; epoch: number; scope: PrActionScope; accountId?: string }>();
   const supports = (method: PrActionMethod) => hooks.enabled() && hooks.supports(method);
-  const unavailable = () => new PrActionError(undefined, "Pull request actions unavailable on this host.");
+  const unavailable = () => new PrActionError(undefined, webT("pullRequestPanel.actionsUnavailable"));
   function ownerError(scope: PrActionScope, error: CommandError | undefined, fallback: string): PrActionError {
     const machine = hooks.machineLabel(scope);
     if (machine && error && ["remote_outdated", "remote_unsupported", "unsupported", "not_available"].some((reason) => error.reason === reason || error.code === reason)) {
-      return new PrActionError({ ...error, reason: "owner_unavailable", message: `Pull request actions unavailable on ${machine}.`, retryable: false }, fallback);
+      return new PrActionError({ ...error, reason: "owner_unavailable", message: webT("pullRequestPanel.actionsUnavailableOnMachine", { machine }), retryable: false }, fallback);
     }
     return new PrActionError(error, fallback);
   }
   async function fingerprint(scope: PrActionScope): Promise<string> {
     const result = await client.forgeProviders({ cwd: scope.cwd, ...(scope.threadId ? { threadId: scope.threadId } : {}), ...(scope.machine ? { machine: scope.machine } : {}) });
-    if (!result.ok) throw ownerError(scope, result.error, "Could not check the forge account.");
-    if (!result.value?.forgeProviders) throw new Error("Invalid forge provider response from host.");
+    if (!result.ok) throw ownerError(scope, result.error, webT("pullRequestPanel.forgeAccountCheckFailed"));
+    if (!result.value?.forgeProviders) throw new Error(webT("pullRequestPanel.forgeAccountInvalidResponse"));
     return providerFingerprint(result.value.forgeProviders);
   }
   function providerFingerprint(providers: ReadonlyArray<ForgeProviderStatus>): string {
@@ -75,12 +76,12 @@ export function createPrActionsPort(client: HostClient, hooks: {
   }
   async function checkAccount(scope: PrActionScope): Promise<string | undefined> {
     const key = hooks.scopeKey(scope), previous = capabilityAccounts.get(key);
-    if (!previous || previous.generation !== hooks.generation(scope) || previous.epoch !== hooks.epoch()) throw new PrActionError({ code: "failed_precondition", reason: "stale_capability", message: "Pull request permissions changed. Refresh and try again.", retryable: false }, "");
+    if (!previous || previous.generation !== hooks.generation(scope) || previous.epoch !== hooks.epoch()) throw new PrActionError({ code: "failed_precondition", reason: "stale_capability", message: webT("pullRequestPanel.permissionsStale"), retryable: false }, "");
     const actual = await fingerprint(scope);
     if (actual !== previous.fingerprint || previous.generation !== hooks.generation(scope) || previous.epoch !== hooks.epoch()) {
       if (actual !== previous.fingerprint) invalidateChangedAccounts(scope, actual);
       else { capabilityAccounts.delete(key); hooks.invalidate(scope); }
-      throw new PrActionError({ code: "failed_precondition", reason: "account_changed", message: "Forge account changed. Refresh permissions and try again.", retryable: false }, "");
+      throw new PrActionError({ code: "failed_precondition", reason: "account_changed", message: webT("pullRequestPanel.forgeAccountChanged"), retryable: false }, "");
     }
     return previous.accountId;
   }
@@ -93,15 +94,15 @@ export function createPrActionsPort(client: HostClient, hooks: {
     catch {
       capabilityAccounts.delete(hooks.scopeKey(scope));
       hooks.invalidate(scope);
-      throw new PrActionError({ code: "unknown_outcome", reason: "transport_error", message: "The action may have applied. Check the PR before trying again.", retryable: false }, "");
+      throw new PrActionError({ code: "unknown_outcome", reason: "transport_error", message: webT("pullRequestPanel.actionUncertain"), retryable: false }, "");
     }
     const accountRefused = !result.ok && accountId !== undefined && result.error?.code === "failed_precondition" && result.error.message === "The signed-in account could not be verified.";
     if (result.ok || accountRefused || result.error?.code === "unknown_outcome" || result.error?.reason === "unknown_outcome") {
       capabilityAccounts.delete(hooks.scopeKey(scope));
       hooks.invalidate(scope);
     }
-    if (accountRefused) throw new PrActionError({ code: "failed_precondition", reason: "account_changed", message: "The forge account changed or could not be verified. Refresh permissions and try again.", retryable: false }, "");
-    if (!result.ok) throw ownerError(scope, result.error, "Pull request action failed.");
+    if (accountRefused) throw new PrActionError({ code: "failed_precondition", reason: "account_changed", message: webT("pullRequestPanel.forgeAccountVerifyFailed"), retryable: false }, "");
+    if (!result.ok) throw ownerError(scope, result.error, webT("pullRequestPanel.actionFailed"));
   }
   async function candidateRead(scope: PrActionScope, method: PrActionMethod, run: () => ReturnType<HostClient["pullRequestReviewerCandidates"]>) {
     if (!supports(method)) throw unavailable();
@@ -109,8 +110,8 @@ export function createPrActionsPort(client: HostClient, hooks: {
     if (!supports(method)) throw unavailable();
     const generation = hooks.generation(scope), epoch = hooks.epoch();
     const result = await run();
-    if (!result.ok) throw ownerError(scope, result.error, "Could not load pull request candidates.");
-    if (generation !== hooks.generation(scope) || epoch !== hooks.epoch() || !supports(method)) throw new PrActionError({ code: "failed_precondition", reason: "stale_capability", message: "Pull request permissions changed while loading candidates.", retryable: false }, "");
+    if (!result.ok) throw ownerError(scope, result.error, webT("pullRequestPanel.candidatesLoadFailed"));
+    if (generation !== hooks.generation(scope) || epoch !== hooks.epoch() || !supports(method)) throw new PrActionError({ code: "failed_precondition", reason: "stale_capability", message: webT("pullRequestPanel.permissionsChangedWhileLoadingCandidates"), retryable: false }, "");
     return result.value;
   }
   return {
@@ -125,22 +126,22 @@ export function createPrActionsPort(client: HostClient, hooks: {
       const previous = capabilityAccounts.get(hooks.scopeKey(scope));
       if (previous && previous.fingerprint !== before) {
         invalidateChangedAccounts(scope, before);
-        throw new PrActionError({ code: "failed_precondition", reason: "account_changed", message: "Forge account changed. Refresh permissions and try again.", retryable: false }, "");
+        throw new PrActionError({ code: "failed_precondition", reason: "account_changed", message: webT("pullRequestPanel.forgeAccountChanged"), retryable: false }, "");
       }
       const result = await client.pullRequestCapabilities(scope);
-      if (!result.ok) throw ownerError(scope, result.error, "Could not load pull request permissions.");
-      if (!result.value?.pullRequestCapabilities) throw new Error("Invalid pull request permissions response from host.");
+      if (!result.ok) throw ownerError(scope, result.error, webT("pullRequestPanel.permissionsLoadFailed"));
+      if (!result.value?.pullRequestCapabilities) throw new Error(webT("pullRequestPanel.permissionsInvalidResponse"));
       const after = await fingerprint(scope);
       if (before !== after || generation !== hooks.generation(scope) || epoch !== hooks.epoch() || !supports("pull_request_capabilities")) {
         if (before !== after) invalidateChangedAccounts(scope, after);
         capabilityAccounts.delete(hooks.scopeKey(scope));
-        throw new PrActionError({ code: "failed_precondition", reason: "account_changed", message: "Forge account changed while loading permissions.", retryable: false }, "");
+        throw new PrActionError({ code: "failed_precondition", reason: "account_changed", message: webT("pullRequestPanel.forgeAccountChangedWhileLoadingPermissions"), retryable: false }, "");
       }
       const accountId = result.value.pullRequestCapabilities.accountId;
       const currentAccount = capabilityAccounts.get(hooks.scopeKey(scope));
       if (currentAccount && currentAccount.accountId !== accountId) {
         capabilityAccounts.delete(hooks.scopeKey(scope)); hooks.invalidate(scope);
-        throw new PrActionError({ code: "failed_precondition", reason: "account_changed", message: "Forge account changed. Refresh permissions and try again.", retryable: false }, "");
+        throw new PrActionError({ code: "failed_precondition", reason: "account_changed", message: webT("pullRequestPanel.forgeAccountChanged"), retryable: false }, "");
       }
       for (const [key, entry] of capabilityAccounts) if (entry.epoch !== epoch) capabilityAccounts.delete(key);
       const key = hooks.scopeKey(scope);
@@ -157,9 +158,9 @@ export function createPrActionsPort(client: HostClient, hooks: {
     setPrThreadResolution: (input, id) => mutation(input, "pull_request_set_thread_resolution", (accountId) => client.pullRequestSetThreadResolution(bindAccount(input, accountId), id)),
     setPrReaction: (input, id) => mutation(input, "pull_request_set_reaction", (accountId) => client.pullRequestSetReaction(bindAccount(input, accountId), id)),
     submitPrReview: (input, id) => mutation(input, "pull_request_submit_review", (accountId) => client.pullRequestSubmitReview(bindAccount(input, accountId), id)),
-    async getPrReviewerCandidates(input) { const value = await candidateRead(input, "pull_request_reviewer_candidates", () => client.pullRequestReviewerCandidates(input)); if (!value?.pullRequestReviewerCandidates) throw new Error("Invalid reviewer candidates response from host."); return value.pullRequestReviewerCandidates; },
+    async getPrReviewerCandidates(input) { const value = await candidateRead(input, "pull_request_reviewer_candidates", () => client.pullRequestReviewerCandidates(input)); if (!value?.pullRequestReviewerCandidates) throw new Error(webT("pullRequestPanel.reviewerCandidatesInvalidResponse")); return value.pullRequestReviewerCandidates; },
     requestPrReviewers: (input, id) => mutation(input, "pull_request_request_reviewers", (accountId) => client.pullRequestRequestReviewers(bindAccount(input, accountId), id)),
-    async getPrLabelCandidates(input) { const value = await candidateRead(input, "pull_request_label_candidates", () => client.pullRequestLabelCandidates(input)); if (!value?.pullRequestLabelCandidates) throw new Error("Invalid label candidates response from host."); return value.pullRequestLabelCandidates; },
+    async getPrLabelCandidates(input) { const value = await candidateRead(input, "pull_request_label_candidates", () => client.pullRequestLabelCandidates(input)); if (!value?.pullRequestLabelCandidates) throw new Error(webT("pullRequestPanel.labelCandidatesInvalidResponse")); return value.pullRequestLabelCandidates; },
     setPrLabels: (input, id) => mutation(input, "pull_request_set_labels", (accountId) => client.pullRequestSetLabels(bindAccount(input, accountId), id)),
   };
 }

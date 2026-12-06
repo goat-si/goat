@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type { PullRequestLabelCandidateList, PullRequestReviewerCandidate } from "@goat2/contracts-rs";
+import { webT } from "../../../../i18n/index.ts";
 import { newId } from "../../../../host/client.ts";
 import type { ForgePort } from "./forgePort.ts";
 import type { PrActionScope } from "./forgePrActionsPort.ts";
@@ -7,7 +8,7 @@ import type { usePrDiscussion } from "./usePrDiscussion.ts";
 import { peopleStore, type LabelAttempt } from "./prPeopleStore.ts";
 
 const failureDetails = (error: unknown) => typeof error === "object" && error !== null ? error as { code?: string; reason?: string } : {};
-const failureText = (error: unknown) => error instanceof Error ? error.message : "Pull request operation failed.";
+const failureText = (error: unknown) => error instanceof Error ? error.message : webT("pullRequestPanel.operationFailed");
 function retainOverlayCandidates(incoming: PullRequestLabelCandidateList, previous: PullRequestLabelCandidateList | null, overlays: Readonly<Record<string, boolean>>): PullRequestLabelCandidateList {
   const names = new Set(incoming.candidates.map((entry) => entry.name));
   const retained = previous?.candidates.filter((entry) => overlays[entry.name] !== undefined && !names.has(entry.name)) ?? [];
@@ -33,7 +34,7 @@ export function usePrPeople(port: ForgePort, scope: PrActionScope, scopeKey: str
     }
   };
   const readLabels = async () => {
-    if (!port.getPrLabelCandidates) throw new Error("Label candidates unavailable.");
+    if (!port.getPrLabelCandidates) throw new Error(webT("pullRequestPanel.labelCandidatesUnavailable"));
     return port.getPrLabelCandidates({ ...scope, input: {} });
   };
   const loadLabels = async () => {
@@ -43,12 +44,12 @@ export function usePrPeople(port: ForgePort, scope: PrActionScope, scopeKey: str
     catch (error: unknown) { if (store.isCurrentRead(scopeKey, "labelRead", token)) update((state) => ({ ...state, labelLoading: false, labelError: failureText(error), labelUnavailable: state.labelUnavailable || failureDetails(error).reason === "owner_unavailable" })); }
   };
   const refreshPermissions = async () => {
-    if (!port.getPrCapabilities) throw new Error("Pull request permissions unavailable.");
+    if (!port.getPrCapabilities) throw new Error(webT("pullRequestPanel.permissionsUnavailableShort"));
     return port.getPrCapabilities(scope);
   };
   const refreshLabelsAfterWrite = async () => {
     const current = await refreshPermissions();
-    if (current.capabilities.labels !== true || current.viewerPermissions.labels !== true || !port.supportsPrMethod?.("pull_request_label_candidates")) throw new Error("Label candidates are unavailable for this pull request.");
+    if (current.capabilities.labels !== true || current.viewerPermissions.labels !== true || !port.supportsPrMethod?.("pull_request_label_candidates")) throw new Error(webT("pullRequestPanel.labelCandidatesUnavailableForPr"));
     const labels = await readLabels();
     // Any outstanding read began before the write and must not replace this answer.
     store.nextRead(scopeKey, "labelRead");
@@ -57,7 +58,7 @@ export function usePrPeople(port: ForgePort, scope: PrActionScope, scopeKey: str
       const overlays: Record<string, boolean> = state.uncertain ? { ...state.overlays } : Object.fromEntries(state.queue.map((attempt) => [attempt.name, attempt.applied]));
       if (labels.truncated) for (const [name, applied] of Object.entries(state.overlays)) if (!names.has(name)) overlays[name] = applied;
       const unlisted = !state.uncertain && Object.keys(overlays).some((name) => !names.has(name) && !state.queue.some((attempt) => attempt.name === name));
-      return { ...state, labels: retainOverlayCandidates(labels, state.labels, overlays), labelLoading: false, labelError: null, overlays, message: state.uncertain ? state.message : unlisted ? "The host did not list a changed label in its truncated result. Check the PR for its status." : state.queue.length ? state.message : null };
+      return { ...state, labels: retainOverlayCandidates(labels, state.labels, overlays), labelLoading: false, labelError: null, overlays, message: state.uncertain ? state.message : unlisted ? webT("pullRequestPanel.labelTruncatedCheckPr") : state.queue.length ? state.message : null };
     });
   };
   const drain = async () => {
@@ -70,7 +71,7 @@ export function usePrPeople(port: ForgePort, scope: PrActionScope, scopeKey: str
         let sent = false;
         try {
           const current = await refreshPermissions();
-          if (!port.supportsPrMethod?.("pull_request_set_labels") || !port.setPrLabels || current.capabilities.labels !== true || current.viewerPermissions.labels !== true) throw new Error("Changing labels is unavailable for this pull request.");
+          if (!port.supportsPrMethod?.("pull_request_set_labels") || !port.setPrLabels || current.capabilities.labels !== true || current.viewerPermissions.labels !== true) throw new Error(webT("pullRequestPanel.changingLabelsUnavailableForPr"));
           await port.setPrLabels({ ...scope, input: { labels: [attempt.name], applied: attempt.applied } }, attempt.id);
           sent = true;
           update((state) => ({ ...state, queue: state.queue.filter((entry) => entry.id !== attempt.id) }));
@@ -78,13 +79,13 @@ export function usePrPeople(port: ForgePort, scope: PrActionScope, scopeKey: str
         } catch (error: unknown) {
           const detail = failureDetails(error), unknown = detail.code === "unknown_outcome" || detail.reason === "unknown_outcome";
           if (unknown) {
-            update((state) => ({ ...state, queue: [], overlays: { [attempt.name]: attempt.applied }, uncertain: true, message: `This label change may have applied. Check the PR before trying again.${state.queue.some((entry) => entry.id !== attempt.id) ? " Later queued changes were not sent." : ""}` }));
-            try { const current = await refreshPermissions(); if (current.capabilities.labels !== true || current.viewerPermissions.labels !== true || !port.supportsPrMethod?.("pull_request_label_candidates")) throw new Error("Label candidates are unavailable for this pull request."); const labels = await readLabels(); store.nextRead(scopeKey, "labelRead"); update((state) => ({ ...state, labels: retainOverlayCandidates(labels, state.labels, state.overlays), labelError: null })); } catch (refreshError: unknown) { update((state) => ({ ...state, labelError: `Could not refresh labels: ${failureText(refreshError)}` })); }
+            update((state) => ({ ...state, queue: [], overlays: { [attempt.name]: attempt.applied }, uncertain: true, message: `${webT("pullRequestPanel.labelUncertain")}${state.queue.some((entry) => entry.id !== attempt.id) ? ` ${webT("pullRequestPanel.laterQueuedNotSent")}` : ""}` }));
+            try { const current = await refreshPermissions(); if (current.capabilities.labels !== true || current.viewerPermissions.labels !== true || !port.supportsPrMethod?.("pull_request_label_candidates")) throw new Error(webT("pullRequestPanel.labelCandidatesUnavailableForPr")); const labels = await readLabels(); store.nextRead(scopeKey, "labelRead"); update((state) => ({ ...state, labels: retainOverlayCandidates(labels, state.labels, state.overlays), labelError: null })); } catch (refreshError: unknown) { update((state) => ({ ...state, labelError: webT("pullRequestPanel.refreshLabelsFailed", { error: failureText(refreshError) }) })); }
           } else if (sent) {
-            update((state) => ({ ...state, labelError: `Label changed, but refresh failed: ${failureText(error)}`, message: state.queue.length ? "Later queued label changes have not been sent." : null }));
+            update((state) => ({ ...state, labelError: webT("pullRequestPanel.labelChangedRefreshFailed", { error: failureText(error) }), message: state.queue.length ? webT("pullRequestPanel.laterQueuedLabelsNotSent") : null }));
           } else {
-            update((state) => ({ ...state, queue: [], overlays: {}, labelUnavailable: state.labelUnavailable || detail.reason === "owner_unavailable", message: `${failureText(error)}${detail.reason && detail.reason !== "owner_unavailable" ? ` (${detail.reason})` : ""}${state.queue.some((entry) => entry.id !== attempt.id) ? " Later queued label changes were not sent." : ""}` }));
-            if (detail.reason !== "owner_unavailable") try { const current = await refreshPermissions(); if (current.capabilities.labels !== true || current.viewerPermissions.labels !== true || !port.supportsPrMethod?.("pull_request_label_candidates")) throw new Error("Label candidates are unavailable for this pull request."); const labels = await readLabels(); store.nextRead(scopeKey, "labelRead"); update((state) => ({ ...state, labels })); } catch (refreshError: unknown) { update((state) => ({ ...state, labelError: `Could not refresh labels: ${failureText(refreshError)}` })); }
+            update((state) => ({ ...state, queue: [], overlays: {}, labelUnavailable: state.labelUnavailable || detail.reason === "owner_unavailable", message: `${failureText(error)}${detail.reason && detail.reason !== "owner_unavailable" ? ` (${detail.reason})` : ""}${state.queue.some((entry) => entry.id !== attempt.id) ? ` ${webT("pullRequestPanel.laterQueuedLabelsNotSent")}` : ""}` }));
+            if (detail.reason !== "owner_unavailable") try { const current = await refreshPermissions(); if (current.capabilities.labels !== true || current.viewerPermissions.labels !== true || !port.supportsPrMethod?.("pull_request_label_candidates")) throw new Error(webT("pullRequestPanel.labelCandidatesUnavailableForPr")); const labels = await readLabels(); store.nextRead(scopeKey, "labelRead"); update((state) => ({ ...state, labels })); } catch (refreshError: unknown) { update((state) => ({ ...state, labelError: webT("pullRequestPanel.refreshLabelsFailed", { error: failureText(refreshError) }) })); }
           }
           break;
         }

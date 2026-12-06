@@ -11,6 +11,7 @@ function buildBotHomeCopy(locale: WebLocale) {
     peekLoading: t("botHome.peekLoading", undefined, locale),
     peekMissing: t("botHome.peekMissing", undefined, locale),
     peekBack: t("botHome.peekBack", undefined, locale),
+    peekCloseThread: t("botHome.peekCloseThread", undefined, locale),
     peekOpenInThreads: t("botHome.peekOpenInThreads", undefined, locale),
     peekLoadingActivity: t("botHome.peekLoadingActivity", undefined, locale),
     peekOfflineMissing: t("botHome.peekOfflineMissing", undefined, locale),
