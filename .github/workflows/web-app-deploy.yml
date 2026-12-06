@@ -1,0 +1,102 @@
+# Hosted Browser Workspace deploy (M6): lightweight static web build + SRI + Cloudflare Pages deploy.
+# Never builds Rust, Electron, or Windows targets; runs in ~2 minutes on ubuntu-latest.
+# - workflow_dispatch (channel=nightly) -> nightly.app.trygoat.ai (project: goat2-web-nightly)
+# - workflow_dispatch (channel=production) or tag goat2-v* -> app.trygoat.ai (project: goat2-web)
+name: Web App Deploy
+
+on:
+  push:
+    tags:
+      - "goat2-v*"
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "Target Cloudflare Pages channel (nightly -> nightly.app.trygoat.ai, production -> app.trygoat.ai)"
+        type: choice
+        default: nightly
+        options:
+          - nightly
+          - production
+      sha:
+        description: "Optional commit SHA or ref to deploy (defaults to workflow ref)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  deployments: write
+
+concurrency:
+  group: web-app-deploy-${{ github.event_name == 'workflow_dispatch' && inputs.channel || 'production' }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build & Deploy Hosted Web
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - name: Resolve deploy target
+        id: target
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            channel="${{ inputs.channel }}"
+            ref="${{ inputs.sha }}"
+          else
+            channel="production"
+            ref="${{ github.ref_name }}"
+          fi
+          if [ "$channel" = "production" ]; then
+            project="${CF_PAGES_PROJECT_PROD:-goat2-web}"
+            branch="production"
+            domain="app.trygoat.ai"
+          else
+            project="${CF_PAGES_PROJECT_NIGHTLY:-goat2-web}"
+            branch="goat2"
+            domain="nightly.app.trygoat.ai"
+          fi
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "project=$project" >> "$GITHUB_OUTPUT"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          echo "domain=$domain" >> "$GITHUB_OUTPUT"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.target.outputs.ref || github.sha }}
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26.12.1"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build hosted web with SRI and CSP headers
+        env:
+          VITE_GOAT2_COMMIT: ${{ github.sha }}
+        run: pnpm --filter @goat2/web build:hosted
+
+      - name: Verify SRI and Cloudflare Pages headers
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -q 'integrity="sha384-' apps/web/dist-hosted/index.html
+          grep -q "Cross-Origin-Opener-Policy: same-origin" apps/web/dist-hosted/_headers
+          grep -q "Cross-Origin-Embedder-Policy: credentialless" apps/web/dist-hosted/_headers
+          grep -q "https://auth.trygoat.ai" apps/web/dist-hosted/_headers
+          grep -q "wss://relay.trygoat.ai" apps/web/dist-hosted/_headers
+
+      - name: Deploy to Cloudflare Pages
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy apps/web/dist-hosted --project-name=${{ steps.target.outputs.project }} --branch=${{ steps.target.outputs.branch }}

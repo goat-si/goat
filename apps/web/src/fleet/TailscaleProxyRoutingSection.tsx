@@ -13,12 +13,15 @@ import {
   type FleetRuntimeStoreSnapshot,
   type TailscaleStatusReason,
 } from "./fleetRuntimeClient.ts";
+import { RemoteMcpConnectBand } from "./RemoteMcpConnectBand.tsx";
 
 export interface TailscaleProxyRoutingSectionProps {
   /** Optional snapshot override for isolated tests. */
   readonly runtimeOverride?: FleetRuntimeStoreSnapshot;
   /** Optional callback to open OpenCodex / Fleet updates or sync action. */
   readonly onSyncOpenCodex?: () => void;
+  /** True when opened from a remote browser session: locks local-only Remote MCP mutations (§6.9). */
+  readonly isRemoteSession?: boolean;
 }
 
 const FONT = '"SF Pro", system-ui, sans-serif';
@@ -220,6 +223,7 @@ function ToggleSwitch({
 export function TailscaleProxyRoutingSection({
   runtimeOverride,
   onSyncOpenCodex,
+  isRemoteSession = false,
 }: TailscaleProxyRoutingSectionProps) {
   const tr = useWebT();
   const liveRuntime = useFleetRuntimeStatus();
@@ -568,6 +572,9 @@ export function TailscaleProxyRoutingSection({
           ) : null}
         </div>
       </section>
+
+      {/* Band 3: Remote MCP Connect (M5, #363 / #364) */}
+      <RemoteMcpConnectBand isRemoteSession={isRemoteSession} />
     </div>
   );
 }

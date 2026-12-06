@@ -434,7 +434,16 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
 [data-onboarding-account] :is(button, a, input):focus-visible,
 [data-cloud-auth-gate] :is(button, a, input):focus-visible,
 [data-fleet-control-band] :is(button, a, input):focus-visible,
-[data-tailscale-proxy-routing-section] :is(button, a, input):focus-visible {
+[data-tailscale-proxy-routing-section] :is(button, a, input):focus-visible,
+[data-remote-mcp-band] :is(button, a, input, select):focus-visible,
+[data-hosted-connection-pill] :is(button, a):focus-visible,
+[data-hosted-host-switcher] :is(button, a):focus-visible,
+[data-hosted-primary-offline-banner] :is(button, a):focus-visible,
+[data-hosted-all-offline] :is(button, a):focus-visible,
+[data-hosted-tier-gated] :is(button, a):focus-visible,
+[data-hosted-session-revoked] :is(button, a):focus-visible,
+[data-hosted-mobile-handoff] :is(button, a):focus-visible,
+[data-hosted-mobile-lite] :is(button, a, input):focus-visible {
   outline: 2px solid var(--goat2-focus-ring);
   outline-offset: 2px;
 }

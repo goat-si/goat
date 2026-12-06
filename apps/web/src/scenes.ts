@@ -36,6 +36,14 @@ export function sceneUi(scene: string): Partial<UiState> {
       return base;
     case "fleet-unified":
       return { ...base, mode: "fleet", fleetTab: "table" };
+    // M5 Remote MCP Connect & M6 Hosted Browser Workspace verification scenes (#363, #364 §4).
+    case "fleet-remote-mcp":
+      return { ...base, mode: "fleet", fleetTab: "routing" };
+    case "hosted-workspace":
+    case "hosted-all-offline":
+    case "hosted-mobile-handoff":
+    case "hosted-mobile-lite":
+      return base;
     default: return base;
   }
 }

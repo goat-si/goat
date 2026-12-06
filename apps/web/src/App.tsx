@@ -93,6 +93,23 @@ import { FirstRunIdentityGate } from "./onboarding/FirstRunIdentityGate.tsx";
 import { CloudAuthGate, shouldShowCloudAuthGate } from "./auth/CloudAuthGate.tsx";
 import { configureCloudAccountFakeScene, isAuthGateFakeScene, useCloudAccountStore } from "./auth/cloudAccountClient.ts";
 import { configureFleetRuntimeFakeMode } from "./fleet/fleetRuntimeClient.ts";
+import { configureRemoteMcpFakeMode } from "./fleet/remoteMcpClient.ts";
+import {
+  configureHostedFakeScene,
+  extractAndStripPairingFragment,
+  isHostedBrowserOrigin,
+  isHostedFakeScene,
+  resolveRuntimeSurfaceProfile,
+  useHostedWorkspaceStore,
+} from "./hosted/hostedRuntime.ts";
+import { HostedConnectionPill, HostedHostSwitcher, PrimaryHubOfflineBanner } from "./hosted/HostedConnectionPill.tsx";
+import {
+  AllHostsOfflineScreen,
+  HostedSessionRevokedDialog,
+  HostedTierGatedScreen,
+} from "./hosted/AllHostsOfflineScreen.tsx";
+import { MobileHandoffBanner } from "./hosted/MobileHandoffBanner.tsx";
+import { MobileLiteWorkspace } from "./hosted/MobileLiteWorkspace.tsx";
 import { CodeJoinGate } from "./onboarding/CodeJoinGate.tsx";
 import { CodeJoinDock } from "./onboarding/CodeJoinDock.tsx";
 import { useRemoteReadSync } from "./threads/useRemoteReadSync.ts";
@@ -124,6 +141,18 @@ export function App({ ui: store, scene }: { ui: UiStore; scene: string | null })
   if (isAuthGateFakeScene(scene)) {
     configureCloudAccountFakeScene(scene);
     configureFleetRuntimeFakeMode(scene === "fleet-unified");
+  }
+  if (scene === "fleet-remote-mcp") {
+    configureFleetRuntimeFakeMode(true);
+    configureRemoteMcpFakeMode(true, "active");
+  } else if (scene === "fleet-unified") {
+    configureRemoteMcpFakeMode(true, "off");
+  }
+  if (isHostedFakeScene(scene)) {
+    configureHostedFakeScene(scene);
+  }
+  if (isHostedBrowserOrigin()) {
+    extractAndStripPairingFragment();
   }
   if (scene === "2D0-1") return <div style={{ height: "100%", overflow: "auto" }}><FaceGallery renderFace={(face, size, state) => <GalleryFace face={face} size={size} state={state} />} /></div>;
   // The inbox bridge stays mounted in every mode: the rail count and the inbox read it (gap G6).
@@ -355,23 +384,37 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   ) : demo ? (
     <span data-demo-tag="" title={webT("app.demoTooltip")} style={{ color: "var(--goat2-faint, #8F8F8F)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 11, lineHeight: "16px", marginRight: 8, padding: "0 6px", borderRadius: 4, background: "var(--goat2-surface-muted, #F3F3F3)" }}>{import.meta.env.VITE_GOAT2_COMMIT ? webT("app.demoCommit", { commit: import.meta.env.VITE_GOAT2_COMMIT }) : webT("app.demo")}</span>
   ) : null;
-  const renderTopBar = (title: ReactNode, actions: ReactNode = stamp, showBell = false) => (
-    <TopBar
-      lights={lights}
-      sidebarOpen={modeHasSidebar && responsiveSidebar.effectiveOpen}
-      sidebarToggleDisabled={!modeHasSidebar}
-      expandedWithSidebar={expandedWithSidebar}
-      showBell={showBell}
-      bellCount={globalNeedsYouCount}
-      onToggleSidebar={toggleModeSidebar}
-      onOpenGoat={openGoatHome}
-      onToggleActivity={toggleSidebarActivity}
-      activityActive={sidebarActivity.activityActive}
-      activityShortcutLabel={sidebarActivityShortcutLabel}
-      title={title}
-      actions={actions}
-    />
-  );
+  const hostedSnap = useHostedWorkspaceStore();
+  const renderTopBar = (title: ReactNode, actions: ReactNode = stamp, showBell = false) => {
+    const mergedActions = hostedSnap.active ? (
+      <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+        <HostedHostSwitcher hosts={hostedSnap.hosts} activeNodeId={hostedSnap.activeNodeId} />
+        <HostedConnectionPill
+          path={hostedSnap.path}
+          relayHost={hostedSnap.relayHost}
+          activeNodeId={hostedSnap.activeNodeId}
+        />
+        {actions}
+      </div>
+    ) : actions;
+    return (
+      <TopBar
+        lights={lights}
+        sidebarOpen={modeHasSidebar && responsiveSidebar.effectiveOpen}
+        sidebarToggleDisabled={!modeHasSidebar}
+        expandedWithSidebar={expandedWithSidebar}
+        showBell={showBell}
+        bellCount={globalNeedsYouCount}
+        onToggleSidebar={toggleModeSidebar}
+        onOpenGoat={openGoatHome}
+        onToggleActivity={toggleSidebarActivity}
+        activityActive={sidebarActivity.activityActive}
+        activityShortcutLabel={sidebarActivityShortcutLabel}
+        title={title}
+        actions={mergedActions}
+      />
+    );
+  };
   const botTopBar = renderTopBar(
     bot ? <P.TopTitle face={<Face bot={bot} size={20} live />} name={bot.name} button={{}} /> : null,
     <P.TopActions split={btn(webT("split.open"), () => { splitOriginMessage.current = document.activeElement?.closest<HTMLElement>("[data-message-id]")?.dataset.messageId ?? null; setSplitDialog(true); }, { "data-split-opener": "" })} share={hiddenProps("share")} stamp={stamp}
@@ -949,6 +992,46 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const authGateBlocking =
     !authGateDismissed && authGateEligible && shouldShowCloudAuthGate(cloudAccountSnap, isForcedAuthGate);
 
+  const runtimeProfile = resolveRuntimeSurfaceProfile({ isDesktopElectron: desktop });
+  const showHostedMobileHandoff =
+    hostedSnap.active &&
+    hostedSnap.gate === "ready" &&
+    (scene === "hosted-mobile-handoff" ||
+      (scene !== "hosted-workspace" && runtimeProfile === "web-mobile-lite" && hostedSnap.mobileView === "handoff"));
+  const showHostedMobileLite =
+    hostedSnap.active &&
+    hostedSnap.gate === "ready" &&
+    (scene === "hosted-mobile-lite" ||
+      (scene !== "hosted-workspace" && runtimeProfile === "web-mobile-lite" && hostedSnap.mobileView === "lite"));
+  const hostedFullScreenOverlay: ReactNode = !hostedSnap.active
+    ? null
+    : hostedSnap.gate === "session_revoked"
+      ? (
+        <HostedSessionRevokedDialog
+          activeNodeId={hostedSnap.activeNodeId}
+          onSignInAgain={() => setAuthGateDismissed(false)}
+        />
+      )
+      : hostedSnap.gate === "tier_gated"
+        ? <HostedTierGatedScreen activeNodeId={hostedSnap.activeNodeId} />
+        : hostedSnap.gate === "all_offline"
+          ? <AllHostsOfflineScreen hosts={hostedSnap.hosts} retrying={hostedSnap.retrying} />
+          : showHostedMobileHandoff
+            ? <MobileHandoffBanner activeNodeId={hostedSnap.activeNodeId} />
+            : showHostedMobileLite
+              ? (
+                <MobileLiteWorkspace
+                  path={hostedSnap.path}
+                  relayHost={hostedSnap.relayHost}
+                  activeNodeId={hostedSnap.activeNodeId}
+                  hosts={hostedSnap.hosts}
+                  threads={hostedSnap.liteThreads}
+                  approvals={hostedSnap.liteApprovals}
+                />
+              )
+              : null;
+  const workspaceBlocked = authGateBlocking || hostedFullScreenOverlay !== null;
+
   return (
     <div
       data-desktop={desktop ? "" : undefined}
@@ -965,13 +1048,26 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     >
       <div
         data-shell-workspace=""
-        inert={authGateBlocking}
-        aria-hidden={authGateBlocking || undefined}
-        style={{ height: "100%", display: authGateBlocking ? "none" : undefined }}
+        inert={workspaceBlocked}
+        aria-hidden={workspaceBlocked || undefined}
+        style={{
+          height: "100%",
+          display: workspaceBlocked ? "none" : hostedSnap.active ? "flex" : undefined,
+          flexDirection: hostedSnap.active ? "column" : undefined,
+        }}
       >
-        {ui.mode === "settings"
-          ? <RootErrorBoundary key="settings" route={recoveryRoute}>{screen}<ConfirmUpdateWorkspace /></RootErrorBoundary>
-          : <LazyRouteBoundary route={recoveryRoute}>{screen}<LazyRouteLoaded route={recoveryRoute} /><ConfirmUpdateWorkspace /></LazyRouteBoundary>}
+        {hostedSnap.active && hostedSnap.gate === "ready" ? (
+          <PrimaryHubOfflineBanner
+            hosts={hostedSnap.hosts}
+            activeNodeId={hostedSnap.activeNodeId}
+            retrying={hostedSnap.retrying}
+          />
+        ) : null}
+        <div style={hostedSnap.active ? { flex: 1, minHeight: 0, position: "relative" } : { display: "contents" }}>
+          {ui.mode === "settings"
+            ? <RootErrorBoundary key="settings" route={recoveryRoute}>{screen}<ConfirmUpdateWorkspace /></RootErrorBoundary>
+            : <LazyRouteBoundary route={recoveryRoute}>{screen}<LazyRouteLoaded route={recoveryRoute} /><ConfirmUpdateWorkspace /></LazyRouteBoundary>}
+        </div>
         {!scene ? <DevImportOfferBanner /> : null}
         {!scene ? <FirstRunIdentityGate onHome={openGoatHome} /> : null}
         {!scene ? <CodeJoinGate /> : null}
@@ -981,6 +1077,11 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
           : null}
         {commandPalette}
       </div>
+      {!authGateBlocking && hostedFullScreenOverlay ? (
+        <div data-hosted-overlay-scroll="" style={{ height: "100%", overflowY: "auto" }}>
+          {hostedFullScreenOverlay}
+        </div>
+      ) : null}
       {authGateEligible && !authGateDismissed ? (
         <CloudAuthGate
           forceVisible={isForcedAuthGate}

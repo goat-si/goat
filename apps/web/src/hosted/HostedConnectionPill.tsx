@@ -1,0 +1,408 @@
+// M6 TopBar Connection-Path Pill, Host Switcher, and Primary Hub Offline Fallback Banner (#364 §2).
+import { useState, type CSSProperties } from "react";
+import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
+import {
+  ChevronDownIcon,
+  ExternalLinkIcon,
+  LockIcon,
+  RefreshCwIcon,
+} from "../v1/components/solar/index.tsx";
+import {
+  buildNativeAppDeepLink,
+  retryHostedConnection,
+  selectHostedNode,
+  sortHostsOnlineFirst,
+  type HostedConnectionPath,
+  type HostedHostEntry,
+} from "./hostedRuntime.ts";
+
+const FONT = '"SF Pro", system-ui, sans-serif';
+const MONO = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+const INK = "var(--goat2-ink, #0D0D0D)";
+const MUTED = "var(--goat2-muted, #5D5D5D)";
+const BORDER = "var(--goat2-border, #ECECEC)";
+const INPUT_BORDER = "var(--goat2-input-border, #DFDFDF)";
+const SURFACE = "var(--goat2-surface, #FFFFFF)";
+const SURFACE_SUBTLE = "var(--goat2-surface-subtle, #FAFAFA)";
+const READY = "var(--goat2-status-ready, #1F9D55)";
+const WARN = "var(--goat2-status-warn, #C27A0E)";
+
+const PILL_BTN: CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 6,
+  height: 26,
+  padding: "0 10px",
+  borderRadius: 999,
+  border: `1px solid ${BORDER}`,
+  backgroundColor: SURFACE,
+  color: INK,
+  fontFamily: FONT,
+  fontSize: 12,
+  fontWeight: 500,
+  fontVariantNumeric: "tabular-nums",
+  cursor: "pointer",
+  whiteSpace: "nowrap",
+};
+
+const POPOVER_STYLE: CSSProperties = {
+  position: "absolute",
+  top: "calc(100% + 6px)",
+  right: 0,
+  zIndex: 55,
+  width: 280,
+  maxWidth: "calc(100vw - 24px)",
+  backgroundColor: SURFACE,
+  border: `1px solid ${BORDER}`,
+  borderRadius: 10,
+  padding: 12,
+  display: "flex",
+  flexDirection: "column",
+  gap: 10,
+  boxSizing: "border-box",
+};
+
+function pathLabelKey(path: HostedConnectionPath): WebTranslationKey {
+  switch (path) {
+    case "local":
+      return "hosted.pathLocal";
+    case "lan":
+      return "hosted.pathLan";
+    case "tailnet":
+      return "hosted.pathTailnet";
+    case "relay_e2ee":
+      return "hosted.pathRelayE2ee";
+    case "reconnecting":
+      return "hosted.pathReconnecting";
+    case "offline":
+      return "hosted.pathOffline";
+  }
+}
+
+function pathDotColor(path: HostedConnectionPath): string {
+  if (path === "local" || path === "lan" || path === "tailnet" || path === "relay_e2ee") return READY;
+  if (path === "reconnecting") return WARN;
+  return MUTED;
+}
+
+export function HostedConnectionPill({
+  path,
+  relayHost,
+  activeNodeId,
+  compact = false,
+  onOpenNativeApp,
+}: {
+  readonly path: HostedConnectionPath;
+  readonly relayHost: string;
+  readonly activeNodeId: string | null;
+  readonly compact?: boolean;
+  readonly onOpenNativeApp?: (href: string) => void;
+}) {
+  const tr = useWebT();
+  const [open, setOpen] = useState(false);
+  const deepLink = buildNativeAppDeepLink(activeNodeId);
+
+  return (
+    <div data-hosted-connection-pill="" style={{ position: "relative", display: "inline-flex" }}>
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        data-hosted-path-trigger=""
+        onClick={() => setOpen((v) => !v)}
+        style={{
+          ...PILL_BTN,
+          ...(compact ? { minHeight: 32, padding: "0 9px" } : {}),
+        }}
+      >
+        <span
+          aria-hidden="true"
+          style={{
+            width: 7,
+            height: 7,
+            borderRadius: "50%",
+            backgroundColor: pathDotColor(path),
+            flexShrink: 0,
+          }}
+        />
+        {path === "relay_e2ee" ? <LockIcon size={11} style={{ color: MUTED, flexShrink: 0 }} /> : null}
+        <span>{tr(pathLabelKey(path))}</span>
+      </button>
+
+      {open ? (
+        <div role="dialog" aria-label={tr("hosted.connectionDetailsTitle")} data-hosted-path-popover="" style={POPOVER_STYLE}>
+          <div style={{ fontFamily: FONT, fontSize: 13, fontWeight: 600, color: INK }}>
+            {tr("hosted.connectionDetailsTitle")}
+          </div>
+          <div style={{ fontFamily: FONT, fontSize: 12, color: MUTED, lineHeight: "17px" }}>
+            {path === "relay_e2ee"
+              ? tr("hosted.e2eeRelaySummary", { relay: relayHost })
+              : tr("hosted.directPathSummary")}
+          </div>
+          <div
+            style={{
+              backgroundColor: SURFACE_SUBTLE,
+              border: `1px solid ${BORDER}`,
+              borderRadius: 8,
+              padding: "7px 10px",
+              fontFamily: MONO,
+              fontSize: 12,
+              color: INK,
+              fontVariantNumeric: "tabular-nums",
+            }}
+          >
+            {tr("hosted.pathLabel")}: {tr(pathLabelKey(path))}
+          </div>
+          <a
+            href={deepLink}
+            data-hosted-open-native-app=""
+            onClick={(e) => {
+              if (onOpenNativeApp) {
+                e.preventDefault();
+                onOpenNativeApp(deepLink);
+              }
+            }}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 6,
+              minHeight: 32,
+              padding: "5px 10px",
+              borderRadius: 8,
+              border: `1px solid ${INPUT_BORDER}`,
+              backgroundColor: SURFACE,
+              color: INK,
+              fontFamily: FONT,
+              fontSize: 12,
+              fontWeight: 500,
+              textDecoration: "none",
+            }}
+          >
+            <ExternalLinkIcon size={12} />
+            <span>{tr("hosted.openNativeApp")}</span>
+          </a>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function HostedHostSwitcher({
+  hosts,
+  activeNodeId,
+  onSelectNode,
+  compact = false,
+}: {
+  readonly hosts: ReadonlyArray<HostedHostEntry>;
+  readonly activeNodeId: string | null;
+  readonly onSelectNode?: (nodeId: string) => void;
+  readonly compact?: boolean;
+}) {
+  const tr = useWebT();
+  const [open, setOpen] = useState(false);
+  const sorted = sortHostsOnlineFirst(hosts);
+  const active = sorted.find((h) => h.nodeId === activeNodeId) ?? sorted[0] ?? null;
+
+  return (
+    <div data-hosted-host-switcher="" style={{ position: "relative", display: "inline-flex" }}>
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-haspopup="menu"
+        data-hosted-switcher-trigger=""
+        onClick={() => setOpen((v) => !v)}
+        style={{
+          ...PILL_BTN,
+          ...(compact ? { minHeight: 32, maxWidth: 160 } : {}),
+        }}
+      >
+        <span
+          aria-hidden="true"
+          style={{
+            width: 7,
+            height: 7,
+            borderRadius: "50%",
+            backgroundColor: active?.online ? READY : MUTED,
+            flexShrink: 0,
+          }}
+        />
+        <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+          {active?.name ?? tr("hosted.selectHost")}
+        </span>
+        <ChevronDownIcon size={12} style={{ color: MUTED, flexShrink: 0 }} />
+      </button>
+
+      {open ? (
+        <div role="menu" aria-label={tr("hosted.switchHostMenuLabel")} data-hosted-switcher-menu="" style={POPOVER_STYLE}>
+          <div style={{ fontFamily: FONT, fontSize: 12, fontWeight: 600, color: MUTED }}>
+            {tr("hosted.switchHostMenuLabel")}
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            {sorted.map((host) => {
+              const isCurrent = host.nodeId === active?.nodeId;
+              return (
+                <button
+                  key={host.nodeId}
+                  type="button"
+                  role="menuitem"
+                  aria-current={isCurrent ? "true" : undefined}
+                  data-hosted-switch-node={host.nodeId}
+                  onClick={() => {
+                    if (onSelectNode) onSelectNode(host.nodeId);
+                    else selectHostedNode(host.nodeId);
+                    setOpen(false);
+                  }}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    width: "100%",
+                    minHeight: 36,
+                    padding: "6px 8px",
+                    borderRadius: 8,
+                    border: `1px solid ${isCurrent ? INPUT_BORDER : "transparent"}`,
+                    backgroundColor: isCurrent ? SURFACE_SUBTLE : "transparent",
+                    color: INK,
+                    fontFamily: FONT,
+                    fontSize: 12,
+                    textAlign: "left",
+                    cursor: "pointer",
+                  }}
+                >
+                  <span style={{ display: "flex", flexDirection: "column", gap: 1, minWidth: 0 }}>
+                    <span style={{ fontWeight: isCurrent ? 600 : 500, color: INK }}>{host.name}</span>
+                    <span style={{ fontSize: 12, color: MUTED }}>{host.os}</span>
+                  </span>
+                  <span
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 5,
+                      fontSize: 12,
+                      color: MUTED,
+                      fontVariantNumeric: "tabular-nums",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        width: 6,
+                        height: 6,
+                        borderRadius: "50%",
+                        backgroundColor: host.online ? READY : MUTED,
+                      }}
+                    />
+                    <span>
+                      {host.online
+                        ? tr("hosted.hostOnline")
+                        : tr("hosted.hostAsleepAgo", { time: host.lastSeenLabel })}
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** §6.8 Step 4: When primary hub is offline while >=1 secondary fleet host is online. */
+export function PrimaryHubOfflineBanner({
+  hosts,
+  activeNodeId,
+  retrying = false,
+  onSelectNode,
+  onRetry,
+}: {
+  readonly hosts: ReadonlyArray<HostedHostEntry>;
+  readonly activeNodeId: string | null;
+  readonly retrying?: boolean;
+  readonly onSelectNode?: (nodeId: string) => void;
+  readonly onRetry?: () => void;
+}) {
+  const tr = useWebT();
+  const active = hosts.find((h) => h.nodeId === activeNodeId);
+  const onlineOthers = sortHostsOnlineFirst(hosts).filter((h) => h.online && h.nodeId !== activeNodeId);
+  if (!active || active.online || onlineOthers.length === 0) return null;
+
+  return (
+    <div
+      role="status"
+      data-hosted-primary-offline-banner=""
+      style={{
+        width: "100%",
+        boxSizing: "border-box",
+        backgroundColor: SURFACE_SUBTLE,
+        borderBottom: `1px solid ${BORDER}`,
+        padding: "8px 16px",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 10,
+        flexWrap: "wrap",
+      }}
+    >
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <span style={{ fontFamily: FONT, fontSize: 12, fontWeight: 500, color: INK }}>
+          {tr("hosted.primaryOfflinePrompt", { host: active.name })}
+        </span>
+        {onlineOthers.slice(0, 3).map((host) => (
+          <button
+            key={host.nodeId}
+            type="button"
+            data-hosted-failover-btn={host.nodeId}
+            onClick={() => (onSelectNode ? onSelectNode(host.nodeId) : selectHostedNode(host.nodeId))}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+              minHeight: 28,
+              padding: "3px 10px",
+              borderRadius: 8,
+              border: `1px solid ${INPUT_BORDER}`,
+              backgroundColor: SURFACE,
+              color: INK,
+              fontFamily: FONT,
+              fontSize: 12,
+              fontWeight: 500,
+              cursor: "pointer",
+            }}
+          >
+            <span aria-hidden="true" style={{ width: 6, height: 6, borderRadius: "50%", backgroundColor: READY }} />
+            <span>{host.name}</span>
+          </button>
+        ))}
+      </div>
+      <button
+        type="button"
+        data-hosted-failover-retry=""
+        disabled={retrying}
+        onClick={() => (onRetry ? onRetry() : retryHostedConnection())}
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 5,
+          minHeight: 28,
+          padding: "3px 10px",
+          borderRadius: 8,
+          border: `1px solid ${INPUT_BORDER}`,
+          backgroundColor: SURFACE,
+          color: INK,
+          fontFamily: FONT,
+          fontSize: 12,
+          fontWeight: 500,
+          cursor: retrying ? "not-allowed" : "pointer",
+          opacity: retrying ? 0.6 : 1,
+        }}
+      >
+        <RefreshCwIcon size={12} />
+        <span>{tr("authGate.retryConnection")}</span>
+      </button>
+    </div>
+  );
+}

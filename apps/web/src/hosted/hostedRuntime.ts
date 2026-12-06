@@ -1,0 +1,367 @@
+// M6 Hosted Browser Workspace runtime profile, #fragment pairing-secret hygiene,
+// 5-step Host-First fallback state machine, and deterministic preview store (#363, #364).
+import { useSyncExternalStore } from "react";
+
+export type RuntimeSurfaceProfile = "desktop-electron" | "web-desktop" | "web-mobile-lite";
+export type HostedConnectionPath = "local" | "lan" | "tailnet" | "relay_e2ee" | "reconnecting" | "offline";
+export type HostedSessionGate = "ready" | "connecting" | "all_offline" | "tier_gated" | "session_revoked";
+export type HostedFakeScene =
+  | "hosted-workspace"
+  | "hosted-all-offline"
+  | "hosted-mobile-handoff"
+  | "hosted-mobile-lite";
+
+export interface HostedHostEntry {
+  readonly nodeId: string;
+  readonly name: string;
+  readonly role: "home" | "child" | "cloud";
+  readonly os: string;
+  readonly online: boolean;
+  readonly lastSeenLabel: string;
+  readonly runningThreads: number;
+  readonly pendingApprovals: number;
+  readonly paused?: boolean;
+}
+
+export interface HostedLiteThread {
+  readonly threadId: string;
+  readonly title: string;
+  readonly hostName: string;
+  readonly preview: string;
+  readonly updatedLabel: string;
+  readonly status: "running" | "needs_you" | "idle";
+}
+
+export interface HostedLiteApproval {
+  readonly approvalId: string;
+  readonly threadTitle: string;
+  readonly hostName: string;
+  readonly toolName: string;
+  readonly summary: string;
+  readonly decision?: "allowed" | "denied";
+}
+
+export interface HostedPairingFragment {
+  readonly nodeId: string;
+  readonly secret: string;
+  readonly relayUrl: string | null;
+}
+
+export interface HostedWorkspaceSnapshot {
+  readonly active: boolean;
+  readonly gate: HostedSessionGate;
+  readonly path: HostedConnectionPath;
+  readonly relayHost: string;
+  readonly activeNodeId: string | null;
+  readonly hosts: ReadonlyArray<HostedHostEntry>;
+  readonly mobileView: "handoff" | "lite";
+  readonly liteThreads: ReadonlyArray<HostedLiteThread>;
+  readonly liteApprovals: ReadonlyArray<HostedLiteApproval>;
+  readonly retrying: boolean;
+  readonly fakeScene: HostedFakeScene | null;
+}
+
+const HOSTED_SCENES = new Set<string>([
+  "hosted-workspace",
+  "hosted-all-offline",
+  "hosted-mobile-handoff",
+  "hosted-mobile-lite",
+]);
+
+export function isHostedFakeScene(scene: string | null): scene is HostedFakeScene {
+  return scene !== null && HOSTED_SCENES.has(scene);
+}
+
+/** Detect declarative surface profile per §6.9 (desktop-electron | web-desktop | web-mobile-lite). */
+export function resolveRuntimeSurfaceProfile(opts?: {
+  readonly isDesktopElectron?: boolean;
+  readonly viewportWidth?: number;
+}): RuntimeSurfaceProfile {
+  const isDesktop =
+    opts?.isDesktopElectron ?? (typeof window !== "undefined" && Boolean((window as { goat2Desktop?: unknown }).goat2Desktop));
+  if (isDesktop) return "desktop-electron";
+  const width = opts?.viewportWidth ?? (typeof window !== "undefined" ? window.innerWidth : 1440);
+  return width < 768 ? "web-mobile-lite" : "web-desktop";
+}
+
+/** True when built with VITE_GOAT2_HOSTED=1 or served on nightly.app.trygoat.ai / app.trygoat.ai. */
+export function isHostedBrowserOrigin(): boolean {
+  if (import.meta.env.VITE_GOAT2_HOSTED === "1") return true;
+  if (typeof window === "undefined") return false;
+  const host = window.location.hostname.toLowerCase();
+  return host === "app.trygoat.ai" || host === "nightly.app.trygoat.ai";
+}
+
+/**
+ * Extracts pairing credentials strictly from URL #fragment (never query string) and immediately
+ * scrubs the fragment from window.history via replaceState so secrets never leak to referrer/logs (#363).
+ */
+export function extractAndStripPairingFragment(
+  loc: Pick<Location, "hash" | "pathname" | "search"> | undefined = typeof window !== "undefined" ? window.location : undefined,
+  hist: Pick<History, "replaceState"> | undefined = typeof window !== "undefined" ? window.history : undefined,
+): HostedPairingFragment | null {
+  if (!loc || !loc.hash || loc.hash.length <= 1) return null;
+  const raw = loc.hash.startsWith("#") ? loc.hash.slice(1) : loc.hash;
+  const params = new URLSearchParams(raw);
+  const nodeId = params.get("node")?.trim() ?? "";
+  const secret = params.get("pair")?.trim() ?? "";
+  const relayUrl = params.get("relay")?.trim() || null;
+  if (!nodeId || !secret) return null;
+  try {
+    hist?.replaceState(null, "", `${loc.pathname}${loc.search}`);
+  } catch {
+    // Ignore history API errors in restricted sandboxed origins.
+  }
+  return { nodeId, secret, relayUrl };
+}
+
+/** Build deep-link Universal Link for Step 1 native app handoff (routing only, never embeds tokens). */
+export function buildNativeAppDeepLink(nodeId: string | null, threadId?: string | null): string {
+  const base = "goat2://open";
+  const params = new URLSearchParams();
+  if (nodeId) params.set("node", nodeId);
+  if (threadId) params.set("thread", threadId);
+  const query = params.toString();
+  return query ? `${base}?${query}` : base;
+}
+
+export function sortHostsOnlineFirst(hosts: ReadonlyArray<HostedHostEntry>): ReadonlyArray<HostedHostEntry> {
+  return [...hosts].sort((a, b) => {
+    if (a.online !== b.online) return a.online ? -1 : 1;
+    if (a.role === "home" && b.role !== "home") return -1;
+    if (b.role === "home" && a.role !== "home") return 1;
+    return a.name.localeCompare(b.name);
+  });
+}
+
+export function buildFakeHostedSnapshot(scene: HostedFakeScene): HostedWorkspaceSnapshot {
+  const baseThreads: ReadonlyArray<HostedLiteThread> = [
+    {
+      threadId: "thr-m6-deploy",
+      title: "Nightly release rollout check",
+      hostName: "mac-studio",
+      preview: "22/22 fleet nodes online on goat2-v0.1.0-nightly.20261206.1.",
+      updatedLabel: "2m ago",
+      status: "needs_you",
+    },
+    {
+      threadId: "thr-m6-ci",
+      title: "CI speed optimization audit",
+      hostName: "lidge",
+      preview: "Windows NSIS packaging dropped from 8.8m to 45s on nightly.",
+      updatedLabel: "9m ago",
+      status: "running",
+    },
+  ];
+  const baseApprovals: ReadonlyArray<HostedLiteApproval> = [
+    {
+      approvalId: "apr-01",
+      threadTitle: "Nightly release rollout check",
+      hostName: "mac-studio",
+      toolName: "fleet.restart_host",
+      summary: "Reload goat2-host service on cc-04 after staging the signed binary.",
+    },
+    {
+      approvalId: "apr-02",
+      threadTitle: "CI speed optimization audit",
+      hostName: "lidge",
+      toolName: "shell.run",
+      summary: "Run cargo test -p goat2-host-ws --lib on branch goat2.",
+    },
+  ];
+
+  if (scene === "hosted-all-offline") {
+    return {
+      active: true,
+      gate: "all_offline",
+      path: "offline",
+      relayHost: "relay.trygoat.ai",
+      activeNodeId: "node-mbp-hub",
+      hosts: [
+        {
+          nodeId: "node-mbp-hub",
+          name: "mbp-hub",
+          role: "home",
+          os: "macOS arm64",
+          online: false,
+          lastSeenLabel: "14m ago",
+          runningThreads: 0,
+          pendingApprovals: 0,
+        },
+        {
+          nodeId: "node-mac-studio",
+          name: "mac-studio",
+          role: "child",
+          os: "macOS arm64",
+          online: false,
+          lastSeenLabel: "1h ago",
+          runningThreads: 0,
+          pendingApprovals: 0,
+        },
+        {
+          nodeId: "node-lidge",
+          name: "lidge",
+          role: "child",
+          os: "Linux x64",
+          online: false,
+          lastSeenLabel: "3h ago",
+          runningThreads: 0,
+          pendingApprovals: 0,
+        },
+      ],
+      mobileView: "handoff",
+      liteThreads: [],
+      liteApprovals: [],
+      retrying: false,
+      fakeScene: scene,
+    };
+  }
+
+  const mixedHosts: ReadonlyArray<HostedHostEntry> = [
+    {
+      nodeId: "node-mbp-hub",
+      name: "mbp-hub",
+      role: "home",
+      os: "macOS arm64",
+      online: false,
+      lastSeenLabel: "12m ago",
+      runningThreads: 0,
+      pendingApprovals: 0,
+    },
+    {
+      nodeId: "node-mac-studio",
+      name: "mac-studio",
+      role: "child",
+      os: "macOS arm64",
+      online: true,
+      lastSeenLabel: "Now",
+      runningThreads: 3,
+      pendingApprovals: 1,
+    },
+    {
+      nodeId: "node-lidge",
+      name: "lidge",
+      role: "child",
+      os: "Linux x64",
+      online: true,
+      lastSeenLabel: "Now",
+      runningThreads: 2,
+      pendingApprovals: 1,
+    },
+  ];
+
+  return {
+    active: true,
+    gate: "ready",
+    path: "relay_e2ee",
+    relayHost: "relay.trygoat.ai",
+    activeNodeId: scene === "hosted-workspace" ? "node-mbp-hub" : "node-mac-studio",
+    hosts: mixedHosts,
+    mobileView: scene === "hosted-mobile-lite" ? "lite" : "handoff",
+    liteThreads: baseThreads,
+    liteApprovals: baseApprovals,
+    retrying: false,
+    fakeScene: scene,
+  };
+}
+
+// ---------- Reactive External Store (zero component useEffects) ----------
+
+const INITIAL_HOSTED_STATE: HostedWorkspaceSnapshot = {
+  active: false,
+  gate: "ready",
+  path: "local",
+  relayHost: "relay.trygoat.ai",
+  activeNodeId: null,
+  hosts: [],
+  mobileView: "handoff",
+  liteThreads: [],
+  liteApprovals: [],
+  retrying: false,
+  fakeScene: null,
+};
+
+let hostedState: HostedWorkspaceSnapshot = INITIAL_HOSTED_STATE;
+const hostedListeners = new Set<() => void>();
+
+function emitHosted(next: HostedWorkspaceSnapshot): void {
+  hostedState = next;
+  for (const listener of hostedListeners) listener();
+}
+
+export function configureHostedFakeScene(scene: HostedFakeScene | null): void {
+  if (scene === null) {
+    if (hostedState.fakeScene !== null) emitHosted(INITIAL_HOSTED_STATE);
+    return;
+  }
+  if (hostedState.fakeScene === scene) return;
+  emitHosted(buildFakeHostedSnapshot(scene));
+}
+
+export function selectHostedNode(nodeId: string): void {
+  const target = hostedState.hosts.find((h) => h.nodeId === nodeId);
+  if (!target) return;
+  emitHosted({
+    ...hostedState,
+    activeNodeId: nodeId,
+    path: target.online ? (hostedState.path === "offline" ? "relay_e2ee" : hostedState.path) : "offline",
+    gate: target.online ? "ready" : hostedState.hosts.some((h) => h.online) ? "ready" : "all_offline",
+  });
+}
+
+export function retryHostedConnection(): void {
+  emitHosted({ ...hostedState, retrying: true });
+  setTimeout(() => {
+    emitHosted({ ...hostedState, retrying: false });
+  }, 250);
+}
+
+export function enterMobileLiteMode(): void {
+  emitHosted({ ...hostedState, mobileView: "lite" });
+}
+
+export function decideHostedLiteApproval(approvalId: string, decision: "allowed" | "denied"): void {
+  emitHosted({
+    ...hostedState,
+    liteApprovals: hostedState.liteApprovals.map((item) =>
+      item.approvalId === approvalId ? { ...item, decision } : item,
+    ),
+  });
+}
+
+export function sendHostedLiteQuickReply(threadId: string, text: string): void {
+  const trimmed = text.trim();
+  if (!trimmed) return;
+  emitHosted({
+    ...hostedState,
+    liteThreads: hostedState.liteThreads.map((t) =>
+      t.threadId === threadId ? { ...t, preview: trimmed, updatedLabel: "Now", status: "running" } : t,
+    ),
+  });
+}
+
+export function toggleHostedFleetPause(nodeId: string): void {
+  emitHosted({
+    ...hostedState,
+    hosts: hostedState.hosts.map((h) => (h.nodeId === nodeId ? { ...h, paused: !h.paused } : h)),
+  });
+}
+
+function subscribeHosted(listener: () => void): () => void {
+  hostedListeners.add(listener);
+  return () => {
+    hostedListeners.delete(listener);
+  };
+}
+
+function getHostedSnapshot(): HostedWorkspaceSnapshot {
+  return hostedState;
+}
+
+export function useHostedWorkspaceStore(): HostedWorkspaceSnapshot {
+  return useSyncExternalStore(subscribeHosted, getHostedSnapshot, getHostedSnapshot);
+}
+
+export function __resetHostedWorkspaceStoreForTests(snapshot?: HostedWorkspaceSnapshot): void {
+  emitHosted(snapshot ?? INITIAL_HOSTED_STATE);
+}
