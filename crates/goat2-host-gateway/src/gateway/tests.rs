@@ -2434,3 +2434,103 @@ fn gateway_store_enables_full_sync_secure_delete_and_preserves_memory_on_storage
         "failed SQLite remove_endpoint must not remove in-memory endpoint"
     );
 }
+
+#[test]
+fn webhook_outbox_verifies_hmac_then_redacts_credentials_before_persisting() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gateway-redact.sqlite");
+    let clock = FakeClock::new(1_764_624_000_000);
+    let gateway = WebhookIngressGateway::open_sqlite_with_clock(&path, clock.clock_fn()).unwrap();
+    let secret = WebhookSecret::new(b"outbox-redact-hmac-secret").unwrap();
+    gateway
+        .register_endpoint(WebhookEndpoint::new(
+            default_webhook_config("wh-redact"),
+            secret.clone(),
+        ))
+        .unwrap();
+
+    let body = br#"{"action":"opened"}"#;
+    let mut req = make_signed_webhook_request(
+        "wh-redact",
+        &secret,
+        "1764624000",
+        body,
+        Some("dlv-redact-1"),
+    );
+    let raw_sig = req
+        .headers
+        .get("X-Hub-Signature-256")
+        .cloned()
+        .expect("signed request has signature header");
+    req.headers
+        .insert("Authorization".into(), "Bearer canary-bearer-9911".into());
+    req.headers
+        .insert("Cookie".into(), "sid=canary-cookie-9922".into());
+    req.headers
+        .insert("X-Goat-Relay-Secret".into(), "canary-relay-9933".into());
+    req.headers.insert("X-Event-Type".into(), "push".into());
+    req.headers
+        .insert("x-goat-internal-path".into(), "/v1/hooks/wh-redact".into());
+    req.headers.insert(
+        "x-goat-internal-query".into(),
+        "api_key=canary-qkey-9944&Token=canary-qtok-9955&repo=goat2".into(),
+    );
+
+    // HMAC verification must still succeed on the original unredacted headers.
+    let decision = gateway.verify_delivery(&req).unwrap();
+    assert_eq!(decision.verdict, WebhookIngressVerdict::Accepted);
+    drop(gateway);
+
+    let store = GatewayStore::open(&path).unwrap();
+    let pending = store.pending_webhooks(10).unwrap();
+    assert_eq!(pending.len(), 1);
+    let saved = &pending[0];
+    assert_eq!(
+        saved.headers.get("authorization").map(String::as_str),
+        Some("[redacted]")
+    );
+    assert_eq!(
+        saved.headers.get("cookie").map(String::as_str),
+        Some("[redacted]")
+    );
+    assert_eq!(
+        saved.headers.get("x-goat-relay-secret").map(String::as_str),
+        Some("[redacted]")
+    );
+    assert_eq!(
+        saved.headers.get("x-hub-signature-256").map(String::as_str),
+        Some("[redacted]")
+    );
+    assert_eq!(
+        saved.headers.get("x-event-type").map(String::as_str),
+        Some("push")
+    );
+    assert_eq!(saved.path, "/v1/hooks/wh-redact");
+    assert_eq!(
+        saved.query,
+        "api_key=[redacted]&Token=[redacted]&repo=goat2"
+    );
+    drop(store);
+
+    // Defense in depth: none of the raw credential values or signature hex may exist at rest.
+    let canaries = [
+        b"canary-bearer-9911".as_slice(),
+        b"canary-cookie-9922".as_slice(),
+        b"canary-relay-9933".as_slice(),
+        b"canary-qkey-9944".as_slice(),
+        b"canary-qtok-9955".as_slice(),
+        raw_sig.as_bytes(),
+    ];
+    for suffix in ["", "-wal", "-shm"] {
+        let file = std::path::PathBuf::from(format!("{}{suffix}", path.display()));
+        if let Ok(bytes) = std::fs::read(&file) {
+            for canary in canaries {
+                assert!(
+                    !bytes.windows(canary.len()).any(|w| w == canary),
+                    "found raw credential canary in {}",
+                    file.display()
+                );
+            }
+        }
+    }
+}
