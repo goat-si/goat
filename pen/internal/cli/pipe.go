@@ -89,7 +89,10 @@ func openServiceErr(err error, m mesh.Member, service string, confirmed bool) er
 			return fmt.Errorf("%s has no program serving %s, or could not deliver to it (4404)", m.Name, service)
 		}
 	case wire.CodeCaps:
-		return fmt.Errorf("%s is busy delivering other streams to %s (4429)", m.Name, service)
+		if confirmed {
+			return fmt.Errorf("%s is busy delivering other streams to %s (4429)", m.Name, service)
+		}
+		return fmt.Errorf("%s is busy (relay or direct session limit reached) (4429)", m.Name)
 	}
 	return openErr(err, m, 0, confirmed)
 }

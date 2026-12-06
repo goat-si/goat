@@ -32,7 +32,7 @@ const (
 	// FirstMessageMax is the largest first message a client sends on a session (contract "Sessions").
 	FirstMessageMax = 4096
 	RelayHeadroom   = 64 << 10
-	PendingMax      = 8
+	PendingMax      = 128
 	ActiveMax       = 256
 	challengeLen    = 32
 	answerLen       = 96
@@ -112,6 +112,8 @@ type Server struct {
 	MaxUnauthPerNode int
 	// MaxActivePerNode overrides ActiveMax per node when > 0.
 	MaxActivePerNode int
+	// MaxPendingPerNode overrides PendingMax per node when > 0.
+	MaxPendingPerNode int
 	// EnableV2Tunnel enables the multiplexed /v2/tunnel/<nodeId> endpoint. Default false (returns 404).
 	EnableV2Tunnel bool
 	// MaxTunnelStreams caps concurrent logical streams per /v2/tunnel/<nodeId> socket (0 defaults
@@ -303,7 +305,8 @@ func parseRoute(path string) (role, nodeID string, ok bool) {
 	return "", "", false
 }
 
-func (s *Server) maxActivePerNode() int { return orDefault(s.MaxActivePerNode, ActiveMax) }
+func (s *Server) maxActivePerNode() int  { return orDefault(s.MaxActivePerNode, ActiveMax) }
+func (s *Server) maxPendingPerNode() int { return orDefault(s.MaxPendingPerNode, PendingMax) }
 
 // Queued is the memory every socket's queued and partly read messages hold now.
 func (s *Server) Queued() int64 { return s.queued.Load() }
@@ -1258,11 +1261,12 @@ func (rm *room) makePendingRoom(ip string) {
 	rm.makePendingRoomFor(ip, nil)
 }
 
-// makePendingRoomFor enforces PendingMax and returns how many evicted pending streams belonged to
+// makePendingRoomFor enforces maxPendingPerNode and returns how many evicted pending streams belonged to
 // callerTunnel (0 when callerTunnel is nil).
 func (rm *room) makePendingRoomFor(ip string, callerTunnel *sock) int {
 	evictedOwn := 0
-	for len(rm.pendingClients) >= PendingMax {
+	pendingCap := rm.srv.maxPendingPerNode()
+	for len(rm.pendingClients) >= pendingCap {
 		bySource := make(map[string][]*sock, len(rm.pendingClients))
 		for _, c := range rm.pendingClients {
 			bySource[c.ip] = append(bySource[c.ip], c)

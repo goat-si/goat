@@ -514,15 +514,19 @@ func TestV2TunnelNonReadingSpammerStaysWithinBudgetAndCloses4429(t *testing.T) {
 	t.Run("rejected/evicted open flood closes tunnel 4429 at DefaultMaxTunnelRejectedOpens", func(t *testing.T) {
 		lv := newLive(t, DefaultLimits())
 		lv.s.EnableV2Tunnel = true
+		// Keep pending cap well below DefaultTunnelOpenBurst (128) so this subtest specifically
+		// exercises DefaultMaxTunnelRejectedOpens rather than hitting the OPEN burst rate cap first.
+		const testPendingCap = 8
+		lv.s.MaxPendingPerNode = testPendingCap
 		id := newID(t)
 		n := lv.uplink(id, true)
 
 		tun := dialTunnel(t, lv, id.NodeID(), false)
 		// Spam OPEN frames without ever reading from tun or answering on n:
-		// first PendingMax (8) become pending, then each next OPEN evicts one until > 16 -> 4429.
+		// first testPendingCap (8) become pending, then each next OPEN evicts one until > 16 -> 4429.
 		ctx, cancel := context.WithTimeout(context.Background(), failsafe)
 		defer cancel()
-		for csid := uint32(1); csid <= uint32(PendingMax+DefaultMaxTunnelRejectedOpens+10); csid++ {
+		for csid := uint32(1); csid <= uint32(testPendingCap+DefaultMaxTunnelRejectedOpens+10); csid++ {
 			if err := tun.Write(ctx, websocket.MessageBinary, wire.Frame{Type: wire.FrameOpen, SID: csid}.Encode()); err != nil {
 				break
 			}

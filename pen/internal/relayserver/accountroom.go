@@ -20,11 +20,11 @@ const (
 	AccountRoomChallengePrefix = "pen-account-room-v1"
 	accountRoomAnswerLen       = ed25519.PublicKeySize + ed25519.SignatureSize + 32
 	accountRoomMessageMax      = 64 << 10
-	maxAccountRoomPeers        = 64
-	maxAccountRoomSnapshots    = 64
+	maxAccountRoomPeers        = 256
+	maxAccountRoomSnapshots    = 256
 	// accountRoomPeerQueue is strictly larger than maxAccountRoomSnapshots so replaying all
 	// cached snapshots on join can never overflow and kick a fresh joiner.
-	accountRoomPeerQueue = 128
+	accountRoomPeerQueue = 512
 )
 
 var accountRoomRoute = regexp.MustCompile(`^/v1/account-room/([^/]+)$`)

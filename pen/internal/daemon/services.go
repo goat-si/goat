@@ -28,7 +28,7 @@ import (
 // Service limits (contract "Services").
 const (
 	maxServices   = 8
-	maxDeliveries = 32
+	maxDeliveries = 128
 	// answerCap bounds line 2 up to its LF; a well-formed line 2 is 88 bytes.
 	answerCap = 128
 )

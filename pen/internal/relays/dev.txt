@@ -4,3 +4,5 @@
 https://goat2-pen-relay.pos090001.workers.dev
 # the relay the owner's GOAT 2 mesh runs on today (see release.txt)
 https://pen-relay.pos090001.workers.dev
+# Oracle Seoul dedicated Pen 2 relay (see release.txt)
+https://158-180-76-7.sslip.io

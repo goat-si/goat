@@ -5,3 +5,5 @@ https://goat2-pen-relay.pos090001.workers.dev
 # the relay the owner's GOAT 2 mesh runs on today (goat2-pen relay ls on its nodes, 2026-12-03); without it a host of
 # that mesh refuses create_phone_invite ("none of this machine's relays is one a phone may dial") and no phone pairs
 https://pen-relay.pos090001.workers.dev
+# Oracle Seoul dedicated Pen 2 relay (high-scale fleet mesh)
+https://158-180-76-7.sslip.io

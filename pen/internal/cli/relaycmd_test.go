@@ -53,6 +53,8 @@ func TestRelayServeFlagsAreValidatedWithoutACME(t *testing.T) {
 		"negative metered cap":    {"--plain", "--listen", "127.0.0.1:0", "--metered-cap-mib", "-1"},
 		"zero control rate":       {"--plain", "--listen", "127.0.0.1:0", "--control-rate-kib", "0"},
 		"zero control burst":      {"--plain", "--listen", "127.0.0.1:0", "--control-burst-mib", "0"},
+		"zero active per node":    {"--plain", "--listen", "127.0.0.1:0", "--max-active-per-node", "0"},
+		"zero pending per node":   {"--plain", "--listen", "127.0.0.1:0", "--max-pending-per-node", "0"},
 	}
 	for name, args := range bad {
 		if _, err := parseServe(args, &bytes.Buffer{}); err == nil {
@@ -64,6 +66,7 @@ func TestRelayServeFlagsAreValidatedWithoutACME(t *testing.T) {
 		{"--cert", "c.pem", "--key", "k.pem", "--listen", ":8443", "--public-origin", "wss://relay.example:8443"},
 		{"--plain", "--listen", ":8080", "--public-origin", "wss://relay.example"},
 		{"--plain", "--listen", "127.0.0.1:0"},
+		{"--plain", "--listen", "127.0.0.1:0", "--enable-v2-tunnel", "--max-active-per-node", "512", "--max-pending-per-node", "128"},
 	}
 	for _, args := range good {
 		if _, err := parseServe(args, &bytes.Buffer{}); err != nil {
@@ -779,4 +782,105 @@ func TestRelayServeEntitlementFlagsWireVerifierAndEnforceUplinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.CloseNow()
+}
+
+func TestRelayServeWiresV2TunnelAndPerNodeCapFlags(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	c, err := parseServe([]string{
+		"--plain", "--listen", ln.Addr().String(),
+		"--enable-v2-tunnel",
+		"--max-active-per-node", "1",
+		"--max-pending-per-node", "2",
+	}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("parseServe: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	online := make(chan string, 2)
+	go serveOn(ctx, c, ln, nil, relayserver.Hooks{OnUplink: func(id string) { online <- id }})
+
+	id, _ := ident.Generate(rand.Reader)
+	up := relay.NewUplink("http://"+ln.Addr().String(), id)
+	go up.Run(ctx)
+	if got := <-online; got != id.NodeID() {
+		t.Fatalf("online %s", got)
+	}
+
+	// --enable-v2-tunnel opens /v2/tunnel/<nodeId>.
+	tun, _, err := websocket.Dial(ctx, "ws://"+ln.Addr().String()+"/v2/tunnel/"+id.NodeID(), nil)
+	if err != nil {
+		t.Fatalf("/v2/tunnel dial failed despite --enable-v2-tunnel: %v", err)
+	}
+	defer tun.CloseNow()
+
+	// --max-pending-per-node 2: opening 3 pending streams evicts stream 1 with CLOSE 4429.
+	for csid := uint32(1); csid <= 3; csid++ {
+		if err := tun.Write(ctx, websocket.MessageBinary, wire.Frame{Type: wire.FrameOpen, SID: csid}.Encode()); err != nil {
+			t.Fatalf("open %d: %v", csid, err)
+		}
+	}
+	_, raw, err := tun.Read(ctx)
+	if err != nil {
+		t.Fatalf("read eviction close: %v", err)
+	}
+	f, err := wire.DecodeFrame(raw)
+	if err != nil || f.Type != wire.FrameClose || f.SID != 1 || f.CloseCode() != wire.CodeCaps {
+		t.Fatalf("got frame %+v (err=%v), want CLOSE sid=1 code=4429 from --max-pending-per-node=2", f, err)
+	}
+
+	// --max-active-per-node 1: answering stream 2 succeeds; answering stream 3 closes 4429.
+	c1, err := up.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2, err := up.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Drain evicted c1 if it arrived before eviction, accept c3.
+	var live []relay.Conn
+	for _, c := range []relay.Conn{c1, c2} {
+		if err := c.Send([]byte("hi")); err == nil {
+			live = append(live, c)
+		}
+	}
+	if len(live) == 0 {
+		c3, err := up.Accept(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c3.Send([]byte("hi")); err != nil {
+			t.Fatalf("expected one live stream to activate: %v", err)
+		}
+		live = append(live, c3)
+	}
+	// Now 1 stream is active; dial another client and answer it -> must close 4429.
+	extra, err := relay.Dial(ctx, "http://"+ln.Addr().String(), id.NodeID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer extra.Close(wire.CodeNormal)
+	// Accept until we get the extra session (skipping any pending stream from earlier).
+	deadline := time.After(5 * time.Second)
+	got4429 := false
+	for !got4429 {
+		select {
+		case <-deadline:
+			t.Fatal("timed out waiting for --max-active-per-node=1 CLOSE 4429")
+		default:
+			ac, err := up.Accept(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = ac.Send([]byte("answer"))
+			if _, err := ac.Recv(ctx); relay.CodeOf(err) == wire.CodeCaps {
+				got4429 = true
+			}
+		}
+	}
 }

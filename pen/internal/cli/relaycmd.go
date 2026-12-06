@@ -183,11 +183,14 @@ type serveConfig struct {
 	keyFile      string
 	plain        bool
 	publicOrigin string
-	maxSockets   int
-	maxPerIP     int
-	maxUnauth    int
-	maxQueuedMiB int
-	maxShareMiB  int
+	maxSockets        int
+	maxPerIP          int
+	maxUnauth         int
+	maxActivePerNode  int
+	maxPendingPerNode int
+	enableV2Tunnel    bool
+	maxQueuedMiB      int
+	maxShareMiB       int
 	// readTimeout and limits override the defaults in tests.
 	readTimeout time.Duration
 	limits      *relayserver.Limits
@@ -228,6 +231,9 @@ func parseServe(args []string, stderr io.Writer) (serveConfig, error) {
 	fs.IntVar(&c.maxSockets, "max-sockets", relayserver.DefaultMaxSockets, "most sockets the relay holds at once")
 	fs.IntVar(&c.maxPerIP, "max-per-ip", relayserver.DefaultMaxPerIP, "most sockets from one IPv4 address or IPv6 /64")
 	fs.IntVar(&c.maxUnauth, "max-unauth-per-node", relayserver.DefaultMaxUnauthPerNode, "most unauthenticated uplinks per node id (a newer one evicts the oldest)")
+	fs.IntVar(&c.maxActivePerNode, "max-active-per-node", relayserver.ActiveMax, "most active client sessions per node")
+	fs.IntVar(&c.maxPendingPerNode, "max-pending-per-node", relayserver.PendingMax, "most pending client sessions per node (past it the oldest from the busiest source ends 4429)")
+	fs.BoolVar(&c.enableV2Tunnel, "enable-v2-tunnel", false, "enable multiplexed /v2/tunnel/<nodeId> client WebSockets")
 	fs.IntVar(&c.maxQueuedMiB, "max-queued-mib", relayserver.DefaultMaxQueued>>20, "most MiB all sockets' queued and partly read messages hold together; data past it ends its session 4408")
 	fs.IntVar(&c.maxShareMiB, "max-queued-per-source-mib", relayserver.DefaultMaxQueuedPerSource>>20, "most of --max-queued-mib one IPv4 address's or IPv6 /64's sockets hold; data past it ends the session that holds it 4408")
 	fs.StringVar(&trafficNodes, "traffic-nodes", "", "comma-separated node ids that get byte totals and session lines on stderr (relay-wide totals need none)")
@@ -275,8 +281,8 @@ func parseServe(args []string, stderr io.Writer) (serveConfig, error) {
 	if (c.entitlementIssuer != "" || c.entitlementAudience != "") && len(c.entitlementKeys) == 0 {
 		return c, errors.New("--entitlement-issuer and --entitlement-audience need at least one --entitlement-key or --entitlement-keys-file")
 	}
-	if c.maxSockets < 1 || c.maxPerIP < 1 || c.maxUnauth < 1 || c.maxQueuedMiB < 1 || c.maxShareMiB < 1 {
-		return c, errors.New("--max-sockets, --max-per-ip, --max-unauth-per-node, --max-queued-mib and --max-queued-per-source-mib must be at least 1")
+	if c.maxSockets < 1 || c.maxPerIP < 1 || c.maxUnauth < 1 || c.maxActivePerNode < 1 || c.maxPendingPerNode < 1 || c.maxQueuedMiB < 1 || c.maxShareMiB < 1 {
+		return c, errors.New("--max-sockets, --max-per-ip, --max-unauth-per-node, --max-active-per-node, --max-pending-per-node, --max-queued-mib and --max-queued-per-source-mib must be at least 1")
 	}
 	if capMiB < 0 || controlRateKiB < 1 || controlBurstMiB < 1 {
 		return c, errors.New("--metered-cap-mib must be at least 0, --control-rate-kib and --control-burst-mib at least 1")
@@ -382,6 +388,8 @@ func serveOn(ctx context.Context, c serveConfig, ln net.Listener, ready func(add
 	rs := relayserver.New(limits)
 	rs.PublicOrigin = c.publicOrigin
 	rs.MaxSockets, rs.MaxPerIP, rs.MaxUnauthPerNode = c.maxSockets, c.maxPerIP, c.maxUnauth
+	rs.MaxActivePerNode, rs.MaxPendingPerNode = c.maxActivePerNode, c.maxPendingPerNode
+	rs.EnableV2Tunnel = c.enableV2Tunnel
 	rs.MaxQueued = c.maxQueuedMiB << 20
 	rs.MaxQueuedPerSource = c.maxShareMiB << 20
 	rs.TrafficLog = c.trafficLog

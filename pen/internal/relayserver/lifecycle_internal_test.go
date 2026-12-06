@@ -234,6 +234,8 @@ func TestCountersReturnToZeroAfterAnySequenceOfSocketLifecycles(t *testing.T) {
 			// Auth, pending and idle timeouts outlast any run, so none of them produces a code prelude awaits.
 			l.AuthTimeout, l.PendingTimeout, l.IdleTimeout = time.Hour, time.Hour, time.Hour
 			lv := newLive(t, l)
+			// Keep pending cap small here so both prelude and the 300 random steps exercise 4429 eviction.
+			lv.s.MaxPendingPerNode = 8
 			lv.s.Hooks.OnEnd = func(role string, code uint16) { count(fmt.Sprintf("%s %d", role, code)) }
 			lv.s.Hooks.OnWriteFailed = func(role string) { count(role + " write failed") }
 			r := mrand.New(mrand.NewPCG(seed, 7))
@@ -420,7 +422,7 @@ func prelude(t *testing.T, lv *live, ids []*ident.Identity) *liveNode {
 	old.nextOpen(t)
 	n := lv.uplink(ids[0], true) // replaces old (4409); orphan ends 4404
 	_ = orphan
-	for range 9 { // the ninth pending session ends the oldest 4429
+	for range lv.s.maxPendingPerNode() + 1 { // one past pending cap ends the oldest 4429
 		lv.dial("/v1/client/" + ids[0].NodeID())
 		n.nextOpen(t)
 	}

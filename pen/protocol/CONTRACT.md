@@ -143,7 +143,7 @@ Any other type, a frame shorter than 5 bytes, an OPEN with a payload or a CLOSE 
 
 **Node to relay.** DATA sends one message to the client of that sid; a DATA for a sid the relay does not know is dropped. CLOSE ends that session: the relay closes the client socket with the node's code when it is 1000 or within 3000..4999, otherwise with 1000. A CLOSE for an unknown sid is ignored. An OPEN from the node, a reserved or unknown type, or a malformed frame closes the uplink with 4402, and then every client session of that node with 4404.
 
-**Node side.** A node that receives an OPEN for a sid it already holds treats it as a protocol error and closes the uplink with 4402. A node holds at most 64 sessions per uplink; one OPEN past that is answered with CLOSE 4429 at once, and an OPEN the node's accept queue (64 entries) cannot take is answered with CLOSE 4429 too. A protocol error in any frame closes the uplink with 4402.
+**Node side.** A node that receives an OPEN for a sid it already holds treats it as a protocol error and closes the uplink with 4402. A node holds at most 512 sessions per uplink; one OPEN past that is answered with CLOSE 4429 at once, and an OPEN the node's accept queue (512 entries) cannot take is answered with CLOSE 4429 too. A protocol error in any frame closes the uplink with 4402.
 
 ### Client sessions
 
@@ -156,7 +156,7 @@ When a client socket arrives:
 
 While a session is pending, the client may send exactly one message of at most 4096 bytes (the handshake's message 1). A second message, or a longer one, ends the session with 4408. A session that stays pending for 10 s ends with 4408.
 
-Per node, at most 8 sessions may be pending. When a ninth arrives, the relay ends one pending session with 4429: the oldest of the source address holding the most pending sessions (the new client's own address on a tie). At most 256 sessions may be active per node; when the node answers a pending session while 256 are active, the relay ends that session with 4429.
+Per node, at most 128 sessions may be pending by default (`--max-pending-per-node`). When one more arrives, the relay ends one pending session with 4429: the oldest of the source address holding the most pending sessions (the new client's own address on a tie). At most 256 sessions may be active per node by default (`--max-active-per-node`); when the node answers a pending session while the active cap is full, the relay ends that session with 4429.
 
 When the relay itself ends a session (a timeout, a window, a cap), it closes the client with that code and sends CLOSE with the same code to the node. When the node's uplink goes away, every client session of the node closes with 4404.
 
@@ -192,7 +192,7 @@ The node and clients send `ping` every 30 s. The relay ends a socket that sent n
 | First client message while pending | one message, at most 4096 bytes | 4408 |
 | Idle socket (no ping) | 90 s | 4408 |
 | One write or a closing handshake | 10 s | the socket is dropped |
-| Pending sessions per node | 8 | one ends 4429 |
+| Pending sessions per node | 128 | one ends 4429 |
 | Active sessions per node | 256 | the answered one ends 4429 |
 | Socket window | 4 MiB unacknowledged | 4408 |
 | Light session share | 16 KiB | fair share above |
@@ -208,7 +208,7 @@ The node and clients send `ping` every 30 s. The relay ends a socket that sent n
 | Request headers | 8 KiB | |
 | Kernel send and receive buffer per TCP connection | 64 KiB | |
 
-An operator can change the socket and memory caps (`--max-sockets`, `--max-per-ip`, `--max-unauth-per-node`, `--max-queued-mib`, `--max-queued-per-source-mib`). The timeouts are fixed in `goat2-pen relay serve`.
+An operator can change the socket, per-node, tunnel, and memory caps (`--max-sockets`, `--max-per-ip`, `--max-unauth-per-node`, `--max-active-per-node`, `--max-pending-per-node`, `--enable-v2-tunnel`, `--max-queued-mib`, `--max-queued-per-source-mib`). The timeouts are fixed in `goat2-pen relay serve`.
 
 ### Node side of the uplink
 
@@ -761,7 +761,7 @@ A program on a node can serve a named stream to the mesh. Other members reach it
 
 **Service names**: 1 to 32 characters from `a-z 0-9 -`, the first a letter, never `pen` (that label is the node's own MAC label).
 
-**Limits.** A node holds at most 8 service names. At most 32 deliveries may be in progress at once (from the session's confirmation until the program's proof is checked and line 3 sent); a confirmed session past that is closed with 4429.
+**Limits.** A node holds at most 8 service names. At most 128 deliveries may be in progress at once (from the session's confirmation until the program's proof is checked and line 3 sent); a confirmed session past that is closed with 4429.
 
 **Member calls.** When a member's service session is confirmed: no registration for the name closes it with 4404; a failed delivery (below) closes it with 4404; otherwise the stream is spliced between the session and the program's TCP connection with the framing of section "Streams". As for `tcp`, the program's connection is reset when the caller's stream ended short of its FIN.
 
@@ -916,11 +916,11 @@ A node also accepts client sockets directly, without a relay (Options `DirectLis
 
 | Limit | Value | Effect |
 |---|---|---|
-| TCP connections in all | 64 | closed at accept |
-| TCP connections per address (IPv4 address, IPv6 /64) | 40 (32 + 8) | closed at accept |
-| Pending sockets (before the node's first message) | 8, at most 4 from one address (an IPv4 address, an IPv6 /64) | HTTP 429 |
-| Upgrades | 16 per address, refilling 4 per second; 64 in all, refilling 32 per second; a confirmed session of a member, a listed service client, or a pairing or join with its invite gives its token back (an account session does not) | HTTP 429 |
-| Active sockets | 32 | 4429 when the node answers |
+| TCP connections in all | 512 | closed at accept |
+| TCP connections per address (IPv4 address, IPv6 /64) | 288 (256 + 32) | closed at accept |
+| Pending sockets (before the node's first message) | 64, at most 32 from one address (an IPv4 address, an IPv6 /64) | HTTP 429 |
+| Upgrades | 64 per address, refilling 16 per second; 256 in all, refilling 64 per second; a confirmed session of a member, a listed service client, or a pairing or join with its invite gives its token back (an account session does not) | HTTP 429 |
+| Active sockets | 256 | 4429 when the node answers |
 | Silence before the client's first message | 3 s | 4408 |
 | Pending time | 10 s | 4408 |
 | Idle time (any message resets it) | 90 s | 4408 |
@@ -960,7 +960,7 @@ A relay may meter traffic per account. Until accounts exist at the relay, each n
 
 ## Relay allowlist
 
-Each build carries the list of relays its clients may dial (`pen/internal/relays`): `release.txt` for release and `dev.txt` for Dev, one URL per line, `#` starting a comment, blank lines skipped. Every entry is `https` on port 443 with no path and at most 64 bytes. A phone refuses a pairing code that names a relay outside its channel's list, and a host builds pairing codes only from its own list. Both lists currently hold `https://goat2-pen-relay.pos090001.workers.dev` and `https://pen-relay.pos090001.workers.dev` (the relay the owner's mesh runs on; GOAT 1's phone allowlist holds it too).
+Each build carries the list of relays its clients may dial (`pen/internal/relays`): `release.txt` for release and `dev.txt` for Dev, one URL per line, `#` starting a comment, blank lines skipped. Every entry is `https` on port 443 with no path and at most 64 bytes. A phone refuses a pairing code that names a relay outside its channel's list, and a host builds pairing codes only from its own list. Both lists currently hold `https://goat2-pen-relay.pos090001.workers.dev`, `https://pen-relay.pos090001.workers.dev` (the relay the owner's mesh runs on; GOAT 1's phone allowlist holds it too), and `https://158-180-76-7.sslip.io` (Oracle Seoul dedicated Pen 2 relay).
 
 ## Test vectors
 

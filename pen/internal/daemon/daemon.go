@@ -434,7 +434,7 @@ func New(opt Options) (*Daemon, error) {
 		}
 		d.sshUser = opt.SSHUser
 	}
-	d.accept = make(chan relay.Conn, 64)
+	d.accept = make(chan relay.Conn, relay.MaxSessions)
 	d.traffic = newTrafficWindow(d.now)
 	d.revocations = NewRevocationCache(opt.RevocationMaxEntries, opt.RevocationDefaultTTL, d.now)
 	d.ownerGuard = NewOwnerLineageGuard(d.now)

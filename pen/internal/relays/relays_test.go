@@ -52,3 +52,19 @@ func TestListIsTheBuildsChannelsFile(t *testing.T) {
 		t.Fatalf("dev List %q", got)
 	}
 }
+
+func TestOracleRelayIsAllowlistedInReleaseAndDev(t *testing.T) {
+	const oracle = "https://158-180-76-7.sslip.io"
+	for name, text := range map[string]string{"release.txt": release, "dev.txt": dev} {
+		found := false
+		for _, u := range Parse(text) {
+			if u == oracle {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("%s missing Oracle relay %s", name, oracle)
+		}
+	}
+}
