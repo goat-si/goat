@@ -2104,6 +2104,7 @@ pub mod platform {
                 code_ctx: None,
                 binding_hints: crate::screen::ScreenBindingHints::empty(),
                 upload_roots: &[],
+                brain_deadline: None,
             })
             .await
             .map_err(|e| format!("sandbox_probe_eval_failed: {e}"))?;
@@ -2337,6 +2338,7 @@ mod tests {
                 code_ctx: None,
                 binding_hints: crate::screen::ScreenBindingHints::empty(),
                 upload_roots: &[],
+                brain_deadline: None,
             })
             .await
             .expect("the cell runs");
