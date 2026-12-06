@@ -35,9 +35,18 @@ Common patterns for `goat_screen_run` cells against `screen.app()` and `screen.t
 - Prefer `waitFor` over sleep loops:
   - Apps: `await app.waitFor({ value: "702" })`, `await app.waitFor({ name, value })`, `await app.waitFor({ role, value: "Ready" })`, `await app.waitFor({ window: "hidden" })`, or `await app.waitFor({ window: "gone" })`; inspect `met`.
   - Disappearing app elements: `await app.waitFor({ gone: true, name: "Loading" })` takes `role` and `name` only and is `met` only when a complete check finds no match; otherwise `reason` is `still_present` or `incomplete_read` (always on Windows).
-  - Tabs: `await tab.waitFor({ text, url, load, download, target, role, name, enabled, checked, selected, state }, { timeoutMs })`.
+  - Tabs: `await tab.waitFor({ text, url, load, target, role, name, enabled, value, checked, selected, state }, { timeoutMs })` (or `tab.waitFor(condition, 5000)`). The timeout is the second argument; a `timeoutMs` key inside the condition is refused unsent, and tabs refuse `waitFor({ download })` as `unsupported`.
+- Cells have no `setTimeout`. When nothing observable can be waited on, pause with `await sleep(ms)` (also `screen.sleep(ms)`).
 - `await target.verify(condition)` runs a short settle check (`60 ms` for apps, `250 ms` for tabs).
 - Pass `{ verify: true }` on an app input only when that single input's effect must be proven (it adds window/element reads and includes `result.debug` for that call). Set `screen.debug = true` to inspect input diagnostics across the cell.
+
+## Tab method signatures
+
+- `await tab.type(text, target?)`: text first, then the field.
+- `await tab.select(target, value | { value } | { label })`: control first. A bare string is the option `value`; pick by visible text with `{ label }`. Multi-select is not supported: pass one `value` or `label` (a `values` array is refused).
+- `await tab.upload(target, ["/abs/path"])` and `await tab.setValue(target, value)`: target first.
+- `await tab.drag(from, to)`: two elements, or two `[x, y]` points from the latest `tab.screenshot()` (positional `{ x, y }` is refused with `A target does not take x`). For `{ x, y }` viewport points use `await tab.drag({ from: { x, y }, to: { x, y } })` or `{ path: [{ x, y }, ...] }`.
+- `await tab.evaluate(expression)` resolves to the expression's raw value, with no `{ value }` wrapper.
 
 ## Handles (`obs.ref(n)`)
 
@@ -47,7 +56,8 @@ Common patterns for `goat_screen_run` cells against `screen.app()` and `screen.t
 ## Batching decided steps (`Promise.all`)
 
 - Steps you have already decided in one app window (`click`, `right_click`, `type`, `setValue`, `press`, `scroll`, `drag`, `menu`, `selectText`) form one GOAT-side group (up to 16 calls per target) when started together and awaited once:
-  `await Promise.all(["7", "+", "2", "="].map((k) => app.click(k)))`.
+  `await Promise.all(ids.map((id) => app.click({ id })))`, with each `id` read from the latest observe.
+- A string target matches the element's accessible name, which is not always the symbol on the control. macOS rows read `[n] Role "title" = "value" (description) [id=…]`; Calculator's 2 key reads `[38] AXButton (2) [id=Two]`, so `app.click({ id: "Two" })` names it exactly. When a row lists `id=`, prefer `{ id }`.
 - GOAT preflights the group and dispatches individual driver calls in order. Read every result; with strict input guards on, later group members stop after a failure.
 - Await sequentially (for example in a `for` loop) only when a later step depends on an earlier step's result.
 

@@ -56,6 +56,8 @@ Runtime patterns and per-app notes for driving admitted desktop application wind
 ### TextEdit (`com.apple.textedit`, macOS)
 
 - A new document may save to iCloud as soon as it exists. Close a scratch document you opened with `await app.press("cmd+w")`, click the save sheet Delete button (`{ id: "DontSaveButton" }`), and verify the folder state.
+- The document's `AXTextArea` can lose its `[n]` number after an edit. Address it by the id its observation lists, such as `{ id: "First Text View" }`, and do the same for any editable control whose row shows `id=`.
+- With several windows open, `setValue` can report `confirmed` while the intended window's text is unchanged. Bind and observe that window and read its value back before claiming the edit.
 
 ### Preview (`com.apple.preview`, macOS)
 
@@ -95,7 +97,7 @@ Runtime patterns and per-app notes for driving admitted desktop application wind
 - Tier 1 permissions: Accessibility and Screen Recording must be granted by the person at the Mac; if `accessibility_denied`, `screen_recording_denied`, or `permission_denied` occurs, name the missing permission and stop (AppleScript or shell commands are no substitute).
 - Only the person can answer a macOS Automation prompt (`automation_denied`, `automation_not_allowed`, or `automation_pending`); tell the person which app requested access, wait until they allow it, and observe before retrying.
 - Minimized windows and windows on another Space may be unavailable or stale (Chromium windows on another Space show old trees and pixels until shown); call `screen.discover()` to check `window_id` and ask before moving windows.
-- Quit apps you launched normally via `app.menu(...)` or `cmd+q` before asking for help with an unresponsive app.
+- Quit apps you launched normally via `app.menu(...)` or `cmd+q` before asking for help with an unresponsive app. A background app (seen with Calculator and KakaoTalk) can refuse both with `window_not_key`; call `await app.bringToFront()`, quit, then `await app.endForeground()`, or tell the person the app is still open.
 <!-- os:macos:end -->
 <!-- os:windows:start -->
 

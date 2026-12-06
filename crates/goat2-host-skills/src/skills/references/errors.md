@@ -1,6 +1,6 @@
 # Screen errors and receipts
 
-For each error follow its `nextStep`. Delivery below concerns the failing call; an earlier call in the same cell may have landed even when this call sent nothing. Check `effectStarted`, `nothingSent`, `safety`, and every receipt before deciding. Never replay input that may have landed; observe in a new cell. Reads (`observe`, `waitFor`, `read`, `fetch`, `status`, `logs`, `list*`, `discover`) change nothing: a cut or failed read keeps `effectStarted: false` and `possibleCommit: false`, and may simply be read again.
+For each error follow its `nextStep`. Delivery below concerns the failing call; an earlier call in the same cell may have landed even when this call sent nothing. Check `effectStarted`, `nothingSent`, `safety`, and every receipt before deciding. Never replay input that may have landed; observe in a new cell. Reads (`observe`, `waitFor`, `read`, `fetch`, `status`, `logs`, `list*`, `discover`) change nothing: a cut or failed read keeps `effectStarted: false` and `possibleCommit: false`, and may simply be read again. `tab.evaluate()` is the exception: GOAT counts it as an input, so an expression that fails after it started running in the page reports `unknown_outcome` (see that code below); a refusal before it runs (`params_not_allowed`, `redaction_refused`) sent nothing.
 
 ## 2-Tier Refusal Policy (`RefusedResult` vs `ScreenError`)
 
@@ -31,7 +31,7 @@ For each error follow its `nextStep`. Delivery below concerns the failing call; 
 - `resource_exhausted`: a runtime resource was exhausted; check `effectStarted` and the receipt; observe again before running a smaller cell.
 - `runtime_unavailable`: the screen runtime could not start or is unavailable; check `effectStarted` and the receipt; stop and report the runtime problem.
 - `downstream_failure`: the target or its host failed; check `effectStarted` and the receipt; observe again before deciding what remains.
-- `unknown_outcome`: a dispatched operation's result is unknown (including when a follow-up step fails after an earlier dispatched call); for an input it may have landed, so observe again before sending anything again; for a read (`possibleCommit: false`) nothing changed and it may be read again.
+- `unknown_outcome`: a dispatched operation's result is unknown (including when a follow-up step fails after an earlier dispatched call); for an input it may have landed, so observe again before sending anything again; for a read (`possibleCommit: false`) nothing changed and it may be read again. `tab.evaluate()` reports this code with `possibleCommit: true` when the expression throws inside the page; for a read-only expression that you wrote, nothing on the page changed, so fix the expression (or wrap it in `try`/`catch` and return the error text) and evaluate again. Treat it as possibly landed only when the expression could have changed the page.
 - `source_limit`: cell source exceeds its byte limit; nothing sent by that rejected cell; shorten the cell and observe again if needed.
 - `wall_limit`: cell wall-time limit reached; check `effectStarted` and the receipt; observe again before continuing.
 - `call_limit`: cell call budget exhausted; check `effectStarted` and the receipt; observe again in a shorter new cell.
@@ -50,6 +50,17 @@ For each error follow its `nextStep`. Delivery below concerns the failing call; 
 - `not_run`: an earlier call failed and this call was not dispatched; nothing sent for this call; inspect the first failure and observe again in a new cell.
 
 A cell error may say `First failure: call N ... (nothing sent)` or `(may have landed)`. This identifies the first failed call, not proof that other calls did nothing. Read the journal and observe before replaying earlier input that may have landed.
+
+## Browser tab refusal codes
+
+GOAT's browser can refuse a tab request with its own reason; the error's `code` is that reason and the call sent nothing (`effectStarted: false`). These codes are outside the `ScreenRunErrorCode` list above.
+
+- `stale_generation`: the page your element numbers came from was replaced (navigation, reload, or a redaction reset). Rebinding with `screen.tab(...)` alone does not clear it: call `await tab.observe()` and act on the new numbers.
+- `redaction_refused`: sensitive page content or a filled secret blocked this observation or evaluation. Do not repeat the same read; check `await tab.status()`, observe a narrower non-sensitive `scope`, or ask the person to handle the page.
+- `field_mismatch`: the target no longer resolves to a usable element (a selector or `role=` selector matched nothing, the observed element is gone, `tab.select` aimed at something that is not a select control, or a secret fill found no matching field). Observe again and use a current number or a narrower selector.
+- `params_not_allowed`: the browser rejected the call's arguments, for example a wrong argument shape or order, text over the size limit, or a `tab.select` value or label that matches no option. Check the method signature (`tab.type(text, target)`, `tab.select(target, { value } | { label })`; a values-only multi-select is refused here), observe the control's options, and send corrected arguments.
+
+If an element-resolution failure happens after the input already started, the browser reports `unknown_outcome` instead; observe before sending again.
 
 ## Receipt categories
 

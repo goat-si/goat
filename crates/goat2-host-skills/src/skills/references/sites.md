@@ -19,6 +19,7 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
 
 - For page text use `await tab.read()` (or `await tab.fetch(url, { format, maxChars })` for bounded text retrieval).
 - For interactive actions start with `await tab.observe({ interactiveOnly: true })`; expand to `await tab.observe()` for full context or narrow with `await tab.observe({ interactiveOnly: true, scope })`.
+- A `confirmed` `tab.type` on an `interactiveOnly` ref has been seen to leave the field empty (a government form where only the full observation's ref worked). Never take `confirmed` alone as proof the value landed: if the screenshot or the next step shows no change, take a full `await tab.observe()` and use its ref.
 - Tab observations always return a full snapshot (`mode: "full"`). After any action that changes the page, call `await tab.observe(...)` again and act on the fresh numbers rather than reusing stale refs.
 - Always inspect `truncated`, `omitted`, and any warnings: a tab receipt is `confirmed` even when the observation is truncated.
 - Use `await tab.observe({ screenshot: true })` (or `await tab.screenshot()`) when text cannot answer (including confirming typed input values visually); note `tab.screenshot()` clears prior element numbers until the next `tab.observe()`, and non-click tab inputs retire screenshot points.
@@ -26,7 +27,7 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
 ## SPA hydration and async loading
 
 - Modern SPAs frequently render shells before client-side hydration finishes or re-render controls after route changes.
-- Wait with `await tab.waitFor({ load, text, url, role, name, target, enabled, checked, selected, state, download }, { timeoutMs })` instead of fixed sleeps, then re-observe once hydrated so refs point at the live mounted elements.
+- Wait with `await tab.waitFor({ load, text, url, role, name, target, enabled, value, checked, selected, state }, { timeoutMs })` instead of fixed sleeps, then re-observe once hydrated so refs point at the live mounted elements. The timeout is the second argument; tabs refuse `waitFor({ download })` as `unsupported`. Cells have no `setTimeout`; use `await sleep(ms)` only when nothing observable can be waited on.
 - An action receipt (`confirmed`) only confirms dispatch; observe the post-action state before claiming the UI update succeeded.
 
 ## Authentication, SSO, OAuth, and secrets
@@ -51,12 +52,13 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
 
 ## Native `<select>` and custom dropdowns
 
-- For native `<select>` controls, use `await tab.select(...)` instead of plain clicks.
+- For native `<select>` controls, use `await tab.select(target, { label: "Visible text" })` (or `{ value }`, or a bare value string) instead of plain clicks; multi-select is not supported, so pass one `value` or `label` (a `values` array is refused). The control comes first, unlike `tab.type(text, target)`. A value or label that matches no option is refused as `params_not_allowed`; observe the options and retry with the exact text.
 - For custom ARIA or `<div>`-based dropdowns and comboboxes: click the trigger, call `await tab.observe()` to inspect the rendered option list, click the desired option, and call `await tab.observe()` again to confirm the chosen value stuck.
 
 ## Browser dialogs (`alert`, `confirm`, `prompt`)
 
 - Answer a pending browser dialog with `await tab.dialog("accept")` or `await tab.dialog("dismiss")`, passing optional `promptText` for `prompt()` dialogs: `await tab.dialog("accept", "value")`.
+- A click on a button that opens `confirm()` or `prompt()` returns once the dialog opens; `await tab.observe()` then lists the pending `dialog` with its type and message, and you answer it with `tab.dialog(...)`. Older builds (Nightly `.3`) could block until the call's deadline (about 30 s) and return `deadline` or `unknown_outcome` with the dialog still open. In every case observe, answer the listed dialog, and never click the button again, because the first click already opened it.
 
 ## Iframes and embedded frames
 
@@ -71,8 +73,10 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
 
 - Never attempt to solve, click through, compute, wait out, or bypass CAPTCHAs, "verify you are human" checks, Turnstile, reCAPTCHA, hCaptcha, or anti-bot challenges.
 - Stop immediately, inform the person so they can complete the check directly in the browser, and re-observe after they finish.
+- Some sites answer with an empty challenge stub instead of a visible CAPTCHA. On a commerce or ticketing site (for example a Coupang search URL), a page that `tab.status()` shows as loaded but that has 0 characters of body text, a title equal to the URL, and HTML of only a few KB is a suspected block. Stop with `POLICY_BLOCKED`, report that evidence, and make zero retries; do not reload or wait it out. The person can open the page to confirm.
 
 ## Read-only `tab.evaluate` and `tab.logs`
 
 - Use `await tab.evaluate(expression)` strictly under the browser evaluation guard for read-only inspection against a known exact selector. Never read cookies, auth tokens, local/session storage secrets, or invoke site-internal mutation APIs.
+- `tab.evaluate()` resolves to the expression's raw value (no `{ value }` wrapper). An exception inside the page returns `unknown_outcome`; for a read-only expression nothing changed, so correct it (or catch inside the expression) and evaluate again.
 - Use `await tab.logs({ since })` (inclusive ISO 8601 timestamp) to read browser console and page diagnostics when debugging UI errors or failed requests.
