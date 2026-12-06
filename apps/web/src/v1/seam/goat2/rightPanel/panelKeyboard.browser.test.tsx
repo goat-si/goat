@@ -228,6 +228,15 @@ it("forwards workspace focus and maximizes the open panel", async () => {
   await mount(THREAD);
   await expect.poll(forwardedChords).toEqual(expect.arrayContaining(["workspace.focusNext=f6", "workspace.focusPrevious=shift+f6"]));
   await expect.poll(() => document.querySelector('[data-workspace-area="panel"]') !== null).toBe(true);
+  // At this width the panel opens as a modal sheet, which moves focus into itself a moment after it mounts and makes the
+  // conversation and composer inert. Until then focus is on the body, and F6 from the page rightly goes to the only area
+  // left, the panel (CI run 47669486151 took "before" then: body, and F6 focused the address bar). Measure from the
+  // settled state: the sheet holds focus, and F6 from its page keeps it there.
+  const focusedArea = () => {
+    const active = document.activeElement;
+    return active?.closest('[data-slot="sheet-popup"]') ? active.closest("[data-workspace-area]")?.getAttribute("data-workspace-area") : "outside the sheet";
+  };
+  await expect.poll(focusedArea).toBe("panel");
   const before = document.activeElement;
   pressInPage("workspace.focusNext");
   expect(document.activeElement).toBe(before);

@@ -19,7 +19,8 @@ import { PERF_RUNNING_CARDS, PERF_TOTAL_CARDS, perfLaunchedId, withPerfThreads }
 import { UiStore } from '../../../../ui-state/uiState'
 
 const frames = (n: number) => new Promise<void>((resolve) => { const step = (k: number) => k === 0 ? resolve() : requestAnimationFrame(() => step(k - 1)); step(n) })
-/** Waits until React has made no commit for ms (timers that tick a clock would never let it; none run here). */
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+/** Waits until React has made no commit for ms (a clock ticking every second would never let it; none runs here). */
 async function quiet(ms = 400, limit = 15000) {
   const start = performance.now()
   let last = readRenderCounts().commits
@@ -31,13 +32,38 @@ async function quiet(ms = 400, limit = 15000) {
   }
   throw new Error('React did not go quiet')
 }
+
+/**
+ * Keeps the real pointer parked off the sidebar and waits until no tooltip is open: an open row tooltip re-registers its
+ * trigger when that row re-renders (CI run 47666597124: "c2 TooltipRoot: store#45=2"; a real hover on a row before the
+ * change gave 15 commits). beforeAll parks it once; every measurement re-checks.
+ */
+async function parkPointer() {
+  await userEvent.hover(page.getByTestId('pointer-away'))
+  await vi.waitFor(() => expect(document.querySelector('[data-popup-open]')).toBeNull(), { timeout: 5000 })
+}
+
+// The app's minute clock (useNowMinute) re-renders what reads it on every wall-clock minute, which is right, but a
+// measurement that straddles one counts that commit too (2 of 15 local runs: "c2 StartedThreadTelemetryActive:
+// store#0=<minute>"). A measurement starts at least this long before the next minute and fails loudly if it ran past it.
+const MINUTE_MARGIN_MS = 5000
+const minuteNow = () => new Date().toISOString().slice(0, 16)
+
 async function measure(label: string, change: () => void): Promise<RenderCounts> {
+  await parkPointer()
   await quiet()
+  const untilNextMinute = 60_000 - (Date.now() % 60_000)
+  if (untilNextMinute < MINUTE_MARGIN_MS) {
+    await sleep(untilNextMinute + 50)
+    await quiet()
+  }
+  const minute = minuteNow()
   resetRenderCounts()
   change()
   await frames(4)
   await quiet()
   const counts = readRenderCounts()
+  if (minuteNow() !== minute) throw new Error(label + ': the measurement ran past a minute boundary, so the minute clock\'s commit is in its counts')
   console.log(label + ': commits=' + counts.commits + ' renders=' + counts.total + ' | ' + topRenders(counts, 12) + '\n  causes: ' + counts.causes.join(' ; '))
   return counts
 }
