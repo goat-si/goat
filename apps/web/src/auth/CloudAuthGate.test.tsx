@@ -808,3 +808,5 @@ describe("CloudAuthGate component", () => {
     expect(container.textContent).not.toMatch(/[—–]/);
   });
 });
+
+it.skip("probe discipline", () => {});

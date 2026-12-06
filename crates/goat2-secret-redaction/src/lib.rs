@@ -1075,3 +1075,5 @@ mod tests {
         assert_eq!(redact_text(&pathological), pathological);
     }
 }
+
+// probe: Login critical gate check, never merged.
