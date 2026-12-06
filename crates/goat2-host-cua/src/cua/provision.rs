@@ -306,6 +306,56 @@ pub trait ProvisionOps: Send + Sync {
     async fn read_driver_version(&self, driver_exe: &Path) -> Result<String, ProvisionError>;
 }
 
+/// Resolves the user's home directory with `HOME` -> `USERPROFILE` -> `HOMEDRIVE+HOMEPATH`
+/// fallback so Windows hosts and drivers never fail when `HOME` is unset (`WL-103`).
+pub fn resolve_home_dir_from(
+    home: Option<&std::ffi::OsStr>,
+    userprofile: Option<&std::ffi::OsStr>,
+    homedrive: Option<&std::ffi::OsStr>,
+    homepath: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    fn non_empty(v: Option<&std::ffi::OsStr>) -> Option<&std::ffi::OsStr> {
+        v.filter(|s| !s.is_empty() && !s.to_string_lossy().trim().is_empty())
+    }
+    if let Some(h) = non_empty(home) {
+        return Some(PathBuf::from(h));
+    }
+    if let Some(up) = non_empty(userprofile) {
+        return Some(PathBuf::from(up));
+    }
+    if let (Some(drive), Some(path)) = (non_empty(homedrive), non_empty(homepath)) {
+        let mut combined = std::ffi::OsString::from(drive);
+        combined.push(path);
+        return Some(PathBuf::from(combined));
+    }
+    None
+}
+
+/// Resolves the current process's home directory using [resolve_home_dir_from].
+pub fn default_home_dir() -> Option<PathBuf> {
+    resolve_home_dir_from(
+        std::env::var_os("HOME").as_deref(),
+        std::env::var_os("USERPROFILE").as_deref(),
+        std::env::var_os("HOMEDRIVE").as_deref(),
+        std::env::var_os("HOMEPATH").as_deref(),
+    )
+}
+
+/// Minimal safe environment preserved when invoking `cua-driver --version` (`WL-110`):
+/// preserves `SYSTEMROOT` and `WINDIR` (case-insensitive) so Windows DLL loading, Side-by-Side
+/// manifests, and crypto APIs initialize reliably after `env_clear()`.
+pub fn driver_version_env(
+    host_env: impl IntoIterator<Item = (String, String)>,
+) -> Vec<(String, String)> {
+    host_env
+        .into_iter()
+        .filter(|(k, v)| {
+            !v.is_empty()
+                && (k.eq_ignore_ascii_case("SYSTEMROOT") || k.eq_ignore_ascii_case("WINDIR"))
+        })
+        .collect()
+}
+
 /// Real cross-OS provisioning operations (system `curl` over HTTPS + `cua-driver --version`).
 pub struct SystemProvisionOps;
 
@@ -326,6 +376,12 @@ fn curl_program() -> PathBuf {
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
+        for candidate in ["/usr/bin/curl", "/bin/curl"] {
+            let p = Path::new(candidate);
+            if p.is_file() {
+                return p.to_path_buf();
+            }
+        }
         PathBuf::from("curl")
     }
 }
@@ -460,6 +516,7 @@ impl ProvisionOps for SystemProvisionOps {
     async fn read_driver_version(&self, driver_exe: &Path) -> Result<String, ProvisionError> {
         let mut cmd = tokio::process::Command::new(driver_exe);
         cmd.env_clear()
+            .envs(driver_version_env(std::env::vars()))
             .arg("--version")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -601,7 +658,26 @@ fn ensure_private_dir(dir: &Path) -> Result<(), ProvisionError> {
         }
         Ok(())
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        builder
+            .create(dir)
+            .map_err(|e| ProvisionError::Io(format!("create {}: {e}", dir.display())))?;
+        let meta = std::fs::symlink_metadata(dir)
+            .map_err(|e| ProvisionError::Io(format!("stat {}: {e}", dir.display())))?;
+        if !meta.file_type().is_dir()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        {
+            return Err(ProvisionError::Io(format!(
+                "{} is a symlink or reparse point, refusing private dir",
+                dir.display()
+            )));
+        }
+        Ok(())
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         builder
             .create(dir)
@@ -819,6 +895,12 @@ fn tar_program() -> PathBuf {
     }
     #[cfg(not(target_os = "windows"))]
     {
+        for candidate in ["/usr/bin/tar", "/bin/tar"] {
+            let p = Path::new(candidate);
+            if p.is_file() {
+                return p.to_path_buf();
+            }
+        }
         PathBuf::from("tar")
     }
 }
@@ -1086,18 +1168,86 @@ impl Drop for PartDirGuard {
     }
 }
 
-/// Exclusive cross-process lock guard for atomic driver installation.
+/// Exclusive cross-process lock guard for atomic driver installation (`WL-107`).
+///
+/// - Unix: kernel `flock(LOCK_EX)` on an `O_NOFOLLOW` `0600` file descriptor (auto-released by
+///   kernel on crash).
+/// - Windows: kernel `LockFileEx(LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY)` on an open
+///   file handle (auto-released by kernel on `TerminateProcess` / crash, preventing permanent
+///   deadlock).
 struct InstallLockGuard {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     _file: std::fs::File,
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     path: PathBuf,
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 impl Drop for InstallLockGuard {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Evaluates whether an on-disk `.install.lock` file is stale (written before `boot_time_ms` or
+/// owned by a PID that is no longer alive) so crashed installs recover cleanly (`WL-107`).
+#[cfg(any(not(any(unix, windows)), test))]
+pub(crate) fn is_install_lock_stale<F, B>(
+    lock_path: &Path,
+    is_process_alive: F,
+    boot_time_ms: B,
+) -> bool
+where
+    F: Fn(u32) -> bool,
+    B: Fn() -> u64,
+{
+    let Ok(meta) = std::fs::symlink_metadata(lock_path) else {
+        return false;
+    };
+    if !meta.file_type().is_file() {
+        return false;
+    }
+    let boot_cutoff = boot_time_ms().saturating_sub(5_000);
+    if boot_cutoff > 0
+        && let Ok(modified) = meta.modified()
+        && let Ok(dur) = modified.duration_since(std::time::UNIX_EPOCH)
+    {
+        let mtime_ms = dur.as_millis().min(u128::from(u64::MAX)) as u64;
+        if mtime_ms < boot_cutoff {
+            return true;
+        }
+    }
+    let Ok(content) = std::fs::read_to_string(lock_path) else {
+        return false;
+    };
+    let trimmed = content.trim();
+    let pid = trimmed.parse::<u32>().ok().or_else(|| {
+        serde_json::from_str::<serde_json::Value>(trimmed)
+            .ok()
+            .and_then(|v| v.get("pid").and_then(serde_json::Value::as_u64))
+            .and_then(|p| u32::try_from(p).ok())
+    });
+    match pid {
+        Some(p) if p > 0 => !is_process_alive(p),
+        _ => false,
+    }
+}
+
+/// Attempts to prune a stale `.install.lock` file (only when [is_install_lock_stale] returns true).
+#[cfg(any(not(any(unix, windows)), test))]
+pub(crate) fn recover_stale_install_lock_with<F, B>(
+    lock_path: &Path,
+    is_process_alive: F,
+    boot_time_ms: B,
+) -> bool
+where
+    F: Fn(u32) -> bool,
+    B: Fn() -> u64,
+{
+    if is_install_lock_stale(lock_path, is_process_alive, boot_time_ms) {
+        std::fs::remove_file(lock_path).is_ok()
+    } else {
+        false
     }
 }
 
@@ -1106,25 +1256,111 @@ async fn acquire_install_lock(lock_path: &Path) -> Result<InstallLockGuard, Prov
     tokio::task::spawn_blocking(move || {
         #[cfg(unix)]
         {
+            use std::io::Write;
             use std::os::fd::AsRawFd;
-            use std::os::unix::fs::OpenOptionsExt;
-            let file = std::fs::OpenOptions::new()
+            use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+            let mut file = std::fs::OpenOptions::new()
+                .read(true)
                 .write(true)
                 .create(true)
                 .mode(0o600)
                 .custom_flags(libc::O_NOFOLLOW)
                 .open(&lock_path)
                 .map_err(|e| ProvisionError::LockFailed(e.to_string()))?;
+            let meta = file
+                .metadata()
+                .map_err(|e| ProvisionError::LockFailed(e.to_string()))?;
+            if !meta.file_type().is_file() {
+                return Err(ProvisionError::LockFailed(format!(
+                    "{} is not a regular file",
+                    lock_path.display()
+                )));
+            }
+            if meta.mode() & 0o077 != 0 {
+                let _ =
+                    std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o600));
+            }
             // SAFETY: file descriptor is open and valid for the duration of flock.
             if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
                 return Err(ProvisionError::LockFailed(
                     std::io::Error::last_os_error().to_string(),
                 ));
             }
+            let _ = file.set_len(0);
+            let _ = write!(file, "{}\n", std::process::id());
+            let _ = file.sync_all();
             Ok(InstallLockGuard { _file: file })
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
         {
+            use std::io::Write;
+            use std::os::windows::io::AsRawHandle;
+            const LOCKFILE_FAIL_IMMEDIATELY: u32 = 0x0000_0001;
+            const LOCKFILE_EXCLUSIVE_LOCK: u32 = 0x0000_0002;
+            #[repr(C)]
+            struct Overlapped {
+                internal: usize,
+                internal_high: usize,
+                offset: u32,
+                offset_high: u32,
+                h_event: *mut std::ffi::c_void,
+            }
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                fn LockFileEx(
+                    h_file: *mut std::ffi::c_void,
+                    dw_flags: u32,
+                    dw_reserved: u32,
+                    n_number_of_bytes_to_lock_low: u32,
+                    n_number_of_bytes_to_lock_high: u32,
+                    lp_overlapped: *mut Overlapped,
+                ) -> i32;
+            }
+            let mut file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .open(&lock_path)
+                .map_err(|e| ProvisionError::LockFailed(e.to_string()))?;
+            let deadline = std::time::Instant::now() + Duration::from_secs(60);
+            loop {
+                let mut overlapped = Overlapped {
+                    internal: 0,
+                    internal_high: 0,
+                    offset: 0,
+                    offset_high: 0,
+                    h_event: std::ptr::null_mut(),
+                };
+                // SAFETY: `file` is open and valid; `LockFileEx` locks byte 0 exclusively and
+                // Windows automatically releases the kernel lock if this process terminates.
+                let locked = unsafe {
+                    LockFileEx(
+                        file.as_raw_handle(),
+                        LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                        0,
+                        1,
+                        0,
+                        &mut overlapped,
+                    )
+                };
+                if locked != 0 {
+                    let _ = file.set_len(0);
+                    let _ = write!(file, "{}\n", std::process::id());
+                    let _ = file.sync_all();
+                    return Ok(InstallLockGuard { _file: file });
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err(ProvisionError::LockFailed(format!(
+                        "timed out waiting for {}",
+                        lock_path.display()
+                    )));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            use std::io::Write;
             let deadline = std::time::Instant::now() + Duration::from_secs(60);
             loop {
                 match std::fs::OpenOptions::new()
@@ -1132,8 +1368,18 @@ async fn acquire_install_lock(lock_path: &Path) -> Result<InstallLockGuard, Prov
                     .create_new(true)
                     .open(&lock_path)
                 {
-                    Ok(_) => return Ok(InstallLockGuard { path: lock_path }),
+                    Ok(mut f) => {
+                        let _ = write!(f, "{}\n", std::process::id());
+                        return Ok(InstallLockGuard { path: lock_path });
+                    }
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        if recover_stale_install_lock_with(
+                            &lock_path,
+                            super::helper::default_process_alive,
+                            super::helper::default_boot_time_ms,
+                        ) {
+                            continue;
+                        }
                         if std::time::Instant::now() >= deadline {
                             return Err(ProvisionError::LockFailed(format!(
                                 "timed out waiting for {}",
@@ -2302,5 +2548,77 @@ mod tests {
             std::fs::read(prev.join("cua-driver")).unwrap(),
             b"appimage-driver-v1"
         );
+    }
+
+    #[test]
+    fn home_dir_falls_back_to_userprofile_and_homedrive_homepath() {
+        use std::ffi::OsStr;
+        assert_eq!(
+            resolve_home_dir_from(
+                Some(OsStr::new("/home/alice")),
+                Some(OsStr::new(r"C:\Users\alice")),
+                None,
+                None,
+            ),
+            Some(PathBuf::from("/home/alice"))
+        );
+        assert_eq!(
+            resolve_home_dir_from(None, Some(OsStr::new(r"C:\Users\alice")), None, None),
+            Some(PathBuf::from(r"C:\Users\alice"))
+        );
+        assert_eq!(
+            resolve_home_dir_from(
+                Some(OsStr::new("")),
+                None,
+                Some(OsStr::new("C:")),
+                Some(OsStr::new(r"\Users\bob")),
+            ),
+            Some(PathBuf::from(r"C:\Users\bob"))
+        );
+        assert_eq!(resolve_home_dir_from(None, None, None, None), None);
+    }
+
+    #[test]
+    fn driver_version_env_preserves_systemroot_and_windir_only() {
+        let filtered = driver_version_env([
+            ("SystemRoot".to_owned(), r"C:\Windows".to_owned()),
+            ("WINDIR".to_owned(), r"C:\Windows".to_owned()),
+            ("AWS_SECRET_ACCESS_KEY".to_owned(), "secret".to_owned()),
+            ("PATH".to_owned(), "/usr/bin".to_owned()),
+        ]);
+        assert_eq!(filtered.len(), 2);
+        assert!(
+            filtered
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("SYSTEMROOT") && v == r"C:\Windows")
+        );
+        assert!(
+            filtered
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("WINDIR") && v == r"C:\Windows")
+        );
+    }
+
+    #[test]
+    fn install_lock_recovers_stale_dead_pid_and_pre_boot_locks_while_keeping_live_locks() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join(".install-live.lock");
+        std::fs::write(&live, "1234\n").unwrap();
+        assert!(!recover_stale_install_lock_with(&live, |p| p == 1234, || 0));
+        assert!(live.is_file());
+
+        let dead = dir.path().join(".install-dead.lock");
+        std::fs::write(&dead, "999999\n").unwrap();
+        assert!(recover_stale_install_lock_with(&dead, |_| false, || 0));
+        assert!(!dead.exists());
+
+        let preboot = dir.path().join(".install-preboot.lock");
+        std::fs::write(&preboot, "1234\n").unwrap();
+        assert!(recover_stale_install_lock_with(
+            &preboot,
+            |_| true,
+            || u64::MAX - 10_000,
+        ));
+        assert!(!preboot.exists());
     }
 }

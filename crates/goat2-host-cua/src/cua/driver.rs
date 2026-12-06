@@ -57,6 +57,7 @@ const PASSED_ENV: &[&str] = &[
     "LANG",
     "SYSTEMROOT",
     "WINDIR",
+    "USERPROFILE",
     "COMSPEC",
     "PATHEXT",
     "APPDATA",
@@ -74,7 +75,9 @@ const PASSED_ENV: &[&str] = &[
     "NO_AT_BRIDGE",
     "XAUTHORITY",
     "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
     "XDG_DATA_HOME",
+    "XDG_DATA_DIRS",
     "SWAYSOCK",
     "HYPRLAND_INSTANCE_SIGNATURE",
     "KDE_FULL_SESSION",
@@ -101,7 +104,9 @@ const LINUX_SYSTEMD_HYDRATED_ENV: &[&str] = &[
     "DESKTOP_SESSION",
     "DBUS_SESSION_BUS_ADDRESS",
     "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
     "XDG_DATA_HOME",
+    "XDG_DATA_DIRS",
     "SWAYSOCK",
     "HYPRLAND_INSTANCE_SIGNATURE",
     "NIRI_SOCKET",
@@ -116,7 +121,10 @@ const LINUX_SYSTEMD_HYDRATED_ENV: &[&str] = &[
 /// allowlisted display/session/a11y keys into `env` when both `WAYLAND_DISPLAY` and `DISPLAY` are
 /// absent. Existing keys in `env` are never overwritten.
 #[cfg(any(target_os = "linux", test))]
-fn merge_linux_systemd_display_env(env: &mut Vec<(String, String)>, systemd_output: &str) {
+pub(crate) fn merge_linux_systemd_display_env(
+    env: &mut Vec<(String, String)>,
+    systemd_output: &str,
+) {
     let has_display = env
         .iter()
         .any(|(k, v)| (k == "WAYLAND_DISPLAY" || k == "DISPLAY") && !v.trim().is_empty());
@@ -138,6 +146,95 @@ fn merge_linux_systemd_display_env(env: &mut Vec<(String, String)>, systemd_outp
         }
         env.retain(|(existing, _)| existing != key);
         env.push((key.to_owned(), value.to_owned()));
+    }
+}
+
+/// Returns whether `CUA_DRIVER_RS_ENABLE_WAYLAND=1` should be injected for a Linux session
+/// (`WL-204`): pure Wayland (`WAYLAND_DISPLAY` set, `DISPLAY` unset), not already set explicitly,
+/// and not running GNOME Shell 50+ (where `winrects@cua` is unsupported for session safety).
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn should_inject_wayland_opt_in(
+    env: &[(String, String)],
+    gnome_shell_major: Option<u32>,
+) -> bool {
+    let lookup = |name: &str| {
+        env.iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.trim())
+            .filter(|v| !v.is_empty())
+    };
+    if lookup("CUA_DRIVER_RS_ENABLE_WAYLAND").is_some() {
+        return false;
+    }
+    let has_wayland = lookup("WAYLAND_DISPLAY").is_some();
+    let has_x11 = lookup("DISPLAY").is_some();
+    if !has_wayland || has_x11 {
+        return false;
+    }
+    let is_gnome = lookup("XDG_CURRENT_DESKTOP")
+        .or_else(|| lookup("XDG_SESSION_DESKTOP"))
+        .or_else(|| lookup("DESKTOP_SESSION"))
+        .is_some_and(|d| d.to_ascii_lowercase().contains("gnome"));
+    if is_gnome && gnome_shell_major.is_some_and(|major| major >= 50) {
+        return false;
+    }
+    true
+}
+
+/// Conditionally injects `CUA_DRIVER_RS_ENABLE_WAYLAND=1` on pure Wayland sessions (`WL-204`).
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn apply_linux_wayland_env(
+    env: &mut Vec<(String, String)>,
+    gnome_shell_major: Option<u32>,
+) {
+    if should_inject_wayland_opt_in(env, gnome_shell_major) {
+        env.push(("CUA_DRIVER_RS_ENABLE_WAYLAND".into(), "1".into()));
+    }
+}
+
+/// Blocking bounded (<= 500 ms) `systemctl --user show-environment` hydration shared with
+/// `permissions::probe_linux_preflight` so preflight checks and driver launches agree (`WL-209`).
+#[cfg(target_os = "linux")]
+pub(crate) fn hydrate_linux_display_env_sync(env: &mut Vec<(String, String)>) {
+    use std::io::Read;
+    let has_display = env
+        .iter()
+        .any(|(k, v)| (k == "WAYLAND_DISPLAY" || k == "DISPLAY") && !v.trim().is_empty());
+    if has_display {
+        return;
+    }
+    let mut cmd = std::process::Command::new("systemctl");
+    cmd.args(["--user", "show-environment"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let Ok(mut child) = spawn_locked(|| cmd.spawn()) else {
+        return;
+    };
+    let deadline = std::time::Instant::now() + Duration::from_millis(500);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return;
+                }
+                let mut buf = Vec::new();
+                if let Some(stdout) = child.stdout.take() {
+                    let _ = stdout.take(64 * 1024).read_to_end(&mut buf);
+                }
+                let text = String::from_utf8_lossy(&buf);
+                merge_linux_systemd_display_env(env, &text);
+                return;
+            }
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return;
+            }
+        }
     }
 }
 
@@ -779,12 +876,25 @@ pub fn is_helper_busy() -> bool {
     ACTIVE_HELPERS.load(std::sync::atomic::Ordering::SeqCst) > 0
 }
 
-struct ActiveHelperGuard;
+struct ActiveHelperGuard {
+    _peer_lock: Option<super::helper::HelperPeerLockGuard>,
+}
 
 impl ActiveHelperGuard {
-    fn acquire() -> Self {
+    fn acquire(helper: Option<&HelperApp>) -> Self {
         ACTIVE_HELPERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Self
+        let peer_lock = helper.and_then(|h| {
+            if h.source == super::helper::HelperSource::Installed {
+                h.app.parent().and_then(|root| {
+                    super::helper::acquire_helper_peer_lock(root, None, Some("goat2-host")).ok()
+                })
+            } else {
+                None
+            }
+        });
+        Self {
+            _peer_lock: peer_lock,
+        }
     }
 }
 
@@ -1009,46 +1119,93 @@ fn remove_socket_if_socket(path: &Path) {
     }
 }
 
-/// Computes and prepares the private embedded daemon IPC endpoint for `state_dir`.
-///
-/// - Unix: `<state_dir>/cua-driver.sock` inside a verified `0700` user-owned non-symlink directory
-///   (removing any stale socket file only if it is actually a Unix socket).
-/// - Windows: unique named pipe `\\.\pipe\cua-driver-host-<pid>-<nonce>`.
-fn prepare_daemon_endpoint(state_dir: &Path) -> std::io::Result<String> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        use std::os::unix::fs::FileTypeExt as _;
-        verify_private_dir(state_dir)?;
-        let sock_path = state_dir.join(DAEMON_SOCKET_FILE);
-        if sock_path.as_os_str().as_bytes().len() >= 104 {
+#[cfg(unix)]
+const UNIX_SUN_PATH_LIMIT: usize = 104;
+
+/// Computes and prepares a private Unix daemon socket path, falling back to `$XDG_RUNTIME_DIR`
+/// (verified `0700` owned by euid) or `/tmp/goat2-cua-<uid>/` when `<state_dir>/cua-driver.sock`
+/// would exceed the 104-byte `sockaddr_un.sun_path` cap (`WL-208`).
+#[cfg(unix)]
+pub(crate) fn prepare_unix_daemon_endpoint_with_runtime(
+    state_dir: &Path,
+    xdg_runtime_dir: Option<&Path>,
+) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::FileTypeExt as _;
+
+    verify_private_dir(state_dir)?;
+    let primary = state_dir.join(DAEMON_SOCKET_FILE);
+    let sock_path = if primary.as_os_str().as_bytes().len() < UNIX_SUN_PATH_LIMIT {
+        primary
+    } else {
+        let digest = Sha256::digest(state_dir.as_os_str().as_bytes());
+        let hash = format!(
+            "{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+            digest[0], digest[1], digest[2], digest[3], digest[4], digest[5]
+        );
+        let runtime_candidate = xdg_runtime_dir
+            .filter(|p| !p.as_os_str().is_empty())
+            .and_then(|rt| {
+                verify_private_dir(rt).ok()?;
+                let candidate = rt.join(format!("goat2-cua-{hash}.sock"));
+                (candidate.as_os_str().as_bytes().len() < UNIX_SUN_PATH_LIMIT).then_some(candidate)
+            });
+        if let Some(candidate) = runtime_candidate {
+            candidate
+        } else {
+            // SAFETY: geteuid has no preconditions and cannot fail.
+            let uid = unsafe { libc::geteuid() };
+            let fallback_dir = PathBuf::from(format!("/tmp/goat2-cua-{uid}"));
+            verify_private_dir(&fallback_dir)?;
+            let candidate = fallback_dir.join(format!("s-{hash}.sock"));
+            if candidate.as_os_str().as_bytes().len() >= UNIX_SUN_PATH_LIMIT {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "embedded daemon socket path exceeds Unix sun_path limit: {}",
+                        candidate.display()
+                    ),
+                ));
+            }
+            candidate
+        }
+    };
+
+    if let Ok(meta) = std::fs::symlink_metadata(&sock_path) {
+        if meta.file_type().is_socket() {
+            std::fs::remove_file(&sock_path)?;
+        } else {
             return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
+                std::io::ErrorKind::PermissionDenied,
                 format!(
-                    "embedded daemon socket path exceeds Unix sun_path limit: {}",
+                    "refusing to overwrite non-socket at {}",
                     sock_path.display()
                 ),
             ));
         }
-        if let Ok(meta) = std::fs::symlink_metadata(&sock_path) {
-            if meta.file_type().is_socket() {
-                std::fs::remove_file(&sock_path)?;
-            } else {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    format!(
-                        "refusing to overwrite non-socket at {}",
-                        sock_path.display()
-                    ),
-                ));
-            }
-        }
-        sock_path.into_os_string().into_string().map_err(|_| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "embedded daemon socket path is not valid UTF-8",
-            )
-        })
+    }
+    sock_path.into_os_string().into_string().map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "embedded daemon socket path is not valid UTF-8",
+        )
+    })
+}
+
+/// Computes and prepares the private embedded daemon IPC endpoint for `state_dir`.
+///
+/// - Unix: `<state_dir>/cua-driver.sock` inside a verified `0700` user-owned non-symlink directory
+///   (falling back to `$XDG_RUNTIME_DIR` or `/tmp/goat2-cua-<uid>/` when `sun_path >= 104`,
+///   `WL-208`, and removing any stale socket file only if it is actually a Unix socket).
+/// - Windows: unique named pipe `\\.\pipe\cua-driver-host-<pid>-<nonce>`.
+fn prepare_daemon_endpoint(state_dir: &Path) -> std::io::Result<String> {
+    #[cfg(unix)]
+    {
+        let xdg_rt = std::env::var_os("XDG_RUNTIME_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        prepare_unix_daemon_endpoint_with_runtime(state_dir, xdg_rt.as_deref())
     }
     #[cfg(windows)]
     {
@@ -2759,10 +2916,28 @@ fn attach_overlay_channel(
     Option<tokio::sync::mpsc::UnboundedSender<String>>,
     OverlayTaskGuard,
 ) {
-    let mut overlay_tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
     let Ok(tokio_stream) = tokio::net::UnixStream::from_std(host_stream) else {
-        return (None, OverlayTaskGuard(overlay_tasks));
+        return (None, OverlayTaskGuard(Vec::new()));
     };
+    attach_overlay_tokio_stream(
+        tokio_stream,
+        on_emergency_stop,
+        on_human_input,
+        overlay_acks,
+    )
+}
+
+#[cfg(unix)]
+fn attach_overlay_tokio_stream(
+    tokio_stream: tokio::net::UnixStream,
+    on_emergency_stop: Option<EmergencyStopCallback>,
+    on_human_input: Option<HumanInputCallback>,
+    overlay_acks: &PendingOverlayAcks,
+) -> (
+    Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    OverlayTaskGuard,
+) {
+    let mut overlay_tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
     let (read_half, mut write_half) = tokio_stream.into_split();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     overlay_tasks.push(tokio::spawn(async move {
@@ -2842,6 +3017,10 @@ pub struct DriverKillHandle {
     daemon_endpoint: Option<String>,
     abort_tx: tokio::sync::watch::Sender<bool>,
     overlay_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    /// Control handle for a driver multiplexed over a shared helper service (`openSession`);
+    /// provides liveness without `waitid` on grandchild PIDs and routes `kill_now()` to
+    /// `stopSession` (C-Gate P1).
+    shared_session_handle: Option<super::helper::SharedSessionHandle>,
 }
 
 struct OverlayTaskGuard(Vec<tokio::task::JoinHandle<()>>);
@@ -2881,6 +3060,9 @@ impl DriverKillHandle {
 
     /// True when the underlying driver process (or its process group) is still alive and unreaped.
     pub fn is_alive(&self) -> bool {
+        if let Some(shared) = self.shared_session_handle.as_ref() {
+            return shared.is_alive();
+        }
         #[cfg(target_os = "macos")]
         if let Some(lifecycle) = self.lifecycle.as_ref() {
             return lifecycle.is_alive(self.is_process_group);
@@ -2924,6 +3106,10 @@ impl DriverKillHandle {
         }
         if let Some(stdin) = self.daemon_liveness_stdin.as_ref() {
             let _ = stdin.lock().unwrap_or_else(|e| e.into_inner()).take();
+        }
+        if let Some(shared) = self.shared_session_handle.as_ref() {
+            shared.stop_now();
+            return;
         }
         #[cfg(windows)]
         if let Some(win_lifecycle) = self.win_lifecycle.as_ref() {
@@ -3074,6 +3260,7 @@ pub struct CuaDriver {
     #[cfg(windows)]
     win_lifecycle: Option<std::sync::Arc<win_process::WinChildLifecycle>>,
     _active_helper: Option<ActiveHelperGuard>,
+    shared_session: Option<super::helper::SharedHelperSessionLease>,
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -3293,7 +3480,11 @@ impl CuaDriver {
         #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
         let mut env = launch.environment_with_extra(std::env::vars(), extra_env);
         #[cfg(target_os = "linux")]
-        hydrate_linux_display_env_if_needed(&mut env).await;
+        {
+            hydrate_linux_display_env_if_needed(&mut env).await;
+            let gnome_major = super::permissions::probe_gnome_shell_major_for_env(&env);
+            apply_linux_wayland_env(&mut env, gnome_major);
+        }
 
         let mut command = tokio::process::Command::new(&launch.executable);
         command
@@ -3539,6 +3730,7 @@ impl CuaDriver {
             #[cfg(windows)]
             win_lifecycle,
             _active_helper: None,
+            shared_session: None,
         };
 
         if !metadata.embedded {
@@ -3571,8 +3763,15 @@ impl CuaDriver {
         #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
         let mut env = launch.environment_with_extra(std::env::vars(), extra_env);
         #[cfg(target_os = "linux")]
-        hydrate_linux_display_env_if_needed(&mut env).await;
-        let _active_helper = launch.helper.is_some().then(ActiveHelperGuard::acquire);
+        {
+            hydrate_linux_display_env_if_needed(&mut env).await;
+            let gnome_major = super::permissions::probe_gnome_shell_major_for_env(&env);
+            apply_linux_wayland_env(&mut env, gnome_major);
+        }
+        let _active_helper = launch
+            .helper
+            .as_ref()
+            .map(|h| ActiveHelperGuard::acquire(Some(h)));
         let hello: std::sync::Arc<std::sync::Mutex<Option<HelperHello>>> = Default::default();
         let overlay_acks: PendingOverlayAcks = Default::default();
 
@@ -3641,7 +3840,82 @@ impl CuaDriver {
             (pid, None, None, OverlayTaskGuard(Vec::new()), client)
         };
 
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(all(not(target_os = "macos"), windows))]
+        let (pid, overlay_tx, overlay_tasks, client, transport_eof, win_lifecycle) = {
+            let mut command = tokio::process::Command::new(&launch.executable);
+            if launch.helper.is_some() {
+                command
+                    .arg("--mcp")
+                    .arg("--capability-manifest")
+                    .arg(launch.manifest_path());
+            } else {
+                command.args(["mcp", "--direct", "--embedded"]);
+            }
+            command
+                .env_clear()
+                .envs(env)
+                .current_dir(&launch.state_dir)
+                .kill_on_drop(true);
+            let builder = TokioChildProcess::builder(command).stderr(Stdio::piped());
+            let (transport, stderr) = spawn_locked(|| builder.spawn()).map_err(|e| {
+                CuaError::Start(format!(
+                    "startup_phase=spawn: {}: {e}",
+                    launch.executable.display()
+                ))
+            })?;
+            let pid = transport.id();
+            // WL-107: Attach the Windows Job Object immediately after spawn (BEFORE MCP
+            // initialize) so a handshake timeout or failure never leaks an orphaned process tree.
+            let win_lifecycle = match pid {
+                Some(child_pid) => match win_process::WinChildLifecycle::attach_pid(
+                    child_pid,
+                    std::sync::Arc::new(std::sync::Mutex::new(None)),
+                    None,
+                ) {
+                    Ok(lc) => Some(lc),
+                    Err(e) => {
+                        drop(transport);
+                        return Err(CuaError::Start(format!(
+                            "assigning Windows driver to Job Object: {e}"
+                        )));
+                    }
+                },
+                None => None,
+            };
+            let _ = (on_emergency_stop, on_human_input);
+            let (overlay_tx, overlay_tasks) = (None, OverlayTaskGuard(Vec::new()));
+            if let Some(stderr) = stderr {
+                spawn_stderr_reader(stderr, hello.clone());
+            }
+            let (eof, transport_eof) = tokio::sync::watch::channel(false);
+            if let Some(tracker) = phase {
+                tracker.set(DriverStartupPhase::Metadata);
+            }
+            let client = ()
+                .serve(EofTransport {
+                    inner: transport,
+                    eof,
+                })
+                .await
+                .map_err(|e| {
+                    if let Some(lc) = win_lifecycle.as_ref() {
+                        lc.terminate_job();
+                    }
+                    CuaError::Start(format!(
+                        "startup_phase=metadata: MCP initialize failed: {e}"
+                    ))
+                })?;
+            (
+                pid,
+                overlay_tx,
+                overlay_tasks,
+                client,
+                transport_eof,
+                win_lifecycle,
+            )
+        };
+
+        #[cfg(all(not(target_os = "macos"), not(windows)))]
         let (pid, overlay_tx, overlay_tasks, client, transport_eof) = {
             let mut command = tokio::process::Command::new(&launch.executable);
             if launch.helper.is_some() {
@@ -3751,24 +4025,6 @@ impl CuaDriver {
             (pid, overlay_tx, overlay_tasks, client, transport_eof)
         };
 
-        #[cfg(windows)]
-        let win_lifecycle = match pid {
-            Some(child_pid) => match win_process::WinChildLifecycle::attach_pid(
-                child_pid,
-                std::sync::Arc::new(std::sync::Mutex::new(None)),
-                None,
-            ) {
-                Ok(lc) => Some(lc),
-                Err(e) => {
-                    let _ = client.cancel().await;
-                    return Err(CuaError::Start(format!(
-                        "assigning Windows driver to Job Object: {e}"
-                    )));
-                }
-            },
-            None => None,
-        };
-
         #[cfg(target_os = "macos")]
         let group = if child_lifecycle.is_some() {
             None
@@ -3839,6 +4095,119 @@ impl CuaDriver {
             #[cfg(windows)]
             win_lifecycle,
             _active_helper,
+            shared_session: None,
+        };
+        if driver.version != pin::DRIVER_VERSION {
+            let got = driver.version.clone();
+            driver.shutdown().await;
+            return Err(CuaError::Version { got });
+        }
+        Ok(driver)
+    }
+
+    /// Starts a driver session multiplexed over a shared `GOAT Computer Use.app` service via
+    /// `openSession` + per-session `"mcp"` and `"overlay"` Unix socket channels (`DF-106`),
+    /// sharing one helper service process across concurrent sessions instead of spawning a new
+    /// helper app per session.
+    #[cfg(unix)]
+    pub async fn start_shared_helper_session(
+        launch: &DriverLaunch,
+        manifest_text: &str,
+        callbacks: DriverCallbacks,
+        extra_env: &[(String, String)],
+        manager: &super::helper::HelperServiceManager,
+    ) -> Result<Self, CuaError> {
+        let Some(helper_app) = launch.helper.as_ref() else {
+            return Err(CuaError::Start(
+                "shared helper session requires a configured helper app".into(),
+            ));
+        };
+        let DriverCallbacks {
+            on_emergency_stop,
+            on_human_input,
+        } = callbacks;
+        let manifest_path = write_private(&launch.state_dir, MANIFEST_FILE, manifest_text)
+            .map_err(|e| CuaError::Start(format!("writing the capability manifest: {e}")))?;
+        let active_helper = ActiveHelperGuard::acquire(Some(helper_app));
+        let lease = manager
+            .open_agent_session(helper_app, &manifest_path, extra_env)
+            .await
+            .map_err(CuaError::Start)?;
+        let descriptor = lease.descriptor().clone();
+        let (mcp_stream, mcp_info) =
+            super::helper::attach_session_channel(&descriptor, "mcp", Duration::from_secs(5))
+                .await
+                .map_err(CuaError::Start)?;
+
+        let overlay_acks: PendingOverlayAcks = Default::default();
+        let (overlay_tx, overlay_tasks) = match super::helper::attach_session_channel(
+            &descriptor,
+            "overlay",
+            Duration::from_secs(2),
+        )
+        .await
+        {
+            Ok((overlay_stream, _)) => attach_overlay_tokio_stream(
+                overlay_stream,
+                on_emergency_stop,
+                on_human_input,
+                &overlay_acks,
+            ),
+            Err(err) => {
+                tracing::debug!(
+                    target: "goat2_host::cua::driver",
+                    "shared helper session overlay attach skipped: {err}"
+                );
+                (None, OverlayTaskGuard(Vec::new()))
+            }
+        };
+
+        let (read_half, write_half) = tokio::io::split(mcp_stream);
+        let client = ().serve((read_half, write_half)).await.map_err(|e| {
+            CuaError::Start(format!(
+                "startup_phase=metadata: shared session MCP initialize failed: {e}"
+            ))
+        })?;
+        let version = client
+            .peer_info()
+            .and_then(|info| info.server_info.as_ref().map(|i| i.version.clone()))
+            .unwrap_or_default();
+        let helper_hello = HelperHello {
+            pid: mcp_info.service_pid,
+            bundle_id: mcp_info
+                .bundle_id
+                .unwrap_or_else(|| descriptor.bundle_id.clone()),
+            features: descriptor.features.clone(),
+        };
+        if let Err(why) = super::helper::require_goat2_helper_features(&helper_hello) {
+            drop(overlay_tasks);
+            let _ = client.cancel().await;
+            lease.close().await;
+            return Err(CuaError::Start(why));
+        }
+
+        let (abort_tx, abort_rx) = tokio::sync::watch::channel(false);
+        let driver = Self {
+            backend: DriverBackend::McpStdio(client),
+            manifest: manifest_text.to_owned(),
+            pid: mcp_info.driver_pid,
+            version,
+            helper: Some(helper_hello),
+            abort_tx,
+            abort_rx,
+            #[cfg(not(target_os = "macos"))]
+            transport_eof: None,
+            overlay_tx,
+            overlay_seq: std::sync::atomic::AtomicU64::new(0),
+            overlay_acks,
+            _overlay_tasks: overlay_tasks,
+            _group: None,
+            #[cfg(target_os = "macos")]
+            child_lifecycle: None,
+            #[cfg(windows)]
+            win_lifecycle: None,
+            _active_helper: Some(active_helper),
+            shared_session: Some(lease),
         };
         if driver.version != pin::DRIVER_VERSION {
             let got = driver.version.clone();
@@ -3874,6 +4243,10 @@ impl CuaDriver {
             daemon_endpoint,
             abort_tx: self.abort_tx.clone(),
             overlay_tx: self.overlay_tx.clone(),
+            shared_session_handle: self
+                .shared_session
+                .as_ref()
+                .map(super::helper::SharedHelperSessionLease::control_handle),
         }
     }
 
@@ -3958,6 +4331,9 @@ impl CuaDriver {
 
     /// True when the child process is still running (neither exited/zombie nor reaped).
     pub fn is_child_running(&self) -> bool {
+        if let Some(shared) = self.shared_session.as_ref() {
+            return shared.is_alive();
+        }
         #[cfg(target_os = "macos")]
         if let Some(lifecycle) = self.child_lifecycle.as_ref() {
             return lifecycle.is_running();
@@ -4337,6 +4713,9 @@ impl CuaDriver {
         };
         drop(self.overlay_tx);
         drop(self._overlay_tasks);
+        if let Some(lease) = self.shared_session {
+            lease.close().await;
+        }
         drop(self._group);
         drop(self._active_helper);
         #[cfg(windows)]
@@ -5072,7 +5451,22 @@ fn write_private(dir: &Path, name: &str, text: &str) -> std::io::Result<PathBuf>
             std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        builder.create(dir)?;
+        let meta = std::fs::symlink_metadata(dir)?;
+        if !meta.file_type().is_dir()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("{} is a symlink or reparse point", dir.display()),
+            ));
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     builder.create(dir)?;
     let target = dir.join(name);
     let temp = dir.join(format!(
@@ -5735,6 +6129,7 @@ while True:
             daemon_endpoint: None,
             abort_tx: abort_tx1,
             overlay_tx: None,
+            shared_session_handle: None,
         };
         // Generous grace for the graceful-SIGTERM sub-case so signal cleanup never races
         // CPU load; sub-case 2 exercises the real 200ms SIGKILL escalation grace.
@@ -5792,6 +6187,7 @@ while True:
             daemon_endpoint: None,
             abort_tx: abort_tx2,
             overlay_tx: None,
+            shared_session_handle: None,
         };
         let kill_started = std::time::Instant::now();
         handle2.kill_now();
@@ -5860,6 +6256,7 @@ while True:
             daemon_endpoint: None,
             abort_tx: abort_tx3,
             overlay_tx: None,
+            shared_session_handle: None,
         };
         handle3.kill_now();
         let wait_dead = std::time::Instant::now();
@@ -7872,6 +8269,7 @@ for raw in sys.stdin:
             daemon_endpoint: None,
             abort_tx,
             overlay_tx: None,
+            shared_session_handle: None,
         };
         assert!(kill.is_alive());
         kill.kill_now_with_grace(Duration::from_millis(50));
@@ -7883,5 +8281,361 @@ for raw in sys.stdin:
         assert!(!status.success());
         assert!(!kill.is_alive());
         assert!(!lifecycle.is_alive());
+    }
+
+    #[test]
+    fn wayland_opt_in_injects_only_on_pure_wayland_non_gnome50() {
+        // Pure Wayland (no DISPLAY) on KDE/Sway/GNOME 49 injects CUA_DRIVER_RS_ENABLE_WAYLAND=1.
+        let mut pure_wayland = vec![
+            ("WAYLAND_DISPLAY".to_owned(), "wayland-0".to_owned()),
+            ("XDG_CURRENT_DESKTOP".to_owned(), "GNOME".to_owned()),
+        ];
+        apply_linux_wayland_env(&mut pure_wayland, Some(49));
+        assert!(
+            pure_wayland
+                .iter()
+                .any(|(k, v)| k == "CUA_DRIVER_RS_ENABLE_WAYLAND" && v == "1")
+        );
+
+        // GNOME 50+ on pure Wayland does NOT inject Wayland opt-in for session safety.
+        let mut gnome_50 = vec![
+            ("WAYLAND_DISPLAY".to_owned(), "wayland-0".to_owned()),
+            ("XDG_CURRENT_DESKTOP".to_owned(), "ubuntu:GNOME".to_owned()),
+        ];
+        apply_linux_wayland_env(&mut gnome_50, Some(50));
+        assert!(
+            !gnome_50
+                .iter()
+                .any(|(k, _)| k == "CUA_DRIVER_RS_ENABLE_WAYLAND")
+        );
+
+        // XWayland (both DISPLAY and WAYLAND_DISPLAY) does not force experimental Wayland opt-in.
+        let mut xwayland = vec![
+            ("DISPLAY".to_owned(), ":0".to_owned()),
+            ("WAYLAND_DISPLAY".to_owned(), "wayland-0".to_owned()),
+        ];
+        apply_linux_wayland_env(&mut xwayland, None);
+        assert!(
+            !xwayland
+                .iter()
+                .any(|(k, _)| k == "CUA_DRIVER_RS_ENABLE_WAYLAND")
+        );
+
+        // Explicit CUA_DRIVER_RS_ENABLE_WAYLAND=0 is respected.
+        let mut explicit_off = vec![
+            ("WAYLAND_DISPLAY".to_owned(), "wayland-0".to_owned()),
+            ("CUA_DRIVER_RS_ENABLE_WAYLAND".to_owned(), "0".to_owned()),
+        ];
+        apply_linux_wayland_env(&mut explicit_off, None);
+        assert_eq!(
+            explicit_off
+                .iter()
+                .filter(|(k, _)| k == "CUA_DRIVER_RS_ENABLE_WAYLAND")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn passed_env_includes_userprofile_and_xdg_cache_and_data_dirs() {
+        for key in [
+            "USERPROFILE",
+            "XDG_CONFIG_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_DATA_DIRS",
+            "CUA_DRIVER_RS_ENABLE_WAYLAND",
+        ] {
+            assert!(PASSED_ENV.contains(&key), "PASSED_ENV missing {key}");
+        }
+        for key in ["XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_DIRS"] {
+            assert!(
+                LINUX_SYSTEMD_HYDRATED_ENV.contains(&key),
+                "LINUX_SYSTEMD_HYDRATED_ENV missing {key}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prepare_unix_daemon_endpoint_falls_back_when_sun_path_exceeds_limit() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let long_state = dir
+            .path()
+            .join("a".repeat(45))
+            .join("b".repeat(45))
+            .join("c".repeat(45));
+        let rt_dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(rt_dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let primary_len = long_state
+            .join(DAEMON_SOCKET_FILE)
+            .as_os_str()
+            .as_bytes()
+            .len();
+        assert!(primary_len >= UNIX_SUN_PATH_LIMIT);
+
+        let ep = prepare_unix_daemon_endpoint_with_runtime(&long_state, Some(rt_dir.path()))
+            .expect("should fall back to XDG_RUNTIME_DIR or /tmp");
+        assert!(
+            ep.len() < UNIX_SUN_PATH_LIMIT,
+            "fallback endpoint must fit sun_path: {ep}"
+        );
+        assert!(ep.ends_with(".sock"), "{ep}");
+
+        // Without XDG_RUNTIME_DIR, falls back cleanly to /tmp/goat2-cua-<uid>/s-<hash>.sock.
+        let ep_tmp =
+            prepare_unix_daemon_endpoint_with_runtime(&long_state, None).expect("tmp fallback");
+        assert!(ep_tmp.len() < UNIX_SUN_PATH_LIMIT, "{ep_tmp}");
+        assert!(ep_tmp.starts_with("/tmp/goat2-cua-"), "{ep_tmp}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shared_helper_session_driver_tracks_liveness_and_stops_on_kill_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("fake-shared-mcp-service");
+        let sock_path = dir.path().join("shared-mcp.sock");
+        let stop_log = dir.path().join("stopped.log");
+        let bundle_id = "si.goat.goat2.dev.computer-use";
+        let driver_ver = pin::DRIVER_VERSION;
+
+        write_fake_executable(
+            &exe,
+            format!(
+                r#"#!/usr/bin/env python3
+import json, os, socket, subprocess, sys, threading
+
+sock_path = {sock_path:?}
+stop_log = {stop_log:?}
+bundle_id = {bundle_id:?}
+driver_ver = {driver_ver:?}
+try:
+    os.unlink(sock_path)
+except FileNotFoundError:
+    pass
+
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(sock_path)
+srv.listen(16)
+
+launch_tok = "shared-launch-token-0123456789abcdef"
+sessions = {{}}
+conns = {{}}
+
+def serve_mcp(conn, sid):
+    buf = b""
+    while True:
+        try:
+            chunk = conn.recv(4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        buf += chunk
+        while b"\n" in buf:
+            line, buf = buf.split(b"\n", 1)
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line.decode())
+            except Exception:
+                continue
+            method = msg.get("method")
+            rid = msg.get("id")
+            if method == "initialize" and rid is not None:
+                reply = {{
+                    "jsonrpc": "2.0",
+                    "id": rid,
+                    "result": {{
+                        "protocolVersion": msg.get("params", {{}}).get("protocolVersion", "2024-11-05"),
+                        "capabilities": {{"tools": {{}}}},
+                        "serverInfo": {{"name": "cua-driver", "version": driver_ver}},
+                    }},
+                }}
+                conn.sendall((json.dumps(reply) + "\n").encode())
+    try:
+        conn.close()
+    except OSError:
+        pass
+
+def accept_loop():
+    while True:
+        try:
+            conn, _ = srv.accept()
+        except OSError:
+            break
+        conn.sendall((json.dumps({{"type": "challenge", "protocol": 1}}) + "\n").encode())
+        raw = b""
+        while not raw.endswith(b"\n"):
+            ch = conn.recv(1)
+            if not ch:
+                break
+            raw += ch
+        if not raw:
+            conn.close()
+            continue
+        req = json.loads(raw.decode())
+        sid = req.get("session")
+        ch_name = req.get("channel")
+        if req.get("launch") == launch_tok and sid in sessions and sessions[sid]["token"] == req.get("token"):
+            # Report a grandchild PID (sleep child) that is NOT a direct child of goat2-host!
+            gp = sessions[sid]["driver_pid"]
+            reply = {{
+                "type": "attached",
+                "channel": ch_name,
+                "servicePid": os.getpid(),
+                "driverPid": gp,
+                "generation": 1,
+                "bundleId": bundle_id,
+            }}
+            conn.sendall((json.dumps(reply) + "\n").encode())
+            if ch_name == "mcp":
+                conns[sid] = conn
+                threading.Thread(target=serve_mcp, args=(conn, sid), daemon=True).start()
+            else:
+                # Keep overlay socket open until session stops.
+                pass
+        else:
+            conn.sendall((json.dumps({{"type": "refused", "reason": "unauthorized"}}) + "\n").encode())
+            conn.close()
+
+threading.Thread(target=accept_loop, daemon=True).start()
+
+sys.stdout.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": bundle_id, "features": ["sessions", "overlayAck"]}}) + "\n")
+sys.stdout.flush()
+
+for line in sys.stdin:
+    req = json.loads(line)
+    rid = req["id"]
+    method = req["method"]
+    params = req.get("params") or {{}}
+    if method == "openSession":
+        sid = params["sessionId"]
+        gp = subprocess.Popen(["/bin/sleep", "30"])
+        sessions[sid] = {{"token": params["token"], "driver_pid": gp.pid, "proc": gp}}
+        res = {{"sessionId": sid, "socketPath": sock_path, "servicePid": os.getpid(), "launch": launch_tok}}
+        sys.stdout.write(json.dumps({{"id": rid, "result": res}}) + "\n")
+    elif method == "stopSession":
+        sid = params.get("sessionId")
+        info = sessions.get(sid)
+        stopped = info is not None
+        if info is not None:
+            with open(stop_log, "a") as f:
+                f.write(sid + "\n")
+                f.flush()
+            try:
+                info["proc"].terminate()
+            except OSError:
+                pass
+            c = conns.pop(sid, None)
+            if c is not None:
+                try:
+                    c.close()
+                except OSError:
+                    pass
+        sys.stdout.write(json.dumps({{"id": rid, "result": {{"stopped": stopped}}}}) + "\n")
+    elif method == "closeSession":
+        sid = params.get("sessionId")
+        info = sessions.pop(sid, None)
+        if info is not None:
+            try:
+                info["proc"].terminate()
+                info["proc"].wait(timeout=1)
+            except Exception:
+                pass
+        sys.stdout.write(json.dumps({{"id": rid, "result": {{}}}}) + "\n")
+    sys.stdout.flush()
+srv.close()
+"#,
+                sock_path = sock_path.display().to_string(),
+                stop_log = stop_log.display().to_string(),
+            ),
+        );
+
+        let helper = HelperApp {
+            app: dir.path().join("FakeShared.app"),
+            executable: exe,
+            bundle_id: bundle_id.to_owned(),
+            source: super::super::helper::HelperSource::Bundled,
+        };
+        let manager = super::super::helper::HelperServiceManager::new();
+        let launch_a = DriverLaunch::through(helper.clone(), dir.path().join("state-a"));
+        let launch_b = DriverLaunch::through(helper, dir.path().join("state-b"));
+        let manifest_text =
+            super::super::manifest::capability_manifest(&[], Some(&["check_permissions"]));
+
+        let driver_a = CuaDriver::start_shared_helper_session(
+            &launch_a,
+            &manifest_text,
+            DriverCallbacks::default(),
+            &[],
+            &manager,
+        )
+        .await
+        .expect("start shared session A");
+        let driver_b = CuaDriver::start_shared_helper_session(
+            &launch_b,
+            &manifest_text,
+            DriverCallbacks::default(),
+            &[],
+            &manager,
+        )
+        .await
+        .expect("start shared session B");
+
+        // C-Gate P1: Shared-session driver with grandchild PID MUST report live (not ECHILD!).
+        assert!(
+            driver_a.is_child_running(),
+            "shared session A must report is_child_running == true"
+        );
+        assert!(
+            !driver_a.is_connection_lost(),
+            "shared session A must report is_connection_lost == false"
+        );
+        assert!(driver_b.is_child_running());
+        assert!(!driver_b.is_connection_lost());
+
+        let mut kill_a = driver_a.kill_handle();
+        assert!(kill_a.is_alive(), "kill_handle.is_alive() must be true");
+
+        // C-Gate P1: Emergency stop (`kill_now`) stops ONLY session A via `stopSession` while
+        // leaving sibling session B live on the same shared service!
+        kill_a.kill_now();
+        assert!(!kill_a.is_alive(), "kill_handle.is_alive() must flip false");
+        assert!(
+            !driver_a.is_child_running(),
+            "driver A is_child_running must flip false"
+        );
+        assert!(
+            driver_a.is_connection_lost(),
+            "driver A is_connection_lost must flip true"
+        );
+
+        let wait_stop = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !stop_log.exists()
+            || std::fs::read_to_string(&stop_log)
+                .unwrap_or_default()
+                .trim()
+                .is_empty()
+        {
+            assert!(
+                tokio::time::Instant::now() < wait_stop,
+                "shared helper service did not receive stopSession after kill_now()"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // Sibling session B remains completely unaffected on the shared helper service!
+        assert!(driver_b.is_child_running());
+        assert!(!driver_b.is_connection_lost());
+        assert_eq!(manager.active_claims(bundle_id).await, 2);
+
+        driver_a.shutdown().await;
+        assert_eq!(manager.active_claims(bundle_id).await, 1);
+        driver_b.shutdown().await;
+        assert_eq!(manager.active_claims(bundle_id).await, 0);
     }
 }

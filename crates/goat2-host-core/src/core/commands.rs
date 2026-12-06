@@ -6451,7 +6451,8 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         } => create_attachment_upload_boxed(host, client_request_id, thread_id, attachment).await,
         // R-D phones: reached only on a host that serves no phones (with phones the command path above makes it)
         // slice 4's host part serves cancel_phone_invite; until then it passes, so a resend runs again then
-        // C5-38: answered above where crate::cua::status serves it (macOS); elsewhere it passes
+        // C5-38 / WL-101 / WL-201: answered above where crate::cua::status serves it (macOS,
+        // Windows, and Linux); elsewhere it passes
         // C5-47: list_computer_use_apps is answered above as a reserved read; revoke_computer_use_app
         // is a keyed write for UI clients only (never exposed to MCP).
         Command::ListComputerUseApps { .. } => Err(Refused::passing(
@@ -11521,11 +11522,17 @@ impl Host {
         if let Some(engine) = self.inner.opts.app_engine.as_ref() {
             if let Some(avail) = probed.input_monitoring {
                 engine.update_escape_tap_available(avail);
-            } else if has_helper {
+            } else if has_helper || !cfg!(target_os = "macos") {
                 engine.update_escape_tap_available(false);
             }
         }
         let mut perms = probed.permissions;
+        if probed.secure_desktop && perms.diagnostic_reason.is_none() {
+            perms.diagnostic_reason = Some(
+                "Windows secure desktop / lock screen active; computer use is paused until the Default desktop returns."
+                    .to_owned(),
+            );
+        }
         let app_diag = self.screen_app_diagnostic(&ThreadId::new("_host")).await;
         if perms.diagnostic_reason.is_none() && !app_diag.available && !app_diag.message.is_empty()
         {

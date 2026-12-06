@@ -20,7 +20,7 @@ use goat2_contracts::{
 use serde_json::json;
 
 use super::driver::HelperApp;
-use super::permissions::grant_steps;
+use super::permissions::grant_steps_for_os;
 use super::{CuaDriver, DriverLaunch, HostTcc, Permission, PermissionStatus, manifest};
 
 /// The whole check (driver start, `check_permissions`, stop) gives up after this and answers
@@ -68,6 +68,8 @@ pub struct StatusMeta {
     pub host_app_path: Option<PathBuf>,
     pub diagnostic_reason: Option<String>,
     pub platform_preflight: Option<super::permissions::PlatformPreflightDiagnostics>,
+    /// True when Windows reports a secure desktop / lock screen / UAC prompt (`WL-108`).
+    pub secure_desktop: bool,
 }
 
 /// The probe driver configured for a host whose data dir is `data_dir` (None: no driver).
@@ -90,12 +92,15 @@ pub async fn read(launch: Option<DriverLaunch>) -> ComputerUsePermissions {
     read_with_meta(launch, true, None).await
 }
 
-/// Live permissions answer paired with the probed Input Monitoring status (when attributed),
-/// so callers like `CuaAppEngine::readiness` reuse the single probe without spawning a second helper.
+/// Live permissions answer paired with the probed Input Monitoring status (when attributed) and
+/// Windows secure-desktop flag, so callers like `CuaAppEngine::readiness` reuse the single probe
+/// without spawning a second helper.
 #[derive(Debug, Clone)]
 pub struct StatusProbeResult {
     pub permissions: ComputerUsePermissions,
     pub input_monitoring: Option<bool>,
+    /// True when Windows reported a lock screen or UAC secure desktop (`WL-105` / `WL-108`).
+    pub secure_desktop: bool,
 }
 
 /// Like [read], attaching the persisted `computerUseEnabled` toggle and helper discovery metadata
@@ -137,30 +142,35 @@ pub async fn read_with_meta_and_input_monitoring(
         }
         _ => None,
     };
-    let driver_source = match &probe {
-        Probe::Answered(status) => status.source.clone(),
+    let answered_status = match &probe {
+        Probe::Answered(status) => Some(status.clone()),
         _ => None,
     };
     let platform_preflight = tokio::task::spawn_blocking(move || {
-        let diag = super::permissions::probe_platform_preflight(
+        let diag = super::permissions::probe_platform_preflight_with_status(
             driver_exe.as_deref(),
-            driver_source.as_ref(),
+            answered_status.as_ref(),
         );
-        (!diag.is_empty()).then_some(diag)
+        (!diag.is_empty() || diag.secure_desktop).then_some(diag)
     })
     .await
     .ok()
     .flatten();
+    let secure_desktop = platform_preflight
+        .as_ref()
+        .is_some_and(|diag| diag.secure_desktop);
     let meta = StatusMeta {
         enabled: Some(enabled),
         helper,
         host_app_path,
         diagnostic_reason,
         platform_preflight,
+        secure_desktop,
     };
     StatusProbeResult {
         permissions: answer_with_meta(&probe, &host, now_ms(), &meta),
         input_monitoring,
+        secure_desktop,
     }
 }
 
@@ -245,6 +255,7 @@ async fn probe(launch: &DriverLaunch) -> Probe {
     match reply.map(|r| r.structured) {
         Ok(Some(value)) => match serde_json::from_value::<PermissionStatus>(value) {
             Ok(status) => {
+                #[cfg(target_os = "macos")]
                 let finalized =
                     finalize_probe_status(status, helper, has_helper, std::env::consts::OS, || {
                         super::permissions::AutomationDiagnostics::from_targets(vec![
@@ -257,6 +268,15 @@ async fn probe(launch: &DriverLaunch) -> Probe {
                         ])
                     })
                     .await;
+                #[cfg(not(target_os = "macos"))]
+                let finalized = finalize_probe_status(
+                    status,
+                    helper,
+                    has_helper,
+                    std::env::consts::OS,
+                    super::permissions::AutomationDiagnostics::default,
+                )
+                .await;
                 Probe::Answered(finalized)
             }
             Err(error) => {
@@ -405,7 +425,7 @@ pub fn answer_with_meta_for_os(
                 ComputerUseReadiness::PermissionMissing
             };
             let next_step = (!missing.is_empty()).then(|| {
-                let mut steps = grant_steps(&missing, app);
+                let mut steps = grant_steps_for_os(&missing, app, os);
                 // Through the helper no restart is needed: every check starts a fresh helper and
                 // the host restarts the driver once the grants arrive (G36).
                 if status.helper.is_some() {
@@ -426,6 +446,11 @@ pub fn answer_with_meta_for_os(
             )
         }
     };
+    let secure_desktop = meta.secure_desktop
+        || meta
+            .platform_preflight
+            .as_ref()
+            .is_some_and(|preflight| preflight.secure_desktop);
     if let Some(preflight) = meta.platform_preflight.as_ref()
         && preflight.has_blocking()
         && state == ComputerUseReadiness::Ready
@@ -433,6 +458,14 @@ pub fn answer_with_meta_for_os(
         state = ComputerUseReadiness::DriverUnavailable;
         if let Some(step) = preflight.next_step.clone() {
             next_step = Some(step);
+        }
+    } else if secure_desktop && state == ComputerUseReadiness::Ready {
+        state = ComputerUseReadiness::DriverUnavailable;
+        if next_step.is_none() {
+            next_step = Some(
+                "Unlock the Windows screen or dismiss the Windows security prompt, then check again."
+                    .to_owned(),
+            );
         }
     }
     let uses_helper = meta.helper.is_some()
@@ -453,9 +486,11 @@ pub fn answer_with_meta_for_os(
             .as_ref()
             .and_then(|p| clean_wire_line(&p.to_string_lossy(), 4096))
     });
+    // WL-108 / WL-210: Screen Recording restart requirement is strictly macOS TCC behavior.
     let needs_restart = if meta.enabled.is_some() || meta.helper.is_some() {
         Some(
-            !uses_helper
+            os == "macos"
+                && !uses_helper
                 && matches!(
                     probe,
                     Probe::Answered(status)
@@ -470,7 +505,8 @@ pub fn answer_with_meta_for_os(
     let probe_diagnostic = match probe {
         Probe::HelperUnreachable(reason) => Some(reason.clone()),
         Probe::Answered(status)
-            if (*host == HostTcc::NotApplicable || status.host_attributed(host))
+            if os == "macos"
+                && (*host == HostTcc::NotApplicable || status.host_attributed(host))
                 && status.input_monitoring == Some(false) =>
         {
             Some(super::permissions::input_monitoring_warning(app))
@@ -486,12 +522,16 @@ pub fn answer_with_meta_for_os(
         (None, Some(probe_note)) => Some(probe_note.to_owned()),
         (None, None) => None,
     };
-    let auto_note = match probe {
-        Probe::Answered(status) => status
-            .automation
-            .as_ref()
-            .and_then(|a| a.diagnostic_note(app)),
-        _ => None,
+    let auto_note = if os == "macos" {
+        match probe {
+            Probe::Answered(status) => status
+                .automation
+                .as_ref()
+                .and_then(|a| a.diagnostic_note(app)),
+            _ => None,
+        }
+    } else {
+        None
     };
     let combined_diagnostic = match (combined_diagnostic, auto_note) {
         (Some(a), Some(b)) => Some(format!("{a}; {b}")),
@@ -500,7 +540,13 @@ pub fn answer_with_meta_for_os(
     let platform_note = meta
         .platform_preflight
         .as_ref()
-        .and_then(super::permissions::PlatformPreflightDiagnostics::diagnostic_note);
+        .and_then(super::permissions::PlatformPreflightDiagnostics::diagnostic_note)
+        .or_else(|| {
+            secure_desktop.then(|| {
+                "Windows secure desktop / lock screen active; computer use is paused until Default desktop returns."
+                    .to_owned()
+            })
+        });
     let combined_diagnostic = match (combined_diagnostic, platform_note) {
         (Some(a), Some(b)) => Some(format!("{a}; {b}")),
         (a, b) => a.or(b),
@@ -901,6 +947,7 @@ mod tests {
             host_app_path: Some(PathBuf::from("/Applications/GOAT 2.app")),
             diagnostic_reason: None,
             platform_preflight: None,
+            secure_desktop: false,
         };
         let p = answer_with_meta(
             &Probe::HelperUnreachable("helper exited before answering hello".into()),
@@ -1004,6 +1051,7 @@ mod tests {
             host_app_path: Some(PathBuf::from("/Applications/GOAT 2 (Dev).app")),
             diagnostic_reason: Some("installed goat2 helper\nwith clean line".into()),
             platform_preflight: None,
+            secure_desktop: false,
         };
         let v = wire(&answer_with_meta(
             &Probe::Answered(through),
@@ -1052,6 +1100,7 @@ mod tests {
             host_app_path: Some(PathBuf::from("/Applications/GOAT 2 (Dev).app")),
             diagnostic_reason: None,
             platform_preflight: None,
+            secure_desktop: false,
         };
         let dv = wire(&answer_with_meta(
             &Probe::Answered(status(true, false, 500)),
@@ -1080,6 +1129,7 @@ mod tests {
             uipi_elevation_mismatch: true,
             uia_helper_present: Some(false),
             uia_helper_path: Some(PathBuf::from("/win/cua-driver-uia.exe")),
+            ..Default::default()
         });
         let win_v = wire(&answer_with_meta(
             &Probe::Answered(status(true, true, 500)),
@@ -1328,6 +1378,73 @@ mod tests {
                 .unwrap()
                 .contains("x-apple")
         );
+    }
+
+    #[test]
+    fn windows_secure_desktop_and_non_macos_needs_restart_and_copy_isolation() {
+        let win_status: PermissionStatus = serde_json::from_value(json!({
+            "elevated": false,
+            "uia": true,
+            "inputDesktop": "Winlogon",
+            "connectState": "active"
+        }))
+        .unwrap();
+        let preflight = super::super::permissions::probe_windows_preflight_with_status(
+            None,
+            None,
+            win_status.windows.as_deref(),
+        );
+        assert!(preflight.secure_desktop);
+        let answer = answer_with_meta_for_os(
+            &Probe::Answered(win_status),
+            &HostTcc::NotApplicable,
+            500,
+            &StatusMeta {
+                enabled: Some(true),
+                secure_desktop: preflight.secure_desktop,
+                platform_preflight: Some(preflight),
+                ..Default::default()
+            },
+            "windows",
+        );
+        let serialized = serde_json::to_string(&wire(&answer)).unwrap();
+        assert_eq!(answer.state, ComputerUseReadiness::DriverUnavailable);
+        assert_eq!(answer.needs_restart, Some(false));
+        assert!(
+            !serialized.contains("macOS")
+                && !serialized.contains("System Settings")
+                && !serialized.contains("x-apple.systempreferences"),
+            "Windows answer leaked macOS copy: {serialized}"
+        );
+        assert!(
+            answer
+                .diagnostic_reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("Winlogon")
+        );
+
+        // Even with a macOS-shaped missing ScreenRecording status evaluated under Windows/Linux,
+        // `needs_restart` stays false and copy stays non-macOS.
+        for os in ["windows", "linux"] {
+            let mut missing_sr = status(true, false, 500);
+            missing_sr.input_monitoring = Some(false);
+            let ans = answer_with_meta_for_os(
+                &Probe::Answered(missing_sr),
+                &HostTcc::NotApplicable,
+                501,
+                &StatusMeta {
+                    enabled: Some(true),
+                    ..Default::default()
+                },
+                os,
+            );
+            assert_eq!(ans.needs_restart, Some(false));
+            let s = serde_json::to_string(&wire(&ans)).unwrap();
+            assert!(!s.contains("macOS"), "{os}: {s}");
+            assert!(!s.contains("System Settings"), "{os}: {s}");
+            assert!(!s.contains("x-apple.systempreferences"), "{os}: {s}");
+        }
     }
 
     /// The real driver answers the probe (its manifest allows check_permissions alone). From a

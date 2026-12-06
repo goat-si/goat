@@ -1166,6 +1166,8 @@ struct RawPermissionStatus {
     // Windows `check_permissions` fields (`goat-cu` `platform-windows`):
     #[serde(default)]
     elevated: Option<bool>,
+    #[serde(default, alias = "helperElevated")]
+    helper_elevated: Option<bool>,
     #[serde(default)]
     integrity_level: Option<String>,
     #[serde(default)]
@@ -1174,6 +1176,12 @@ struct RawPermissionStatus {
     uia: Option<bool>,
     #[serde(default)]
     post_message: Option<bool>,
+    #[serde(default, alias = "inputDesktop")]
+    input_desktop: Option<String>,
+    #[serde(default, alias = "connectState")]
+    connect_state: Option<String>,
+    #[serde(default, alias = "interactiveSession")]
+    session_interactive: Option<bool>,
     // Linux `check_permissions` fields (`goat-cu` `platform-linux`):
     #[serde(default)]
     x11: Option<bool>,
@@ -1201,10 +1209,14 @@ struct RawPermissionStatus {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WindowsPermissionStatus {
     pub elevated: Option<bool>,
+    pub helper_elevated: Option<bool>,
     pub integrity_level: Option<String>,
     pub integrity_level_rid: Option<u32>,
     pub uia: Option<bool>,
     pub post_message: Option<bool>,
+    pub input_desktop: Option<String>,
+    pub connect_state: Option<String>,
+    pub session_interactive: Option<bool>,
 }
 
 /// Linux-specific fields reported by `goat-cu`'s `check_permissions` (`platform-linux`).
@@ -1250,10 +1262,14 @@ pub struct PermissionStatus {
 impl From<RawPermissionStatus> for PermissionStatus {
     fn from(raw: RawPermissionStatus) -> Self {
         let has_windows = raw.elevated.is_some()
+            || raw.helper_elevated.is_some()
             || raw.integrity_level.is_some()
             || raw.integrity_level_rid.is_some()
             || raw.uia.is_some()
-            || raw.post_message.is_some();
+            || raw.post_message.is_some()
+            || raw.input_desktop.is_some()
+            || raw.connect_state.is_some()
+            || raw.session_interactive.is_some();
         let has_linux = raw.x11.is_some()
             || raw.wayland.is_some()
             || raw.wayland_enabled.is_some()
@@ -1267,10 +1283,14 @@ impl From<RawPermissionStatus> for PermissionStatus {
         let windows = has_windows.then(|| {
             Box::new(WindowsPermissionStatus {
                 elevated: raw.elevated,
+                helper_elevated: raw.helper_elevated,
                 integrity_level: raw.integrity_level,
                 integrity_level_rid: raw.integrity_level_rid,
                 uia: raw.uia,
                 post_message: raw.post_message,
+                input_desktop: raw.input_desktop,
+                connect_state: raw.connect_state,
+                session_interactive: raw.session_interactive,
             })
         });
         let linux = has_linux.then(|| {
@@ -1425,19 +1445,36 @@ pub fn identity_unverified_error(source: Option<&Value>, app_name: &str) -> Surf
 
 /// `computer_use_permission_missing`: nothing ran; a person turns the grants on for `app_name`.
 pub fn not_ready_error(missing: &[Permission], app_name: &str) -> SurfaceError {
+    not_ready_error_for_os(missing, app_name, std::env::consts::OS)
+}
+
+/// Platform-aware `computer_use_permission_missing` error (`WL-108` / `WL-210`), ensuring Windows
+/// and Linux never emit macOS or System Settings copy.
+pub fn not_ready_error_for_os(missing: &[Permission], app_name: &str, os: &str) -> SurfaceError {
     let panes: Vec<&str> = missing.iter().map(|p| p.settings_pane()).collect();
-    let mut error = SurfaceError::new(
-        ErrorCode::Unavailable,
-        "computer_use_permission_missing",
-        format!(
+    let message = match os {
+        "windows" => format!(
+            "{app_name} cannot access Windows desktop controls or capture ({}); no app was touched.",
+            panes.join(", ")
+        ),
+        "linux" => format!(
+            "{app_name} cannot access Linux desktop controls or capture ({}); no app was touched.",
+            panes.join(", ")
+        ),
+        _ => format!(
             "{app_name} does not have macOS permission to use the screen ({}); no app was touched.",
             panes.join(", ")
         ),
+    };
+    let mut error = SurfaceError::new(
+        ErrorCode::Unavailable,
+        "computer_use_permission_missing",
+        message,
         false,
     );
     error.details = Some(json!({
         "missing": missing.iter().map(|p| p.id()).collect::<Vec<_>>(),
-        "nextStep": next_step(missing, app_name),
+        "nextStep": next_step_for_os(missing, app_name, os),
     }));
     error
 }
@@ -1445,7 +1482,12 @@ pub fn not_ready_error(missing: &[Permission], app_name: &str) -> SurfaceError {
 /// What a person does, in order. macOS applies a new Screen Recording grant only after the app
 /// restarts.
 pub fn next_step(missing: &[Permission], app_name: &str) -> String {
-    let mut steps = grant_steps(missing, app_name);
+    next_step_for_os(missing, app_name, std::env::consts::OS)
+}
+
+/// Platform-aware [next_step] (`WL-108` / `WL-210`).
+pub fn next_step_for_os(missing: &[Permission], app_name: &str, os: &str) -> String {
+    let mut steps = grant_steps_for_os(missing, app_name, os);
     steps.push("Then make a new request.".into());
     steps.join(" ")
 }
@@ -1453,21 +1495,59 @@ pub fn next_step(missing: &[Permission], app_name: &str) -> String {
 /// The steps that turn the `missing` grants on for `app_name` (one per pane, then the restart
 /// Screen Recording needs), without the closing step.
 pub fn grant_steps(missing: &[Permission], app_name: &str) -> Vec<String> {
-    let mut steps: Vec<String> = missing
-        .iter()
-        .map(|p| {
-            format!(
-                "Open System Settings > Privacy & Security > {} and turn on {app_name}.",
-                p.settings_pane()
-            )
-        })
-        .collect();
-    if missing.contains(&Permission::ScreenRecording) {
-        steps.push(format!(
-            "Quit and reopen {app_name} so macOS applies Screen Recording."
-        ));
+    grant_steps_for_os(missing, app_name, std::env::consts::OS)
+}
+
+/// Platform-aware [grant_steps] (`WL-108` / `WL-210`).
+pub fn grant_steps_for_os(missing: &[Permission], app_name: &str, os: &str) -> Vec<String> {
+    match os {
+        "windows" => {
+            let mut steps = Vec::new();
+            if missing.contains(&Permission::Accessibility) {
+                steps.push(format!(
+                    "Ensure {app_name} is running unelevated in an active Windows desktop session with UI Automation available."
+                ));
+            }
+            if missing.contains(&Permission::ScreenRecording) {
+                steps.push(format!(
+                    "Unlock the Windows desktop and confirm {app_name} can capture the active screen."
+                ));
+            }
+            steps
+        }
+        "linux" => {
+            let mut steps = Vec::new();
+            if missing.contains(&Permission::Accessibility) {
+                steps.push(
+                    "Enable Linux desktop accessibility (AT-SPI2: gsettings set org.gnome.desktop.interface toolkit-accessibility true)."
+                        .to_owned(),
+                );
+            }
+            if missing.contains(&Permission::ScreenRecording) {
+                steps.push(format!(
+                    "Confirm your X11 or Wayland session allows desktop screen capture for {app_name}."
+                ));
+            }
+            steps
+        }
+        _ => {
+            let mut steps: Vec<String> = missing
+                .iter()
+                .map(|p| {
+                    format!(
+                        "Open System Settings > Privacy & Security > {} and turn on {app_name}.",
+                        p.settings_pane()
+                    )
+                })
+                .collect();
+            if missing.contains(&Permission::ScreenRecording) {
+                steps.push(format!(
+                    "Quit and reopen {app_name} so macOS applies Screen Recording."
+                ));
+            }
+            steps
+        }
     }
-    steps
 }
 
 /// Cross-OS preflight diagnostics surfaced alongside permission status on Windows and Linux.
@@ -1479,6 +1559,9 @@ pub struct PlatformPreflightDiagnostics {
     pub advisory_notes: Vec<String>,
     /// Primary actionable next step when a blocking issue is present.
     pub next_step: Option<String>,
+    /// True when a Windows secure desktop / lock screen / UAC prompt (`inputDesktop != "Default"`)
+    /// is currently active (`WL-105` / `WL-108`).
+    pub secure_desktop: bool,
 }
 
 impl PlatformPreflightDiagnostics {
@@ -1499,7 +1582,7 @@ impl PlatformPreflightDiagnostics {
     }
 }
 
-/// Pure input snapshot for Windows computer-use preflight evaluation.
+/// Pure input snapshot for Windows computer-use preflight evaluation (`WL-105`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WindowsPreflightSnapshot {
     /// `Some(false)` when running in a non-interactive Windows session (e.g. Session 0 / Services).
@@ -1512,9 +1595,22 @@ pub struct WindowsPreflightSnapshot {
     pub uia_helper_present: Option<bool>,
     /// Expected path to sibling `cua-driver-uia.exe`, if known.
     pub uia_helper_path: Option<std::path::PathBuf>,
+    /// Whether the Windows driver or helper is running elevated (Administrator / High IL).
+    /// ADR-0023 forbids running CUA elevated (`Some(true)` blocks; `None` when the Windows driver
+    /// answered also fails closed).
+    pub elevated: Option<bool>,
+    /// True when the Windows driver answered `check_permissions`, so missing `elevated` fails closed.
+    pub driver_windows_reported: bool,
+    /// Whether Windows UI Automation answered (`Some(false)` blocks).
+    pub uia_available: Option<bool>,
+    /// Active Windows input desktop name (e.g. `"Default"`, `"Winlogon"`, `"unavailable"`).
+    /// Anything other than `"Default"` indicates a lock screen or UAC secure desktop and blocks.
+    pub input_desktop: Option<String>,
+    /// WTS session connect state (e.g. `"active"`, `"disconnected"`). `"disconnected"` blocks.
+    pub connect_state: Option<String>,
 }
 
-/// Pure evaluator for Windows computer-use preflight diagnostics.
+/// Pure evaluator for Windows computer-use preflight diagnostics (`WL-105`).
 pub fn evaluate_windows_preflight(
     snapshot: &WindowsPreflightSnapshot,
 ) -> PlatformPreflightDiagnostics {
@@ -1530,6 +1626,68 @@ pub fn evaluate_windows_preflight(
             "Launch GOAT 2 from an interactive Windows desktop session (not as a background Session 0 service), then check again."
                 .to_owned(),
         );
+    }
+    if snapshot.elevated == Some(true) {
+        out.blocking_issues.push(
+            "GOAT 2 is running as Administrator; computer use never runs elevated (ADR-0023)."
+                .to_owned(),
+        );
+        if out.next_step.is_none() {
+            out.next_step =
+                Some("Restart GOAT 2 without Run as administrator, then check again.".to_owned());
+        }
+    } else if snapshot.driver_windows_reported && snapshot.elevated.is_none() {
+        out.blocking_issues.push(
+            "Could not confirm whether the Windows computer use driver is running unelevated (ADR-0023 fail-closed)."
+                .to_owned(),
+        );
+        if out.next_step.is_none() {
+            out.next_step = Some(
+                "Restart GOAT 2 from a standard (non-Administrator) Windows session, then check again."
+                    .to_owned(),
+            );
+        }
+    }
+    if snapshot
+        .connect_state
+        .as_deref()
+        .is_some_and(|s| s.eq_ignore_ascii_case("disconnected"))
+    {
+        out.blocking_issues.push(
+            "This Windows session is disconnected, so there is no active desktop to capture or control."
+                .to_owned(),
+        );
+        if out.next_step.is_none() {
+            out.next_step =
+                Some("Reconnect to your Windows desktop session, then check again.".to_owned());
+        }
+    }
+    if let Some(desktop) = snapshot
+        .input_desktop
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && !desktop.eq_ignore_ascii_case("Default")
+    {
+        out.secure_desktop = true;
+        out.blocking_issues.push(format!(
+            "Windows input desktop is '{desktop}' (lock screen or UAC secure desktop); computer use is paused until the normal Default desktop returns."
+        ));
+        if out.next_step.is_none() {
+            out.next_step = Some(
+                "Unlock the Windows screen or dismiss the Windows security prompt, then check again."
+                    .to_owned(),
+            );
+        }
+    }
+    if snapshot.uia_available == Some(false) {
+        out.blocking_issues
+            .push("Windows UI Automation did not answer on this desktop.".to_owned());
+        if out.next_step.is_none() {
+            out.next_step = Some(
+                "Ensure your Windows desktop session is active and retry computer use.".to_owned(),
+            );
+        }
     }
     if snapshot.uia_helper_present == Some(false) {
         let location = snapshot
@@ -1556,16 +1714,117 @@ pub fn evaluate_windows_preflight(
     out
 }
 
-/// Inspects live Windows session interactivity, UIPI signals, and sibling `cua-driver-uia.exe`.
+#[cfg(target_os = "windows")]
+fn probe_windows_input_desktop() -> Option<String> {
+    use std::ffi::c_void;
+    const DESKTOP_READOBJECTS: u32 = 0x0001;
+    const UOI_NAME: i32 = 2;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn OpenInputDesktop(dw_flags: u32, f_inherit: i32, dw_desired_access: u32) -> *mut c_void;
+        fn GetUserObjectInformationW(
+            h_obj: *mut c_void,
+            n_index: i32,
+            pv_info: *mut c_void,
+            n_length: u32,
+            lpn_length_needed: *mut u32,
+        ) -> i32;
+        fn CloseDesktop(h_desktop: *mut c_void) -> i32;
+    }
+    // SAFETY: Read-only Win32 desktop name query; desktop handle is closed when non-null.
+    unsafe {
+        let desk = OpenInputDesktop(0, 0, DESKTOP_READOBJECTS);
+        if desk.is_null() {
+            return Some("unavailable".to_owned());
+        }
+        let mut buf = [0u16; 256];
+        let mut needed: u32 = 0;
+        let ok = GetUserObjectInformationW(
+            desk,
+            UOI_NAME,
+            buf.as_mut_ptr().cast(),
+            (buf.len() * std::mem::size_of::<u16>()) as u32,
+            &mut needed,
+        );
+        let _ = CloseDesktop(desk);
+        if ok == 0 {
+            return Some("unavailable".to_owned());
+        }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Some(String::from_utf16_lossy(&buf[..len]))
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn probe_windows_connect_state() -> Option<String> {
+    use std::ffi::c_void;
+    const WTS_CURRENT_SERVER_HANDLE: *mut c_void = std::ptr::null_mut();
+    const WTS_CURRENT_SESSION: u32 = u32::MAX;
+    const WTS_CONNECT_STATE: i32 = 8;
+    #[link(name = "wtsapi32")]
+    unsafe extern "system" {
+        fn WTSQuerySessionInformationW(
+            h_server: *mut c_void,
+            session_id: u32,
+            wts_info_class: i32,
+            pp_buffer: *mut *mut c_void,
+            p_bytes_returned: *mut u32,
+        ) -> i32;
+        fn WTSFreeMemory(p_memory: *mut c_void);
+    }
+    // SAFETY: Read-only WTS connect state query; returned buffer is freed via WTSFreeMemory.
+    unsafe {
+        let mut buf: *mut c_void = std::ptr::null_mut();
+        let mut bytes: u32 = 0;
+        if WTSQuerySessionInformationW(
+            WTS_CURRENT_SERVER_HANDLE,
+            WTS_CURRENT_SESSION,
+            WTS_CONNECT_STATE,
+            &mut buf,
+            &mut bytes,
+        ) == 0
+            || buf.is_null()
+            || (bytes as usize) < std::mem::size_of::<i32>()
+        {
+            if !buf.is_null() {
+                WTSFreeMemory(buf);
+            }
+            return None;
+        }
+        let state_code = std::ptr::read_unaligned(buf.cast::<i32>());
+        WTSFreeMemory(buf);
+        // WTS_CONNECTSTATE_CLASS: 0 = Active, 4 = Disconnected.
+        let label = match state_code {
+            0 => "active",
+            4 => "disconnected",
+            _ => "other",
+        };
+        Some(label.to_owned())
+    }
+}
+
+/// Inspects live Windows session interactivity, elevation, secure desktop, RDP state, UIPI
+/// signals, and sibling `cua-driver-uia.exe` (`WL-105`).
 pub fn probe_windows_preflight(
     driver_exe: Option<&std::path::Path>,
     driver_source: Option<&Value>,
+) -> PlatformPreflightDiagnostics {
+    probe_windows_preflight_with_status(driver_exe, driver_source, None)
+}
+
+/// Like [probe_windows_preflight], directly wiring top-level [WindowsPermissionStatus] fields
+/// (`elevated`, `uia`, `input_desktop`, `connect_state`, `session_interactive`) from
+/// `check_permissions` (`WL-102` / `WL-105`).
+pub fn probe_windows_preflight_with_status(
+    driver_exe: Option<&std::path::Path>,
+    driver_source: Option<&Value>,
+    windows_status: Option<&WindowsPermissionStatus>,
 ) -> PlatformPreflightDiagnostics {
     let session_name = std::env::var("SESSIONNAME")
         .ok()
         .filter(|s| !s.trim().is_empty());
     #[cfg(target_os = "windows")]
-    let interactive_session = {
+    let host_interactive_session = {
         #[link(name = "kernel32")]
         unsafe extern "system" {
             fn GetCurrentProcessId() -> u32;
@@ -1577,9 +1836,63 @@ pub fn probe_windows_preflight(
         if ok { Some(session_id != 0) } else { None }
     };
     #[cfg(not(target_os = "windows"))]
-    let interactive_session = driver_source
-        .and_then(|s| s.get("session_interactive"))
-        .and_then(Value::as_bool);
+    let host_interactive_session: Option<bool> = None;
+
+    let interactive_session = windows_status
+        .and_then(|w| w.session_interactive)
+        .or(host_interactive_session)
+        .or_else(|| {
+            driver_source
+                .and_then(|s| s.get("session_interactive"))
+                .and_then(Value::as_bool)
+        });
+
+    let elevated = match (
+        windows_status.and_then(|w| w.elevated),
+        windows_status.and_then(|w| w.helper_elevated),
+    ) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (Some(false), Some(false) | None) => Some(false),
+        (None, Some(false)) => None,
+        (None, None) => driver_source
+            .and_then(|s| s.get("elevated"))
+            .and_then(Value::as_bool),
+    };
+    let uia_available = windows_status.and_then(|w| w.uia).or_else(|| {
+        driver_source
+            .and_then(|s| s.get("uia"))
+            .and_then(Value::as_bool)
+    });
+
+    #[cfg(target_os = "windows")]
+    let host_input_desktop = probe_windows_input_desktop();
+    #[cfg(not(target_os = "windows"))]
+    let host_input_desktop: Option<String> = None;
+
+    let input_desktop = windows_status
+        .and_then(|w| w.input_desktop.clone())
+        .or_else(|| {
+            driver_source
+                .and_then(|s| s.get("input_desktop").or_else(|| s.get("inputDesktop")))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .or(host_input_desktop);
+
+    #[cfg(target_os = "windows")]
+    let host_connect_state = probe_windows_connect_state();
+    #[cfg(not(target_os = "windows"))]
+    let host_connect_state: Option<String> = None;
+
+    let connect_state = windows_status
+        .and_then(|w| w.connect_state.clone())
+        .or_else(|| {
+            driver_source
+                .and_then(|s| s.get("connect_state").or_else(|| s.get("connectState")))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .or(host_connect_state);
 
     let source_uipi = driver_source.is_some_and(|s| {
         s.get("uipi_elevation_mismatch")
@@ -1602,10 +1915,15 @@ pub fn probe_windows_preflight(
         uipi_elevation_mismatch: source_uipi,
         uia_helper_present,
         uia_helper_path,
+        elevated,
+        driver_windows_reported: windows_status.is_some(),
+        uia_available,
+        input_desktop,
+        connect_state,
     })
 }
 
-/// Pure input snapshot for Linux computer-use preflight evaluation.
+/// Pure input snapshot for Linux computer-use preflight evaluation (`WL-206` / `WL-209`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LinuxPreflightSnapshot {
     pub xdg_session_type: Option<String>,
@@ -1623,8 +1941,22 @@ pub struct LinuxPreflightSnapshot {
     pub gnome_winrects_installed: Option<bool>,
     /// Path to `wayland-helper/install.sh` (sibling of driver when known).
     pub wayland_install_script: Option<std::path::PathBuf>,
-    /// `Some(false)` when `org.a11y.Status.IsEnabled` is disabled on the session accessibility bus.
+    /// `Some(false)` when `org.a11y.Status.IsEnabled` / `toolkit_accessibility` is disabled.
     pub a11y_enabled: Option<bool>,
+    /// `Some(false)` when `DBUS_SESSION_BUS_ADDRESS` is absent in a live session (`WL-206`).
+    pub dbus_session_bus_present: Option<bool>,
+    /// Parsed GNOME Shell major version on pure Wayland GNOME (`>= 50` blocks, `WL-206`).
+    pub gnome_shell_major: Option<u32>,
+    /// `Some(false)` when `/dev/uinput` is not writable on X11/XWayland (foreground-only advisory).
+    pub uinput_writable: Option<bool>,
+    /// `Some(true)` when running under an Xvfb virtual X11 display (`WL-206`).
+    pub is_xvfb: Option<bool>,
+    /// Top-level `atspi` answer from Linux `check_permissions` (`WL-203` / `WL-206`).
+    pub atspi_ok: Option<bool>,
+    /// Top-level `wayland_enabled` answer from Linux `check_permissions` (`WL-204`).
+    pub wayland_enabled: Option<bool>,
+    /// `Some(false)` when `gdbus` is missing on the host while AT-SPI failed (`WL-206` / `WL-211`).
+    pub gdbus_available: Option<bool>,
 }
 
 /// Inspects `XDG_RUNTIME_DIR`: must exist as a real (non-symlink) directory owned by current euid
@@ -1773,6 +2105,105 @@ fn probe_linux_a11y_enabled() -> Option<bool> {
     run_short(gdbus).and_then(|out| parse_a11y_is_enabled_output(&out))
 }
 
+/// Parses `GNOME Shell <major>.<minor>` from `gnome-shell --version` output (`WL-206`).
+pub fn parse_gnome_shell_major(output: &str) -> Option<u32> {
+    let idx = output.find("GNOME Shell ")?;
+    let rest = &output[idx + "GNOME Shell ".len()..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    digits.parse::<u32>().ok()
+}
+
+/// Probes `gnome-shell --version` with a short bounded timeout ONLY when `env` indicates a pure
+/// Wayland GNOME session (`!DISPLAY && WAYLAND_DISPLAY && XDG_CURRENT_DESKTOP ~ GNOME`), matching
+/// GOAT 1 `linuxSession.ts:137-142` (`WL-204` / `WL-206`).
+#[cfg(target_os = "linux")]
+pub(crate) fn probe_gnome_shell_major_for_env(env: &[(String, String)]) -> Option<u32> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let get = |name: &str| {
+        env.iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.trim())
+            .filter(|v| !v.is_empty())
+    };
+    let pure_wayland_gnome = get("DISPLAY").is_none()
+        && get("WAYLAND_DISPLAY").is_some()
+        && get("XDG_CURRENT_DESKTOP")
+            .or_else(|| get("XDG_SESSION_DESKTOP"))
+            .or_else(|| get("DESKTOP_SESSION"))
+            .is_some_and(|d| d.to_ascii_lowercase().contains("gnome"));
+    if !pure_wayland_gnome {
+        return None;
+    }
+    let mut cmd = Command::new("gnome-shell");
+    cmd.arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).ok()?;
+    let deadline = Instant::now() + Duration::from_millis(500);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return None;
+                }
+                let mut buf = Vec::new();
+                if let Some(stdout) = child.stdout.take() {
+                    let _ = stdout.take(1024).read_to_end(&mut buf);
+                }
+                return parse_gnome_shell_major(&String::from_utf8_lossy(&buf));
+            }
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn is_dev_uinput_writable() -> bool {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/uinput")
+        .is_ok()
+}
+
+#[cfg(target_os = "linux")]
+fn command_exists_in_path(name: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path_var).any(|dir| {
+        let candidate = dir.join(name);
+        std::fs::metadata(&candidate).is_ok_and(|m| m.is_file())
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn detect_xvfb_display(display: Option<&str>) -> Option<bool> {
+    let display = display.map(str::trim).filter(|s| !s.is_empty())?;
+    let disp_num = display.strip_prefix(':')?.split('.').next()?;
+    if disp_num.is_empty() || !disp_num.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let lock_path = format!("/tmp/.X{disp_num}-lock");
+    let pid_text = std::fs::read_to_string(&lock_path).ok()?;
+    let pid: u32 = pid_text.trim().parse().ok()?;
+    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    Some(comm.trim().eq_ignore_ascii_case("xvfb"))
+}
+
 /// Pure evaluator for Linux computer-use preflight diagnostics.
 ///
 /// Wayland sessions using `xdg-desktop-portal` + `libei` are treated as valid out of the box
@@ -1836,6 +2267,19 @@ pub fn evaluate_linux_preflight(snapshot: &LinuxPreflightSnapshot) -> PlatformPr
         );
     }
 
+    if (has_wayland || has_x11) && snapshot.dbus_session_bus_present == Some(false) {
+        out.blocking_issues.push(
+            "No D-Bus session bus is set (DBUS_SESSION_BUS_ADDRESS); AT-SPI2 and desktop portals require a session bus."
+                .to_owned(),
+        );
+        if out.next_step.is_none() {
+            out.next_step = Some(
+                "Start GOAT 2 inside a session with DBUS_SESSION_BUS_ADDRESS set (for example via dbus-run-session or your desktop login), then check again."
+                    .to_owned(),
+            );
+        }
+    }
+
     if let Some(issue) = &snapshot.xdg_runtime_dir_issue {
         out.blocking_issues.push(issue.clone());
         if out.next_step.is_none() {
@@ -1851,11 +2295,26 @@ pub fn evaluate_linux_preflight(snapshot: &LinuxPreflightSnapshot) -> PlatformPr
         Some("x11") => false,
         _ => has_wayland,
     };
+    let is_pure_wayland = is_wayland && !has_x11;
     let is_gnome = snapshot
         .xdg_current_desktop
         .as_deref()
         .is_some_and(|d| d.to_ascii_lowercase().contains("gnome"));
-    if is_wayland && is_gnome && snapshot.gnome_winrects_installed == Some(false) {
+    let gnome_50_plus_wayland =
+        is_pure_wayland && is_gnome && snapshot.gnome_shell_major.is_some_and(|v| v >= 50);
+
+    if gnome_50_plus_wayland {
+        let major = snapshot.gnome_shell_major.unwrap_or(50);
+        out.blocking_issues.push(format!(
+            "GNOME Shell {major} on Wayland is unsupported for session safety (winrects@cua only supports GNOME Shell 45-49)."
+        ));
+        if out.next_step.is_none() {
+            out.next_step = Some(
+                "Switch to an X11 session (or GNOME Shell 45-49 on Wayland) to use desktop computer use, then check again."
+                    .to_owned(),
+            );
+        }
+    } else if is_wayland && is_gnome && snapshot.gnome_winrects_installed == Some(false) {
         let install_sh = snapshot
             .wayland_install_script
             .as_ref()
@@ -1865,38 +2324,77 @@ pub fn evaluate_linux_preflight(snapshot: &LinuxPreflightSnapshot) -> PlatformPr
             "GNOME Wayland window-geometry extension (winrects@cua/metadata.json) is not installed; run `{install_sh}` and restart GNOME Shell for accurate window bounds."
         ));
     }
+
+    if is_pure_wayland && !gnome_50_plus_wayland && snapshot.wayland_enabled == Some(false) {
+        out.blocking_issues.push(
+            "Native Wayland backend is disabled in cua-driver (CUA_DRIVER_RS_ENABLE_WAYLAND=1 is required for pure Wayland sessions)."
+                .to_owned(),
+        );
+        if out.next_step.is_none() {
+            out.next_step = Some(
+                "Ensure CUA_DRIVER_RS_ENABLE_WAYLAND=1 is enabled for this Wayland session, then check again."
+                    .to_owned(),
+            );
+        }
+    }
+
+    if has_x11 && snapshot.uinput_writable == Some(false) {
+        out.advisory_notes.push(
+            "Foreground-only input on X11: /dev/uinput is not writable by this user, so background input (MPX/uinput) is unavailable."
+                .to_owned(),
+        );
+    }
+
+    if snapshot.is_xvfb == Some(true) {
+        out.advisory_notes.push(
+            "Xvfb virtual X11 display detected; run a compositor (for example xcompmgr or picom) for reliable window capture and note input runs foreground-only."
+                .to_owned(),
+        );
+    }
+
     if snapshot.a11y_enabled == Some(false) {
         out.advisory_notes.push(
             "Linux accessibility bus is disabled (org.a11y.Status.IsEnabled=false); enable toolkit accessibility for semantic UI inspection (run: gsettings set org.gnome.desktop.interface toolkit-accessibility true)."
                 .to_owned(),
         );
+    } else if snapshot.atspi_ok == Some(false) {
+        if snapshot.gdbus_available == Some(false) {
+            out.advisory_notes.push(
+                "AT-SPI did not answer and gdbus is not installed; install libglib2.0-bin (Debian/Ubuntu) or glib2 (Fedora/Arch) and at-spi2-core."
+                    .to_owned(),
+            );
+        } else {
+            out.advisory_notes.push(
+                "AT-SPI did not answer on the session bus; turn on assistive technologies or install at-spi2-core for semantic UI inspection."
+                    .to_owned(),
+            );
+        }
     }
     out
 }
 
-/// Inspects live Linux display session env (including TTY-launched Wayland compositors),
-/// `XDG_RUNTIME_DIR` (`0700` owned by euid), GNOME Wayland `winrects@cua/metadata.json` presence,
-/// and `org.a11y.Status.IsEnabled`.
-pub fn probe_linux_preflight(
+/// Evaluates Linux preflight diagnostics from an explicit (optionally `systemctl --user`-hydrated)
+/// environment list and top-level [LinuxPermissionStatus] (`WL-203` / `WL-206` / `WL-209` / `WL-211`).
+pub(crate) fn probe_linux_preflight_from_env(
+    env: &[(String, String)],
     driver_exe: Option<&std::path::Path>,
     driver_source: Option<&Value>,
+    linux_status: Option<&LinuxPermissionStatus>,
+    gnome_shell_major: Option<u32>,
+    uinput_writable: Option<bool>,
+    is_xvfb: Option<bool>,
+    gdbus_available: Option<bool>,
 ) -> PlatformPreflightDiagnostics {
     let env_nonempty = |k: &str| {
-        std::env::var(k)
-            .ok()
-            .map(|v| v.trim().to_owned())
+        env.iter()
+            .find(|(name, _)| name == k)
+            .map(|(_, v)| v.trim().to_owned())
             .filter(|v| !v.is_empty())
     };
-    let xdg_runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
-        .filter(|v| !v.is_empty())
-        .map(std::path::PathBuf::from);
+    let xdg_runtime_dir = env_nonempty("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
     let xdg_runtime_dir_issue = validate_xdg_runtime_dir(xdg_runtime_dir.as_deref());
-    let xdg_data_home = std::env::var_os("XDG_DATA_HOME")
-        .filter(|v| !v.is_empty())
-        .map(std::path::PathBuf::from);
-    let home_dir = std::env::var_os("HOME")
-        .filter(|v| !v.is_empty())
-        .map(std::path::PathBuf::from);
+    let xdg_data_home = env_nonempty("XDG_DATA_HOME").map(std::path::PathBuf::from);
+    let home_dir = env_nonempty("HOME").map(std::path::PathBuf::from);
     let xdg_current_desktop = env_nonempty("XDG_CURRENT_DESKTOP")
         .or_else(|| env_nonempty("XDG_SESSION_DESKTOP"))
         .or_else(|| env_nonempty("DESKTOP_SESSION"));
@@ -1907,19 +2405,42 @@ pub fn probe_linux_preflight(
     let wayland_install_script = driver_exe
         .and_then(|p| p.parent())
         .map(|d| d.join("wayland-helper").join("install.sh"));
-    let source_a11y = driver_source.and_then(|s| {
-        s.get("a11y_enabled")
-            .or_else(|| s.get("atspi_enabled"))
-            .and_then(Value::as_bool)
-    });
+
+    let dbus_present = env_nonempty("DBUS_SESSION_BUS_ADDRESS").is_some()
+        || linux_status
+            .and_then(|l| l.dbus_session_bus_address.as_deref())
+            .is_some_and(|s| !s.trim().is_empty());
+
+    // WL-203 / WL-211: Prefer driver's top-level `toolkit_accessibility` / `atspi` before falling
+    // back to legacy `source` keys or external `busctl`/`gdbus` subprocesses.
+    let driver_a11y = linux_status
+        .and_then(|l| l.toolkit_accessibility)
+        .or_else(|| {
+            driver_source.and_then(|s| {
+                s.get("a11y_enabled")
+                    .or_else(|| s.get("atspi_enabled"))
+                    .and_then(Value::as_bool)
+            })
+        });
     #[cfg(target_os = "linux")]
-    let a11y_enabled = source_a11y.or_else(probe_linux_a11y_enabled);
+    let a11y_enabled = driver_a11y.or_else(|| {
+        if linux_status.and_then(|l| l.atspi) == Some(true) {
+            Some(true)
+        } else {
+            probe_linux_a11y_enabled()
+        }
+    });
     #[cfg(not(target_os = "linux"))]
-    let a11y_enabled = source_a11y;
+    let a11y_enabled = driver_a11y;
+
+    let display = env_nonempty("DISPLAY");
+    let wayland_display = env_nonempty("WAYLAND_DISPLAY");
+    let has_x11 = display.is_some();
+
     evaluate_linux_preflight(&LinuxPreflightSnapshot {
         xdg_session_type: env_nonempty("XDG_SESSION_TYPE"),
-        wayland_display: env_nonempty("WAYLAND_DISPLAY"),
-        display: env_nonempty("DISPLAY"),
+        wayland_display,
+        display,
         swaysock: env_nonempty("SWAYSOCK"),
         hyprland_instance_signature: env_nonempty("HYPRLAND_INSTANCE_SIGNATURE"),
         niri_socket: env_nonempty("NIRI_SOCKET"),
@@ -1929,7 +2450,64 @@ pub fn probe_linux_preflight(
         gnome_winrects_installed,
         wayland_install_script,
         a11y_enabled,
+        dbus_session_bus_present: Some(dbus_present),
+        gnome_shell_major,
+        uinput_writable: if has_x11 { uinput_writable } else { None },
+        is_xvfb: if has_x11 { is_xvfb } else { None },
+        atspi_ok: linux_status.and_then(|l| l.atspi),
+        wayland_enabled: linux_status.and_then(|l| l.wayland_enabled),
+        gdbus_available,
     })
+}
+
+/// Inspects live Linux display session env (including `systemctl --user` hydration for SSH/service
+/// shells and TTY-launched Wayland compositors), `XDG_RUNTIME_DIR` (`0700` owned by euid), GNOME
+/// 50+ Wayland safety, `DBUS_SESSION_BUS_ADDRESS`, `/dev/uinput`, Xvfb, and AT-SPI status.
+pub fn probe_linux_preflight(
+    driver_exe: Option<&std::path::Path>,
+    driver_source: Option<&Value>,
+) -> PlatformPreflightDiagnostics {
+    probe_linux_preflight_with_status(driver_exe, driver_source, None)
+}
+
+/// Like [probe_linux_preflight], wiring top-level [LinuxPermissionStatus] fields directly and
+/// hydrating SSH/`systemd --user` session env via `systemctl --user show-environment` (`WL-203` /
+/// `WL-206` / `WL-209`).
+pub fn probe_linux_preflight_with_status(
+    driver_exe: Option<&std::path::Path>,
+    driver_source: Option<&Value>,
+    linux_status: Option<&LinuxPermissionStatus>,
+) -> PlatformPreflightDiagnostics {
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut env: Vec<(String, String)> = std::env::vars().collect();
+    #[cfg(target_os = "linux")]
+    super::driver::hydrate_linux_display_env_sync(&mut env);
+
+    #[cfg(target_os = "linux")]
+    let (gnome_shell_major, uinput_writable, is_xvfb, gdbus_available) = {
+        let display_val = env
+            .iter()
+            .find(|(k, _)| k == "DISPLAY")
+            .map(|(_, v)| v.as_str());
+        let gnome_major = probe_gnome_shell_major_for_env(&env);
+        let uinput = Some(is_dev_uinput_writable());
+        let xvfb = detect_xvfb_display(display_val);
+        let gdbus = Some(command_exists_in_path("gdbus"));
+        (gnome_major, uinput, xvfb, gdbus)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let (gnome_shell_major, uinput_writable, is_xvfb, gdbus_available) = (None, None, None, None);
+
+    probe_linux_preflight_from_env(
+        &env,
+        driver_exe,
+        driver_source,
+        linux_status,
+        gnome_shell_major,
+        uinput_writable,
+        is_xvfb,
+        gdbus_available,
+    )
 }
 
 /// Probes platform-specific preflight diagnostics on Windows and Linux (empty on macOS).
@@ -1948,6 +2526,36 @@ pub fn probe_platform_preflight(
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = (driver_exe, driver_source);
+        PlatformPreflightDiagnostics::default()
+    }
+}
+
+/// Probes platform-specific preflight diagnostics wiring top-level [PermissionStatus] fields
+/// (`windows`, `linux`, `source`) directly (`WL-102` / `WL-105` / `WL-203` / `WL-206` / `WL-209`).
+pub fn probe_platform_preflight_with_status(
+    driver_exe: Option<&std::path::Path>,
+    status: Option<&PermissionStatus>,
+) -> PlatformPreflightDiagnostics {
+    let source = status.and_then(|s| s.source.as_ref());
+    #[cfg(target_os = "windows")]
+    {
+        probe_windows_preflight_with_status(
+            driver_exe,
+            source,
+            status.and_then(|s| s.windows.as_deref()),
+        )
+    }
+    #[cfg(target_os = "linux")]
+    {
+        probe_linux_preflight_with_status(
+            driver_exe,
+            source,
+            status.and_then(|s| s.linux.as_deref()),
+        )
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        let _ = (driver_exe, source);
         PlatformPreflightDiagnostics::default()
     }
 }
@@ -2948,6 +3556,7 @@ TeamIdentifier=not set\n";
             uipi_elevation_mismatch: false,
             uia_helper_present: Some(true),
             uia_helper_path: Some(std::path::PathBuf::from(r"C:\goat2\cua-driver-uia.exe")),
+            ..Default::default()
         });
         assert!(ok.is_empty());
         assert!(!ok.has_blocking());
@@ -2960,6 +3569,7 @@ TeamIdentifier=not set\n";
             uipi_elevation_mismatch: false,
             uia_helper_present: Some(true),
             uia_helper_path: None,
+            ..Default::default()
         });
         assert!(non_interactive.has_blocking());
         assert!(
@@ -2983,6 +3593,7 @@ TeamIdentifier=not set\n";
             uipi_elevation_mismatch: true,
             uia_helper_present: Some(false),
             uia_helper_path: Some(std::path::PathBuf::from("/win/bin/cua-driver-uia.exe")),
+            ..Default::default()
         });
         assert!(missing_uia_and_uipi.has_blocking());
         let note = missing_uia_and_uipi.diagnostic_note().unwrap();
@@ -3300,5 +3911,200 @@ TeamIdentifier=not set\n";
             cache.record_warn_once("differentcdhash99", pid),
             "different cdhash gets its own single warning"
         );
+    }
+
+    #[test]
+    fn windows_preflight_blocks_elevated_unknown_elevation_secure_desktop_and_disconnected_rdp() {
+        // 1. Elevated driver (ADR-0023 violation) blocks.
+        let elevated_status: PermissionStatus = serde_json::from_value(json!({
+            "elevated": true,
+            "integrity_level": "High",
+            "integrity_level_rid": 12288,
+            "uia": true,
+            "input_desktop": "Default",
+            "connect_state": "active"
+        }))
+        .unwrap();
+        let elevated_diag =
+            probe_windows_preflight_with_status(None, None, elevated_status.windows.as_deref());
+        assert!(elevated_diag.has_blocking());
+        assert!(
+            elevated_diag
+                .diagnostic_note()
+                .unwrap()
+                .contains("Administrator")
+        );
+
+        // 2. Windows driver answered without `elevated` -> fail-closed blocking.
+        let unknown_elev: PermissionStatus = serde_json::from_value(json!({
+            "uia": true,
+            "post_message": true
+        }))
+        .unwrap();
+        let unknown_diag =
+            probe_windows_preflight_with_status(None, None, unknown_elev.windows.as_deref());
+        assert!(unknown_diag.has_blocking());
+        assert!(
+            unknown_diag
+                .diagnostic_note()
+                .unwrap()
+                .contains("fail-closed")
+        );
+
+        // 3. Secure desktop (`Winlogon` / UAC) blocks and sets `secure_desktop = true`.
+        let locked_status: PermissionStatus = serde_json::from_value(json!({
+            "elevated": false,
+            "uia": true,
+            "inputDesktop": "Winlogon",
+            "connectState": "active"
+        }))
+        .unwrap();
+        let locked_diag =
+            probe_windows_preflight_with_status(None, None, locked_status.windows.as_deref());
+        assert!(locked_diag.has_blocking());
+        assert!(locked_diag.secure_desktop);
+        assert!(locked_diag.diagnostic_note().unwrap().contains("Winlogon"));
+
+        // 4. Disconnected RDP session blocks.
+        let disconnected_status: PermissionStatus = serde_json::from_value(json!({
+            "elevated": false,
+            "uia": true,
+            "input_desktop": "Default",
+            "connect_state": "disconnected"
+        }))
+        .unwrap();
+        let disc_diag =
+            probe_windows_preflight_with_status(None, None, disconnected_status.windows.as_deref());
+        assert!(disc_diag.has_blocking());
+        assert!(!disc_diag.secure_desktop);
+        assert!(
+            disc_diag
+                .diagnostic_note()
+                .unwrap()
+                .contains("disconnected")
+        );
+
+        // 5. Healthy unelevated Default desktop with UIA passes cleanly.
+        let healthy_status: PermissionStatus = serde_json::from_value(json!({
+            "elevated": false,
+            "uia": true,
+            "input_desktop": "Default",
+            "connect_state": "active",
+            "session_interactive": true
+        }))
+        .unwrap();
+        let healthy_diag =
+            probe_windows_preflight_with_status(None, None, healthy_status.windows.as_deref());
+        assert!(!healthy_diag.has_blocking());
+        assert!(!healthy_diag.secure_desktop);
+    }
+
+    #[test]
+    fn linux_preflight_blocks_gnome50_missing_dbus_disabled_wayland_and_reports_uinput_xvfb_atspi()
+    {
+        assert_eq!(parse_gnome_shell_major("GNOME Shell 50.1\n"), Some(50));
+        assert_eq!(parse_gnome_shell_major("GNOME Shell 49.0"), Some(49));
+        assert_eq!(parse_gnome_shell_major("not gnome"), None);
+
+        // 1. GNOME 50+ on pure Wayland blocks and suppresses `install.sh` guidance.
+        let gnome50 = evaluate_linux_preflight(&LinuxPreflightSnapshot {
+            xdg_session_type: Some("wayland".into()),
+            wayland_display: Some("wayland-0".into()),
+            xdg_current_desktop: Some("ubuntu:GNOME".into()),
+            gnome_shell_major: Some(50),
+            gnome_winrects_installed: Some(false),
+            dbus_session_bus_present: Some(true),
+            ..Default::default()
+        });
+        assert!(gnome50.has_blocking());
+        let note = gnome50.diagnostic_note().unwrap();
+        assert!(note.contains("GNOME Shell 50"), "{note}");
+        assert!(
+            !note.contains("install.sh"),
+            "GNOME 50+ must suppress winrects install.sh advisory: {note}"
+        );
+
+        // 2. Missing DBUS_SESSION_BUS_ADDRESS blocks.
+        let no_dbus = evaluate_linux_preflight(&LinuxPreflightSnapshot {
+            xdg_session_type: Some("x11".into()),
+            display: Some(":0".into()),
+            dbus_session_bus_present: Some(false),
+            ..Default::default()
+        });
+        assert!(no_dbus.has_blocking());
+        assert!(
+            no_dbus
+                .diagnostic_note()
+                .unwrap()
+                .contains("DBUS_SESSION_BUS_ADDRESS")
+        );
+
+        // 3. X11 non-writable /dev/uinput + Xvfb + missing gdbus AT-SPI advisories.
+        let x11_diag = evaluate_linux_preflight(&LinuxPreflightSnapshot {
+            xdg_session_type: Some("x11".into()),
+            display: Some(":99".into()),
+            dbus_session_bus_present: Some(true),
+            uinput_writable: Some(false),
+            is_xvfb: Some(true),
+            atspi_ok: Some(false),
+            gdbus_available: Some(false),
+            ..Default::default()
+        });
+        assert!(!x11_diag.has_blocking());
+        let note = x11_diag.diagnostic_note().unwrap();
+        assert!(note.contains("/dev/uinput"), "{note}");
+        assert!(note.contains("Xvfb"), "{note}");
+        assert!(note.contains("gdbus"), "{note}");
+
+        // 4. SSH env hydrated via `merge_linux_systemd_display_env` passes `probe_linux_preflight_from_env`.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let rt = tempfile::tempdir().unwrap();
+            std::fs::set_permissions(rt.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            let mut env: Vec<(String, String)> = Vec::new();
+            let systemd_out = format!(
+                "WAYLAND_DISPLAY=wayland-0\nXDG_SESSION_TYPE=wayland\nXDG_RUNTIME_DIR={}\nDBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus\n",
+                rt.path().display()
+            );
+            super::super::driver::merge_linux_systemd_display_env(&mut env, &systemd_out);
+            let linux_status = LinuxPermissionStatus {
+                wayland: Some(true),
+                wayland_enabled: Some(true),
+                atspi: Some(true),
+                toolkit_accessibility: Some(true),
+                ..Default::default()
+            };
+            let diag = probe_linux_preflight_from_env(
+                &env,
+                None,
+                None,
+                Some(&linux_status),
+                None,
+                None,
+                None,
+                Some(true),
+            );
+            assert!(
+                !diag.has_blocking(),
+                "hydrated SSH env should pass: {diag:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_macos_grant_steps_and_errors_never_leak_macos_copy() {
+        for os in ["windows", "linux"] {
+            let steps = grant_steps_for_os(
+                &[Permission::Accessibility, Permission::ScreenRecording],
+                "GOAT 2",
+                os,
+            )
+            .join(" ");
+            assert!(!steps.contains("macOS"), "{os}: {steps}");
+            assert!(!steps.contains("System Settings"), "{os}: {steps}");
+            let err = not_ready_error_for_os(&[Permission::ScreenRecording], "GOAT 2", os);
+            assert!(!err.message.contains("macOS"), "{os}: {}", err.message);
+        }
     }
 }

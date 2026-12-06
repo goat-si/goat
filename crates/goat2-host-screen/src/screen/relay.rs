@@ -372,14 +372,19 @@ fn tab_refusal(
     }
 }
 
+/// True for desktop OS targets where GOAT ships screen relay and cross-OS CUA readiness
+/// (`macos`, `windows`, `linux`; `WL-101` / `WL-201` / `WL-301`).
+pub fn is_supported_relay_os(os: &str) -> bool {
+    matches!(os, "macos" | "windows" | "linux")
+}
+
 /// The relay switch: GOAT2_SCREEN_RELAY "0" off, "1" on, anything else (unset) the platform
-/// default, on for macOS (GOAT 2 Dev, owner 2026-12-01), off elsewhere until a desktop there is
-/// accepted.
-pub fn relay_switch(value: Option<&str>, macos: bool) -> bool {
+/// default, on for supported desktop platforms (`macos` | `windows` | `linux`), off elsewhere.
+pub fn relay_switch(value: Option<&str>, platform_default: bool) -> bool {
     match value {
         Some("0") => false,
         Some("1") => true,
-        _ => macos,
+        _ => platform_default,
     }
 }
 
@@ -391,7 +396,7 @@ pub struct TabRelay {
     /// The switch ([relay_switch]): on by default on macOS (GOAT 2 Dev, owner 2026-12-01),
     /// GOAT2_SCREEN_RELAY=0 turns it off, =1 turns it on elsewhere.
     enabled: std::sync::atomic::AtomicBool,
-    /// This host can serve the macOS permission guide (C5-44): macOS builds.
+    /// This host can serve the permission guide (C5-44 / WL-101 / WL-201): supported desktop OSes.
     guide_platform: std::sync::atomic::AtomicBool,
     /// Wakes the host_status feed when a desktop attaches or goes (screenRelayReady).
     on_change: OnceLock<Box<dyn Fn() + Send + Sync>>,
@@ -532,7 +537,7 @@ impl TabRelay {
         let mut relay = Self::with_credential(new_credential());
         relay.enabled = std::sync::atomic::AtomicBool::new(relay_switch(
             std::env::var("GOAT2_SCREEN_RELAY").ok().as_deref(),
-            cfg!(target_os = "macos"),
+            is_supported_relay_os(std::env::consts::OS),
         ));
         relay
     }
@@ -562,7 +567,9 @@ impl TabRelay {
                 format!("{:016x}", rand::rng().next_u64())
             },
             enabled: std::sync::atomic::AtomicBool::new(true),
-            guide_platform: std::sync::atomic::AtomicBool::new(cfg!(target_os = "macos")),
+            guide_platform: std::sync::atomic::AtomicBool::new(is_supported_relay_os(
+                std::env::consts::OS,
+            )),
             on_change: OnceLock::new(),
             environment: OnceLock::new(),
             state: Arc::default(),
@@ -2650,6 +2657,14 @@ mod tests {
             desktop.requests().is_empty(),
             "neither closed nor stale request may leave the host"
         );
+    }
+
+    #[test]
+    fn supported_relay_os_includes_macos_windows_and_linux() {
+        assert!(is_supported_relay_os("macos"));
+        assert!(is_supported_relay_os("windows"));
+        assert!(is_supported_relay_os("linux"));
+        assert!(!is_supported_relay_os("freebsd"));
     }
 
     impl TabSend {
